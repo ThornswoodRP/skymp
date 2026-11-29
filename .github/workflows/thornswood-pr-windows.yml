@@ -232,6 +232,8 @@ jobs:
         run: node misc/tests/node/test_run_script_function_native.js
       - name: A killmove's conditions combine and order as the game takes them
         run: node misc/tests/node/test_kill_move_fit_native.js
+      - name: The page's picture is held once, however many paints come before a frame
+        run: node misc/tests/node/test_page_frame_native.js
       - name: The Mongo readiness probe leaves its database directory alone
         run: node misc/tests/node/test_mongo_readiness_probe.js
   save-directory-linux:
