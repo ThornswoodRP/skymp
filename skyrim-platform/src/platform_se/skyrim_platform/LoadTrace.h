@@ -17,8 +17,8 @@
   and stops. Every line goes to skyrim-platform.log and to
   Data\Platform\thornswood-load.log, which holds the start alone: the
   launcher sends only the tail of skyrim-platform.log when a session ends,
-  so this small file is how every Dev session brings its start. It changes nothing in the
-  game; it is taken out once its cause is fixed.
+  so this small file is how every Dev session brings its start. It
+  changes nothing in the game; it is taken out once its cause is fixed.
 */
 namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.
