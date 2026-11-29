@@ -35,17 +35,25 @@ std::shared_ptr<DatabaseFactory::Database> DatabaseFactory::Create(
   nlohmann::json settings, std::shared_ptr<spdlog::logger> logger,
   const espm::LoadOrder& loadOrder)
 {
+  auto stableIds = MakeStableIds(settings, logger, loadOrder);
+  return Create(std::move(settings), std::move(logger), stableIds);
+}
+
+std::shared_ptr<const StableIds> DatabaseFactory::MakeStableIds(
+  const nlohmann::json& settings,
+  const std::shared_ptr<spdlog::logger>& logger,
+  const espm::LoadOrder& loadOrder)
+{
   std::vector<std::string> forgetPlugins;
   if (settings.count("forgetPlugins")) {
-    forgetPlugins = settings["forgetPlugins"].get<std::vector<std::string>>();
+    forgetPlugins = settings.at("forgetPlugins").get<std::vector<std::string>>();
     for (const auto& name : forgetPlugins) {
       logger->warn("forgetPlugins: what the saves hold from {} is dropped as "
                    "each form is loaded",
                    name);
     }
   }
-  auto stableIds = std::make_shared<const StableIds>(loadOrder, forgetPlugins);
-  return Create(std::move(settings), std::move(logger), stableIds);
+  return std::make_shared<const StableIds>(loadOrder, forgetPlugins);
 }
 
 std::shared_ptr<DatabaseFactory::Database> DatabaseFactory::Create(

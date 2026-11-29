@@ -68,6 +68,18 @@ public:
   // no form.
   void Decode(nlohmann::json& changeForm, Notes& notes) const;
 
+  // In place, on an inventory ({"entries": [...]}) kept anywhere else: the
+  // gamemode's own saves keep whole pack entries (a merchant's stock, a
+  // stall's goods, a cart's load), and ScampServer's encodeInventory and
+  // decodeInventory hand them here (Thornswood #6245). The same fields and
+  // the same made ids as an inventory inside a change form. Decode drops an
+  // entry from a forgotten plugin and throws for one whose plugin is not
+  // loaded, as above; `where` names what is being read in both.
+  void EncodeInventory(nlohmann::json& inventory, const std::string& where,
+                       Notes& notes) const;
+  void DecodeInventory(nlohmann::json& inventory, const std::string& where,
+                       Notes& notes) const;
+
   const espm::LoadOrder& GetLoadOrder() const noexcept { return loadOrder; }
 
   static constexpr const char* kMade = "made";
@@ -77,11 +89,6 @@ private:
                    const std::string& where, Notes& notes) const;
   bool DecodeExtra(nlohmann::json& extra, bool hasBaseId,
                    const std::string& where, Notes& notes) const;
-  void EncodeInventory(nlohmann::json& inventory, const std::string& where,
-                       Notes& notes) const;
-  void DecodeInventory(nlohmann::json& inventory, const std::string& where,
-                       Notes& notes) const;
-
   nlohmann::json EncodeId(uint32_t id, const std::string& where,
                           Notes& notes) const;
   // Nothing when the id came from a forgotten plugin.
