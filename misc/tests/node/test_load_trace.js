@@ -4,7 +4,9 @@
 // can come up before it. These checks read the source, since the trace runs
 // inside the game: that it starts on the main thread at the plugin's load,
 // marks every SKSE message, stops at the data load, and never takes a lock
-// or writes a line while the main thread is stopped for a look.
+// or writes a line while a thread is stopped for a look, and that the
+// game's busiest other threads are looked at too (27 Nov: the load runs on
+// them, not on the main thread).
 const fs = require('node:fs'), path = require('node:path');
 const dir = path.join(__dirname, '../../../skyrim-platform/src/platform_se/skyrim_platform');
 const src = fs.readFileSync(path.join(dir, 'LoadTrace.cpp'), 'utf8');
@@ -34,19 +36,32 @@ check('the trace starts in the plugin\'s load, after SKSE is set up',
 check('  and sees every SKSE message before the handlers run',
       /RegisterListener\(\s*\[\]\(SKSE::MessagingInterface::Message\* a_msg\) \{\s*LoadTrace::Mark\(a_msg->type\);/.test(load));
 
-const look = code(body(src, 'bool MainThreadAt(uint64_t& rip)'));
-const suspend = look.indexOf('SuspendThread(g_mainThread)');
-const resume = look.indexOf('ResumeThread(g_mainThread)');
+const look = code(body(src, 'bool ThreadAt(HANDLE thread, uint64_t& rip)'));
+const suspend = look.indexOf('SuspendThread(thread)');
+const resume = look.indexOf('ResumeThread(thread)');
 const between = look.slice(suspend, resume);
-check('a look stops the main thread and lets it go again', suspend >= 0 && resume > suspend);
+check('a look stops one thread and lets it go again', suspend >= 0 && resume > suspend);
 check('  with only the context read while it is stopped',
-      /GetThreadContext\(g_mainThread, &context\)/.test(between) &&
+      /GetThreadContext\(thread, &context\)/.test(between) &&
       !/lock|logger|ModuleOf|GetModuleHandle|new |std::string|push_back/.test(between));
+check('  and no other place stops a thread', (src.match(/SuspendThread\(/g) || []).length === 1);
 
 const sample = code(body(src, 'void Sample()'));
-check('the module is named after the main thread runs again',
-      sample.indexOf('MainThreadAt(rip)') >= 0 &&
-      sample.indexOf('ModuleOf(rip, handle)') > sample.indexOf('MainThreadAt(rip)'));
+check('the main thread\'s module is named after it runs again',
+      sample.indexOf('ThreadAt(g_mainThread, rip)') >= 0 &&
+      sample.indexOf('Place(read, rip') > sample.indexOf('ThreadAt(g_mainThread, rip)'));
+check('  and each other thread\'s after it runs again',
+      sample.indexOf('ThreadAt(h.handle, at)') >= 0 &&
+      sample.indexOf('Place(got, at') > sample.indexOf('ThreadAt(h.handle, at)'));
+const others = code(body(src, 'std::vector<std::pair<DWORD, uint64_t>> OtherThreads('));
+check('the busiest other threads are found and named with nothing stopped',
+      /CreateToolhelp32Snapshot\(TH32CS_SNAPTHREAD, 0\)/.test(others) &&
+      /NameOf\(entry\.th32ThreadID, thread\)/.test(others) && !/ThreadAt|SuspendThread/.test(others));
+check('  never the main thread or the sampler itself',
+      /entry\.th32ThreadID == self \|\| entry\.th32ThreadID == g_mainThreadId/.test(others));
+check('  and every handle it opens is closed again',
+      /CloseHandle\(h\.handle\)/.test(others) && /CloseHandle\(thread\)/.test(others) &&
+      /CloseHandle\(snapshot\)/.test(others) && /CloseHandle\(h\.handle\)/.test(sample));
 check('the sampler runs until the data load, then writes the totals',
       /while \(!g_dataLoaded\)/.test(sample) && sample.indexOf('Report(ended') > sample.indexOf('while (!g_dataLoaded)'));
 
