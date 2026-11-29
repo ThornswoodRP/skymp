@@ -237,3 +237,65 @@ TEST_CASE("Stable ids: forgetting a plugin the server loads is refused",
   REQUIRE_THROWS_WITH(StableIds(kBefore, { "Sword.esp" }),
                       ContainsSubstring("which the server loads"));
 }
+
+// Thornswood #6245: the gamemode keeps whole pack entries in its own saves
+// (a merchant's stock, a stall's goods, a cart's load), and they go through
+// the same converter, through ScampServer's encodeInventory and
+// decodeInventory, with the gamemode's own keys beside the engine's.
+TEST_CASE("Stable ids: a pack entry the gamemode keeps moves with its plugin",
+          "[StableIds]")
+{
+  // The entries as the engine writes them (mp.get(actor, 'inventory')),
+  // with a key of the gamemode's own on one.
+  MpChangeForm f;
+  f.inv.AddItem(Id(kBefore, "801:Sword.esp"), 2);
+  Inventory::ExtraData bottle;
+  bottle.made = Brew(kBefore);
+  f.inv.AddItems({ { Inventory::MadeBaseId(*bottle.made), 1, bottle } });
+  f.inv.AddItem(0xff000456, 3); // a form the server made
+  auto pack = MpChangeForm::ToJson(f)["inv"];
+  REQUIRE(pack["entries"].size() == 3);
+  // Each entry by its count, which is its own in this pack.
+  auto at = [](nlohmann::json& inv, int count) -> nlohmann::json& {
+    for (auto& entry : inv["entries"]) {
+      if (entry["count"] == count) {
+        return entry;
+      }
+    }
+    FAIL("no entry of count " << count);
+    return inv;
+  };
+  at(pack, 1)["thornswoodKept"] = 5;
+
+  StableIds::Notes notes;
+  auto stored = pack;
+  StableIds(kBefore, {}).EncodeInventory(stored, "merchant stock", notes);
+  REQUIRE(notes.empty());
+  REQUIRE(at(stored, 2)["baseId"] == "801:Sword.esp");
+  REQUIRE(at(stored, 1)["baseId"] == StableIds::kMade);
+  REQUIRE(at(stored, 3)["baseId"] == 0xff000456);
+
+  // Under the new order the same pieces, at their new ids, and the
+  // gamemode's own key is left alone.
+  auto loaded = stored;
+  StableIds(kAfter, {}).DecodeInventory(loaded, "merchant stock", notes);
+  REQUIRE(notes.empty());
+  REQUIRE(at(loaded, 2)["baseId"] == Id(kAfter, "801:Sword.esp"));
+  REQUIRE(at(loaded, 1)["baseId"] ==
+          Inventory::MadeBaseId(Brew(kAfter)));
+  REQUIRE(at(loaded, 1)["thornswoodKept"] == 5);
+  REQUIRE(at(loaded, 3)["baseId"] == 0xff000456);
+
+  // A pack saved with numbers reads as it was.
+  auto legacy = pack;
+  StableIds(kBefore, {}).DecodeInventory(legacy, "merchant stock", notes);
+  REQUIRE(legacy == pack);
+
+  // A plugin that is gone names what was being read.
+  auto withoutSword = Order({ "Skyrim.esm", "Beards.esl" });
+  auto gone = stored;
+  REQUIRE_THROWS_WITH(
+    StableIds(withoutSword, {}).DecodeInventory(gone, "merchant stock", notes),
+    ContainsSubstring("merchant stock entry") &&
+      ContainsSubstring("Sword.esp is not in the server's load order"));
+}

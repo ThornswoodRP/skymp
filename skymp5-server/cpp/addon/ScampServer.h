@@ -18,6 +18,8 @@ namespace prometheus {
 class Registry;
 }
 
+class StableIds;
+
 class ScampServer : public Napi::ObjectWrap<ScampServer>
 {
   friend class ScampServerListener;
@@ -97,6 +99,8 @@ public:
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);
   Napi::Value GetDescFromId(const Napi::CallbackInfo& info);
   Napi::Value GetIdFromDesc(const Napi::CallbackInfo& info);
+  Napi::Value EncodeInventory(const Napi::CallbackInfo& info);
+  Napi::Value DecodeInventory(const Napi::CallbackInfo& info);
   Napi::Value CallPapyrusFunction(const Napi::CallbackInfo& info);
   Napi::Value RegisterPapyrusFunction(const Napi::CallbackInfo& info);
   Napi::Value SendCustomPacket(const Napi::CallbackInfo& info);
@@ -141,6 +145,11 @@ private:
   Napi::FunctionReference emit;
   std::shared_ptr<spdlog::logger> logger;
   nlohmann::json serverSettings;
+  // The ids by plugin that the save driver keeps forms with, and that the
+  // gamemode's own saves keep pack entries with (Thornswood #6245). Made
+  // once, by GetStableIds.
+  std::shared_ptr<const StableIds> stableIds;
+  const std::shared_ptr<const StableIds>& GetStableIds();
   GamemodeApi::State gamemodeApiState;
   Napi::Reference<Napi::Value> parsedServerSettings;
   std::shared_ptr<prometheus::Registry> promRegistry;

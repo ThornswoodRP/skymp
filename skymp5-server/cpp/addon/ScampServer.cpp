@@ -34,6 +34,7 @@
 #include <cmath>
 #include <database_drivers/DatabaseFactory.h>
 #include <database_drivers/PrivateEconomyLedger.h>
+#include <database_drivers/utils/StableIds.h>
 // After PrivateEconomyLedger.h, which brings in Windows.h on Windows already.
 #include "WholeFileWrite.h"
 #include <limits>
@@ -159,6 +160,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
+      InstanceMethod("encodeInventory", &ScampServer::EncodeInventory),
+      InstanceMethod("decodeInventory", &ScampServer::DecodeInventory),
       InstanceMethod("callPapyrusFunction", &ScampServer::CallPapyrusFunction),
       InstanceMethod("registerPapyrusFunction",
                      &ScampServer::RegisterPapyrusFunction),
@@ -611,8 +614,7 @@ Napi::Value ScampServer::_SetSelf(const Napi::CallbackInfo& info)
 Napi::Value ScampServer::AttachSaveStorage(const Napi::CallbackInfo& info)
 {
   try {
-    auto db = DatabaseFactory::Create(serverSettings, logger,
-                                      partOne->GetEspm().GetLoadOrder());
+    auto db = DatabaseFactory::Create(serverSettings, logger, GetStableIds());
     auto saveStorage =
       Viet::SaveStorageFactory::Create<MpChangeForm, FormDesc>(db, logger);
     partOne->AttachSaveStorage(saveStorage);
@@ -2418,6 +2420,88 @@ Napi::Value ScampServer::GetIdFromDesc(const Napi::CallbackInfo& info)
 
     return Napi::Number::New(
       info.Env(), formDesc.ToFormId(partOne->GetEspm().GetLoadOrder()));
+  } catch (std::exception& e) {
+    throw Napi::Error::New(info.Env(), std::string(e.what()));
+  }
+}
+
+const std::shared_ptr<const StableIds>& ScampServer::GetStableIds()
+{
+  if (!stableIds) {
+    stableIds = DatabaseFactory::MakeStableIds(
+      serverSettings, logger, partOne->GetEspm().GetLoadOrder());
+  }
+  return stableIds;
+}
+
+namespace {
+// What one call to encodeInventory or decodeInventory said: the notes say
+// what was kept as a number or dropped, so they go in the log the way the
+// save driver's do.
+void LogInventoryNotes(const std::shared_ptr<spdlog::logger>& logger,
+                       const char* call, const StableIds::Notes& notes)
+{
+  for (const auto& note : notes) {
+    logger->warn("{}: {}", call, note);
+  }
+}
+
+// The inventory argument, as the document StableIds reads: an object with
+// an entries array, the shape mp.get(actor, 'inventory') gives.
+nlohmann::json InventoryArgument(const Napi::CallbackInfo& info)
+{
+  if (info.Length() < 1 || !info[0].IsObject()) {
+    throw std::runtime_error(
+      "Expected an inventory ({ entries: [...] }) as the first argument");
+  }
+  auto inventory =
+    nlohmann::json::parse(NapiHelper::Stringify(info.Env(), info[0]));
+  if (!inventory.is_object() || !inventory["entries"].is_array()) {
+    throw std::runtime_error(
+      "Expected an inventory ({ entries: [...] }) as the first argument");
+  }
+  return inventory;
+}
+
+std::string WhereArgument(const Napi::CallbackInfo& info)
+{
+  if (info.Length() >= 2 && info[1].IsString()) {
+    return info[1].As<Napi::String>().Utf8Value();
+  }
+  return "inventory";
+}
+}
+
+// Thornswood #6245: the gamemode keeps whole pack entries in its own saves
+// (a merchant's stock, a stall's goods, a cart's load). encodeInventory
+// returns a copy of the inventory with every id a plugin owns written by
+// plugin, and a made bottle's or made enchantment's id as "made", the way a
+// change form keeps them (database_drivers/utils/StableIds.h).
+Napi::Value ScampServer::EncodeInventory(const Napi::CallbackInfo& info)
+{
+  try {
+    auto inventory = InventoryArgument(info);
+    StableIds::Notes notes;
+    GetStableIds()->EncodeInventory(inventory, WhereArgument(info), notes);
+    LogInventoryNotes(logger, "encodeInventory", notes);
+    return NapiHelper::ParseJson(info.Env(), inventory);
+  } catch (std::exception& e) {
+    throw Napi::Error::New(info.Env(), std::string(e.what()));
+  }
+}
+
+// The way back, in this load order: plain numbers stay as they are (an
+// inventory saved before this), an entry from a forgotten plugin is dropped
+// and said in the log, and a plugin that is neither loaded nor forgotten
+// throws, naming the second argument (what is being read).
+Napi::Value ScampServer::DecodeInventory(const Napi::CallbackInfo& info)
+{
+  try {
+    auto inventory = InventoryArgument(info);
+    StableIds::Notes notes;
+    GetStableIds()->DecodeInventory(inventory, WhereArgument(info), notes);
+    LogInventoryNotes(logger, "decodeInventory", notes);
+    return NapiHelper::ParseJson(info.Env(), inventory);
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), std::string(e.what()));
   }
