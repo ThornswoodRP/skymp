@@ -418,6 +418,15 @@ void Report(Clock::time_point ended, const Totals& atEnd,
   }
   std::sort(files.begin(), files.end(),
             [](const auto& a, const auto& b) { return a.second > b.second; });
+  if (files.empty()) {
+    // The 27 Nov start: loadingFiles was set in 31% of the looks, yet
+    // activeFile never named a file, so this game does not keep it while
+    // it loads and the files' times cannot be told from it.
+    logger::info("[load] the game never named the plugin file it was "
+                 "reading (TESDataHandler's activeFile stayed empty), so "
+                 "there are no times per plugin file");
+    return;
+  }
   logger::info("[load] {} plugin files read in {} ms in all; the slowest:",
                files.size(), all);
   for (size_t i = 0; i < files.size() && i < kTopFiles; ++i) {
