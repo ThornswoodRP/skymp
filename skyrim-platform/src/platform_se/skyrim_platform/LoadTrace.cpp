@@ -87,6 +87,40 @@ std::mutex g_mutex;
 std::vector<Phase> g_phases;
 std::unordered_map<DWORD, ThreadName> g_threadNames;
 
+std::mutex g_fileMutex;
+
+// The trace's own file, Data\Platform\thornswood-load.log, beside the
+// plugin logs. The launcher sends a session's logs when it ends, but only
+// the tail of skyrim-platform.log, and the start is at its head: this file
+// holds the start alone, so every session on Dev brings its trace.
+FILE* LoadLog()
+{
+  static FILE* f = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    fopen_s(&f, "Data\\Platform\\thornswood-load.log", "w");
+  }
+  return f;
+}
+
+// One line of the trace, in skyrim-platform.log and in the trace's own file,
+// with the clock the Skyrim Platform log uses.
+template <class... Args>
+void Say(fmt::format_string<Args...> format, Args&&... args)
+{
+  const std::string line = fmt::format(format, std::forward<Args>(args)...);
+  logger::info("{}", line);
+  std::lock_guard lock(g_fileMutex);
+  if (FILE* f = LoadLog()) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fprintf(f, "[%02u:%02u:%02u:%03u] %s\n", t.wHour, t.wMinute, t.wSecond,
+            t.wMilliseconds, line.c_str());
+    fflush(f);
+  }
+}
+
 uint64_t Ms(const FILETIME& t)
 {
   ULARGE_INTEGER v;
@@ -364,13 +398,13 @@ void ReportThreads(const Phase& phase)
     if (use.cpuMs == 0) {
       break;
     }
-    logger::info("[load]   other {}: {} ms of processor, {} looks",
+    Say("[load]   other {}: {} ms of processor, {} looks",
                  Describe(rows[i].first), use.cpuMs, use.samples);
     for (const auto& [name, count] : Top(use.modules, kTopThreadModules)) {
-      logger::info("[load]     in {}: {}%", name, Percent(count, use.samples));
+      Say("[load]     in {}: {}%", name, Percent(count, use.samples));
     }
     for (const auto& [page, count] : Top(use.gamePlaces, kTopThreadPlaces)) {
-      logger::info("[load]     in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
+      Say("[load]     in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
                    Percent(count, use.samples));
     }
   }
@@ -380,7 +414,7 @@ void Report(Clock::time_point ended, const Totals& atEnd,
             const std::map<std::string, long long>& fileMs)
 {
   std::lock_guard lock(g_mutex);
-  logger::info("[load] from the plugin's load to the game's data load: {} ms",
+  Say("[load] from the plugin's load to the game's data load: {} ms",
                Since(g_started, ended));
   for (size_t i = 0; i < g_phases.size(); ++i) {
     const Phase& phase = g_phases[i];
@@ -388,7 +422,7 @@ void Report(Clock::time_point ended, const Totals& atEnd,
     const auto to = last ? ended : g_phases[i + 1].began;
     const Totals& end = last ? atEnd : g_phases[i + 1].atStart;
     const long long wall = Since(phase.began, to);
-    logger::info(
+    Say(
       "[load] {}: {} ms, the main thread used {} ms of processor ({}%), the "
       "game {} ms over all its threads, read {:.1f} MB in {} reads; {} "
       "looks, {}% of them while the game was reading plugin files",
@@ -401,11 +435,11 @@ void Report(Clock::time_point ended, const Totals& atEnd,
       end.readOps - phase.atStart.readOps, phase.samples,
       Percent(phase.readingFiles, phase.samples));
     for (const auto& [name, count] : Top(phase.modules, kTopModules)) {
-      logger::info("[load]   main thread in {}: {}%", name,
+      Say("[load]   main thread in {}: {}%", name,
                    Percent(count, phase.samples));
     }
     for (const auto& [page, count] : Top(phase.gamePlaces, kTopGamePlaces)) {
-      logger::info("[load]   in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
+      Say("[load]   in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
                    Percent(count, phase.samples));
     }
     ReportThreads(phase);
@@ -422,15 +456,15 @@ void Report(Clock::time_point ended, const Totals& atEnd,
     // The 27 Nov start: loadingFiles was set in 31% of the looks, yet
     // activeFile never named a file, so this game does not keep it while
     // it loads and the files' times cannot be told from it.
-    logger::info("[load] the game never named the plugin file it was "
+    Say("[load] the game never named the plugin file it was "
                  "reading (TESDataHandler's activeFile stayed empty), so "
                  "there are no times per plugin file");
     return;
   }
-  logger::info("[load] {} plugin files read in {} ms in all; the slowest:",
+  Say("[load] {} plugin files read in {} ms in all; the slowest:",
                files.size(), all);
   for (size_t i = 0; i < files.size() && i < kTopFiles; ++i) {
-    logger::info("[load]   {}: {} ms", files[i].first, files[i].second);
+    Say("[load]   {}: {} ms", files[i].first, files[i].second);
   }
 }
 
@@ -514,7 +548,7 @@ void Sample()
     if (now - lineSince >= kLineEvery) {
       const Totals at = Now();
       const auto mostly = Top(lineModules, 1);
-      logger::info("[load] +{} ms: the main thread used {} ms of processor, "
+      Say("[load] +{} ms: the main thread used {} ms of processor, "
                    "the game {} ms, read {:.1f} MB in {} reads, reading {}, "
                    "the main thread mostly in {}",
                    Since(g_started, now), at.mainCpuMs - lineAt.mainCpuMs,
@@ -525,7 +559,7 @@ void Sample()
                    mostly.empty() ? std::string("nothing") : mostly[0].first);
       for (const auto& [id, modules] : lineThreadModules) {
         const auto most = Top(modules, 1);
-        logger::info("[load]   and {} was mostly in {}", Describe(id),
+        Say("[load]   and {} was mostly in {}", Describe(id),
                      most.empty() ? std::string("nothing") : most[0].first);
       }
       const auto used = OtherThreads(lastCpuMs, hot);
@@ -541,7 +575,7 @@ void Sample()
         if (used[i].second == 0) {
           break;
         }
-        logger::info("[load]   {} used {} ms of processor",
+        Say("[load]   {} used {} ms of processor",
                      Describe(used[i].first), used[i].second);
       }
       lineAt = at;
@@ -578,7 +612,7 @@ void LoadTrace::Start()
                        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
                          THREAD_QUERY_INFORMATION,
                        FALSE, 0)) {
-    logger::info("[load] the main thread could not be opened ({}), so the "
+    Say("[load] the main thread could not be opened ({}), so the "
                  "start is not traced",
                  GetLastError());
     return;
@@ -594,7 +628,7 @@ void LoadTrace::Start()
     g_phases.push_back({ "from the plugin's load", g_started, Now() });
   }
   std::thread(Sample).detach();
-  logger::info("[load] tracing the start every {} ms until the data load",
+  Say("[load] tracing the start every {} ms until the data load",
                kSampleEvery.count());
 }
 
@@ -604,7 +638,7 @@ void LoadTrace::Mark(uint32_t skseMessageType)
     return;
   }
   const auto now = Clock::now();
-  logger::info("[load] SKSE message {} ({}) at +{} ms", skseMessageType,
+  Say("[load] SKSE message {} ({}) at +{} ms", skseMessageType,
                MessageName(skseMessageType), Since(g_started, now));
   if (skseMessageType == kDataLoaded) {
     g_dataLoaded = true;

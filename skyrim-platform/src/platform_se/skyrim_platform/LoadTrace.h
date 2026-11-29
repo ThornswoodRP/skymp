@@ -13,9 +13,12 @@
   the load runs on other threads: each second it also finds the game's
   busiest other threads, by processor, names them (their description and
   the module they were started in) and looks at those the same way until
-  the next second. At the data load it writes the totals to
-  skyrim-platform.log as "[load]" lines and stops. It changes nothing in the
-  game; it is taken out once its cause is fixed.
+  the next second. At the data load it writes the totals as "[load]" lines
+  and stops. Every line goes to skyrim-platform.log and to
+  Data\Platform\thornswood-load.log, which holds the start alone: the
+  launcher sends only the tail of skyrim-platform.log when a session ends,
+  so this small file is how every Dev session brings its start. It
+  changes nothing in the game; it is taken out once its cause is fixed.
 */
 namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.

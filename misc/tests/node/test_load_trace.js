@@ -6,7 +6,8 @@
 // marks every SKSE message, stops at the data load, and never takes a lock
 // or writes a line while a thread is stopped for a look, and that the
 // game's busiest other threads are looked at too (27 Nov: the load runs on
-// them, not on the main thread).
+// them, not on the main thread), and that every line also goes to the
+// trace's own small file, which the launcher can send whole.
 const fs = require('node:fs'), path = require('node:path');
 const dir = path.join(__dirname, '../../../skyrim-platform/src/platform_se/skyrim_platform');
 const src = fs.readFileSync(path.join(dir, 'LoadTrace.cpp'), 'utf8');
@@ -69,9 +70,14 @@ const mark = code(body(src, 'void LoadTrace::Mark(uint32_t skseMessageType)'));
 check('the data load\'s message ends it', /if \(skseMessageType == kDataLoaded\) \{\s*g_dataLoaded = true;/.test(mark) &&
       /constexpr uint32_t kDataLoaded = 8;/.test(src));
 check('  and nothing is marked after it', /if \(!g_mainThread \|\| g_dataLoaded\)/.test(mark));
+const say = code(body(src, 'void Say(fmt::format_string<Args...> format, Args&&... args)'));
+check('each line goes to the log and to the trace\'s own file',
+      /logger::info\("\{\}", line\)/.test(say) && /fprintf\(f, /.test(say) && /fflush\(f\)/.test(say) &&
+      /fopen_s\(&f, "Data\\\\Platform\\\\thornswood-load\.log", "w"\)/.test(src));
+check('  and nothing else writes a line', (src.match(/logger::info\(/g) || []).length === 1);
 check('each line it writes starts with [load]',
-      (src.match(/logger::info\("([^"]*)"/g) || []).every((l) => l.startsWith('logger::info("[load]')) &&
-      (src.match(/logger::info\(/g) || []).length === (src.match(/logger::info\("\[load\]/g) || []).length +
-        (src.match(/logger::info\(\s*\n\s*"\[load\]/g) || []).length);
+      (src.match(/Say\("([^"]*)"/g) || []).every((l) => l.startsWith('Say("[load]')) &&
+      (src.match(/\bSay\(/g) || []).length === (src.match(/\bSay\("\[load\]/g) || []).length +
+        (src.match(/\bSay\(\s*\n\s*"\[load\]/g) || []).length + 1);
 
 if (failed) { console.log(failed + ' check(s) failed'); process.exitCode = 1; }
