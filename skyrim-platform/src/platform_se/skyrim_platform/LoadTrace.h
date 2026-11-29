@@ -7,9 +7,15 @@
   before it, so the first screen sat nine seconds with no cursor. A second
   thread looks at the game's main thread every 10 ms: which module it is in,
   which plugin file the game is reading, and the time, processor and disk
-  each step between SKSE messages took. At the data load it writes the
-  totals to skyrim-platform.log as "[load]" lines and stops. It changes
-  nothing in the game; it is taken out once its cause is fixed.
+  each step between SKSE messages took. The 27 Nov start showed the main
+  thread 70% in win32u.dll and almost never in SkyrimSE.exe for the 18.5 s
+  from input loaded to the data load, while the game used 2.6 processors, so
+  the load runs on other threads: each second it also finds the game's
+  busiest other threads, by processor, names them (their description and
+  the module they were started in) and looks at those the same way until
+  the next second. At the data load it writes the totals to
+  skyrim-platform.log as "[load]" lines and stops. It changes nothing in the
+  game; it is taken out once its cause is fixed.
 */
 namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.

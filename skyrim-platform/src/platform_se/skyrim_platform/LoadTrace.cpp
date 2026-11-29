@@ -2,9 +2,12 @@
 
 #include <Windows.h>
 
+#include <TlHelp32.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -23,6 +26,13 @@ constexpr auto kLineEvery = std::chrono::milliseconds(1000);
 constexpr size_t kTopModules = 12;
 constexpr size_t kTopGamePlaces = 10;
 constexpr size_t kTopFiles = 15;
+// The other threads looked at between two lines: the busiest of the line
+// before. The 27 Nov start showed the main thread barely in SkyrimSE.exe
+// while the game used 2.6 processors, so the load runs on others.
+constexpr size_t kHotThreads = 4;
+constexpr size_t kTopThreads = 6;
+constexpr size_t kTopThreadModules = 5;
+constexpr size_t kTopThreadPlaces = 6;
 constexpr uint32_t kDataLoaded = 8;
 
 struct Totals
@@ -31,6 +41,15 @@ struct Totals
   uint64_t gameCpuMs = 0;
   uint64_t readBytes = 0;
   uint64_t readOps = 0;
+};
+
+// One of the game's other threads, over one phase.
+struct ThreadUse
+{
+  uint64_t cpuMs = 0;
+  uint32_t samples = 0;
+  std::map<std::string, uint32_t> modules;
+  std::map<uint64_t, uint32_t> gamePlaces;
 };
 
 struct Phase
@@ -42,14 +61,31 @@ struct Phase
   std::map<uint64_t, uint32_t> gamePlaces;
   uint32_t samples = 0;
   uint32_t readingFiles = 0;
+  std::map<DWORD, ThreadUse> threads;
+};
+
+// What a thread is: its name, if it was given one, and the module it was
+// started in.
+struct ThreadName
+{
+  std::string name;
+  std::string startedIn;
+};
+
+struct HotThread
+{
+  DWORD id = 0;
+  HANDLE handle = nullptr;
 };
 
 HANDLE g_mainThread = nullptr;
+DWORD g_mainThreadId = 0;
 HMODULE g_game = nullptr;
 Clock::time_point g_started;
 std::atomic<bool> g_dataLoaded = false;
 std::mutex g_mutex;
 std::vector<Phase> g_phases;
+std::unordered_map<DWORD, ThreadName> g_threadNames;
 
 uint64_t Ms(const FILETIME& t)
 {
@@ -109,18 +145,18 @@ const char* MessageName(uint32_t type)
   return "other";
 }
 
-// Where the main thread is: its instruction pointer, read while it is
-// stopped for that one read. Nothing that can take a lock runs while it is
-// stopped, so it cannot be left waiting on this thread.
-bool MainThreadAt(uint64_t& rip)
+// Where a thread is: its instruction pointer, read while it is stopped for
+// that one read. Nothing that can take a lock runs while it is stopped, so
+// it cannot be left waiting on this thread.
+bool ThreadAt(HANDLE thread, uint64_t& rip)
 {
-  if (SuspendThread(g_mainThread) == static_cast<DWORD>(-1)) {
+  if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
     return false;
   }
   CONTEXT context{};
   context.ContextFlags = CONTEXT_CONTROL;
-  const bool read = GetThreadContext(g_mainThread, &context) != 0;
-  ResumeThread(g_mainThread);
+  const bool read = GetThreadContext(thread, &context) != 0;
+  ResumeThread(thread);
   rip = read ? context.Rip : 0;
   return read;
 }
@@ -144,6 +180,138 @@ std::string ModuleOf(uint64_t rip, HMODULE& module)
   std::string name = slash ? slash + 1 : path;
   names[module] = name;
   return name;
+}
+
+// The module a look landed in, and its page of SkyrimSE.exe when it is
+// there. Called once the thread runs again.
+std::string Place(bool read, uint64_t rip, bool& inGame, uint64_t& gamePlace)
+{
+  inGame = false;
+  gamePlace = 0;
+  if (!read) {
+    return "not readable";
+  }
+  HMODULE handle = nullptr;
+  std::string module = ModuleOf(rip, handle);
+  if (handle && handle == g_game) {
+    inGame = true;
+    gamePlace = (rip - reinterpret_cast<uint64_t>(g_game)) >> 12;
+  }
+  return module;
+}
+
+// A thread's name and the module it was started in, looked up once.
+const ThreadName& NameOf(DWORD id, HANDLE thread)
+{
+  auto found = g_threadNames.find(id);
+  if (found != g_threadNames.end()) {
+    return found->second;
+  }
+  ThreadName name;
+  using DescribeFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+  static const auto describe = reinterpret_cast<DescribeFn>(GetProcAddress(
+    GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"));
+  PWSTR wide = nullptr;
+  if (describe && SUCCEEDED(describe(thread, &wide)) && wide) {
+    char narrow[256] = {};
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow) - 1,
+                        nullptr, nullptr);
+    name.name = narrow;
+    LocalFree(wide);
+  }
+  // ThreadQuerySetWin32StartAddress, 9: where the thread began.
+  using QueryFn = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  static const auto query = reinterpret_cast<QueryFn>(GetProcAddress(
+    GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+  uint64_t start = 0;
+  if (query && query(thread, 9, &start, sizeof(start), nullptr) >= 0 &&
+      start) {
+    HMODULE module = nullptr;
+    name.startedIn = ModuleOf(start, module);
+    if (module && module == g_game) {
+      char at[32] = {};
+      snprintf(at, sizeof(at), " +0x%llX",
+               static_cast<unsigned long long>(
+                 start - reinterpret_cast<uint64_t>(g_game)));
+      name.startedIn += at;
+    }
+  } else {
+    name.startedIn = "an unknown place";
+  }
+  return g_threadNames.emplace(id, std::move(name)).first->second;
+}
+
+std::string Describe(DWORD id)
+{
+  auto found = g_threadNames.find(id);
+  if (found == g_threadNames.end()) {
+    return "thread " + std::to_string(id);
+  }
+  std::string text = "thread " + std::to_string(id);
+  if (!found->second.name.empty()) {
+    text += " \"" + found->second.name + "\"";
+  }
+  return text + " started in " + found->second.startedIn;
+}
+
+// Each of the game's other threads and the processor it used since the last
+// call. The handles of the busiest stay open for the looks until the next
+// call; the rest are closed.
+std::vector<std::pair<DWORD, uint64_t>> OtherThreads(
+  std::unordered_map<DWORD, uint64_t>& lastCpuMs, std::vector<HotThread>& hot)
+{
+  for (const HotThread& h : hot) {
+    CloseHandle(h.handle);
+  }
+  hot.clear();
+  std::vector<std::pair<DWORD, uint64_t>> used;
+  std::unordered_map<DWORD, HANDLE> handles;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    return used;
+  }
+  const DWORD process = GetCurrentProcessId();
+  const DWORD self = GetCurrentThreadId();
+  THREADENTRY32 entry{};
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = Thread32First(snapshot, &entry); more;
+       more = Thread32Next(snapshot, &entry)) {
+    if (entry.th32OwnerProcessID != process ||
+        entry.th32ThreadID == self || entry.th32ThreadID == g_mainThreadId) {
+      continue;
+    }
+    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                 THREAD_QUERY_INFORMATION,
+                               FALSE, entry.th32ThreadID);
+    if (!thread) {
+      continue;
+    }
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(thread, &created, &exited, &kernel, &user)) {
+      CloseHandle(thread);
+      continue;
+    }
+    const uint64_t cpu = Ms(kernel) + Ms(user);
+    auto last = lastCpuMs.find(entry.th32ThreadID);
+    const uint64_t since =
+      last == lastCpuMs.end() ? cpu : cpu - std::min(cpu, last->second);
+    lastCpuMs[entry.th32ThreadID] = cpu;
+    NameOf(entry.th32ThreadID, thread);
+    used.push_back({ entry.th32ThreadID, since });
+    handles[entry.th32ThreadID] = thread;
+  }
+  CloseHandle(snapshot);
+  std::sort(used.begin(), used.end(),
+            [](const auto& a, const auto& b) { return a.second > b.second; });
+  for (size_t i = 0; i < used.size(); ++i) {
+    HANDLE thread = handles[used[i].first];
+    if (i < kHotThreads && used[i].second > 0) {
+      hot.push_back({ used[i].first, thread });
+    } else {
+      CloseHandle(thread);
+    }
+  }
+  return used;
 }
 
 // The plugin file the game is reading now, or "" when it reads none.
@@ -182,6 +350,32 @@ uint32_t Percent(uint32_t part, uint32_t whole)
   return whole ? part * 100 / whole : 0;
 }
 
+void ReportThreads(const Phase& phase)
+{
+  std::vector<std::pair<DWORD, const ThreadUse*>> rows;
+  for (const auto& [id, use] : phase.threads) {
+    rows.push_back({ id, &use });
+  }
+  std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+    return a.second->cpuMs > b.second->cpuMs;
+  });
+  for (size_t i = 0; i < rows.size() && i < kTopThreads; ++i) {
+    const ThreadUse& use = *rows[i].second;
+    if (use.cpuMs == 0) {
+      break;
+    }
+    logger::info("[load]   other {}: {} ms of processor, {} looks",
+                 Describe(rows[i].first), use.cpuMs, use.samples);
+    for (const auto& [name, count] : Top(use.modules, kTopThreadModules)) {
+      logger::info("[load]     in {}: {}%", name, Percent(count, use.samples));
+    }
+    for (const auto& [page, count] : Top(use.gamePlaces, kTopThreadPlaces)) {
+      logger::info("[load]     in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
+                   Percent(count, use.samples));
+    }
+  }
+}
+
 void Report(Clock::time_point ended, const Totals& atEnd,
             const std::map<std::string, long long>& fileMs)
 {
@@ -214,6 +408,7 @@ void Report(Clock::time_point ended, const Totals& atEnd,
       logger::info("[load]   in SkyrimSE.exe at +0x{:X}: {}%", page << 12,
                    Percent(count, phase.samples));
     }
+    ReportThreads(phase);
   }
   std::vector<std::pair<std::string, long long>> files(fileMs.begin(),
                                                        fileMs.end());
@@ -238,22 +433,36 @@ void Sample()
   auto lineSince = Clock::now();
   Totals lineAt = Now();
   std::map<std::string, uint32_t> lineModules;
+  std::unordered_map<DWORD, uint64_t> lastCpuMs;
+  std::vector<HotThread> hot;
+  std::map<DWORD, std::map<std::string, uint32_t>> lineThreadModules;
+  OtherThreads(lastCpuMs, hot);
 
   while (!g_dataLoaded) {
     std::this_thread::sleep_for(kSampleEvery);
     const auto now = Clock::now();
 
     uint64_t rip = 0;
-    std::string module = "not readable";
-    uint64_t gamePlace = 0;
     bool inGame = false;
-    if (MainThreadAt(rip)) {
-      HMODULE handle = nullptr;
-      module = ModuleOf(rip, handle);
-      if (handle && handle == g_game) {
-        inGame = true;
-        gamePlace = (rip - reinterpret_cast<uint64_t>(g_game)) >> 12;
-      }
+    uint64_t gamePlace = 0;
+    const bool read = ThreadAt(g_mainThread, rip);
+    const std::string module = Place(read, rip, inGame, gamePlace);
+
+    // The busiest other threads, one look each, each let go before the next.
+    struct Look
+    {
+      DWORD id;
+      std::string module;
+      bool inGame;
+      uint64_t gamePlace;
+    };
+    std::vector<Look> looks;
+    for (const HotThread& h : hot) {
+      uint64_t at = 0;
+      const bool got = ThreadAt(h.handle, at);
+      Look look{ h.id, "", false, 0 };
+      look.module = Place(got, at, look.inGame, look.gamePlace);
+      looks.push_back(std::move(look));
     }
 
     bool reading = false;
@@ -278,9 +487,20 @@ void Sample()
         if (reading) {
           ++phase.readingFiles;
         }
+        for (const Look& look : looks) {
+          ThreadUse& use = phase.threads[look.id];
+          ++use.samples;
+          ++use.modules[look.module];
+          if (look.inGame) {
+            ++use.gamePlaces[look.gamePlace];
+          }
+        }
       }
     }
     ++lineModules[module];
+    for (const Look& look : looks) {
+      ++lineThreadModules[look.id][look.module];
+    }
 
     if (now - lineSince >= kLineEvery) {
       const Totals at = Now();
@@ -294,15 +514,49 @@ void Sample()
                    at.readOps - lineAt.readOps,
                    file.empty() ? std::string("no plugin file") : file,
                    mostly.empty() ? std::string("nothing") : mostly[0].first);
+      for (const auto& [id, modules] : lineThreadModules) {
+        const auto most = Top(modules, 1);
+        logger::info("[load]   and {} was mostly in {}", Describe(id),
+                     most.empty() ? std::string("nothing") : most[0].first);
+      }
+      const auto used = OtherThreads(lastCpuMs, hot);
+      {
+        std::lock_guard lock(g_mutex);
+        if (!g_phases.empty()) {
+          for (const auto& [id, ms] : used) {
+            g_phases.back().threads[id].cpuMs += ms;
+          }
+        }
+      }
+      for (size_t i = 0; i < used.size() && i < kHotThreads; ++i) {
+        if (used[i].second == 0) {
+          break;
+        }
+        logger::info("[load]   {} used {} ms of processor",
+                     Describe(used[i].first), used[i].second);
+      }
       lineAt = at;
       lineSince = now;
       lineModules.clear();
+      lineThreadModules.clear();
     }
   }
 
   const auto ended = Clock::now();
   if (!file.empty()) {
     fileMs[file] += Since(fileSince, ended);
+  }
+  {
+    const auto used = OtherThreads(lastCpuMs, hot);
+    std::lock_guard lock(g_mutex);
+    if (!g_phases.empty()) {
+      for (const auto& [id, ms] : used) {
+        g_phases.back().threads[id].cpuMs += ms;
+      }
+    }
+  }
+  for (const HotThread& h : hot) {
+    CloseHandle(h.handle);
   }
   Report(ended, Now(), fileMs);
 }
@@ -320,6 +574,7 @@ void LoadTrace::Start()
                  GetLastError());
     return;
   }
+  g_mainThreadId = GetCurrentThreadId();
   g_game = GetModuleHandleW(nullptr);
   // Its address is looked up here, on the main thread, before the other
   // thread reads it.
