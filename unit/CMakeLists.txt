@@ -74,6 +74,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # Which plugins SkyrimPlatform preloads in SKSE's preload phase (Thornswood
+  # #7524), on the real file system.
+  add_executable(preload-list-test "${CMAKE_SOURCE_DIR}/misc/tests/preload_list_test.cpp")
+  target_include_directories(preload-list-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform_entry")
+  apply_default_settings(TARGETS preload-list-test)
+  add_test(NAME preload_list COMMAND preload-list-test "${CMAKE_BINARY_DIR}/preload-list-tests")
+
   # The furniture load cancel (Thornswood #6884), run on the game's own bytes.
   add_executable(interaction-load-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/interaction_load_patch_test.cpp")
   target_include_directories(interaction-load-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
