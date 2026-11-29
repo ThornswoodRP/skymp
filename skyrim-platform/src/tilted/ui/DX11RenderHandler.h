@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MyRenderHandler.h"
+#include "PageFrame.h"
 #include "TextToDraw.h"
 #include <DirectXTK/CommonStates.h>
 #include <DirectXTK/SpriteBatch.h>
@@ -68,7 +69,7 @@ struct DX11RenderHandler : MyRenderHandler
 protected:
   void GetRenderTargetSize();
   void CreateRenderTexture();
-  void Upload(const uint8_t* view);
+  void Upload();
 
 private:
   uint32_t m_width{ 0 };
@@ -82,16 +83,11 @@ private:
   bool isCreateLock = false;
   Renderer* m_pRenderer;
 
-  // Thornswood #6882: the page's open popup (a select's list), which CEF
-  // paints apart from the page, and the page's last picture while it is
-  // open, to draw the popup over. Touched on CEF's UI thread only.
-  bool m_popupShown{ false };
-  CefRect m_popupRect;
-  std::vector<uint8_t> m_popup;
-  std::vector<uint8_t> m_view;
+  // Thornswood #7582: the page's newest picture (with an open popup over
+  // it, #6882), kept from CEF's paint until the next frame takes it.
+  PageFrame m_frame;
 
   Microsoft::WRL::ComPtr<ID3D11Device> m_pDevice;
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_pContext;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_pImmediateContext;
 
   std::unique_ptr<::DirectX::SpriteBatch> m_pSpriteBatch;

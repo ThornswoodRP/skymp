@@ -35,27 +35,22 @@ DX11RenderHandler::~DX11RenderHandler() = default;
 void DX11RenderHandler::Render(
   const ObtainTextsToDrawFunction& obtainTextsToDraw)
 {
-  // We need contexts first
-  if (!m_pImmediateContext || !m_pContext) {
+  // We need the context first
+  if (!m_pImmediateContext) {
     Create();
 
-    if (!m_pImmediateContext || !m_pContext)
+    if (!m_pImmediateContext)
       return;
   }
 
-  // First of all we flush our deferred context in case we have updated the
-  // texture
+  GetRenderTargetSize();
+
+  // Thornswood #7582: the page's newest picture into its texture, here on
+  // the thread that draws the frame, once per frame (PageFrame.h says why).
   {
     std::unique_lock<std::mutex> _(m_textureLock);
-
-    Microsoft::WRL::ComPtr<ID3D11CommandList> pCommandList;
-    const auto result = m_pContext->FinishCommandList(FALSE, &pCommandList);
-
-    if (result == S_OK && pCommandList) {
-      m_pImmediateContext->ExecuteCommandList(pCommandList.Get(), TRUE);
-    }
+    Upload();
   }
-  GetRenderTargetSize();
 
   // Thornswood #3130: while the Loading Menu is open nothing of Skyrim's own
   // loading screen reaches the screen; the frame is the page's dark under
@@ -149,10 +144,6 @@ void DX11RenderHandler::Create()
 
   GetRenderTargetSize();
 
-  if (FAILED(m_pDevice->CreateDeferredContext(
-        0, m_pContext.ReleaseAndGetAddressOf())))
-    return;
-
   m_pSpriteBatch =
     std::make_unique<DirectX::SpriteBatch>(m_pImmediateContext.Get());
 
@@ -239,16 +230,9 @@ void DX11RenderHandler::GetViewRect(CefRefPtr<CefBrowser> browser,
 */
 void DX11RenderHandler::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
 {
-  {
-    std::unique_lock<std::mutex> _(m_textureLock);
-    m_popupShown = show;
-    m_popup.clear();
-    m_view.clear();
-    if (!show)
-      m_popupRect = CefRect();
-  }
-  // Outside the lock: OnPaint takes it, and nothing here needs to hold it
-  // while CEF is asked for the page.
+  m_frame.PopupShow(show);
+  // Opening and closing one asks CEF for the page again, so the picture
+  // under the popup is the page as it is.
   if (browser)
     browser->GetHost()->Invalidate(PET_VIEW);
 }
@@ -256,11 +240,16 @@ void DX11RenderHandler::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
 void DX11RenderHandler::OnPopupSize(CefRefPtr<CefBrowser> browser,
                                     const CefRect& rect)
 {
-  std::unique_lock<std::mutex> _(m_textureLock);
-  m_popupRect = rect;
-  m_popup.clear();
+  PageFrame::Rect r;
+  r.x = rect.x;
+  r.y = rect.y;
+  r.width = rect.width;
+  r.height = rect.height;
+  m_frame.PopupSize(r);
 }
 
+// CEF's UI thread. Only keeps the picture (PageFrame); nothing here touches
+// the GPU, so a paint never queues work for a frame that has not come.
 void DX11RenderHandler::OnPaint(CefRefPtr<CefBrowser> browser,
                                 PaintElementType type,
                                 const RectList& dirtyRects, const void* buffer,
@@ -269,89 +258,62 @@ void DX11RenderHandler::OnPaint(CefRefPtr<CefBrowser> browser,
   const auto bytes = static_cast<const uint8_t*>(buffer);
 
   if (type == PET_POPUP) {
-    bool askForPage = false;
-    {
-      std::unique_lock<std::mutex> _(m_textureLock);
-      if (!m_popupShown || width != m_popupRect.width ||
-          height != m_popupRect.height || width <= 0 || height <= 0)
-        return;
-      m_popup.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
-      if (m_view.size() == static_cast<size_t>(m_width) * m_height * 4)
-        Upload(m_view.data());
-      else
-        askForPage = true; // the page is drawn with it when it comes
-    }
-    if (askForPage && browser)
+    if (m_frame.Popup(bytes, width, height) ==
+          PageFrame::PopupPaint::NeedPage &&
+        browser)
       browser->GetHost()->Invalidate(PET_VIEW);
     return;
   }
 
-  std::unique_lock<std::mutex> _(m_textureLock);
-  if (type == PET_VIEW && m_width == width && m_height == height) {
-    if (m_popupShown)
-      m_view.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
-    Upload(bytes);
-  }
+  if (type == PET_VIEW && width > 0 && height > 0 &&
+      static_cast<uint32_t>(width) == m_width &&
+      static_cast<uint32_t>(height) == m_height)
+    m_frame.Page(bytes, static_cast<uint32_t>(width),
+                 static_cast<uint32_t>(height));
 }
 
-// The page's picture into the texture, and an open popup over it. Called with
-// m_textureLock held; view is m_width by m_height, four bytes a pixel.
-void DX11RenderHandler::Upload(const uint8_t* view)
+// The newest picture into the page's texture, on the immediate context.
+// Called from Render with m_textureLock held.
+void DX11RenderHandler::Upload()
 {
-  if (!m_pTexture) {
-    CreateRenderTexture();
-  }
+  m_frame.Take(m_width, m_height, [&](const uint8_t* view) {
+    // Made only once a picture of this size is waiting, so a new texture is
+    // never drawn before it holds one.
+    if (!m_pTexture)
+      CreateRenderTexture();
+    if (!m_pTexture)
+      return false;
 
-  // Under MO2 for some reason, OnPaint called before context initialization
-  if (!m_pContext || !m_pTexture) {
-    return;
-  }
-
-  D3D11_MAPPED_SUBRESOURCE mappedResource;
-  const auto result = m_pContext->Map(
-    m_pTexture.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
-
-  if (FAILED(result)) {
-    // We got no mapping, let's drop the context and reset the texture so
-    // that we attempt to create a new one during the next frame
-    m_pContext.Reset();
-    m_pTexture.Reset();
-    m_width = m_height = 0;
-    return;
-  }
-
-  const auto pDest = static_cast<uint8_t*>(mappedResource.pData);
-  const size_t row = static_cast<size_t>(m_width) * 4;
-  const size_t pitch = mappedResource.RowPitch;
-  for (uint32_t y = 0; y < m_height; ++y)
-    std::memcpy(pDest + y * pitch, view + y * row, row);
-
-  const CefRect& r = m_popupRect;
-  if (m_popupShown &&
-      m_popup.size() == static_cast<size_t>(r.width) * r.height * 4) {
-    const int x0 = (std::max)(r.x, 0);
-    const int y0 = (std::max)(r.y, 0);
-    const int x1 = (std::min)(r.x + r.width, static_cast<int>(m_width));
-    const int y1 = (std::min)(r.y + r.height, static_cast<int>(m_height));
-    for (int y = y0; y < y1 && x0 < x1; ++y) {
-      std::memcpy(pDest + y * pitch + static_cast<size_t>(x0) * 4,
-                  m_popup.data() +
-                    (static_cast<size_t>(y - r.y) * r.width + (x0 - r.x)) * 4,
-                  static_cast<size_t>(x1 - x0) * 4);
+    D3D11_MAPPED_SUBRESOURCE mappedResource;
+    if (FAILED(m_pImmediateContext->Map(m_pTexture.Get(), 0,
+                                        D3D11_MAP_WRITE_DISCARD, 0,
+                                        &mappedResource))) {
+      // No mapping: the texture is made again next frame, and the picture
+      // stays to be taken then.
+      m_pTexture.Reset();
+      m_pTextureView.Reset();
+      return false;
     }
-  }
 
-  m_pContext->Unmap(m_pTexture.Get(), 0);
+    const auto pDest = static_cast<uint8_t*>(mappedResource.pData);
+    const size_t row = static_cast<size_t>(m_width) * 4;
+    const size_t pitch = mappedResource.RowPitch;
+    for (uint32_t y = 0; y < m_height; ++y)
+      std::memcpy(pDest + y * pitch, view + y * row, row);
 
-  // Thornswood #3129: when the page first has a picture to draw, so the
-  // log says how long the game's own menu picture was the only one up.
-  static bool firstPictureTold = false;
-  if (!firstPictureTold) {
-    firstPictureTold = true;
-    spdlog::info("browser (tilted): the page drew its first picture "
-                 "({}x{}), shown: {}",
-                 m_width, m_height, Visible() ? "yes" : "no");
-  }
+    m_pImmediateContext->Unmap(m_pTexture.Get(), 0);
+
+    // Thornswood #3129: when the page first has a picture to draw, so the
+    // log says how long the game's own menu picture was the only one up.
+    static bool firstPictureTold = false;
+    if (!firstPictureTold) {
+      firstPictureTold = true;
+      spdlog::info("browser (tilted): the page drew its first picture "
+                   "({}x{}), shown: {}",
+                   m_width, m_height, Visible() ? "yes" : "no");
+    }
+    return true;
+  });
 }
 
 void DX11RenderHandler::GetRenderTargetSize()
