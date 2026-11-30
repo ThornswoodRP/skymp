@@ -134,13 +134,19 @@ export class AuthService extends ClientListener {
     // THORNSWOOD PATCH: the character is chosen at the main menu, not in the
     // settings file. With gameData.chooseAtMenu set, wait for the page to say
     // which profile ('thornswood', 'select', profileId over browserMessage),
-    // and only fall back to gameData.profileId after a long silence, so an old
-    // page or a page that never loaded still gets somebody into the game.
+    // and log in only as that profile, however long the menu is up.
+    //
+    // There is no fallback to gameData.profileId (Thornswood #7687). There
+    // was one, after three minutes, for a page that never answered. But the
+    // server lets in only a profile with a join pass (#937), and the launcher
+    // fetches a pass only for a character picked here, so a login nobody
+    // picked never has one: on main on 27 Nov a game left at the menu logged
+    // in as the last character played after three minutes and was dropped
+    // 180 s later with no valid join pass. A game nobody picks a character in
+    // stays at the menu, where Skyrim's own Quit closes it.
     if (settingsGameData?.chooseAtMenu) {
       logTrace(this, `chooseAtMenu is set, waiting for the menu's choice`);
-      this.menuChoiceWaitingSince = Date.now();
-      this.menuChoiceFallback = Number.isInteger(settingsGameData.profileId) && settingsGameData.profileId > 0
-        ? settingsGameData.profileId : 0;
+      this.menuChoiceWaiting = true;
       this.setListenBrowserMessage(true, 'chooseAtMenu set in settings');
       return;
     }
@@ -303,40 +309,14 @@ export class AuthService extends ClientListener {
 
     // THORNSWOOD PATCH: the menu's choice. Matched before the switch below so
     // the online widgets' default case never swallows it.
-    if (this.menuChoiceWaitingSince && e.arguments[0] === 'thornswood' && e.arguments[1] === 'select') {
+    if (this.menuChoiceWaiting && e.arguments[0] === 'thornswood' && e.arguments[1] === 'select') {
       const chosen = Number(e.arguments[2]);
       if (Number.isInteger(chosen) && chosen > 0) {
-        this.menuChoiceWaitingSince = 0;
+        this.menuChoiceWaiting = false;
         logTrace(this, `Menu choice received, profileId =`, chosen);
         this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
       } else {
         logTrace(this, `Menu choice ignored, not a profile id:`, JSON.stringify(e.arguments[2]));
-      }
-      return;
-    }
-
-    // THORNSWOOD PATCH: the scroll's Continue. The page sends
-    // ('thornswood', 'choosing') once, when the person leaves the sealed scroll
-    // for the character choice, so the time spent reading the scroll does not
-    // count against the fallback. A page with no scroll never sends it, and the
-    // clock keeps running from the menu as before.
-    if (this.menuChoiceWaitingSince && e.arguments[0] === 'thornswood' && e.arguments[1] === 'choosing') {
-      this.menuChoiceWaitingSince = Date.now();
-      logTrace(this, `The scroll's Continue was pressed, the menu choice clock starts again`);
-      return;
-    }
-
-    // THORNSWOOD PATCH: no fallback while the scroll is on, Djinn, 25 September.
-    // The fallback to the last character is only for somebody who ticked
-    // "Start without the scroll next time". The page sends ('thornswood',
-    // 'stay') every few seconds while it shows the scroll, and from the first
-    // one this session never falls back: whoever sits at the menu for five
-    // hours is still at the menu, choosing. A page with the scroll off never
-    // sends it, and the three minute fallback works as before.
-    if (this.menuChoiceWaitingSince && e.arguments[0] === 'thornswood' && e.arguments[1] === 'stay') {
-      if (!this.menuChoiceNoFallback) {
-        this.menuChoiceNoFallback = true;
-        logTrace(this, `The scroll is on, so there is no fallback to the last character this session`);
       }
       return;
     }
@@ -727,7 +707,6 @@ export class AuthService extends ClientListener {
   };
 
   private onTick() {
-    this.menuChoiceTick();
     if (this.thornswoodChallenge !== null) {
       this.answerThornswoodChallenge();
     }
@@ -827,29 +806,9 @@ export class AuthService extends ClientListener {
   private thornswoodChallenge: string | null = null;
   private thornswoodChallengeWaitSaid = false;
 
-  // THORNSWOOD PATCH: see onAuthNeeded. Non-zero while the menu's choice is
-  // awaited; the fallback is the settings' profileId, used after three minutes.
-  private menuChoiceWaitingSince = 0;
-  private menuChoiceFallback = 0;
-  // THORNSWOOD PATCH: set by the page's ('thornswood', 'stay'); see onBrowserMessage.
-  private menuChoiceNoFallback = false;
-  // Three minutes: a minute was short for somebody reading the slots, and it
-  // logged them in as the last character mid-thought. Thornswood's front
-  // plugin reloads a page that goes silent, so this is the last resort.
-  private static readonly menuChoiceFallbackMs = 180000;
-
-  private menuChoiceTick() {
-    if (!this.menuChoiceWaitingSince) return;
-    if (this.menuChoiceNoFallback) return;
-    if (Date.now() - this.menuChoiceWaitingSince < AuthService.menuChoiceFallbackMs) return;
-    this.menuChoiceWaitingSince = 0;
-    if (this.menuChoiceFallback > 0) {
-      logTrace(this, `No menu choice after three minutes, falling back to the settings' profileId =`, this.menuChoiceFallback);
-      this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: this.menuChoiceFallback } } });
-    } else {
-      logError(this, `No menu choice after three minutes and no profileId in the settings to fall back to; nobody is logged in`);
-    }
-  }
+  // THORNSWOOD PATCH: see onAuthNeeded. True while the menu's choice is
+  // awaited.
+  private menuChoiceWaiting = false;
 
   private trigger = {
     authNeededFired: false,
