@@ -573,10 +573,15 @@ MpActor::ServerMovementSpeeds MpActor::GetServerMovementSpeeds() const
   }
   if (!walkType || !runType) {
     // The Default Object Manager's DNAM: pairs of a four letter key and a
-    // form id.
+    // form id. Each file's DOBJ sets only the keys it names, the rest are
+    // zero (Update.esm names 10 of its 363, Dragonborn.esm 27 of 346), and
+    // the game keeps the last value each key was given in load order. So the
+    // winning record alone has no DMWL or DMRN: Skyrim.esm's gives them.
     constexpr uint32_t kDefaultObjectManager = 0x31;
-    const auto defaults = browser.LookupById(kDefaultObjectManager);
-    if (defaults.rec && defaults.rec->GetType() == "DOBJ") {
+    const auto versions = browser.LookupByIdAll(kDefaultObjectManager);
+    for (auto it = versions.rbegin(); it != versions.rend(); ++it) {
+      const auto& defaults = *it;
+      if (!defaults.rec || !(defaults.rec->GetType() == "DOBJ")) continue;
       espm::IterateFields_(
         defaults.rec,
         [&](const char* type, uint32_t size, const char* data) {
@@ -592,6 +597,7 @@ MpActor::ServerMovementSpeeds MpActor::GetServerMovementSpeeds() const
           }
         },
         cache);
+      if (walkType && runType) break;
     }
   }
   if (!walkType || !runType) {
