@@ -262,6 +262,16 @@ void MyChromiumApp::InjectMouseMove(const float aX, const float aY,
   }
 }
 
+void MyChromiumApp::PlaceCursor(const float aX, const float aY) const noexcept
+{
+  if (!m_pGameClient) {
+    return;
+  }
+  if (auto handler = m_pGameClient->GetMyRenderHandler()) {
+    handler->SetCursorLocation(aX, aY);
+  }
+}
+
 void MyChromiumApp::InjectMouseWheel(const uint16_t aX, const uint16_t aY,
                                      const int16_t aDelta,
                                      const uint32_t aModifier) const noexcept

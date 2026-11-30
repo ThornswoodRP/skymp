@@ -18,6 +18,7 @@
 #include "InputConverter.h"
 #include "LoadTrace.h"
 #include "PageHeldKeys.h"
+#include "PagePresses.h"
 #include "PapyrusTESModPlatform.h"
 #include "Settings.h"
 #include "SkyrimPlatform.h"
@@ -417,6 +418,14 @@ public:
       }
       return;
     }
+    // Thornswood #7481: a press goes to the page only where its cursor was
+    // drawn, and its up only with its down (PagePresses.h).
+    if (!presses.Press(static_cast<size_t>(mouseButton), down,
+                       CEFUtils::DX11RenderHandler::CursorDrawn())) {
+      if (mouseButton == MouseButton::Left && pCursorX && pCursorY)
+        LogLeftWithheld(down);
+      return;
+    }
     if (mouseButton == MouseButton::Left && pCursorX && pCursorY)
       LogLeftButton(down);
     if (pCursorX && pCursorY)
@@ -447,6 +456,13 @@ public:
     if (!ui->IsMenuOpen(RE::CursorMenu::MENU_NAME)) {
       if (auto app = service->GetMyChromiumApp()) {
         app->InjectMouseMove(-1.f, -1.f, GetCefModifiers_(0), false);
+      }
+    } else if (pCursorX && pCursorY) {
+      // Thornswood #7481: the page's cursor is drawn where the game's menu
+      // cursor is from the frame the Cursor Menu is up, not from the first
+      // move after it, since a press lands there either way.
+      if (auto app = service->GetMyChromiumApp()) {
+        app->PlaceCursor(*pCursorX, *pCursorY);
       }
     }
     if (auto app = service->GetMyChromiumApp())
@@ -530,9 +546,30 @@ private:
     click.held = false;
   }
 
+  // Thornswood #7481: a left press the page was not handed, because no
+  // cursor was drawn on the frame before it went down.
+  void LogLeftWithheld(bool down)
+  {
+    auto ui = RE::UI::GetSingleton();
+    const bool cursorMenu =
+      ui && ui->IsMenuOpen(RE::CursorMenu::MENU_NAME);
+    const int x = static_cast<int>(*pCursorX);
+    const int y = static_cast<int>(*pCursorY);
+    if (down) {
+      spdlog::info("browser mouse: left down at {},{} not sent, no cursor "
+                   "was drawn on the frame before it; Cursor Menu {}",
+                   x, y, cursorMenu ? "open" : "closed");
+    } else {
+      spdlog::info("browser mouse: left up at {},{} not sent, the page was "
+                   "not handed its down; Cursor Menu {}",
+                   x, y, cursorMenu ? "open" : "closed");
+    }
+  }
+
   std::shared_ptr<OverlayService> service;
   std::shared_ptr<InputConverter> conv;
   PageHeldKeys pageKeys;
+  PagePresses presses;
   float* pCursorX = nullptr;
   float* pCursorY = nullptr;
   bool switchLayoutDownWas = false;

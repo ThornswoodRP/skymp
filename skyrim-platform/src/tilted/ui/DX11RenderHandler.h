@@ -38,6 +38,15 @@ struct DX11RenderHandler : MyRenderHandler
     return g_loading;
   }
 
+  // Thornswood #7481: whether the frame last presented drew the page's
+  // cursor. Written by Render, read by MyInputListener before it hands the
+  // page a press (PagePresses.h says why).
+  static std::atomic<bool>& CursorDrawn()
+  {
+    static std::atomic<bool> g_cursorDrawn{ false };
+    return g_cursorDrawn;
+  }
+
   struct Renderer
   {
     Renderer() = default;

@@ -49,6 +49,9 @@ struct MyChromiumApp : CefApp
                          uint32_t aModifier) const noexcept;
   void InjectMouseMove(float aX, float aY, uint32_t aModifier,
                        bool isBrowserFocused) const noexcept;
+  // Thornswood #7481: where the page's cursor is drawn, with nothing sent
+  // to the page. -1,-1 draws none.
+  void PlaceCursor(float aX, float aY) const noexcept;
   void InjectMouseWheel(uint16_t aX, uint16_t aY, int16_t aDelta,
                         uint32_t aModifier) const noexcept;
   void ExecuteJavaScript(const std::string& src) const noexcept;
