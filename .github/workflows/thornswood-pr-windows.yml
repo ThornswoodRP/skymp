@@ -199,9 +199,11 @@ jobs:
   # The client's view harnesses (Thornswood #2328, #2382): the real
   # modelApplyUtils.ts over a stand-in game with latent enable and disable.
   # Every skymp5-client/test-*.js and skymp5-server/tests/*.js runs through
-  # misc/thornswood/run-js-tests.js, and test-every-test-runs.js fails on a
-  # test that nothing runs (Thornswood #7100): until 27 Nov ten of the twelve
-  # client tests and every server test ran nowhere. Some of them load the
+  # misc/thornswood/run-js-tests.js, but for the server tests that load the
+  # built addon, which the build job runs (Thornswood #6971), and
+  # test-every-test-runs.js fails on a test that nothing runs (Thornswood
+  # #7100): until 27 Nov ten of the twelve client tests and every server test
+  # ran nowhere. Some of them load the
   # TypeScript compiler or the server's packages, so both are installed.
   client-view-tests:
     runs-on: ubuntu-24.04
@@ -423,6 +425,17 @@ jobs:
         shell: pwsh
         run: |
           if ($env:SKYMP_COMPILER_CACHE) { & $env:SKYMP_COMPILER_CACHE --show-stats --verbose }
+
+      # The server tests that load the built addon (Thornswood #6971): pr_base
+      # has just built build\dist\server\scam_native.node and restored the
+      # five masters the unit tests read into skyrim_data_files, and nothing
+      # else has both. misc/thornswood/test-server-addon.js runs each test
+      # with them and fails on any failure; run-js-tests.js leaves them out.
+      - name: The server tests over the built addon and the masters
+        shell: pwsh
+        run: |
+          node misc/thornswood/test-server-addon.js
+          exit $LASTEXITCODE
       # A push's build only: the store the shipped engine's next build reads.
       - name: Keep the compiled objects
         if: github.event_name == 'push'
