@@ -184,6 +184,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
+# Nothing for a job that does not ask: each job names the token it needs
+# (Thornswood #6093), as every other thornswood-* workflow here does.
+permissions: {}
+
 env:
   BUILD_TYPE: Release
   # Read only for every job here; the push build alone sets its own readwrite
@@ -207,11 +211,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
       - name: Every engine test is run by something, or says why not
         run: node misc/thornswood/test-every-test-runs.js
+      - name: No checkout leaves its token behind (Thornswood 6093)
+        run: node misc/thornswood/test-checkout-credentials.js
       - name: Install the client's and the server's packages
         run: |
           yarn --cwd skymp5-client install --frozen-lockfile --ignore-scripts
@@ -245,6 +252,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+          persist-credentials: false
       - name: Execute the journal menu creator wrapper
         shell: bash
         run: |
@@ -316,6 +324,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: 'true'
+          persist-credentials: false
       # The header, EVERY ACTION BY COMMIT. Before the build, so a tag pin
       # fails in seconds rather than after it.
       - name: Every action is pinned by commit
