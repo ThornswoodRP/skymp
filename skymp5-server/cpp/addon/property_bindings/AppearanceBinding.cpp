@@ -35,12 +35,16 @@ void AppearanceBinding::Set(Napi::Env env, ScampServer& scampServer,
 
   auto appearance = actor.GetAppearance();
 
-  UpdateAppearanceMessage message;
-  message.data =
-    appearance ? std::optional<Appearance>(*appearance) : std::nullopt;
-  message.idx = actor.GetIdx();
-
   for (auto listener : actor.GetActorListeners()) {
+    // THORNSWOOD (Thornswood #7476): each listener's own copy, with the name
+    // its game may be told. See KnownNames.h.
+    UpdateAppearanceMessage message;
+    message.data =
+      appearance ? std::optional<Appearance>(*appearance) : std::nullopt;
+    message.idx = actor.GetIdx();
+    if (message.data) {
+      partOne->knownNames.Apply(actor, *listener, *message.data);
+    }
     // TODO: change to SendToUser, probably was deferred only for ability to
     // send text packets
     listener->SendToUserDeferred(message, true, kChannelAppearance, false);

@@ -3,6 +3,7 @@
 #include "FormDesc.h"
 #include "GamemodeApi.h"
 #include "HitData.h"
+#include "KnownNames.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
 #include "NiPoint3.h"
@@ -107,6 +108,8 @@ public:
   WorldState worldState;
   ServerState serverState;
   AnimationSystem animationSystem;
+  // THORNSWOOD (Thornswood #7476): whose name each person's game is told.
+  KnownNames knownNames;
 
   PartOneSendTargetWrapper& GetSendTarget() const;
 

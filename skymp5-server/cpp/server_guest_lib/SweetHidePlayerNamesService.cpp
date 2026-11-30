@@ -16,9 +16,15 @@ void SweetHidePlayerNamesService::OnActorStreamIn(
   const MpActor& emitter, const MpObjectReference& listener,
   CreateActorMessage& message)
 {
+  if (!message.appearance.has_value()) {
+    return;
+  }
+  // THORNSWOOD (Thornswood #7476): a person's name, or Stranger, as this
+  // listener's game may be told it. See KnownNames.h.
+  partOne.knownNames.Apply(emitter, listener, *message.appearance);
   if (!partOne.worldState.HasEspmFile("SweetPie.esp"))
     return;
-  if (message.appearance.has_value() && &emitter != &listener) {
+  if (&emitter != &listener) {
     message.appearance->name = "Stranger";
   }
 }
