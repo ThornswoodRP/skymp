@@ -10,6 +10,10 @@ Napi::Value Tick(const Napi::CallbackInfo& info);
 Napi::Value Send(const Napi::CallbackInfo& info);
 Napi::Value SendRaw(const Napi::CallbackInfo& args);
 
+// Thornswood #7686: says goodbye to the game server as the game's main ends,
+// however the game was quit. Called from SkyrimPlatformApp::EndMain.
+void CloseAtGameEnd();
+
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
   auto mpClientPlugin = Napi::Object::New(env);

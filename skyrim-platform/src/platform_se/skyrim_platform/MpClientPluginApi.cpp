@@ -1,5 +1,7 @@
 #include "MpClientPluginApi.h"
 #include "GameplayMenuUnpaused.h"
+#include <chrono>
+#include <memory>
 
 namespace {
 const char* GetPacketTypeName(int32_t type)
@@ -46,11 +48,57 @@ public:
   HMODULE hModule = nullptr;
 };
 
+std::unique_ptr<MpClientPlugin>& MpClientPluginInstance()
+{
+  static std::unique_ptr<MpClientPlugin> instance;
+  return instance;
+}
+
 MpClientPlugin* GetMpClientPlugin()
 {
-  static MpClientPlugin instance;
-  return &instance;
+  auto& instance = MpClientPluginInstance();
+  if (!instance) {
+    instance = std::make_unique<MpClientPlugin>();
+  }
+  return instance.get();
 }
+}
+
+// THORNSWOOD (Thornswood #7686). Quitting from Skyrim's own menu (or the
+// console, or Debug.QuitGame) ended the process with the client still open:
+// the goodbye is said only by DestroyClient (fork #204), and only the front's
+// own close buttons called it before they asked the engine to exit. The
+// client's state in MpClientPlugin.dll is never destroyed on purpose (its
+// main.cpp: RakPeer hangs when torn down at DLL detach, after the process has
+// killed RakNet's threads), so nothing else ever told the server. It held the
+// game until its 60 s timeout (27 Nov, main: 53 to 57 s after each close),
+// and a pick from the same account in that minute was refused as a second
+// game. The game's main is where every way of quitting ends, while RakNet's
+// threads still run, so the connection is closed there, once, for all of
+// them. A plugin that was never loaded had no client to close.
+void MpClientPluginApi::CloseAtGameEnd()
+{
+  auto* plugin = MpClientPluginInstance().get();
+  if (!plugin) {
+    spdlog::info("game end: no game server client was ever made, nothing to "
+                 "close");
+    return;
+  }
+  typedef bool (*IsConnected)();
+  typedef void (*DestroyClient)();
+  auto isConnected = (IsConnected)plugin->GetFunction("IsConnected");
+  auto destroyClient = (DestroyClient)plugin->GetFunction("DestroyClient");
+  const bool connected = isConnected();
+  const auto started = std::chrono::steady_clock::now();
+  destroyClient();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count();
+  // One round trip when the server took the goodbye; about 500 ms when it
+  // did not answer (Networking.cpp, kGoodbyeMs).
+  spdlog::info("game end: closed the connection to the game server ({} when "
+               "the game ended) in {} ms",
+               connected ? "connected" : "not connected", ms);
 }
 
 Napi::Value MpClientPluginApi::GetVersion(const Napi::CallbackInfo& info)
