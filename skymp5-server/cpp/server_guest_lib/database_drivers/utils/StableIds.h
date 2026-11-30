@@ -20,9 +20,17 @@
 //
 // Encode rewrites those ids as descriptors, the way the form's keys are
 // written, in the document the driver stores. Decode turns them back into the
-// ids this load order gives them. Numbers Decode finds are left as they are,
-// so a world saved before this reads the same, and its next save of each form
-// writes it with descriptors.
+// ids this load order gives them.
+//
+// A RAW ID A LOADED PLUGIN OWNS STOPS THE LOAD (Thornswood #7489). Encode
+// writes every such id as a descriptor, so in a change form one can only
+// come from a world saved before this encoder, and both servers' worlds were
+// set aside at the wipe of 29 November 2026. Reading it as a number would
+// put whatever form now sits at that place in the load order on the
+// character, so Decode throws, naming the form, the field and the plugin,
+// and the world is left as it was. The numbers Encode itself keeps still
+// read as numbers: 0, ids at or above 0xFF000000, and an id no loaded plugin
+// owns.
 //
 // The fields, all of them that hold a plugin's form id:
 //   inv.entries[]          baseId, enchantmentId, poisonId,
@@ -74,7 +82,10 @@ public:
   // decodeInventory hand them here (Thornswood #6245). The same fields and
   // the same made ids as an inventory inside a change form. Decode drops an
   // entry from a forgotten plugin and throws for one whose plugin is not
-  // loaded, as above; `where` names what is being read in both.
+  // loaded, as above; `where` names what is being read in both. Unlike a
+  // change form, a raw id here is read as the number it is: the gamemode
+  // writes its packs with raw ids until Thornswood #7602 is on Main, so the
+  // refusal above waits for that here.
   void EncodeInventory(nlohmann::json& inventory, const std::string& where,
                        Notes& notes) const;
   void DecodeInventory(nlohmann::json& inventory, const std::string& where,
@@ -85,15 +96,24 @@ public:
   static constexpr const char* kMade = "made";
 
 private:
+  // What Decode does with a raw id a loaded plugin owns.
+  enum class RawIds
+  {
+    Refuse, // a change form: throw, as above
+    Read    // the gamemode's own packs, until #7602 is on Main
+  };
+
   void EncodeExtra(nlohmann::json& extra, bool hasBaseId,
                    const std::string& where, Notes& notes) const;
   bool DecodeExtra(nlohmann::json& extra, bool hasBaseId,
-                   const std::string& where, Notes& notes) const;
+                   const std::string& where, RawIds raw, Notes& notes) const;
+  void DecodeEntries(nlohmann::json& inventory, const std::string& where,
+                     RawIds raw, Notes& notes) const;
   nlohmann::json EncodeId(uint32_t id, const std::string& where,
                           Notes& notes) const;
   // Nothing when the id came from a forgotten plugin.
   std::optional<uint32_t> DecodeId(const nlohmann::json& value,
-                                   const std::string& where,
+                                   const std::string& where, RawIds raw,
                                    Notes& notes) const;
 
   const espm::LoadOrder loadOrder;

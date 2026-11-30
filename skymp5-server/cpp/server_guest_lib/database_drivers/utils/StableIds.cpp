@@ -74,9 +74,18 @@ nlohmann::json StableIds::EncodeId(uint32_t id, const std::string& where,
 
 std::optional<uint32_t> StableIds::DecodeId(const nlohmann::json& value,
                                             const std::string& where,
-                                            Notes& notes) const
+                                            RawIds raw, Notes& notes) const
 {
   if (auto number = Number(value)) {
+    if (raw == RawIds::Refuse && *number != 0 && *number < kCreatedFirst) {
+      if (auto position = loadOrder.FindByFormId(*number)) {
+        throw std::runtime_error(fmt::format(
+          "{} is the raw id {:x}, which {} owns. A form saved since the "
+          "wipe keeps a plugin's id as id:Plugin, so this one was written "
+          "before it. Nothing was changed",
+          where, *number, loadOrder[*position]));
+      }
+    }
     return number;
   }
   if (!value.is_string()) {
@@ -173,7 +182,8 @@ void StableIds::EncodeExtra(nlohmann::json& extra, bool hasBaseId,
 }
 
 bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
-                            const std::string& where, Notes& notes) const
+                            const std::string& where, RawIds raw,
+                            Notes& notes) const
 {
   // Effects first: the made ids are hashes over them.
   bool keepMade = true;
@@ -186,8 +196,8 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
     bool keep = true;
     for (size_t i = 0; i < effects.size(); ++i) {
       auto& effectId = effects[i]["effectId"];
-      auto id = DecodeId(effectId,
-                         fmt::format("{} {} effect {}", where, key, i), notes);
+      auto id = DecodeId(
+        effectId, fmt::format("{} {} effect {}", where, key, i), raw, notes);
       if (id) {
         effectId = *id;
       } else {
@@ -225,7 +235,7 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
       }
       baseId =
         Inventory::MadeBaseId(FromJson<Inventory::Made>(extra.at("made")));
-    } else if (auto id = DecodeId(baseId, where + " baseId", notes)) {
+    } else if (auto id = DecodeId(baseId, where + " baseId", raw, notes)) {
       baseId = *id;
     } else {
       return false;
@@ -241,8 +251,8 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
       }
       enchantmentId = Inventory::MadeEnchantmentId(
         FromJson<Inventory::MadeEnchantment>(extra.at("madeEnchantment")));
-    } else if (auto id =
-                 DecodeId(enchantmentId, where + " enchantmentId", notes)) {
+    } else if (auto id = DecodeId(enchantmentId, where + " enchantmentId", raw,
+                                  notes)) {
       enchantmentId = *id;
     } else {
       extra.erase("enchantmentId");
@@ -250,7 +260,8 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
   }
 
   if (Has(extra, "poisonId")) {
-    if (auto id = DecodeId(extra.at("poisonId"), where + " poisonId", notes)) {
+    if (auto id =
+          DecodeId(extra.at("poisonId"), where + " poisonId", raw, notes)) {
       extra["poisonId"] = *id;
     } else {
       extra.erase("poisonId");
@@ -275,6 +286,13 @@ void StableIds::EncodeInventory(nlohmann::json& inventory,
 void StableIds::DecodeInventory(nlohmann::json& inventory,
                                 const std::string& where, Notes& notes) const
 {
+  DecodeEntries(inventory, where, RawIds::Read, notes);
+}
+
+void StableIds::DecodeEntries(nlohmann::json& inventory,
+                              const std::string& where, RawIds raw,
+                              Notes& notes) const
+{
   if (!inventory.is_object() || !Has(inventory, "entries")) {
     return;
   }
@@ -282,7 +300,7 @@ void StableIds::DecodeInventory(nlohmann::json& inventory,
   auto kept = nlohmann::json::array();
   for (size_t i = 0; i < entries.size(); ++i) {
     if (DecodeExtra(entries[i], true, fmt::format("{} entry {}", where, i),
-                    notes)) {
+                    raw, notes)) {
       kept.push_back(std::move(entries[i]));
     }
   }
@@ -374,17 +392,19 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
     "form " + changeForm.value("formDesc", std::string("?"));
 
   if (Has(changeForm, "inv")) {
-    DecodeInventory(changeForm["inv"], form + " inv", notes);
+    DecodeEntries(changeForm["inv"], form + " inv", RawIds::Refuse, notes);
   }
 
   if (Has(changeForm, "equipmentDump")) {
     auto& equipment = changeForm["equipmentDump"];
     if (Has(equipment, "inv")) {
-      DecodeInventory(equipment["inv"], form + " equipment", notes);
+      DecodeEntries(equipment["inv"], form + " equipment", RawIds::Refuse,
+                    notes);
     }
     for (const char* slot : kSpellSlots) {
       if (Has(equipment, slot)) {
-        if (auto id = DecodeId(equipment[slot], form + " " + slot, notes)) {
+        if (auto id = DecodeId(equipment[slot], form + " " + slot,
+                               RawIds::Refuse, notes)) {
           equipment[slot] = *id;
         } else {
           equipment.erase(slot);
@@ -396,7 +416,8 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
   if (Has(changeForm, "learnedSpells")) {
     auto kept = nlohmann::json::array();
     for (auto& spell : changeForm["learnedSpells"]) {
-      if (auto id = DecodeId(spell, form + " learned spell", notes)) {
+      if (auto id =
+            DecodeId(spell, form + " learned spell", RawIds::Refuse, notes)) {
         kept.push_back(*id);
       }
     }
@@ -406,7 +427,8 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
   if (Has(changeForm, "learnedEnchantments")) {
     auto kept = nlohmann::json::array();
     for (auto& effect : changeForm["learnedEnchantments"]) {
-      if (auto id = DecodeId(effect, form + " learned enchantment", notes)) {
+      if (auto id = DecodeId(effect, form + " learned enchantment",
+                             RawIds::Refuse, notes)) {
         kept.push_back(*id);
       }
     }
@@ -420,13 +442,15 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
         // A race or a face texture has no stand-in: 0 is none, and the
         // character is shown as the game shows a character with none.
         appearance[key] =
-          DecodeId(appearance[key], form + " " + key, notes).value_or(0);
+          DecodeId(appearance[key], form + " " + key, RawIds::Refuse, notes)
+            .value_or(0);
       }
     }
     if (Has(appearance, "headpartIds")) {
       auto kept = nlohmann::json::array();
       for (auto& part : appearance["headpartIds"]) {
-        if (auto id = DecodeId(part, form + " head part", notes)) {
+        if (auto id =
+              DecodeId(part, form + " head part", RawIds::Refuse, notes)) {
           kept.push_back(*id);
         }
       }
@@ -438,7 +462,8 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
     auto kept = nlohmann::json::array();
     for (auto& effect : changeForm["effects"]) {
       if (Has(effect, "effectId")) {
-        auto id = DecodeId(effect["effectId"], form + " active effect", notes);
+        auto id = DecodeId(effect["effectId"], form + " active effect",
+                           RawIds::Refuse, notes);
         if (!id) {
           continue;
         }
@@ -451,6 +476,6 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
 
   if (Has(changeForm, "pickupExtra")) {
     DecodeExtra(changeForm["pickupExtra"], false, form + " pickupExtra",
-                notes);
+                RawIds::Refuse, notes);
   }
 }

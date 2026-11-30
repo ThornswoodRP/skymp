@@ -5,7 +5,6 @@
 #include <spdlog/spdlog.h>
 
 #include "FileDatabase.h"
-#include "MigrationDatabase.h"
 #include "ZipDatabase.h"
 #include "utils/StableIds.h"
 #include <database_drivers/MongoDatabase.h>
@@ -91,14 +90,6 @@ std::shared_ptr<DatabaseFactory::Database> DatabaseFactory::Create(
     logger->info("Using mongodb with name '" + databaseName + "'");
     return std::make_shared<MongoDatabase>(databaseUri, databaseName,
                                            stableIds);
-  }
-
-  if (databaseDriver == "migration") {
-    auto from = settings.at("databaseOld");
-    auto to = settings.at("databaseNew");
-    auto oldDatabase = Create(from, logger, stableIds);
-    auto newDatabase = Create(to, logger, stableIds);
-    return std::make_shared<MigrationDatabase>(newDatabase, oldDatabase);
   }
 
   if (databaseDriver == "zip") {
