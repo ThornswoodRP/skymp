@@ -6,14 +6,10 @@
 // a random name, and drops it at the end.
 #include "MpChangeForms.h"
 #include "TestUtils.hpp" // DumpChangeForm
-#include "database_drivers/FileDatabase.h"
-#include "database_drivers/MigrationDatabase.h"
 #include "database_drivers/MongoDatabase.h"
 #include "database_drivers/utils/StableIds.h"
 #include <catch2/catch_all.hpp>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <random>
 #include <set>
 #include <spdlog/spdlog.h>
@@ -238,88 +234,6 @@ TEST_CASE("MongoDB driver keeps a character's items through a load order "
   REQUIRE(back[0].learnedSpells.GetLearnedSpells() ==
           std::vector<uint32_t>{
             FormDesc::FromString("805:Sword.esp").ToFormId(after) });
-}
-
-TEST_CASE("Migration from files to MongoDB moves every form and checks it",
-          "[MongoDatabaseServer]")
-{
-  SKIP_WITHOUT_MONGO();
-  ScopedMongoDatabase scoped("tw_move_");
-  auto dir = std::filesystem::temp_directory_path() / RandomName("tw_files_");
-  std::filesystem::remove_all(dir);
-  auto files =
-    std::make_shared<FileDatabase>(dir.string(), spdlog::default_logger());
-  std::vector<std::optional<MpChangeForm>> batch;
-  for (int i = 0; i < 1500; ++i) {
-    char desc[32];
-    snprintf(desc, sizeof desc, "%x:Skyrim.esm", 0x20000 + i);
-    auto f = Form(desc, i % 10 == 0 ? 100 + i : -1, float(i) / 3);
-    if (i % 10 == 0)
-      f.displayName = "Name " + std::to_string(i);
-    f.inv.AddItem(0xf, 1 + i);
-    batch.push_back(f);
-  }
-  REQUIRE(files->Upsert(std::move(batch)) == 1500);
-
-  bool exited = false;
-  auto mongo = scoped.Open();
-  MigrationDatabase migration(mongo, files, [&] { exited = true; });
-  REQUIRE(exited);
-
-  auto fromFiles = All(*files);
-  auto fromMongo = All(*mongo);
-  REQUIRE(fromMongo.size() == 1500);
-  std::map<std::string, std::string> a, b;
-  for (auto& f : fromFiles)
-    a[f.formDesc.ToString()] = DumpChangeForm(f);
-  for (auto& f : fromMongo)
-    b[f.formDesc.ToString()] = DumpChangeForm(f);
-  REQUIRE(a == b);
-
-  // The move stores the ids inside each form by plugin: the file world kept
-  // numbers.
-  {
-    mongocxx::client client{ mongocxx::uri{ MongoUri() } };
-    auto doc = client[scoped.name]["changeForms"].find_one(
-      bsoncxx::builder::basic::make_document(
-        bsoncxx::builder::basic::kvp("formDesc", "20000:Skyrim.esm")));
-    REQUIRE(doc);
-    auto text = bsoncxx::to_json(doc->view());
-    REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring("\"f:Skyrim.esm\""));
-  }
-
-  // A second run finds MongoDB holding a world and moves nothing.
-  exited = false;
-  REQUIRE_THROWS_WITH(
-    std::make_shared<MigrationDatabase>(mongo, files, [&] { exited = true; }),
-    Catch::Matchers::ContainsSubstring("already holds 1500"));
-  REQUIRE(!exited);
-  std::filesystem::remove_all(dir);
-}
-
-TEST_CASE("Migration refuses a file world with a file it cannot read",
-          "[MongoDatabaseServer]")
-{
-  SKIP_WITHOUT_MONGO();
-  ScopedMongoDatabase scoped("tw_torn_");
-  auto dir = std::filesystem::temp_directory_path() / RandomName("tw_torn_");
-  std::filesystem::remove_all(dir);
-  auto files =
-    std::make_shared<FileDatabase>(dir.string(), spdlog::default_logger());
-  REQUIRE(files->Upsert({ Form("1"), Form("2") }) == 2);
-  {
-    std::ofstream torn(dir / "changeForms" / "3.json");
-    torn << "{\"formDesc\": \"3\", \"recType\"";
-  }
-
-  bool exited = false;
-  auto mongo = scoped.Open();
-  REQUIRE_THROWS_WITH(
-    std::make_shared<MigrationDatabase>(mongo, files, [&] { exited = true; }),
-    Catch::Matchers::ContainsSubstring("could not be read"));
-  REQUIRE(!exited);
-  REQUIRE(All(*mongo).empty());
-  std::filesystem::remove_all(dir);
 }
 
 #endif

@@ -168,13 +168,57 @@ TEST_CASE("Stable ids: a load order change keeps every item, spell, head "
           Inventory::MadeBaseId(Brew(kBefore)));
 }
 
-TEST_CASE("Stable ids: a world saved with numbers reads as it always did",
+// Thornswood #7489: Encode writes every id a loaded plugin owns as a
+// descriptor, so a change form holding one as a number was saved before the
+// encoder, and both worlds were set aside at the wipe.
+TEST_CASE("Stable ids: a change form with a raw plugin id stops the load and "
+          "says which",
           "[StableIds]")
 {
-  auto f = Character(kBefore);
-  auto legacy = MpChangeForm::ToJson(f).dump();
-  REQUIRE_THAT(legacy, !ContainsSubstring("Sword.esp\""));
-  REQUIRE(DumpChangeForm(Loaded(legacy, StableIds(kBefore, {}))) == DumpChangeForm(f));
+  StableIds ids(kBefore, {});
+  auto raw = MpChangeForm::ToJson(Character(kBefore)).dump();
+  REQUIRE_THAT(raw, !ContainsSubstring("Sword.esp\""));
+  REQUIRE_THROWS_WITH(Loaded(raw, ids),
+                      ContainsSubstring("inv entry 0 baseId") &&
+                        ContainsSubstring("is the raw id") &&
+                        ContainsSubstring("which Skyrim.esm owns"));
+
+  // Each field on its own, so none of them is read as a number.
+  const auto stored = nlohmann::json::parse(Stored(Character(kBefore), ids));
+  const auto sword = Id(kBefore, "805:Sword.esp");
+  const auto beard = Id(kBefore, "827:Beards.esl");
+  const std::vector<std::pair<std::string, nlohmann::json::json_pointer>>
+    fields{ { "leftSpell",
+              nlohmann::json::json_pointer("/equipmentDump/leftSpell") },
+            { "learned spell",
+              nlohmann::json::json_pointer("/learnedSpells/0") },
+            { "head part",
+              nlohmann::json::json_pointer("/appearanceDump/headpartIds/0") },
+            { "equipment entry",
+              nlohmann::json::json_pointer(
+                "/equipmentDump/inv/entries/0/baseId") } };
+  for (const auto& [name, at] : fields) {
+    auto j = stored;
+    j[at] = name == "head part" ? beard : sword;
+    REQUIRE_THROWS_WITH(Loaded(j.dump(), ids),
+                        ContainsSubstring(name) &&
+                          ContainsSubstring("is the raw id") &&
+                          ContainsSubstring("Nothing was changed"));
+  }
+}
+
+TEST_CASE("Stable ids: the numbers Encode keeps read as numbers",
+          "[StableIds]")
+{
+  StableIds ids(kBefore, {});
+  MpChangeForm f;
+  f.formDesc = FormDesc::FromString("123");
+  f.inv.AddItem(0xff000456, 1); // a form the server made
+  f.inv.AddItem(0x05000801, 1); // full index 5: no plugin there
+  auto j = MpChangeForm::ToJson(f);
+  StableIds::Notes notes;
+  ids.Encode(j, notes);
+  REQUIRE(DumpChangeForm(Loaded(j.dump(), ids)) == DumpChangeForm(f));
 }
 
 TEST_CASE("Stable ids: ids no plugin owns stay numbers", "[StableIds]")
@@ -281,8 +325,7 @@ TEST_CASE("Stable ids: a pack entry the gamemode keeps moves with its plugin",
   StableIds(kAfter, {}).DecodeInventory(loaded, "merchant stock", notes);
   REQUIRE(notes.empty());
   REQUIRE(at(loaded, 2)["baseId"] == Id(kAfter, "801:Sword.esp"));
-  REQUIRE(at(loaded, 1)["baseId"] ==
-          Inventory::MadeBaseId(Brew(kAfter)));
+  REQUIRE(at(loaded, 1)["baseId"] == Inventory::MadeBaseId(Brew(kAfter)));
   REQUIRE(at(loaded, 1)["thornswoodKept"] == 5);
   REQUIRE(at(loaded, 3)["baseId"] == 0xff000456);
 

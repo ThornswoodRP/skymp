@@ -47,23 +47,3 @@ Similar to `file` driver, but uses zip archive instead of directory. Default `da
   // ...
 }
 ```
-
-## migration
-
-A special database driver is used to move from one type of database to another on the fly. Do not forget to backup everything before using this.
-
-```json5
-{
-  // ...
-  "databaseDriver": "migration",
-  "databaseOld": {
-    "databaseDriver": "file",
-    "databaseName": "world"
-  },
-  "databaseNew": {
-    "databaseDriver": "mongodb"
-    // ...
-  }
-  // ...
-}
-```
