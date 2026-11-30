@@ -17,6 +17,7 @@
 #include "IPC.h"
 #include "InputConverter.h"
 #include "LoadTrace.h"
+#include "MpClientPluginApi.h"
 #include "PageHeldKeys.h"
 #include "PagePresses.h"
 #include "PapyrusTESModPlatform.h"
@@ -721,6 +722,20 @@ public:
 
   bool EndMain() override
   {
+    // Thornswood #7686: the game's main has ended, however it was quit, and
+    // RakNet's threads still run, so the server is told now rather than left
+    // to time the game out. EndMain runs in a destructor (Entry.cpp's
+    // ScopedCaller), so nothing may throw out of it.
+    try {
+      MpClientPluginApi::CloseAtGameEnd();
+    } catch (const std::exception& e) {
+      spdlog::error("game end: could not close the connection to the game "
+                    "server: {}",
+                    e.what());
+    } catch (...) {
+      spdlog::error("game end: could not close the connection to the game "
+                    "server");
+    }
     renderSystem.reset();
     overlayService.reset();
     return true;
