@@ -123,13 +123,8 @@ export class FormView {
         this.destroy();
         this.refrId = model.refrId as number;
         this.ready = true;
-        const refr = ObjectReference.from(Game.getFormEx(this.refrId));
-        if (refr) {
-          const base = refr.getBaseObject();
-          if (base) {
-            ObjectReferenceEx.dealWithRef(refr, base);
-          }
-        }
+        // Dealt with below, on the frame its reference is loaded.
+        this.dealtWith = false;
       }
     } else {
       let templateChain = model.templateChain;
@@ -342,6 +337,40 @@ export class FormView {
     }
 
     const refr = ObjectReference.from(Game.getFormEx(this.refrId));
+    /*
+      THORNSWOOD PATCH (Thornswood #7470). A placed reference is dealt with
+      when it is loaded, once for each time it is loaded.
+
+      dealWithRef is what blocks a door, so that a press goes to the server
+      and the server moves the person. It ran only on the frame this view
+      learned its id, and only if the reference was loaded in that frame.
+      Views are made again after every loading screen (WorldView, "Reset all
+      form views"), while the cell the person arrives in is still loading, so
+      the doors there were never blocked. A press on one was then Skyrim's:
+      it opened the door and loaded the room here, and activationService
+      read the door as already opening and told the server nothing. The
+      server still had the person outside, so the first move from inside was
+      answered with a teleport back to where it had them (MovementValidation).
+      Measured on main, 28 Nov 2026: every door that session pressed logged
+      "blocked no", and the two load doors each logged "already opening or
+      closing", a loading screen, then the server's teleport to the
+      doorstep. A sack pressed in the same minute logged "blocked yes":
+      every other placed reference is dealt with by remoteServer.ts, which
+      waits for it to load (onceLoad); doors come here instead
+      (skipFormViewCreation), and this did not wait.
+
+      A reference that is not loaded has nothing to set the block on, so
+      the flag goes down and it is dealt with again the next time it loads.
+    */
+    if (!refr) {
+      this.dealtWith = false;
+    } else if (refId && !this.dealtWith) {
+      const base = refr.getBaseObject();
+      if (base) {
+        ObjectReferenceEx.dealWithRef(refr, base);
+        this.dealtWith = true;
+      }
+    }
     if (refr) {
       const actor = Actor.from(refr);
       if (actor && !this.localImmortal) {
@@ -817,6 +846,8 @@ export class FormView {
   private refrId = 0;
   private adoptedRefrId = 0;
   private ready = false;
+  // Whether the loaded placed reference has been through dealWithRef (#7470).
+  private dealtWith = false;
   private animState = this.getDefaultAnimState();
   private lastPlacedTransform?: FormModel['placedTransform'];
   private lastPlacedRefId?: number;
