@@ -13,8 +13,8 @@
 // takes the lock off every one of them. A starting save says where the
 // character stands; it keeps no lock of anybody's world.
 //
-//   node misc/thornswood/template-save.js            lists them, exits 1 if any
-//   node misc/thornswood/template-save.js --write    writes the template without them
+//   node misc/thornswood/template-save.js            lists them and what the player holds, exits 1 if any
+//   node misc/thornswood/template-save.js --write    writes the template without them, the player bare
 //
 // --write drops each such change form whole and puts the body back zlib
 // compressed (the reader in savefile/src/SFReader.cpp takes zlib, and
@@ -113,15 +113,16 @@ function read(buf) {
     const flags = u32(); const type = u8(); u8();
     const width = type >> 6;
     const l1 = width === 0 ? u8() : width === 1 ? u16() : u32();
-    if (width === 0) u8(); else if (width === 1) u16(); else u32();
+    const l2 = width === 0 ? u8() : width === 1 ? u16() : u32();
+    const dataAt = p;
     p += l1;
     const kind = ref >>> 22, index = ref & 0x3fffff;
     const formId = kind === 0 ? (index > 0 && index <= formIds.length ? formIds[index - 1] : null)
       : kind === 1 ? index : kind === 2 ? (0xff000000 | index) >>> 0 : null;
-    forms.push({ at, end: p, flags, type: type & 0x3f, formId });
+    forms.push({ at, end: p, dataAt, l1, l2, width, flags, type: type & 0x3f, formId });
   }
   if (p !== table[5]) throw new Error('the change forms do not end where global data table 3 starts');
-  return { flat, shotEnd, compressionAt, tableAt, forms, plugins };
+  return { flat, shotEnd, compressionAt, tableAt, forms, plugins, formIds };
 }
 
 function locks(save) {
@@ -136,6 +137,13 @@ function name(save, f) {
 
 // The save without the given change forms, its body zlib compressed.
 function without(save, drop) {
+  return rewrite(save, drop, new Map());
+}
+
+// The save with the given change forms dropped and others given new bytes
+// (a Map of form to the whole change form, header included), its body zlib
+// compressed.
+function rewrite(save, drop, replace) {
   const flat = save.flat;
   const gone = new Set(drop);
   const parts = [];
@@ -144,6 +152,12 @@ function without(save, drop) {
   parts.push(flat.subarray(save.shotEnd, formsAt));
   for (const f of save.forms) {
     if (gone.has(f)) { cut += f.end - f.at; continue; }
+    if (replace.has(f)) {
+      const bytes = replace.get(f);
+      cut += (f.end - f.at) - bytes.length;
+      parts.push(bytes);
+      continue;
+    }
     parts.push(flat.subarray(f.at, f.end));
   }
   const lastForm = save.forms.length ? save.forms[save.forms.length - 1].end : formsAt;
@@ -167,7 +181,155 @@ function without(save, drop) {
   return Buffer.concat([head, lens, packed]);
 }
 
-module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, read, locks, name, without };
+// THE PLAYER'S PACK AND HANDS (Thornswood #7466, #6488, #6592, and #2039,
+// #3101 before them).
+//
+// The template was made by a coc from the main menu (the 5 Oct note in the
+// fork's history), and that game hands the character the Player record's
+// starting gear: the iron armour outfit and an Iron War Axe, all of it worn.
+// So the player's change form here (ACHR 0x14) carried six pack entries, the
+// axe among them with the worn flag, and its two saved behaviour graphs say
+// iRightHandType 3, a war axe in the right hand. Every starting save is built
+// from it, so every character loads holding that axe:
+//   - a menu-picked character keeps the template's pack until the client's
+//     first pass, which empties the Player record's own container
+//     (TESModPlatform.resetContainer) and then calls removeAllItems. The axe
+//     came from that container, so its count is then 0 and removeAllItems
+//     passes it by, but its worn entry is still there and the hand still
+//     holds it: equipped, in no pack, weighing nothing, drawn and swung with
+//     no model (the front's line on 8 Oct: right object 13790 (Iron War Axe),
+//     right weapon none, iRightHandType 3).
+//   - a new character's pack is written over (InitialInventory::Replace), so
+//     the axe goes, but the graph is not touched, so readying the fists with
+//     nothing in either hand still plays the war axe's draw and swing until
+//     something is equipped in that hand.
+// A starting save says where the character stands. It carries nothing in the
+// pack and nothing in the hands; the server sends what the character has.
+//
+// NOT DONE HERE: a third copy. Further on in the player's form, past the two
+// graphs and the actor values, the actor's own record names the axe twice
+// with the RightHand equip slot (0x13F42) between: at byte 17609 of the form
+// as the coc save had it, 01 00 00 00 41 37 90 41 3f 42 00 00 00 41 37 90
+// 00 00 00 00. Upstream's old Legendary Edition template, whose character held
+// nothing, has 22 bytes there in place of these 28, with no equip slot, and
+// nothing written about this part of the form (UESP leaves the rest of the
+// ACHR form unparsed) says how to read it, so it is not edited by guess. A
+// save the game itself writes of a character holding nothing is what replaces
+// it (Thornswood #7466).
+const PLAYER_REF = 0x14;
+const TYPE_ACHR = 1;
+const RIGHT_HAND_TYPE = 'iRightHandType';
+const GRAPH_INT = 1;
+
+function playerForm(save) {
+  return save.forms.find((f) => f.type === TYPE_ACHR && f.formId === PLAYER_REF) || null;
+}
+
+function formData(save, f) {
+  const raw = save.flat.subarray(f.dataAt, f.dataAt + f.l1);
+  return f.l2 > 0 ? zlib.inflateSync(raw) : Buffer.from(raw);
+}
+
+// The pack of the player's change form, read the way InitialInventory.h reads
+// it: 27 bytes of place and angle and two actor integers, the extra list, then
+// the inventory, each entry a RefID, a count delta and its extra lists.
+function pack(save, data) {
+  let p = 0;
+  const byte = () => { if (p >= data.length) throw new Error('the player form ends inside its pack'); return data[p++]; };
+  const count = () => {
+    const first = byte(); const kind = first & 3;
+    if (kind === 3) throw new Error('a count of size type 3 in the player form');
+    let v = first;
+    for (let i = 1; i <= kind; i++) v |= byte() << (8 * i);
+    return v >>> 2;
+  };
+  const refId = () => {
+    const r = (byte() << 16) | (byte() << 8) | byte();
+    const kind = r >>> 22, index = r & 0x3fffff;
+    return kind === 0 ? (index > 0 && index <= save.formIds.length ? save.formIds[index - 1] : null)
+      : kind === 1 ? index : kind === 2 ? (0xff000000 | index) >>> 0 : null;
+  };
+  const extra = (into, depth) => {
+    if (depth > 16) throw new Error('extra lists nested too deep in the player form');
+    const type = byte();
+    if (type === 4 || type === 8 || type === 12) {
+      for (let i = 0; i < type / 4; i++) extra(into, depth + 1);
+    } else if (type === 22) { into.worn = true;
+    } else if (type === 23) { into.wornLeft = true;
+    } else if (type === 0) {
+    } else if (type === 142 || type === 112) { p += 3;
+    } else if (type === 136) { const n = count(); p += n * 7; // quest alias RefID and index
+    } else { throw new Error('an extra of type ' + type + ' in the player form'); }
+  };
+  const extras = (into) => { for (let n = count(), i = 0; i < n; i++) extra(into, 0); };
+  p = 27 + 8;
+  extras({});
+  const begin = p;
+  const entries = [];
+  for (let n = count(), i = 0; i < n; i++) {
+    const e = { baseId: refId(), delta: data.readInt32LE(p), worn: false, wornLeft: false };
+    p += 4;
+    extras(e);
+    entries.push(e);
+  }
+  return { begin, end: p, entries };
+}
+
+// Every saved iRightHandType of the player's behaviour graphs: where its int
+// sits and what it says.
+function rightHandTypes(data) {
+  const name = Buffer.from(RIGHT_HAND_TYPE, 'latin1');
+  const found = [];
+  for (let at = data.indexOf(name); at >= 0; at = data.indexOf(name, at + 1)) {
+    if (at < 2 || data.readUInt16LE(at - 2) !== name.length) continue;
+    const typeAt = at + name.length;
+    if (data[typeAt] !== GRAPH_INT) throw new Error('iRightHandType is not saved as an int');
+    found.push({ valueAt: typeAt + 1, value: data.readInt32LE(typeAt + 1) });
+  }
+  return found;
+}
+
+// What the player of a save holds: its pack's entries and its hand types.
+function hands(save) {
+  const f = playerForm(save);
+  if (!f) throw new Error('the save has no change form for the player');
+  const data = formData(save, f);
+  return { form: f, data, pack: pack(save, data), rightHandTypes: rightHandTypes(data) };
+}
+
+// The player's change form with nothing in the pack and nothing in the right
+// hand, stored the way it was (plain or zlib) and its lengths in the same width.
+function bareHands(save) {
+  const h = hands(save);
+  const data = Buffer.concat([h.data.subarray(0, h.pack.begin), Buffer.from([0]), h.data.subarray(h.pack.end)]);
+  for (const t of rightHandTypes(data)) data.writeInt32LE(0, t.valueAt);
+  const f = h.form;
+  const stored = f.l2 > 0 ? zlib.deflateSync(data) : data;
+  const head = Buffer.from(save.flat.subarray(f.at, f.dataAt));
+  const lens = 9;
+  const max = f.width === 0 ? 0xff : f.width === 1 ? 0xffff : 0xffffffff;
+  if (stored.length > max || data.length > max) throw new Error('the player form no longer fits its length width');
+  const write = (v, at) => (f.width === 0 ? head.writeUInt8(v, at) : f.width === 1 ? head.writeUInt16LE(v, at) : head.writeUInt32LE(v, at));
+  const w = f.width === 0 ? 1 : f.width === 1 ? 2 : 4;
+  write(stored.length, lens);
+  write(f.l2 > 0 ? data.length : 0, lens + w);
+  return { form: f, bytes: Buffer.concat([head, stored]) };
+}
+
+// What is wrong with the player's pack and hands, in words; empty when nothing is.
+function handProblems(save) {
+  const h = hands(save);
+  const out = [];
+  for (const e of h.pack.entries) {
+    const id = e.baseId === null ? 'an unresolved form' : e.baseId.toString(16);
+    out.push('the pack holds ' + id + ' (count delta ' + e.delta + (e.worn ? ', worn' : '') + (e.wornLeft ? ', worn left' : '') + ')');
+  }
+  for (const t of h.rightHandTypes) if (t.value !== 0) out.push('a behaviour graph says iRightHandType ' + t.value);
+  return out;
+}
+
+module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, PLAYER_REF, read, locks, name, without, rewrite,
+  hands, bareHands, handProblems };
 
 if (require.main === module) {
   const buf = fs.readFileSync(TEMPLATE);
@@ -175,16 +337,21 @@ if (require.main === module) {
   const found = locks(save);
   console.log(found.length + ' REFR change form(s) in the template carry a lock' +
     (found.length ? ': ' + found.map((f) => name(save, f)).join(', ') : ''));
+  const held = handProblems(save);
+  console.log(held.length ? 'the player is not bare: ' + held.join('; ') : 'the player\'s pack is empty and both graphs say nothing is in the right hand');
+  const bad = found.length > 0 || held.length > 0;
   if (process.argv.includes('--write')) {
-    if (!found.length) { console.log('nothing to write'); process.exit(0); }
-    const out = without(save, found);
+    if (!bad) { console.log('nothing to write'); process.exit(0); }
+    const replace = new Map();
+    if (held.length) { const b = bareHands(save); replace.set(b.form, b.bytes); }
+    const out = rewrite(save, found, replace);
     const again = read(out);
-    if (locks(again).length || again.forms.length !== save.forms.length - found.length) {
+    if (locks(again).length || handProblems(again).length || again.forms.length !== save.forms.length - found.length) {
       throw new Error('the rewritten save does not read back as the template without them');
     }
     fs.writeFileSync(TEMPLATE, out);
-    console.log('wrote ' + TEMPLATE + ' without them (' + again.forms.length + ' change forms left)');
+    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, the player\'s pack and graphs bare)');
     process.exit(0);
   }
-  process.exit(found.length ? 1 : 0);
+  process.exit(bad ? 1 : 0);
 }
