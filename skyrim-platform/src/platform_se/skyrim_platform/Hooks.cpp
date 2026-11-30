@@ -1,5 +1,6 @@
 #include "Hooks.h"
 #include "EventHandler.h"
+#include "ItemNameStackHook.h"
 #include "MenuOpenKeyBlockHook.h"
 #include <mutex>
 
@@ -128,6 +129,8 @@ void Hooks::Install()
   HookVirtualMachineBind();
   // THORNSWOOD PATCH (Thornswood #1016)
   MenuOpenKeyBlockHook::Install();
+  // THORNSWOOD PATCH (Thornswood #7169)
+  ItemNameStackHook::Install();
 
   logger::info("CommonLib hooks installed.");
 }
