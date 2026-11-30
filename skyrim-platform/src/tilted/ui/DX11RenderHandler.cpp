@@ -35,6 +35,9 @@ DX11RenderHandler::~DX11RenderHandler() = default;
 void DX11RenderHandler::Render(
   const ObtainTextsToDrawFunction& obtainTextsToDraw)
 {
+  // Thornswood #7481: nothing is drawn until this frame says otherwise.
+  CursorDrawn() = false;
+
   // We need the context first
   if (!m_pImmediateContext) {
     Create();
@@ -117,6 +120,7 @@ void DX11RenderHandler::Render(
         DirectX::SimpleMath::Vector2(m_cursorX - 24, m_cursorY - 25), nullptr,
         DirectX::Colors::White, 0.f, DirectX::SimpleMath::Vector2(0, 0),
         m_width / 1920.f);
+      CursorDrawn() = true;
     }
   }
 
