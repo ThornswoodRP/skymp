@@ -154,6 +154,14 @@ export interface ScampServer {
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
   getLoadedFormCount(): number;
   setNpcPlacementExclusions(formIds: number[]): void;
+  /** Thornswood #7476. On: a character's name reaches only the games of
+   * people who know them (setKnownNames); every other game is told Stranger.
+   * Actors with no profile keep their names. Off is upstream: every name. */
+  setNamesKnownOnly(on: boolean): void;
+  /** Thornswood #7476. The whole set of actors whose names this listener's
+   * game is told, at most 1000. Games already showing one of the people whose
+   * name changed are sent it at once. */
+  setKnownNames(listenerFormId: number, knownFormIds: number[]): void;
   getLoadedNpcIds(): number[];
 
   createActor(

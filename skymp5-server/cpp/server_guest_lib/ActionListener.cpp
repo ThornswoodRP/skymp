@@ -367,10 +367,21 @@ void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
     actor->SetRaceMenuOpen(false);
     actor->SetAppearance(&checked);
 
-    UpdateAppearanceMessage forwarded;
-    forwarded.idx = msg.idx;
-    forwarded.data = checked;
-    SendToNeighbours(msg.idx, rawMsgData.userId, forwarded, true);
+    // THORNSWOOD (Thornswood #7476): each neighbour's own copy, with the
+    // name its game may be told. See KnownNames.h.
+    if (MpActor* target = NeighboursTarget(msg.idx, rawMsgData.userId)) {
+      for (auto listener : target->GetActorListeners()) {
+        if (partOne.serverState.UserByActor(listener) ==
+            Networking::InvalidUserId) {
+          continue;
+        }
+        UpdateAppearanceMessage forwarded;
+        forwarded.idx = msg.idx;
+        forwarded.data = checked;
+        partOne.knownNames.Apply(*target, *listener, *forwarded.data);
+        listener->SendToUser(forwarded, true);
+      }
+    }
   }
 
   UpdateAppearanceAttemptEvent updateAppearanceAttemptEvent(

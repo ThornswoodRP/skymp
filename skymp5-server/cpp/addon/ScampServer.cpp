@@ -157,6 +157,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
       InstanceMethod("setNpcPlacementExclusions", &ScampServer::SetNpcPlacementExclusions),
+      InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
+      InstanceMethod("setKnownNames", &ScampServer::SetKnownNames),
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
@@ -2337,6 +2339,41 @@ Napi::Value ScampServer::SetNpcPlacementExclusions(const Napi::CallbackInfo& inf
     for (uint32_t i = 0; i < input.Length(); ++i)
       ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
     partOne->worldState.SetNpcPlacementExclusions(ids);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// THORNSWOOD (Thornswood #7476). See KnownNames.h.
+Napi::Value ScampServer::SetNamesKnownOnly(const Napi::CallbackInfo& info)
+{
+  try {
+    partOne->knownNames.SetOnlyKnown(
+      NapiHelper::ExtractBoolean(info[0], "on"));
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::SetKnownNames(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto listener = NapiHelper::ExtractUInt32(info[0], "listenerFormId");
+    if (!info[1].IsArray()) {
+      throw std::invalid_argument("Known names must be an array of form ids");
+    }
+    const auto input = info[1].As<Napi::Array>();
+    if (input.Length() > 1000) {
+      throw std::invalid_argument("Too many known names");
+    }
+    std::vector<uint32_t> ids;
+    ids.reserve(input.Length());
+    for (uint32_t i = 0; i < input.Length(); ++i) {
+      ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
+    }
+    partOne->knownNames.SetKnown(partOne->worldState, listener, ids);
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());

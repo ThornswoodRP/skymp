@@ -99,6 +99,13 @@ export class FormView {
             const refr = ObjectReference.from(Game.getFormEx(this.refrId));
             refr?.getBaseObject()?.setName(model.appearance.name);
             refr?.setDisplayName(model.appearance.name, true);
+            // THORNSWOOD (Thornswood #7476): the tag over their head was
+            // written with the old name when it was made. The server sends
+            // a name alone when this game may now see a different one (a
+            // stranger became a friend), so the tag says it where they stand.
+            if (this.textNameId) {
+              setTextString(this.textNameId, model.appearance.name);
+            }
             //printConsole("Appearance updated, changing name inplace");
           } else {
             // Force re-apply appearance on the next getAppearanceBasedBase call

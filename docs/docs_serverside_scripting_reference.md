@@ -262,3 +262,20 @@ clear(): void;
 // Usage
 mp.clear();
 ```
+
+## Names a game is told
+
+`mp.setNamesKnownOnly(on)` decides whose names each game is told. Off is
+upstream: every game that streams a character in is told their real name.
+On, a character's name reaches only the games of people who know them, and
+every other game is told `Stranger`: in the name over their head, the name the
+crosshair and console read, and every appearance message sent about them. An
+actor with no profile (an NPC, a creature) keeps its name. Turn it on as the
+gamemode loads, before anybody joins.
+
+`mp.setKnownNames(listenerFormId, knownFormIds)` replaces the whole set of
+actors whose real names the listener's game is told, at most 1000. The
+listener always knows itself. A game that already has one of the people whose
+name it may now see, or may no longer see, streamed in is sent their
+appearance again with that name, and the name over their head changes where
+they stand. Do not resend the appearance from the gamemode to make it happen.
