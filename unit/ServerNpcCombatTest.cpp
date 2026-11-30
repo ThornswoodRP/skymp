@@ -10,6 +10,7 @@
 #include "formulas/TES5DamageFormula.h"
 #include "gamemode_events/GameModeEvent.h"
 #include "libespm/IterateFields.h"
+#include "libespm/espm.h"
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -852,6 +853,105 @@ TEST_CASE("A sheathed server NPC draws in every game before its first swing",
   CheckDirectDelivery<UpdateAnimationMessage>(f.p, [&](const auto& message) {
     return message.idx == f.Npc().GetIdx();
   }, true, { 0, 1 });
+}
+
+// Thornswood #7312: server NPCs chased and fled at a walk, and kept their
+// weapon out after a fight. Every move was sent "Walking", at most 300 units a
+// second, and nothing ever put the weapon away.
+TEST_CASE("Server NPCs walk and run at their race's movement type speeds",
+          "[ServerNpcCombat][NpcMovement][PartOne][espm]")
+{
+  CombatFixture f;
+  // Hulda is a Nord, and NordRace names no movement type: the Default Object
+  // Manager's NPC_Default_MT, forward walk 80.1 and forward run 370.
+  const auto speeds = f.Npc().GetServerMovementSpeeds();
+  REQUIRE_THAT(speeds.walk, Catch::Matchers::WithinAbs(80.1, 0.01));
+  REQUIRE_THAT(speeds.run, Catch::Matchers::WithinAbs(370, 0.01));
+
+  // DraugrRace names its own, DraugrDefault_MT.
+  auto& browser = f.p.GetEspm().GetBrowser();
+  const auto raceLookup = browser.LookupById(0xd53);
+  const auto race = espm::Convert<espm::RACE>(raceLookup.rec);
+  REQUIRE(race);
+  const auto data = race->GetData(f.p.worldState.GetEspmCache());
+  REQUIRE(raceLookup.ToGlobalId(data.walkMovementType) == 0x5f5c8);
+  REQUIRE(raceLookup.ToGlobalId(data.runMovementType) == 0x5f5c8);
+  const auto movt = espm::Convert<espm::MOVT>(browser.LookupById(0x5f5c8).rec);
+  REQUIRE(movt);
+  const auto draugr = movt->GetData(f.p.worldState.GetEspmCache());
+  REQUIRE_THAT(draugr.forwardWalk, Catch::Matchers::WithinAbs(76.97, 0.01));
+  REQUIRE_THAT(draugr.forwardRun, Catch::Matchers::WithinAbs(339.24, 0.01));
+}
+
+TEST_CASE("A server NPC moving faster than its walk runs in every game",
+          "[ServerNpcCombat][NpcMovement][NpcDelivery][PartOne][espm]")
+{
+  DeliveryFixture f;
+  const auto speeds = f.Npc().GetServerMovementSpeeds();
+
+  f.p.Messages().clear();
+  f.Npc().UpdateServerMovement({ 1, 0, 0 }, { 0, 0, 90 }, speeds.walk);
+  REQUIRE(f.Npc().GetServerMovementMessage().data.runMode == "Walking");
+  CheckDirectDelivery<UpdateMovementMessage>(f.p, [&](const auto& message) {
+    if (message.idx != f.Npc().GetIdx()) return false;
+    CHECK(message.data.runMode == "Walking");
+    CHECK(message.data.speed == speeds.walk);
+    return true;
+  }, false, { 0, 1 });
+
+  f.p.Messages().clear();
+  f.Npc().UpdateServerMovement({ 2, 0, 0 }, { 0, 0, 90 }, speeds.run);
+  REQUIRE(f.Npc().GetServerMovementMessage().data.runMode == "Running");
+  CheckDirectDelivery<UpdateMovementMessage>(f.p, [&](const auto& message) {
+    if (message.idx != f.Npc().GetIdx()) return false;
+    CHECK(message.data.runMode == "Running");
+    CHECK(message.data.speed == speeds.run);
+    return true;
+  }, false, { 0, 1 });
+
+  // No faster than its run, and nothing changes when it is asked to be.
+  const auto position = f.Npc().GetPos();
+  f.p.Messages().clear();
+  REQUIRE_THROWS_AS(
+    f.Npc().UpdateServerMovement({ 3, 0, 0 }, { 0, 0, 90 }, speeds.run + 1),
+    std::invalid_argument);
+  REQUIRE(f.Npc().GetPos() == position);
+  REQUIRE(f.p.Messages().empty());
+
+  f.Npc().StopServerMovement();
+  REQUIRE(f.Npc().GetServerMovementMessage().data.runMode == "Standing");
+}
+
+TEST_CASE("A server NPC puts its weapon away in every game when its fight ends",
+          "[ServerNpcCombat][NpcMovement][NpcDelivery][PartOne][espm]")
+{
+  DeliveryFixture f;
+  REQUIRE(f.Npc().IsWeaponDrawn());
+  f.p.Messages().clear();
+  f.Npc().SheatheServerWeapon();
+  REQUIRE_FALSE(f.Npc().IsWeaponDrawn());
+  REQUIRE_FALSE(f.Npc().GetServerMovementMessage().data.isWeapDrawn);
+  CheckDirectDelivery<UpdateMovementMessage>(f.p, [&](const auto& message) {
+    if (message.idx != f.Npc().GetIdx()) return false;
+    CHECK_FALSE(message.data.isWeapDrawn);
+    return true;
+  }, true, { 0, 1 });
+
+  // Already away: nothing is sent.
+  f.p.Messages().clear();
+  f.Npc().SheatheServerWeapon();
+  REQUIRE(f.p.Messages().empty());
+
+  // Moving on does not draw it again; the next fight does, before its swing.
+  f.Npc().UpdateServerMovement({ 1, 0, 0 }, { 0, 0, 90 },
+                               f.Npc().GetServerMovementSpeeds().walk);
+  REQUIRE_FALSE(f.Npc().GetServerMovementMessage().data.isWeapDrawn);
+  REQUIRE_FALSE(f.Attack());
+  REQUIRE(f.Npc().IsWeaponDrawn());
+
+  // Only a living server NPC.
+  f.Npc().SetServerControlled(false);
+  REQUIRE_THROWS_AS(f.Npc().SheatheServerWeapon(), std::invalid_argument);
 }
 
 TEST_CASE("A disconnected observer receives no later server NPC movement or health events",

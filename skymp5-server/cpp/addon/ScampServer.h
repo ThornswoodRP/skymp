@@ -93,6 +93,7 @@ public:
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
+  Napi::Value SheatheNpcWeapon(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedFormCount(const Napi::CallbackInfo& info);
   Napi::Value SetNpcPlacementExclusions(const Napi::CallbackInfo& info);
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);

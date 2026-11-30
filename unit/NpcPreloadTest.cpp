@@ -463,7 +463,8 @@ TEST_CASE("Server authority revokes hosting, persists and streams a complete sna
   REQUIRE(recovered.GetFormAt<MpActor>(id).IsServerControlled());
   REQUIRE(recovered.GetFormAt<MpActor>(id).GetPos() == position);
   REQUIRE_THROWS(npc.UpdateServerMovement({ NAN, 0, 0 }, { 0, 0, 0 }, 60));
-  REQUIRE_THROWS(npc.UpdateServerMovement(position, { 0, 0, 0 }, 301));
+  REQUIRE_THROWS(npc.UpdateServerMovement(
+    position, { 0, 0, 0 }, npc.GetServerMovementSpeeds().run + 1));
 
   // A new observer arrives after the final movement, with no later tick.
   DoConnect(p, 1);

@@ -130,6 +130,8 @@ export interface ScampServer {
   };
   setNpcServerControlled(formId: number, controlled: boolean): void;
   setNpcDifficultyTier(formId: number, tier: number): void;
+  /** Thornswood #7312. A speed above the NPC's walkSpeed is a run, played as
+   * one in every game; none above its runSpeed. */
   updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number): void;
   stopNpcMovement(formId: number): void;
   getNavmeshRecords(cellOrWorldId: number, pos?: number[]): number[];
@@ -143,6 +145,9 @@ export interface ScampServer {
     runtimeLifeIdentity: string;
     meleeReach: number; meleeAllowance: number;
     canSwim: boolean; canFly: boolean; immobile: boolean;
+    /** Thornswood #7312. The forward walk and run of the race's movement
+     * types, or the defaults'; absent for people. */
+    walkSpeed?: number; runSpeed?: number;
     aggression: number; confidence: number; combatTarget: number;
     /** Authored aggro radius: warn, warn or attack, attack; all 0 when off (#6493). */
     aggroRadius: [number, number, number];
@@ -152,6 +157,8 @@ export interface ScampServer {
     source: number; target: number; reaction: number;
   }[];
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
+  sheatheNpcWeapon(formId: number): void;
   getLoadedFormCount(): number;
   setNpcPlacementExclusions(formIds: number[]): void;
   /** Thornswood #7476. On: a character's name reaches only the games of
