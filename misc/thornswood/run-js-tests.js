@@ -5,7 +5,10 @@
 // each in its own node, and fails when any of them fails. A new test in
 // either folder runs on the next pull request without a workflow line of its
 // own. One that cannot run on a CI runner has a line in
-// misc/thornswood/tests-off-ci.txt saying why, and is left out.
+// misc/thornswood/tests-off-ci.txt saying why, and is left out. So are the
+// server tests that load the built server addon over the game's masters:
+// misc/thornswood/test-server-addon.js runs them in the Windows build job,
+// which has both (Thornswood #6971).
 //
 // Thornswood #7100. Until 27 Nov 2026 each of these was a workflow step by
 // name, and a test nobody added a step for ran nowhere: ten of the twelve
@@ -41,13 +44,14 @@ function offCi() {
 
 function tests() {
   const off = offCi();
+  const withAddon = new Set(require('./test-server-addon.js').TESTS);
   const run = [];
   for (const f of FOLDERS) {
     const dir = path.join(ROOT, f.dir);
     for (const name of fs.readdirSync(dir).sort()) {
       if (!f.match.test(name)) continue;
       const rel = path.join(f.dir, name).split(path.sep).join('/');
-      if (!off.has(rel)) run.push(rel);
+      if (!off.has(rel) && !withAddon.has(rel)) run.push(rel);
     }
   }
   return run;
