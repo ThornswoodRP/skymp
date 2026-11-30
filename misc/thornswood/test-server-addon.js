@@ -25,9 +25,8 @@
 //   argv 4  godMode: a folder for its world; npcPreload: the mode, and it
 //           runs once in each of its four
 //
-// Writes only its own folder under the system's temp folder, which it removes.
+// Writes only its own folder beside the masters' folder, which it removes.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 
@@ -68,13 +67,22 @@ if (require.main === module) {
     process.exit(1);
   }
 
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-server-addon-'));
+  // The load order points into a game's Data folder, as on an installed
+  // game: the masters, and the scripts folder the server lists when it
+  // starts with that folder as its dataDir (npcPreload does). The masters'
+  // own folder has no scripts folder, so the Data folder is made beside it, on the
+  // same drive, with each master linked in, not copied (Skyrim.esm alone is
+  // about 240 MB).
+  const work = fs.mkdtempSync(path.join(path.dirname(data), 'tw-server-addon-'));
   let failed = 0;
   try {
+    const gameData = path.join(work, 'Data');
+    fs.mkdirSync(path.join(gameData, 'scripts'), { recursive: true });
+    for (const m of MASTERS) fs.linkSync(path.join(data, m), path.join(gameData, m));
     const order = path.join(work, 'installed.json');
-    fs.writeFileSync(order, JSON.stringify({ loadOrder: MASTERS.map(m => path.join(data, m)) }, null, 2));
+    fs.writeFileSync(order, JSON.stringify({ loadOrder: MASTERS.map(m => path.join(gameData, m)) }, null, 2));
     console.log('addon   ' + addon);
-    console.log('masters ' + data + ' (' + MASTERS.join(', ') + ')');
+    console.log('masters ' + data + ' (' + MASTERS.join(', ') + '), linked into ' + gameData);
     console.log('');
     let n = 0;
     for (const r of RUNS) {
