@@ -13,16 +13,16 @@
 // gets while no cursor was drawn, or half a click, is the fault.
 
 namespace {
-constexpr size_t kLeft = 0;
-constexpr size_t kRight = 2;
+constexpr size_t kPressLeft = 0;
+constexpr size_t kPressRight = 2;
 
-struct Page
+struct PressPage
 {
   std::vector<size_t> downs, ups;
 };
 
-void Button(PagePresses& p, Page& page, size_t button, bool down,
-            bool cursorDrawn)
+void PressButton(PagePresses& p, PressPage& page, size_t button, bool down,
+                 bool cursorDrawn)
 {
   if (p.Press(button, down, cursorDrawn))
     (down ? page.downs : page.ups).push_back(button);
@@ -33,13 +33,13 @@ TEST_CASE("A click where the cursor is drawn reaches the page whole",
           "[PagePresses]")
 {
   PagePresses p;
-  Page page;
-  Button(p, page, kLeft, true, true);
-  REQUIRE(p.PageHolds(kLeft));
-  Button(p, page, kLeft, false, true);
-  REQUIRE(page.downs == std::vector<size_t>{ kLeft });
-  REQUIRE(page.ups == std::vector<size_t>{ kLeft });
-  REQUIRE_FALSE(p.PageHolds(kLeft));
+  PressPage page;
+  PressButton(p, page, kPressLeft, true, true);
+  REQUIRE(p.PageHolds(kPressLeft));
+  PressButton(p, page, kPressLeft, false, true);
+  REQUIRE(page.downs == std::vector<size_t>{ kPressLeft });
+  REQUIRE(page.ups == std::vector<size_t>{ kPressLeft });
+  REQUIRE_FALSE(p.PageHolds(kPressLeft));
 }
 
 TEST_CASE("A click made before any cursor was drawn never reaches the page",
@@ -49,25 +49,25 @@ TEST_CASE("A click made before any cursor was drawn never reaches the page",
   // read of the mouse after the data load, before a frame had drawn the
   // cursor, and came up 77 ms later, by when it was drawn.
   PagePresses p;
-  Page page;
-  Button(p, page, kLeft, true, false);
-  Button(p, page, kLeft, false, true);
+  PressPage page;
+  PressButton(p, page, kPressLeft, true, false);
+  PressButton(p, page, kPressLeft, false, true);
   REQUIRE(page.downs.empty());
   REQUIRE(page.ups.empty());
-  REQUIRE_FALSE(p.PageHolds(kLeft));
+  REQUIRE_FALSE(p.PageHolds(kPressLeft));
 }
 
 TEST_CASE("The next click once the cursor is drawn goes through",
           "[PagePresses]")
 {
   PagePresses p;
-  Page page;
-  Button(p, page, kLeft, true, false);
-  Button(p, page, kLeft, false, false);
-  Button(p, page, kLeft, true, true);
-  Button(p, page, kLeft, false, true);
-  REQUIRE(page.downs == std::vector<size_t>{ kLeft });
-  REQUIRE(page.ups == std::vector<size_t>{ kLeft });
+  PressPage page;
+  PressButton(p, page, kPressLeft, true, false);
+  PressButton(p, page, kPressLeft, false, false);
+  PressButton(p, page, kPressLeft, true, true);
+  PressButton(p, page, kPressLeft, false, true);
+  REQUIRE(page.downs == std::vector<size_t>{ kPressLeft });
+  REQUIRE(page.ups == std::vector<size_t>{ kPressLeft });
 }
 
 TEST_CASE("A click begun with the cursor drawn finishes after it is gone",
@@ -77,23 +77,23 @@ TEST_CASE("A click begun with the cursor drawn finishes after it is gone",
   // from one panel to the next); the page still hears the button come up,
   // or it would think it held for the rest of the session.
   PagePresses p;
-  Page page;
-  Button(p, page, kLeft, true, true);
-  Button(p, page, kLeft, false, false);
-  REQUIRE(page.downs == std::vector<size_t>{ kLeft });
-  REQUIRE(page.ups == std::vector<size_t>{ kLeft });
+  PressPage page;
+  PressButton(p, page, kPressLeft, true, true);
+  PressButton(p, page, kPressLeft, false, false);
+  REQUIRE(page.downs == std::vector<size_t>{ kPressLeft });
+  REQUIRE(page.ups == std::vector<size_t>{ kPressLeft });
 }
 
 TEST_CASE("Each button is its own press", "[PagePresses]")
 {
   PagePresses p;
-  Page page;
-  Button(p, page, kRight, true, false);
-  Button(p, page, kLeft, true, true);
-  Button(p, page, kRight, false, true);
-  Button(p, page, kLeft, false, true);
-  REQUIRE(page.downs == std::vector<size_t>{ kLeft });
-  REQUIRE(page.ups == std::vector<size_t>{ kLeft });
+  PressPage page;
+  PressButton(p, page, kPressRight, true, false);
+  PressButton(p, page, kPressLeft, true, true);
+  PressButton(p, page, kPressRight, false, true);
+  PressButton(p, page, kPressLeft, false, true);
+  REQUIRE(page.downs == std::vector<size_t>{ kPressLeft });
+  REQUIRE(page.ups == std::vector<size_t>{ kPressLeft });
 }
 
 TEST_CASE("An up with no down handed over is not handed over", "[PagePresses]")
@@ -101,8 +101,8 @@ TEST_CASE("An up with no down handed over is not handed over", "[PagePresses]")
   // The button went down while the game had the mouse and came up after a
   // panel took the focus.
   PagePresses p;
-  Page page;
-  Button(p, page, kLeft, false, true);
+  PressPage page;
+  PressButton(p, page, kPressLeft, false, true);
   REQUIRE(page.ups.empty());
   REQUIRE_FALSE(p.Press(7, true, true));
 }
