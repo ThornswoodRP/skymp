@@ -155,6 +155,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
+      InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
       InstanceMethod("setNpcPlacementExclusions", &ScampServer::SetNpcPlacementExclusions),
       InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
@@ -2027,11 +2028,24 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     auto pos = NapiHelper::ExtractNiPoint3(info[1], "pos");
     auto angle = NapiHelper::ExtractNiPoint3(info[2], "angle");
     auto speed = NapiHelper::ExtractDouble(info[3], "speed");
-    if (!std::isfinite(speed) || speed < 0 || speed > 300) {
-      throw std::invalid_argument("speed must be finite and from 0 to 300");
+    // No faster than the NPC's run: MpActor::UpdateServerMovement (#7312).
+    if (!std::isfinite(speed) || speed < 0) {
+      throw std::invalid_argument("speed must be finite and not negative");
     }
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
       pos, angle, static_cast<float>(speed));
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #7312. Puts a server NPC's weapon away when its fight ends.
+Napi::Value ScampServer::SheatheNpcWeapon(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    partOne->worldState.GetFormAt<MpActor>(id).SheatheServerWeapon();
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -2267,6 +2281,12 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("canSwim", (raceFlags & espm::RACE::kSwims) != 0);
     result.Set("canFly", (raceFlags & espm::RACE::kFlies) != 0);
     result.Set("immobile", (raceFlags & espm::RACE::kImmobile) != 0);
+    // Thornswood #7312. What a wander and a chase or a flight move at.
+    if (!actor.IsCreatedAsPlayer() && actor.GetProfileId() < 0) {
+      const auto speeds = actor.GetServerMovementSpeeds();
+      result.Set("walkSpeed", speeds.walk);
+      result.Set("runSpeed", speeds.run);
+    }
     result.Set("combatTarget", actor.GetServerCombatTarget());
     auto factions = Napi::Array::New(info.Env());
     size_t i = 0;

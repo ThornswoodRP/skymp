@@ -82,6 +82,15 @@ public:
     // ATKR, as stored: the race whose attacks this one uses. A form id local
     // to the record's file.
     uint32_t attackRace = 0;
+
+    // THORNSWOOD (Thornswood #7312). WKMV and RNMV, as stored: the movement
+    // types (MOVT) the race walks and runs with, form ids local to the
+    // record's file; 0 when the race names none, and the game then uses the
+    // Default Object Manager's (DOBJ DMWL and DMRN). Of Skyrim.esm's 99
+    // races 42 name them; every playable race, wolves and trolls leave them
+    // to the defaults.
+    uint32_t walkMovementType = 0;
+    uint32_t runMovementType = 0;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

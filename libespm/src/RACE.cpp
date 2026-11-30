@@ -26,6 +26,10 @@ RACE::Data RACE::GetData(
         result.spells.emplace(*reinterpret_cast<const uint32_t*>(data));
       } else if (!std::memcmp(type, "ATKR", 4) && size >= 4) {
         std::memcpy(&result.attackRace, data, 4);
+      } else if (!std::memcmp(type, "WKMV", 4) && size >= 4) {
+        std::memcpy(&result.walkMovementType, data, 4);
+      } else if (!std::memcmp(type, "RNMV", 4) && size >= 4) {
+        std::memcpy(&result.runMovementType, data, 4);
       } else if (!std::memcmp(type, "ATKD", 4) && size >= 16) {
         Data::Attack attack;
         std::memcpy(&attack.flags, data + 12, 4);

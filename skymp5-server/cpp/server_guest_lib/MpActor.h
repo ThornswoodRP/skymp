@@ -73,6 +73,18 @@ public:
   int GetNpcDifficultyTier() const;
   float GetNpcHealthMultiplier() const;
   float GetNpcDamageMultiplier() const;
+  // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
+  // forward run of its race's movement types (RACE WKMV and RNMV), or of the
+  // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,
+  // as the game picks them. Throws when the plugins do not say.
+  struct ServerMovementSpeeds
+  {
+    float walk = 0.f;
+    float run = 0.f;
+  };
+  ServerMovementSpeeds GetServerMovementSpeeds() const;
+  // A speed above the NPC's walk is a run, and every game plays it as one.
+  // No faster than its run.
   void UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
                             float speed);
   void StopServerMovement();
@@ -84,6 +96,9 @@ public:
   void DrawServerWeapon(std::chrono::steady_clock::time_point at =
                           std::chrono::steady_clock::now());
   std::chrono::steady_clock::time_point GetServerWeaponDrawnAt() const;
+  // Thornswood #7312. Puts a server NPC's weapon away in every game, when
+  // its fight is over. Nothing when it is already away.
+  void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
 
   bool IsSpellLearned(uint32_t spellId) const; // including from base

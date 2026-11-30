@@ -24,6 +24,7 @@
 #include "LVLN.h"
 #include "MGEF.h"
 #include "MISC.h"
+#include "MOVT.h"
 #include "NAVM.h"
 #include "NPC_.h"
 #include "OTFT.h"

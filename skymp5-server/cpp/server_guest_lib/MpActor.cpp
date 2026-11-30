@@ -21,6 +21,7 @@
 #include "gamemode_events/EatItemEvent.h"
 #include "gamemode_events/ReadBookEvent.h"
 #include "gamemode_events/RespawnEvent.h"
+#include "libespm/IterateFields.h"
 #include "libespm/espm.h"
 #include "papyrus-vm/Utils.h"
 #include "script_objects/EspmGameObject.h"
@@ -30,6 +31,7 @@
 #include <vector>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -89,6 +91,11 @@ struct MpActor::Impl
   // THORNSWOOD PATCH (Thornswood #3159). See MpActor::BenchStock.
   std::optional<MpActor::BenchStock> benchStock;
   float serverMovementSpeed = 0;
+  // Thornswood #7312. See MpActor::UpdateServerMovement.
+  bool serverMovementRunning = false;
+  // The race the speeds were read for, and the speeds.
+  std::optional<std::pair<uint32_t, MpActor::ServerMovementSpeeds>>
+    serverMovementSpeeds;
   uint32_t serverCombatTarget = 0;
   std::chrono::steady_clock::time_point serverCombatUntil{};
   // Thornswood #6720. See MpActor::DrawServerWeapon.
@@ -533,6 +540,81 @@ void MpActor::SetServerControlled(bool controlled)
   }
 }
 
+// Thornswood #7312. A named movement type that is not a readable MOVT counts
+// as none. Until 30 Nov 2026 every server NPC was sent "Walking"
+// whatever its speed, so a chase or a flight played as a walk in every game,
+// and the speed was bounded at 300, below a person's run (370).
+MpActor::ServerMovementSpeeds MpActor::GetServerMovementSpeeds() const
+{
+  const auto raceId = GetRaceId();
+  if (pImpl->serverMovementSpeeds &&
+      pImpl->serverMovementSpeeds->first == raceId) {
+    return pImpl->serverMovementSpeeds->second;
+  }
+  auto world = GetParent();
+  if (!world || !world->HasEspm()) {
+    throw std::runtime_error("NPC movement speeds need the plugins");
+  }
+  auto& browser = world->GetEspm().GetBrowser();
+  auto& cache = world->GetEspmCache();
+  const auto movementType = [&](uint32_t id) {
+    return id ? espm::Convert<espm::MOVT>(browser.LookupById(id).rec) : nullptr;
+  };
+  const espm::MOVT *walkType = nullptr, *runType = nullptr;
+  const auto raceLookup = browser.LookupById(raceId);
+  if (const auto race = espm::Convert<espm::RACE>(raceLookup.rec)) {
+    const auto data = race->GetData(cache);
+    if (data.walkMovementType) {
+      walkType = movementType(raceLookup.ToGlobalId(data.walkMovementType));
+    }
+    if (data.runMovementType) {
+      runType = movementType(raceLookup.ToGlobalId(data.runMovementType));
+    }
+  }
+  if (!walkType || !runType) {
+    // The Default Object Manager's DNAM: pairs of a four letter key and a
+    // form id. Each file's DOBJ sets only the keys it names, the rest are
+    // zero (Update.esm names 10 of its 363, Dragonborn.esm 27 of 346), and
+    // the game keeps the last value each key was given in load order. So the
+    // winning record alone has no DMWL or DMRN: Skyrim.esm's gives them.
+    constexpr uint32_t kDefaultObjectManager = 0x31;
+    const auto versions = browser.LookupByIdAll(kDefaultObjectManager);
+    for (auto it = versions.rbegin(); it != versions.rend(); ++it) {
+      const auto& defaults = *it;
+      if (!defaults.rec || !(defaults.rec->GetType() == "DOBJ")) continue;
+      espm::IterateFields_(
+        defaults.rec,
+        [&](const char* type, uint32_t size, const char* data) {
+          if (std::memcmp(type, "DNAM", 4)) return;
+          for (uint32_t i = 0; i + 8 <= size; i += 8) {
+            uint32_t id = 0;
+            std::memcpy(&id, data + i + 4, 4);
+            if (!walkType && !std::memcmp(data + i, "DMWL", 4)) {
+              walkType = movementType(defaults.ToGlobalId(id));
+            } else if (!runType && !std::memcmp(data + i, "DMRN", 4)) {
+              runType = movementType(defaults.ToGlobalId(id));
+            }
+          }
+        },
+        cache);
+      if (walkType && runType) break;
+    }
+  }
+  if (!walkType || !runType) {
+    throw std::runtime_error("NPC race has no readable movement type");
+  }
+  // A movement type that does not move forward (0) leaves the NPC standing.
+  ServerMovementSpeeds speeds;
+  speeds.walk = walkType->GetData(cache).forwardWalk;
+  speeds.run = runType->GetData(cache).forwardRun;
+  if (!std::isfinite(speeds.walk) || !std::isfinite(speeds.run) ||
+      speeds.walk < 0 || speeds.run < 0) {
+    throw std::runtime_error("NPC movement type has invalid forward speeds");
+  }
+  pImpl->serverMovementSpeeds = std::make_pair(raceId, speeds);
+  return speeds;
+}
+
 void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
                                   float speed)
 {
@@ -541,9 +623,14 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
   }
   if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
       !std::isfinite(angle.x) || !std::isfinite(angle.y) || !std::isfinite(angle.z) ||
-      !std::isfinite(speed) || speed < 0 || speed > 300 ||
+      !std::isfinite(speed) || speed < 0 ||
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
+  }
+  const auto speeds =
+    speed > 0 ? GetServerMovementSpeeds() : ServerMovementSpeeds{};
+  if (speed > speeds.run) {
+    throw std::invalid_argument("NPC movement faster than its run");
   }
   if (pos != GetPos()) {
     SetPos(pos, SetPosMode::CalledByServerMovement);
@@ -552,6 +639,7 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
     SetAngle(angle, SetAngleMode::CalledByServerMovement);
   }
   pImpl->serverMovementSpeed = speed;
+  pImpl->serverMovementRunning = speed > speeds.walk;
   SendServerStateToObservers(GetServerMovementMessage(), false);
 }
 
@@ -576,7 +664,9 @@ UpdateMovementMessage MpActor::GetServerMovementMessage() const
   msg.data.rot = { angle.x, angle.y, angle.z };
   msg.data.healthPercentage = GetActorValues().healthPercentage;
   msg.data.speed = IsDead() || IsDisabled() ? 0 : pImpl->serverMovementSpeed;
-  msg.data.runMode = msg.data.speed > 0 ? "Walking" : "Standing";
+  msg.data.runMode = msg.data.speed <= 0 ? "Standing"
+    : pImpl->serverMovementRunning      ? "Running"
+                                        : "Walking";
   msg.data.isDead = IsDead();
   msg.data.isWeapDrawn = IsWeaponDrawn();
   msg.data.isInJumpState = GetAnimationVariableBool("bInJumpState");
@@ -625,6 +715,21 @@ void MpActor::DrawServerWeapon(std::chrono::steady_clock::time_point at)
 std::chrono::steady_clock::time_point MpActor::GetServerWeaponDrawnAt() const
 {
   return pImpl->serverWeaponDrawnAt;
+}
+
+// Thornswood #7312. Until 30 Nov 2026 nothing put a server NPC's weapon away:
+// the draw before its first swing (DrawServerWeapon) was the only write, and
+// every movement message carries the flag, so after one fight it wandered
+// with its weapon out in every game. The gamemode calls this when the fight
+// or the flight ends; the next fight draws again before its first swing.
+void MpActor::SheatheServerWeapon()
+{
+  if (!IsServerControlled() || IsDead() || IsDisabled()) {
+    throw std::invalid_argument("Sheathing a weapon requires a living server NPC");
+  }
+  if (!IsWeaponDrawn()) return;
+  SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
+  SendServerStateToObservers(GetServerMovementMessage(), true);
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
