@@ -670,6 +670,10 @@ export declare function once(eventName: 'menuClose', callback: (event: MenuClose
 export declare function on(eventName: 'browserMessage', callback: (event: BrowserMessageEvent) => void): EventHandle
 export declare function once(eventName: 'browserMessage', callback: (event: BrowserMessageEvent) => void): EventHandle
 
+/** An axe impact in the local player's wood-chopping animation. */
+export declare function on(eventName: 'woodChopImpact', callback: () => void): EventHandle
+export declare function once(eventName: 'woodChopImpact', callback: () => void): EventHandle
+
 export declare function on(eventName: 'consoleMessage', callback: (event: ConsoleMessageEvent) => void): EventHandle
 export declare function once(eventName: 'consoleMessage', callback: (event: ConsoleMessageEvent) => void): EventHandle
 

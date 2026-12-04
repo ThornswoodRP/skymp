@@ -30,7 +30,9 @@
 
 #include "IPC.h" // IPC::Call
 
+#include <atomic>
 #include <chrono>
+#include <string_view>
 
 CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -70,6 +72,61 @@ private:
   bool helloSaid = false;
 };
 
+
+class PlayerWoodChopSink : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
+{
+public:
+  void Update()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextAttach) {
+      nextAttach = now + std::chrono::milliseconds(500);
+      // The player graph can change after a load or camera switch. The
+      // event source ignores an existing registration for this sink.
+      if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+        player->AddAnimationGraphEventSink(this);
+      }
+    }
+
+    if (pending.exchange(false, std::memory_order_relaxed)) {
+      EventsApi::SendEvent("woodChopImpact", {});
+    }
+  }
+
+  RE::BSEventNotifyControl ProcessEvent(
+    const RE::BSAnimationGraphEvent* event,
+    RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
+  {
+    if (!event || !event->holder || event->holder->GetFormID() != 0x14) {
+      return RE::BSEventNotifyControl::kContinue;
+    }
+
+    // animobjectchoploop.hkx marks each impact with this sound annotation.
+    // The graph can expose its name whole or separate the payload from the tag.
+    const std::string_view tag = event->tag;
+    if (tag == "SoundPlay.NPCHumanWoodChop" ||
+        tag == "SoundPlay . NPCHumanWoodChop" ||
+        (tag == "SoundPlay" &&
+         std::string_view(event->payload) == "NPCHumanWoodChop")) {
+      // Graph notifications can arrive off-thread. JS is called only on
+      // a game update, with multiple copies in one update coalesced.
+      pending.store(true, std::memory_order_relaxed);
+    }
+    return RE::BSEventNotifyControl::kContinue;
+  }
+
+  void Clear() { pending.store(false, std::memory_order_relaxed); }
+
+private:
+  std::chrono::steady_clock::time_point nextAttach{};
+  std::atomic_bool pending{ false };
+};
+
+// Skyrim owns the event sources. Keep the sink alive for the whole game.
+PlayerWoodChopSink playerWoodChopSink;
+}
+
+namespace {
 class CommonExecutionListener : public TickListener
 {
   friend class SkyrimPlatform;
@@ -156,6 +213,7 @@ private:
     nativeCallRequirements.jsThrQ->Update(env);
     jsPromiseTaskQueue.Update(env);
     TextApi::OnUpdate();
+    playerWoodChopSink.Update();
     EventsApi::SendEvent("update", {});
   }
 
@@ -370,6 +428,7 @@ private:
 
   void ClearState()
   {
+    playerWoodChopSink.Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();
     taskQueue.Clear();
