@@ -2,6 +2,7 @@
 #include "WorldState.h"
 #include "PendingSaveBatch.h"
 #include "database_drivers/FileDatabase.h"
+#include "script_classes/PapyrusObjectReference.h"
 #include "save_storages/ISaveStorage.h"
 #include "save_storages/AsyncSaveStorage.h"
 #include <chrono>
@@ -138,6 +139,67 @@ void SetProgress(MpActor& actor, const std::string& value)
 {
   actor.SetPropertyValueDump("thornswoodQuests", value, false, false);
 }
+}
+
+TEST_CASE("Papyrus animations remain live without saving the reference",
+          "[save-pump][Papyrus][ObjectReference]")
+{
+  PartOne server;
+  server.AttachEspm(&GetEspmLoader());
+  auto storage = std::make_shared<CallbackFileStorage>();
+  server.AttachSaveStorage(storage);
+  auto& actor = AddHuman(server);
+  constexpr uint32_t observerId = 0xff000abd;
+  DoConnect(server, 0);
+  server.CreateActor(observerId, { 2, 2, 2 }, 0, 0x3c, 43);
+  server.SetUserActor(0, observerId);
+  auto& observer = server.worldState.GetFormAt<MpActor>(observerId);
+  auto appearance = jAppearance["data"];
+  appearance["raceId"] = 0x13746; // NordRace, Skyrim.esm
+  GiveStoredAppearance(actor, appearance);
+  MpObjectReference::Subscribe(&actor, &observer);
+  REQUIRE(actor.GetListeners().count(&observer) == 1);
+  SetProgress(actor, "1");
+  server.Tick();
+  REQUIRE(storage->writes > 0);
+  const auto writes = storage->writes;
+  server.Messages().clear();
+
+  PapyrusObjectReference papyrus;
+  const std::string animation = "IdleForceDefaultState";
+  const char* function = nullptr;
+  SECTION("PlayAnimation")
+  {
+    function = "PlayAnimation";
+    papyrus.PlayAnimation(actor.ToVarValue(), { VarValue(animation) });
+  }
+  SECTION("PlayAnimationAndWait")
+  {
+    function = "PlayAnimationAndWait";
+    papyrus.PlayAnimationAndWait(
+      actor.ToVarValue(), { VarValue(animation), VarValue("IdleStop") });
+  }
+  CHECK(actor.GetChangeForm().lastAnimation == animation);
+  server.Tick();
+  CHECK(storage->writes == writes);
+  size_t snippets = 0;
+  for (const auto& message : server.Messages()) {
+    if (message.userId == 0 && message.j["t"] == MsgType::SpSnippet &&
+        message.j["function"] == function) {
+      ++snippets;
+      CHECK(message.reliable);
+      CHECK(message.j["selfId"] == actor.GetFormId());
+      CHECK(message.j["arguments"][0] == animation);
+    }
+  }
+  CHECK(snippets == 1);
+
+  SetProgress(actor, "2");
+  server.Tick();
+  CHECK(storage->writes == writes + 1);
+  CHECK(storage->Read(actor).dynamicFields.GetValueDump("thornswoodQuests") ==
+        "2");
+  CHECK_FALSE(storage->Read(actor).lastAnimation.has_value());
 }
 
 TEST_CASE("Inline save callbacks preserve newer metadata", "[save-pump]")

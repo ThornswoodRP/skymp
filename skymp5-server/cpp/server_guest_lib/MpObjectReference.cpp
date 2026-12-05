@@ -1377,9 +1377,12 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
 
 void MpObjectReference::SetLastAnimation(const std::string& lastAnimation)
 {
-  EditChangeForm([&](MpChangeForm& changeForm) {
-    changeForm.lastAnimation = lastAnimation;
-  });
+  // Keep the animation for nearby clients. The save format omits it.
+  EditChangeForm(
+    [&](MpChangeForm& changeForm) {
+      changeForm.lastAnimation = lastAnimation;
+    },
+    Mode::NoRequestSave);
 }
 
 void MpObjectReference::SetNodeTextureSet(const std::string& node,
