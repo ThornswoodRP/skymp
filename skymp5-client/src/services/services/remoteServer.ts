@@ -663,6 +663,9 @@ export class RemoteServer extends ClientListener {
     const ownerIsLoaded = (): boolean => {
       const pc = Game.getPlayer();
       if (!pc?.is3DLoaded()) { return false; }
+      // A returning character can walk away while the same connection's
+      // inventory is settling. Only the first arrival needs the spawn cell.
+      if (!creation && ownerArrived) { return true; }
       const location = pc.getWorldSpace()?.getFormID() || pc.getParentCell()?.getFormID();
       if (location !== msg.transform.worldOrCell) { return false; }
       if (pc.getWorldSpace()) {
