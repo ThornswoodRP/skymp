@@ -188,6 +188,26 @@ function fixture(save = false, options = {}) {
   const exterior = fixture(true, {exterior: true}); exterior.spawn(true); await exterior.advance(30);
   exterior.move(4000); exterior.changeCell(10); await exterior.advance(300);
   assert.equal(exterior.opens, 0, 'crossing an exterior cell cannot open creation in the same worldspace');
+  const returningOptions = {exterior: true, nativeDelay: 20, returning: true};
+  const returning = fixture(false, returningOptions);
+  returning.spawn(); await returning.advance(100);
+  assert.equal(returning.settling, false, 'the original visit has finished loading its pack');
+  returning.emit('connectionDisconnect');
+  returning.emit('connectionAccepted');
+  returningOptions.entries = [{baseId: 100, count: 2}, {baseId: 101, count: 1}];
+  returning.spawn(); await returning.advance(22);
+  assert.equal(returning.settling, true, 'the same character is back while native pack work is still pending');
+  returning.move(4097); returning.changeCell(10);
+  await returning.advance(1500);
+  assert.equal(returning.settling, false, 'crossing into the next exterior cell after rejoining does not freeze the pack');
+  assert.equal(returning.items.get(100), 2);
+  assert.equal(returning.items.get(101), 1);
+  const beforeArrival = fixture(false, {exterior: true, sourceCell: 10, returning: true});
+  beforeArrival.spawn(); await beforeArrival.advance(60);
+  assert.equal(beforeArrival.settling, true, 'the source exterior cell cannot settle a returning character’s pack');
+  assert.equal(beforeArrival.items.size, 0);
+  beforeArrival.changeCell(9); await beforeArrival.advance(100);
+  assert.equal(beforeArrival.settling, false, 'the expected arrival cell enables pack settlement');
   for (const initialMenu of [false, true]) {
     const f = fixture(); f.spawn(initialMenu); if (!initialMenu) f.emit('setRaceMenuOpenMessage', {open: true});
     await f.advance(10);
