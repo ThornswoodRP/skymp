@@ -17,6 +17,7 @@ void EventManager::InitCustom()
   manager->EmplaceEvent("consoleMessage");
   manager->EmplaceEvent("ipcMessage");
   manager->EmplaceEvent("woodChopImpact");
+  manager->EmplaceEvent("mainMenuOpened");
 
   // skse messages
   manager->EmplaceEvent("skyrimLoaded");
