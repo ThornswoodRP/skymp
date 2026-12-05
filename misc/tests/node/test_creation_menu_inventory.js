@@ -19,6 +19,7 @@ assert.equal(diff(distinct, {entries: []}, true).entries.length, 2, 'names and c
 function fixture(save = false, options = {}) {
   let frame = 0, loadedAt = 20, paused = false, opens = 0, removals = 0;
   let initialInventory, firstMoveInventory, baseResets = 0, appearanceApplies = 0, moveCalls = 0;
+  let lastReconciled;
   const items = new Map(), worn = new Set(), jobs = [], onceHandlers = {update: [], tick: []}, onHandlers = {update: []};
   const hands = new Map(); let equipFailures = options.equipFailures || 0;
   let rejectedAdds = options.rejectedAdds || 0, positionX = options.pos?.[0] ?? 1, cellId = options.sourceCell || 9;
@@ -50,6 +51,7 @@ function fixture(save = false, options = {}) {
     return [{baseId, count, ...(worn.has(baseId) ? {worn: true} : {})}];
   })});
   const applyInventory = (_actor, expected) => {
+    lastReconciled = expected;
     if (paused || rejectedAdds-- > 0) return; // Native rejects before enqueueing, not at execution.
     for (const e of diff(expected, inventory(), true).entries) {
       jobs.push({at: frame + (options.nativeDelay || 2), run: () => {
@@ -120,7 +122,7 @@ function fixture(save = false, options = {}) {
       for (let k = 0; k < 8; k++) await Promise.resolve();
     }
   };
-  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
+  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
 }
 
 (async () => {
@@ -170,6 +172,19 @@ function fixture(save = false, options = {}) {
   const preload = fixture(true); preload.spawn(true); await preload.advance(3, false);
   assert.ok(preload.initialInventory, 'initial load must receive inventory before room loading');
   assert.deepEqual(JSON.parse(JSON.stringify(preload.initialInventory)), {entries: [{baseId: 100, count: 1, worn: true}, {baseId: 101, count: 1, worn: true}]}, 'creation inventory must reach loadGame before the room is loaded');
+  const savedPack = [
+    {baseId: 100, count: 1, worn: true},
+    {baseId: 101, count: 1, worn: true},
+    {baseId: 416920, count: 2, name: 'Bread (14 days left)'},
+    {baseId: 200, count: 1, health: 1.2, enchantmentId: 501},
+  ];
+  const resumed = fixture(true, {entries: savedPack});
+  resumed.spawn(true); await resumed.advance(3, false);
+  assert.equal(resumed.initialInventory, undefined,
+    'a resumed RaceMenu uses ordinary post-load reconciliation for saved metadata');
+  await resumed.advance(100);
+  assert.deepEqual(JSON.parse(JSON.stringify(resumed.lastReconciled.entries)), savedPack,
+    'post-load reconciliation receives the original names, health and enchantments');
   const exterior = fixture(true, {exterior: true}); exterior.spawn(true); await exterior.advance(30);
   exterior.move(4000); exterior.changeCell(10); await exterior.advance(300);
   assert.equal(exterior.opens, 0, 'crossing an exterior cell cannot open creation in the same worldspace');

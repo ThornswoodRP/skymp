@@ -1023,7 +1023,15 @@ export class RemoteServer extends ClientListener {
 
             logTrace(this, `loading game in world/cell`, msg.transform.worldOrCell.toString(16));
             const loadGameService = this.controller.lookupListener(LoadGameService);
-            const initialInventory = creation ? this.ownerInventory : undefined;
+            // A reopened RaceMenu may belong to an unfinished save with
+            // named provisions or other item metadata. The synthetic save
+            // can encode only basic items. Settle the original inventory
+            // through the normal owner path before opening RaceMenu.
+            const inventory = this.ownerInventory;
+            const initialInventory = creation && inventory?.entries.every(entry =>
+              Object.keys(entry).every(key =>
+                key === 'baseId' || key === 'count' || key === 'worn' || key === 'wornLeft'))
+              ? inventory : undefined;
             loadGameService.loadGame(
               msg.transform.pos,
               msg.transform.rot,
