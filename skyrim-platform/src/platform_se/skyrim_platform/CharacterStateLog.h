@@ -48,22 +48,22 @@ public:
     }
   };
 
-  // Whether s, read at now (milliseconds), is a line for the log. It is when
-  // it differs from the state read before it and this minute's lines are not
-  // spent. leftOut is set to how many changes were not written since the last
-  // line that was.
+  // Write changes up to the minute's limit. Once the window rolls over,
+  // also report any state that stayed where a skipped change left it.
+  // leftOut counts the changes skipped since the last line.
   bool Write(State s, int64_t now, int* leftOut)
   {
     s.flags &= kFlagsKept;
-    if (seen && s == last) {
-      return false;
-    }
-    seen = true;
-    last = s;
     if (now - windowStart >= kWindowMs) {
       windowStart = now;
       written = 0;
     }
+    const bool changed = !seen || !(s == last);
+    if (!changed && (notWritten == 0 || written >= kLinesPerWindow)) {
+      return false;
+    }
+    seen = true;
+    last = s;
     if (written >= kLinesPerWindow) {
       ++notWritten;
       return false;

@@ -70,5 +70,19 @@ int main()
     Check("the first line of the next minute says how many were left out",
           saidLeft > 3000);
   }
+  {
+    CharacterStateLog log;
+    for (int i = 0; i < CharacterStateLog::kLinesPerWindow; ++i) {
+      log.Write(S(i % 2 == 0 ? 0 : 2, 0, 0, true), i * 16, nullptr);
+    }
+    const auto stuck = S(0, 0, canPitch, true);
+    Check("a new state still respects the current window's limit",
+          !log.Write(stuck, 1000, nullptr));
+    int left = -1;
+    Check("a suppressed state that persists is written in the next window",
+          log.Write(stuck, CharacterStateLog::kWindowMs, &left) && left == 1);
+    Check("the same state does not keep writing after that",
+          !log.Write(stuck, CharacterStateLog::kWindowMs + 16, nullptr));
+  }
   return failed ? 1 : 0;
 }
