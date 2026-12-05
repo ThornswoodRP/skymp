@@ -664,6 +664,10 @@ export declare function once(eventName: 'effectStart', callback: (event: ActiveE
 export declare function on(eventName: 'menuOpen', callback: (event: MenuOpenEvent) => void): EventHandle
 export declare function once(eventName: 'menuOpen', callback: (event: MenuOpenEvent) => void): EventHandle
 
+/** The native Main Menu opened. Delivered on tick without access to Papyrus. */
+export declare function on(eventName: 'mainMenuOpened', callback: () => void): EventHandle
+export declare function once(eventName: 'mainMenuOpened', callback: () => void): EventHandle
+
 export declare function on(eventName: 'menuClose', callback: (event: MenuCloseEvent) => void): EventHandle
 export declare function once(eventName: 'menuClose', callback: (event: MenuCloseEvent) => void): EventHandle
 

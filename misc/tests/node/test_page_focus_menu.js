@@ -25,6 +25,13 @@ function check(name, ok) {
   if (!ok) failed++;
 }
 
+const nativeMenu = read('BrowserApiTilted.cpp');
+check('only an opening Main Menu is dispatched on the Papyrus-free tick',
+  /if\s*\(event->opening\s*&&\s*event->menuName\s*==\s*RE::MainMenu::MENU_NAME\)\s*\{\s*EventHandler::SendSimpleEventOnTick\("mainMenuOpened"\);/.test(nativeMenu));
+check('mainMenuOpened is a registered native tick event',
+  /EmplaceEvent\("mainMenuOpened"\)/.test(read('EventManager.cpp')) &&
+  /void EventHandler::SendSimpleEventOnTick[\s\S]*?AddTickTask\(/.test(read('EventHandler.cpp')));
+
 const CURSOR = 'Cursor Menu', FOCUS = 'SkyrimPlatform Page Focus';
 const USES_CURSOR = 0x4, ASSIGN_CURSOR = 0x10000;
 

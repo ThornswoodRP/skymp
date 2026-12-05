@@ -1,6 +1,7 @@
 #include <NirnLabUIPlatformAPI/API.h>
 
 #include "BrowserApiTilted.h"
+#include "EventHandler.h"
 #include "NullPointerException.h"
 #include "PageFocusMenu.h"
 #include "TPOverlayService.h"
@@ -166,6 +167,10 @@ public:
       spdlog::info("{} {}, the game's pause count {}", event->menuName.c_str(),
                    event->opening ? "opened" : "closed",
                    ui ? static_cast<int>(ui->numPausesGame) : -1);
+      // The paused title may never deliver the normal Papyrus menu event.
+      if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
+        EventHandler::SendSimpleEventOnTick("mainMenuOpened");
+      }
     }
     return RE::BSEventNotifyControl::kContinue;
   }
