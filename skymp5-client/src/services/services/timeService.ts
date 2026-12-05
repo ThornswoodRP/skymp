@@ -1,9 +1,8 @@
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 
-// Thornswood #3156: the world is 4E 252 in 2026 (Thornswood's lore/README.md),
-// fifty years after the civil war, and a real year is a year of the Fourth Era,
-// as a real day is a day of the calendar. Upstream counts 2020 as 4E 199.
-const FOURTH_ERA_YEAR_IN_2026 = 252;
+// Thornswood #8043: the world is 4E 205 in 2026, after Skyrim's Civil War and
+// the Dragon Crisis. Each real year advances the Fourth Era by one year.
+const FOURTH_ERA_YEAR_IN_2026 = 205;
 
 export function gameYearOf(date: Date) {
     return date.getUTCFullYear() - 2026 + FOURTH_ERA_YEAR_IN_2026;

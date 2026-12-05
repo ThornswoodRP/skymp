@@ -2,11 +2,8 @@
 //
 //     node skymp5-client/test-game-year.js
 //
-// Thornswood #3156. The map shows the game's date, and its year said 4E 205 in
-// 2026: TimeService wrote the year as the real one minus 2020 plus 199, which
-// is upstream's count. Thornswood's world is 4E 252 in 2026 (its lore/README.md),
-// so the year is now the real one minus 2026 plus 252, and it still turns with
-// the real year, as the day and the month turn with the real day.
+// Thornswood's 4E 205 date in 2026, advanced each real year (#8043).
+// The game calendar and its map use the same Skyrim globals.
 //
 // WHAT THIS RUNS. The real timeService.ts, with its TypeScript types taken off
 // (node's own module.stripTypeScriptTypes, Node 22.13 or newer, or the
@@ -120,35 +117,35 @@ yes('timeService.ts loads and listens for update', !!r);
 
 if (r) {
   const g = r.at('2026-10-26T15:46:00Z');
-  yes('26 October 2026 is the 26th of Frostfall, 4E 252',
-    g[0x37] === 26 && g[0x36] === 9 && g[0x35] === 252);
+  yes('26 October 2026 is the 26th of Frostfall, 4E 205',
+    g[0x37] === 26 && g[0x36] === 9 && g[0x35] === 205);
   yes('the hour is the real one in UTC', Math.abs(g[0x38] - (15 + 46 / 60)) < 1e-9);
 
   const n = rig().at('2027-01-01T00:30:00Z');
-  yes('the year turns with the real year: 1 January 2027 is the 1st of Morning Star, 4E 253',
-    n[0x37] === 1 && n[0x36] === 0 && n[0x35] === 253);
+  yes('the year turns with the real year: 1 January 2027 is the 1st of Morning Star, 4E 206',
+    n[0x37] === 1 && n[0x36] === 0 && n[0x35] === 206);
 
   const e = rig().at('2026-12-31T23:59:00Z');
-  yes('the last minute of 2026 is still 4E 252, the 31st of Evening Star',
-    e[0x37] === 31 && e[0x36] === 11 && e[0x35] === 252);
+  yes('the last minute of 2026 is still 4E 205, the 31st of Evening Star',
+    e[0x37] === 31 && e[0x36] === 11 && e[0x35] === 205);
 
   // hoursOffset moves the whole date, so a server that sets one has the year
   // turn at its own midnight, with the day and the month.
   const o = rig(2).at('2026-12-31T23:00:00Z');
-  yes('an hoursOffset of 2 turns the year with the day: 23:00 UTC on 31 December is 4E 253',
-    o[0x37] === 1 && o[0x36] === 0 && o[0x35] === 253);
+  yes('an hoursOffset of 2 turns the year with the day: 23:00 UTC on 31 December is 4E 206',
+    o[0x37] === 1 && o[0x36] === 0 && o[0x35] === 206);
 
   // An already matching hour must not keep a saved world's old date (#4661).
   const hour = 12 + 34 / 60;
-  const matching = rig(0, { 0x38: hour, 0x37: 1, 0x36: 0, 0x35: 201 });
+  const matching = rig(0, { 0x38: hour, 0x37: 1, 0x36: 0, 0x35: 252 });
   const m = matching.at('2026-11-26T12:34:00Z');
-  yes('a matching hour still corrects a stale day, month and year',
-    m[0x37] === 26 && m[0x36] === 10 && m[0x35] === 252);
+  yes('a matching hour still corrects a date saved under the old year anchor',
+    m[0x37] === 26 && m[0x36] === 10 && m[0x35] === 205);
   yes('matching-hour date correction leaves the hour and elapsed days alone',
     !matching.writes.includes(0x38) && !matching.writes.includes(0x39) && m[0x39] === 12345.5);
 
   for (const seconds of [-30, 30]) {
-    const drift = rig(0, { 0x38: hour + seconds / 3600, 0x37: 25, 0x36: 10, 0x35: 252 });
+    const drift = rig(0, { 0x38: hour + seconds / 3600, 0x37: 25, 0x36: 10, 0x35: 205 });
     const d = drift.at('2026-11-26T12:34:00Z');
     yes('sub-minute hour drift still corrects the day: ' + seconds,
       d[0x37] === 26);
@@ -159,17 +156,17 @@ if (r) {
       !drift.writes.includes(0x36) && !drift.writes.includes(0x35));
   }
 
-  const midnight = rig(0, { 0x38: 0, 0x37: 26, 0x36: 10, 0x35: 252 }).at('2026-11-27T00:00:00Z');
+  const midnight = rig(0, { 0x38: 0, 0x37: 26, 0x36: 10, 0x35: 205 }).at('2026-11-27T00:00:00Z');
   yes('midnight corrects the previous day even when the hour is already zero',
-    midnight[0x37] === 27 && midnight[0x36] === 10 && midnight[0x35] === 252);
-  const newYear = rig(0, { 0x38: 0, 0x37: 31, 0x36: 11, 0x35: 252 }).at('2027-01-01T00:00:00Z');
+    midnight[0x37] === 27 && midnight[0x36] === 10 && midnight[0x35] === 205);
+  const newYear = rig(0, { 0x38: 0, 0x37: 31, 0x36: 11, 0x35: 205 }).at('2027-01-01T00:00:00Z');
   yes('midnight at new year corrects all three date fields with a matching hour',
-    newYear[0x37] === 1 && newYear[0x36] === 0 && newYear[0x35] === 253);
-  const offset = rig(2, { 0x38: 1, 0x37: 31, 0x36: 11, 0x35: 252 }).at('2026-12-31T23:00:00Z');
+    newYear[0x37] === 1 && newYear[0x36] === 0 && newYear[0x35] === 206);
+  const offset = rig(2, { 0x38: 1, 0x37: 31, 0x36: 11, 0x35: 205 }).at('2026-12-31T23:00:00Z');
   yes('matching-hour correction uses the existing offset across the year boundary',
-    offset[0x37] === 1 && offset[0x36] === 0 && offset[0x35] === 253);
+    offset[0x37] === 1 && offset[0x36] === 0 && offset[0x35] === 206);
 
-  const correct = rig(0, { 0x38: hour, 0x37: 26, 0x36: 10, 0x35: 252 });
+  const correct = rig(0, { 0x38: hour, 0x37: 26, 0x36: 10, 0x35: 205 });
   correct.at('2026-11-26T12:34:00Z');
   yes('an already-correct calendar writes only the existing TimeScale adjustment',
     JSON.stringify(correct.writes) === JSON.stringify([0x3a]) && correct.globals[0x3a] === 1.2);
