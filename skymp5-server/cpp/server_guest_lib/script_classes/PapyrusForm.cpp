@@ -92,9 +92,8 @@ VarValue PapyrusForm::HasKeyword(VarValue self,
 
   const auto& selfRec = GetRecordPtr(self);
   if (selfRec.rec) {
-    auto keywordIds = selfRec.rec->GetKeywordIds(g_dummyCache);
-    for (auto rawId : keywordIds) {
-      auto globalId = selfRec.ToGlobalId(rawId);
+    auto keywordIds = selfRec.GetGlobalKeywordIds(g_dummyCache);
+    for (auto globalId : keywordIds) {
       if (globalId == keywordRec.ToGlobalId(keywordRec.rec->GetId())) {
         return VarValue(true);
       }

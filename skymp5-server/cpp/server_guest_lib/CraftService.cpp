@@ -622,19 +622,6 @@ std::optional<std::vector<uint32_t>> CraftService::DisenchantEffects(
   return effects;
 }
 
-std::vector<uint32_t> CraftService::WorkbenchKeywordIds(
-  const espm::LookupResult& workbenchBase, espm::CompressedFieldsCache& cache)
-{
-  std::vector<uint32_t> res;
-  if (!workbenchBase.rec) {
-    return res;
-  }
-  for (uint32_t keywordId : workbenchBase.rec->GetKeywordIds(cache)) {
-    res.push_back(workbenchBase.ToGlobalId(keywordId));
-  }
-  return res;
-}
-
 bool CraftService::IsEnchanter(uint32_t workbenchId)
 {
   auto& form = partOne.worldState.LookupFormById(workbenchId);
@@ -654,8 +641,8 @@ bool CraftService::IsEnchanter(uint32_t workbenchId)
   // furniture borrows. The Dragonborn staff enchanter shares the menu but
   // cannot disenchant, and carries DLC2StaffEnchanter.
   bool enchanting = false;
-  for (uint32_t keywordId : base.rec->GetKeywordIds(cache)) {
-    const auto keyword = br.LookupById(base.ToGlobalId(keywordId)).rec;
+  for (uint32_t keywordId : base.GetGlobalKeywordIds(cache)) {
+    const auto keyword = br.LookupById(keywordId).rec;
     const char* editorId = keyword ? keyword->GetEditorId(cache) : nullptr;
     if (!editorId) {
       continue;
@@ -851,11 +838,11 @@ std::optional<CraftService::Craft> CraftService::WorkOut(
     from one log of firewood exactly as its recipe asks, came to the gamemode
     as a craft with no recipe ("Recipe not found, asking the gamemode", 26
     and 29 Nov 2026), so it was never worked as the recipe it was. Mapped
-    through the base's own plugin as WorldState::HasKeyword and IsEnchanter
-    already do.
+    through the base's own plugin by LookupResult::GetGlobalKeywordIds
+    (#8116).
   */
   std::vector<uint32_t> workbenchKeywordIds =
-    WorkbenchKeywordIds(workbenchBase, cache);
+    workbenchBase.GetGlobalKeywordIds(cache);
 
   auto recipesList =
     FindRecipe(me, workbenchKeywordIds, br, inputObjects, resultObjectId);

@@ -426,10 +426,10 @@ VarValue PapyrusActor::WornHasKeyword(VarValue self,
           return VarValue::None();
         }
         const auto keywordIds =
-          res.rec->GetKeywordIds(worldState->GetEspmCache());
+          res.GetGlobalKeywordIds(worldState->GetEspmCache());
         if (std::any_of(keywordIds.begin(), keywordIds.end(),
                         [&](uint32_t keywordId) {
-                          return res.ToGlobalId(keywordId) ==
+                          return keywordId ==
                             keywordRec.ToGlobalId(keywordRec.rec->GetId());
                         })) {
           return VarValue(true);

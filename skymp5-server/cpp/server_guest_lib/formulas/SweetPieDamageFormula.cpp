@@ -79,11 +79,13 @@ float SweetPieDamageFormula::CalculateDamage(const MpActor& aggressor,
   const uint32_t weaponFormId = hitData.source;
   auto& espmCache = aggressor.GetParent()->GetEspmCache();
 
-  const auto& keywordIds = aggressor.GetParent()
-                             ->GetEspm()
-                             .GetBrowser()
-                             .LookupById(weaponFormId)
-                             .rec->GetKeywordIds(espmCache);
+  // THORNSWOOD PATCH (Thornswood #8116): by global id, so GetData<KYWD>
+  // finds a plugin's own keyword and not another record.
+  const auto keywordIds = aggressor.GetParent()
+                            ->GetEspm()
+                            .GetBrowser()
+                            .LookupById(weaponFormId)
+                            .GetGlobalKeywordIds(espmCache);
   std::vector<const char*> keywordNames;
   keywordNames.reserve(keywordIds.size());
   for (const uint32_t id : keywordIds) {

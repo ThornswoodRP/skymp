@@ -39,12 +39,11 @@ float ConditionFunctions::SkympGetDamageSourceHasKeyword::Execute(
     }
 
     std::vector<uint32_t> keywordIds =
-      hitSource.rec->GetKeywordIds(actor.GetParent()->GetEspmCache());
+      hitSource.GetGlobalKeywordIds(actor.GetParent()->GetEspmCache());
 
-    if (std::any_of(keywordIds.begin(), keywordIds.end(),
-                    [&](uint32_t keywordId) {
-                      return hitSource.ToGlobalId(keywordId) == parameter1;
-                    })) {
+    if (std::any_of(
+          keywordIds.begin(), keywordIds.end(),
+          [&](uint32_t keywordId) { return keywordId == parameter1; })) {
       return 1.f;
     }
   }

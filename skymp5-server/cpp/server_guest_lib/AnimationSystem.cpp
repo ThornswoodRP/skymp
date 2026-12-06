@@ -237,12 +237,14 @@ std::vector<uint32_t> AnimationSystem::GetWeaponKeywordFormIds(
   uint32_t baseId) const
 {
   auto& espmBrowser = worldState->GetEspm().GetBrowser();
-  const espm::RecordHeader* record = espmBrowser.LookupById(baseId).rec;
-  if (!record) {
+  const espm::LookupResult weapon = espmBrowser.LookupById(baseId);
+  if (!weapon.rec) {
     spdlog::error("espm record not found. baseId {:#x}", baseId);
     return {};
   }
-  return record->GetKeywordIds(worldState->GetEspmCache());
+  // THORNSWOOD PATCH (Thornswood #8116): by global id, so GetData<KYWD>
+  // finds a plugin's own keyword and not another record.
+  return weapon.GetGlobalKeywordIds(worldState->GetEspmCache());
 }
 
 std::vector<std::string_view> AnimationSystem::GetWeaponKeywords(
