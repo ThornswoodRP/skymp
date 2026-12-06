@@ -622,6 +622,19 @@ std::optional<std::vector<uint32_t>> CraftService::DisenchantEffects(
   return effects;
 }
 
+std::vector<uint32_t> CraftService::WorkbenchKeywordIds(
+  const espm::LookupResult& workbenchBase, espm::CompressedFieldsCache& cache)
+{
+  std::vector<uint32_t> res;
+  if (!workbenchBase.rec) {
+    return res;
+  }
+  for (uint32_t keywordId : workbenchBase.rec->GetKeywordIds(cache)) {
+    res.push_back(workbenchBase.ToGlobalId(keywordId));
+  }
+  return res;
+}
+
 bool CraftService::IsEnchanter(uint32_t workbenchId)
 {
   auto& form = partOne.worldState.LookupFormById(workbenchId);
@@ -825,8 +838,24 @@ std::optional<CraftService::Craft> CraftService::WorkOut(
     return std::nullopt;
   }
 
+  /*
+    THORNSWOOD PATCH (Thornswood #4695). The bench's keywords by global id.
+
+    GetKeywordIds gives a KWDA as the record holds it: each keyword by its
+    own plugin's master list. ConsiderRecipeCandidate compares them with the
+    recipe's bench keyword by global id, so a bench whose keyword is its own
+    plugin's matched no recipe at all unless that plugin's place in the load
+    order happened to equal its number of masters. Skyrim.esm's benches were
+    fine, because its own ids are its global ids. Thornswood-Content.esp's
+    woodworking bench was not: on the live server every craft at it, a flute
+    from one log of firewood exactly as its recipe asks, came to the gamemode
+    as a craft with no recipe ("Recipe not found, asking the gamemode", 26
+    and 29 Nov 2026), so it was never worked as the recipe it was. Mapped
+    through the base's own plugin as WorldState::HasKeyword and IsEnchanter
+    already do.
+  */
   std::vector<uint32_t> workbenchKeywordIds =
-    workbenchBase.rec->GetKeywordIds(cache);
+    WorkbenchKeywordIds(workbenchBase, cache);
 
   auto recipesList =
     FindRecipe(me, workbenchKeywordIds, br, inputObjects, resultObjectId);
