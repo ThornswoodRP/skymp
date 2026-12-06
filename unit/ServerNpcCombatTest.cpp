@@ -1249,8 +1249,8 @@ TEST_CASE("Server NPC difficulty tiers expose scaled maximum health without chan
   const float humanBaseline = f.Human().GetBaseValues().health;
   REQUIRE(baseline > 0);
   REQUIRE(f.Npc().GetNpcDifficultyTier() == 0);
-  const std::array<float, 5> health = { 1.f, 1.f, 1.25f, 1.5f, 2.f };
-  for (int tier = 0; tier <= 4; ++tier) {
+  const std::array<float, 6> health = { 1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f };
+  for (int tier = 0; tier <= 5; ++tier) {
     f.Npc().SetNpcDifficultyTier(tier);
     REQUIRE(f.Npc().GetNpcDifficultyTier() == tier);
     REQUIRE_THAT(f.Npc().GetBaseValues().health,
@@ -1267,7 +1267,7 @@ TEST_CASE("Difficulty tier validation is atomic and restricted to server owned N
   f.Npc().SetNpcDifficultyTier(3);
   const auto health = f.Npc().GetBaseValues().health;
   REQUIRE_THROWS(f.Npc().SetNpcDifficultyTier(-1));
-  REQUIRE_THROWS(f.Npc().SetNpcDifficultyTier(5));
+  REQUIRE_THROWS(f.Npc().SetNpcDifficultyTier(6));
   REQUIRE(f.Npc().GetNpcDifficultyTier() == 3);
   REQUIRE(f.Npc().GetBaseValues().health == health);
   REQUIRE_THROWS(f.Human().SetNpcDifficultyTier(4));
@@ -1314,8 +1314,8 @@ TEST_CASE("Native NPC weapon and spell damage receive exactly one difficulty mul
   const auto humanSpell = f.p.CalculateDamage(f.Human(), f.Npc(), spell);
   REQUIRE(weaponBaseline > 0);
   REQUIRE(spellBaseline > 0);
-  const std::array<float, 5> damage = { 1.f, 1.f, 1.1f, 1.2f, 1.35f };
-  for (int tier = 0; tier <= 4; ++tier) {
+  const std::array<float, 6> damage = { 1.f, 1.f, 1.1f, 1.2f, 1.35f, 1.5f };
+  for (int tier = 0; tier <= 5; ++tier) {
     f.Npc().SetNpcDifficultyTier(tier);
     REQUIRE_THAT(f.p.CalculateDamage(f.Npc(), f.Human(), weapon),
       Catch::Matchers::WithinAbs(weaponBaseline * damage[tier], 0.001));
@@ -1336,9 +1336,9 @@ TEST_CASE("Native NPC weapon and spell damage receive exactly one difficulty mul
 TEST_CASE("Incoming human dagger and Flames hits use the scaled NPC health denominator",
           "[NpcDifficulty][ServerNpcCombat][PartOne][espm]")
 {
-  const std::array<float, 5> health = { 1.f, 1.f, 1.25f, 1.5f, 2.f };
+  const std::array<float, 6> health = { 1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f };
   for (const auto source : { kDagger, uint32_t(0x12fcd) }) {
-    for (int tier = 0; tier <= 4; ++tier) {
+    for (int tier = 0; tier <= 5; ++tier) {
       CombatFixture f;
       const auto baselineHealth = f.Npc().GetBaseValues().health;
       f.Npc().SetNpcDifficultyTier(tier);
