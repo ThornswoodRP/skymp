@@ -935,6 +935,74 @@ void MpObjectReference::SetInventory(const Inventory& inv)
   }
 }
 
+bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
+                                               const Inventory& firstInventory,
+                                               MpObjectReference& second,
+                                               const Inventory& secondInventory)
+{
+  if (&first == &second) {
+    throw std::runtime_error(
+      "SetInventoriesTogether - one reference given twice");
+  }
+  auto world = first.GetParent();
+  if (!world || world != second.GetParent()) {
+    throw std::runtime_error(
+      "SetInventoriesTogether - the references are not in one world");
+  }
+  if (first.blockSaving || second.blockSaving) {
+    return false;
+  }
+
+  struct Side
+  {
+    MpObjectReference& ref;
+    Inventory inventory;
+    Equipment equipment;
+    bool recordChanged = false;
+  };
+  Side sides[2] = { { first, firstInventory, first.ChangeForm().equipment },
+                    { second, secondInventory,
+                      second.ChangeForm().equipment } };
+  std::vector<std::pair<MpObjectReference*, MpChangeForm>> snapshots;
+  snapshots.reserve(2);
+  for (auto& side : sides) {
+    // The record keeps only worn pieces the new pack holds, as SetInventory
+    // keeps it (Thornswood #6717).
+    if (side.ref.AsActor()) {
+      side.recordChanged =
+        MpActor::DropWornPiecesThePackLacks(side.equipment, side.inventory);
+    }
+    auto snapshot = side.ref.GetChangeForm();
+    snapshot.inv = side.inventory;
+    snapshot.equipment = side.equipment;
+    snapshot.baseContainerAdded = true;
+    snapshots.emplace_back(&side.ref, std::move(snapshot));
+  }
+  if (!world->RequestPreparedSavesTogether(std::move(snapshots))) {
+    return false;
+  }
+  for (auto& side : sides) {
+    side.ref.CommitPreparedInventoryAndEquipment(std::move(side.inventory),
+                                                 std::move(side.equipment));
+  }
+
+  // Both packs are set and saved. Telling each owner is done for each on its
+  // own, so a failure to tell the first never keeps the second untold.
+  for (auto& side : sides) {
+    try {
+      side.ref.SendInventoryUpdate();
+      if (side.recordChanged) {
+        side.ref.AsActor()->PublishEquipment();
+      }
+    } catch (const std::exception& error) {
+      spdlog::error("SetInventoriesTogether {:x} - pack set and saved, but "
+                    "its owner was not told: {}",
+                    side.ref.GetFormId(), error.what());
+    }
+  }
+  return true;
+}
+
 void MpObjectReference::ValidateTransactionInventory(const Inventory& inventory)
 {
   uint64_t total = 0;

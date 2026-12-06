@@ -68,6 +68,7 @@ public:
   Napi::Value Set(const Napi::CallbackInfo& info);
   Napi::Value ValidateInventoryTransaction(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventory(const Napi::CallbackInfo& info);
+  Napi::Value SetInventoriesTogether(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventoryAndProperty(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetActorProperty(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetActorPropertyAndSpells(const Napi::CallbackInfo& info);

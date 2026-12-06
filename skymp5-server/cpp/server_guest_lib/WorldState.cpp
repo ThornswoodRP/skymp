@@ -503,6 +503,59 @@ bool WorldState::RequestPreparedSave(MpObjectReference& ref,
   return true;
 }
 
+namespace {
+// Thornswood #5814. Each prepared node replaces whatever its reference had
+// queued, the way QueueChangeForm replaces it. A lookup compares FormDescs,
+// which no longer copy (FormDesc.h), erasing frees a node, and inserting a
+// node that is already made allocates nothing, so this cannot fail partway.
+void InsertPreparedSaves(PendingChanges& pending,
+                         std::vector<PendingChanges::node_type>& nodes) noexcept
+{
+  for (auto& node : nodes) {
+    const auto found = pending.find(node.key());
+    if (found != pending.end()) {
+      pending.erase(found);
+    }
+    pending.insert(std::move(node));
+  }
+}
+}
+
+bool WorldState::RequestPreparedSavesTogether(
+  std::vector<std::pair<MpObjectReference*, MpChangeForm>>&& prepared)
+{
+  if (pImpl->formLoadingInProgress) {
+    return false;
+  }
+  for (size_t i = 0; i < prepared.size(); ++i) {
+    for (size_t j = i + 1; j < prepared.size(); ++j) {
+      if (prepared[i].first == prepared[j].first ||
+          prepared[i].second.formDesc == prepared[j].second.formDesc) {
+        throw std::runtime_error(
+          "RequestPreparedSavesTogether - two snapshots of one reference");
+      }
+    }
+  }
+  std::vector<PendingChanges::node_type> nodes;
+  nodes.reserve(prepared.size());
+  for (auto& [ref, snapshot] : prepared) {
+    const auto current = forms.find(ref->GetFormId());
+    if (ref->GetIdx() == FormIndex::g_invalidIdx || current == forms.end() ||
+        current->second.get() != ref ||
+        snapshot.formDesc != FormDesc::FromFormId(ref->GetFormId(), espmFiles)) {
+      return false;
+    }
+    // Each entry is made in a map of its own and taken out of it as a node,
+    // so every allocation happens here, before anything is queued.
+    PendingChanges staging;
+    const auto identity = snapshot.formDesc;
+    staging.emplace(identity, PendingSave{ std::move(snapshot), current->second });
+    nodes.push_back(staging.extract(staging.begin()));
+  }
+  InsertPreparedSaves(pImpl->pendingChanges, nodes);
+  return true;
+}
+
 const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   uint32_t formId, std::stringstream* optionalOutTrace)
 {

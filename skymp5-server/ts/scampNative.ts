@@ -119,6 +119,17 @@ export interface ScampServer {
       expectedEquipment: EquipmentSnapshot; replacementEquipment: EquipmentSnapshot;
       expectedLifeGeneration: number; expectedRuntimeIdentity: string}): boolean;
   getSavedInventoryReceipt(formId: number): string;
+  /** Thornswood #5814. Two forms' whole inventories set together, as
+   * set(id, 'inventory', ...) sets one, or neither: a trade's two packs.
+   * Every entry needs a base id and a count of at least 1, and no number may
+   * be past its native field (a count past 4294967295 throws, not wraps).
+   * True when both are set and both saves are queued in one batch. False,
+   * with neither set, when either form cannot be saved now or was replaced
+   * while the inventories were read. Throws, with neither set, for anything
+   * it refuses. A failure to tell an owner afterwards is logged, not thrown.
+   */
+  setInventoriesTogether(firstFormId: number, firstInventory: InventorySnapshot,
+    secondFormId: number, secondInventory: InventorySnapshot): boolean;
   /** Finds or queues a disabled furniture reference with its hidden marker
    * set. Bind the returned reference durably before positioning and enabling. */
   placeDisabledFurniture(baseId: number, placementMarker: string): number;

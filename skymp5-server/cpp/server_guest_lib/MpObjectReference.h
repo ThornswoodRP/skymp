@@ -175,6 +175,24 @@ public:
   void RemoveFromGridAndUnsubscribeAll();
 
   void SetInventory(const Inventory& inv);
+  // THORNSWOOD (Thornswood #5814). Two references' inventories set together,
+  // each as SetInventory sets one (an actor's equipment record loses the
+  // worn pieces its new pack lacks), or neither. Two SetInventory calls
+  // could not do that: each one's save request and send come after its
+  // pack is set, so a throw from the first left the first pack written and
+  // the second not. Here both new states, both save snapshots and both queue
+  // entries are made first, and only then are both packs set and both saves
+  // queued, by steps that cannot fail. The owners are told afterwards; a
+  // failure to tell one is logged and does not undo or stop anything.
+  // True when both are set and both saves are queued in the same batch.
+  // False, with neither changed, when either reference cannot be saved now
+  // (it is still loading, or is no longer the world's form for its id).
+  // Throws, with neither changed, for one reference given twice or two
+  // references of different worlds.
+  static bool SetInventoriesTogether(MpObjectReference& first,
+                                     const Inventory& firstInventory,
+                                     MpObjectReference& second,
+                                     const Inventory& secondInventory);
   static constexpr const char* kInventoryReceiptProperty = "_inventoryReceipt";
   const std::string& GetInventoryReceiptDump() const;
   static void ValidateTransactionInventory(const Inventory& inventory);
