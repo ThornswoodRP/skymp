@@ -74,6 +74,27 @@ An offline unsupported callback remains untouched. Physical bed occupancy and
 real server rest behavior still require native acceptance; the callback fixture
 does not prove bed recovery or claim that cancelling preserves bed occupancy.
 
+## Beds in a live world (Thornswood #6712)
+
+Read from the 1.6.1170 executable. A press on furniture whose first marker is
+a sleep marker (TESFurniture Activate, ID 17420, asking ID 17410) never puts
+the player in the bed: it runs the sleep check (ID 40443) and shows this
+picker (ID 52490), and the game lays the player down only when OK starts the
+hours. Live confirmations cancel that OK, so a bed was a picker nobody could
+use. In a live world the bed press now takes the game's own furniture branch
+(17420+0x185), the same one a chair takes: the player lies down, and
+furnitureEnter reaches the server's rest. Offline, and for every other
+furniture, the game's branch is unchanged. The 30-byte window at 17420+0xE7
+and its call to 17410 are checked before the 8 bytes at +0xFD are replaced,
+in a commit of its own after the menu set, so a differing bed site leaves the
+menus installed. The fixture executes the emitted stub for both answers of
+17410, live and offline.
+
+The sleep check also refuses when the player's waiting flag (+0xB0A bit 2,
+written by Game.SetInChargen's abDisableWaiting) is set, with sNoSleepInCell
+for a bed and sNoWaitInCell for the Wait key. The client no longer sets it
+(enforceLimitationsService.ts); this picker's OK is where hours are refused.
+
 ## UI scheduling
 
 [Skyrim Souls RE's 1.6.1170 implementation](https://github.com/Vermunds/SkyrimSoulsRE/blob/714c44301d9e278b3d0a609fb291de50cd17cf45/src/MenuProcessing.cpp)

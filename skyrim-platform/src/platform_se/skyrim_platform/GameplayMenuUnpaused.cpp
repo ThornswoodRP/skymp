@@ -361,6 +361,33 @@ std::uintptr_t Store(const P::Bytes& bytes)
 }
 }
 
+namespace {
+// Thornswood #6712: in a live world a bed takes the character like any
+// furniture instead of opening a picker whose OK is cancelled. Why, and the
+// bytes: platform_lib/GameplayMenuPatches.h, kBedWindow. Its own checked
+// write after the menu set, so a bed site that differs leaves the menus
+// installed and the beds as the game has them.
+void InstallBedPress(std::uintptr_t enabled)
+{
+  const auto window = REL::ID(17420).address() + P::kBedWindowOffset;
+  if (!P::BedWindowMatches(reinterpret_cast<const std::uint8_t*>(window)) ||
+      P::BedMarkerCallTarget(window) != REL::ID(17410).address()) {
+    logger::error("bed press: native bytes differ at {:X}; beds keep the game's Sleep/Wait branch",
+                  window - REL::Module::get().base());
+    return;
+  }
+  const auto site = window + P::kBedSite;
+  const P::Bytes before(P::kBedWindow + P::kBedSite,
+                        P::kBedWindow + P::kBedSite + P::kBedSiteSize);
+  const auto stub = Store(P::BedPress(enabled, window + P::kBedSleep, window + P::kBedFurniture));
+  if (!Commit({ { site, before, P::Branch(0xe9, site, stub, P::kBedSiteSize) } })) {
+    logger::error("bed press: not installed; beds keep the game's Sleep/Wait branch");
+    return;
+  }
+  logger::info("bed press: in a live world a bed takes the character like any furniture");
+}
+}
+
 void GameplayMenuUnpaused::InventoryChanged(bool opened)
 {
   g_inventoryLifetime.store(InventoryShortcut::NewLifetime(g_inventoryLifetime.load(), opened));
@@ -460,6 +487,7 @@ bool GameplayMenuUnpaused::Install()
   if (!Commit(patches)) { g_observers.Clear(); return false; }
   g_installed.store(true, std::memory_order_release);
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
+  InstallBedPress(enabled);
   return true;
 }
 
