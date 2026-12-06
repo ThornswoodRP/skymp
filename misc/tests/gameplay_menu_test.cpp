@@ -162,6 +162,47 @@ void Thunks()
     CHECK(out.result == std::uint32_t(!enabled && mode));
     CHECK(out.r11 == savedR11);
   }
+  // Thornswood #6712: a bed press. The game's sleep branch only offline and
+  // only for a bed; a live world, or any other furniture, uses the furniture.
+  for (std::uint32_t enabled : { 0u, 1u }) for (std::uint8_t bed : { 0, 1 }) {
+    Code code;
+    Output out;
+    constexpr std::uint64_t savedR11 = 0x0f1e2d3c4b5a6978;
+    A::Bytes entry{ 0x49, 0xbb };
+    A::Address(entry, savedR11);
+    entry.insert(entry.end(), { 0xb0, bed }); // 17410's answer in AL
+    A::Jump(entry, code.At(0x100));
+    code.Put(0, entry);
+    code.Put(0x100, A::BedPress(reinterpret_cast<std::uintptr_t>(&enabled),
+                                code.At(0x200), code.At(0x300)));
+    for (std::uint32_t furniture : { 0u, 1u }) {
+      A::Bytes finish{ 0x49, 0xba };
+      A::Address(finish, reinterpret_cast<std::uintptr_t>(&out));
+      finish.insert(finish.end(), { 0x41, 0xc7, 0x02, std::uint8_t(furniture + 1), 0, 0, 0,
+                                    0x4d, 0x89, 0x5a, 8, 0xc3 });
+      code.Put(furniture ? 0x300 : 0x200, finish);
+    }
+    code.Run();
+    CHECK(out.result == ((bed && !enabled) ? 1u : 2u));
+    CHECK(out.r11 == savedR11);
+  }
+  // The window is the game's: its marker call lands on 17410, and the two
+  // branches are the bytes after the JE and its target (17420+0x105, +0x185).
+  {
+    const auto window = std::uintptr_t(0x140269ce7);
+    std::array<std::uint8_t, sizeof(A::kBedWindow)> copy{};
+    std::memcpy(copy.data(), A::kBedWindow, copy.size());
+    CHECK(A::BedWindowMatches(copy.data()));
+    const auto at = reinterpret_cast<std::uintptr_t>(copy.data());
+    CHECK(A::BedMarkerCallTarget(at) - at + window == 0x140269490);
+    std::int32_t rel;
+    std::memcpy(&rel, A::kBedWindow + A::kBedSite + 4, sizeof(rel));
+    CHECK(A::kBedSite + A::kBedSiteSize == A::kBedSleep);
+    CHECK(A::kBedSleep + std::size_t(rel) == A::kBedFurniture);
+    CHECK(window + A::kBedSleep == 0x140269d05 && window + A::kBedFurniture == 0x140269d85);
+    copy[A::kBedSite + 1] ^= 1;
+    CHECK(!A::BedWindowMatches(copy.data()));
+  }
   auto branch = A::Branch(0xe9, 0x1000, 0x2000, 6);
   std::int32_t relative;
   std::memcpy(&relative, branch.data() + 1, sizeof(relative));
