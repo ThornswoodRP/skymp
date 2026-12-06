@@ -16,7 +16,10 @@
 #include <string>
 #include <vector>
 
-namespace {
+// Its own named namespace, tests included: the unit tests build as one
+// unity source, where another test's helpers of the same names
+// (LightPluginsTest.cpp) sit in the same translation unit.
+namespace keyword_ids_test {
 
 void U16(std::string& s, uint16_t v)
 {
@@ -162,8 +165,6 @@ std::unique_ptr<espm::CombineBrowser> Load(Plugins& p)
   return p.combiner.Combine();
 }
 
-}
-
 TEST_CASE("A bench's own keyword is named by its global id (Thornswood #4695)",
           "[Craft]")
 {
@@ -213,9 +214,9 @@ TEST_CASE("A bench carrying a master's keyword keeps that keyword's id "
 // What AnimationSystem::GetWeaponKeywordFormIds and SweetPieDamageFormula
 // read: the weapon's keyword ids, then each keyword's editor id by LookupById
 // (espm::GetData<KYWD>), matched against the stamina and damage settings.
-static std::vector<std::string> KeywordEditorIds(
-  const espm::CombineBrowser& br, const std::vector<uint32_t>& ids,
-  espm::CompressedFieldsCache& cache)
+std::vector<std::string> KeywordEditorIds(const espm::CombineBrowser& br,
+                                          const std::vector<uint32_t>& ids,
+                                          espm::CompressedFieldsCache& cache)
 {
   std::vector<std::string> res;
   for (uint32_t id : ids) {
@@ -249,4 +250,6 @@ TEST_CASE("A weapon's own keyword is named by its global id "
   REQUIRE(ids == std::vector<uint32_t>{ 0x02000805, 0x00000802 });
   REQUIRE(KeywordEditorIds(*br, ids, cache) ==
           std::vector<std::string>{ "OwnWeapTypeFlute", "BaseWeapTypeSword" });
+}
+
 }
