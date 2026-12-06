@@ -2090,8 +2090,9 @@ Napi::Value ScampServer::SetNpcDifficultyTier(const Napi::CallbackInfo& info)
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
     const auto tier = NapiHelper::ExtractDouble(info[1], "tier");
-    if (!std::isfinite(tier) || std::floor(tier) != tier || tier < 0 || tier > 4)
-      throw std::invalid_argument("tier must be an integer from 0 to 4");
+    if (!std::isfinite(tier) || std::floor(tier) != tier || tier < 0 ||
+        tier > MpActor::kMaxNpcDifficultyTier)
+      throw std::invalid_argument("tier must be an integer from 0 to 5");
     partOne->worldState.GetFormAt<MpActor>(id).SetNpcDifficultyTier(static_cast<int>(tier));
     return info.Env().Undefined();
   } catch (const std::exception& e) {

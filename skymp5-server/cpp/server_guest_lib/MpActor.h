@@ -69,6 +69,8 @@ public:
     return GetDynamicFields().GetValueDump("_skympServerControlled") == "true";
   }
   void SetServerControlled(bool controlled);
+  // Dungeon tiers 1 to 5 (Thornswood #8102); 0 is no tier.
+  static constexpr int kMaxNpcDifficultyTier = 5;
   void SetNpcDifficultyTier(int tier);
   int GetNpcDifficultyTier() const;
   float GetNpcHealthMultiplier() const;

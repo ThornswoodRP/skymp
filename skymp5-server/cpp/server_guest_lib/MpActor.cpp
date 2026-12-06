@@ -2948,28 +2948,33 @@ int MpActor::GetNpcDifficultyTier() const
   const auto saved = nlohmann::json::parse(
     GetDynamicFields().GetValueDump("_skympNpcDifficultyTier"));
   if (saved.is_null()) return 0;
-  if (!saved.is_number_integer() || saved < 0 || saved > 4)
+  if (!saved.is_number_integer() || saved < 0 || saved > kMaxNpcDifficultyTier)
     throw std::runtime_error("Invalid NPC difficulty tier");
   return saved.get<int>();
 }
 
 void MpActor::SetNpcDifficultyTier(int tier)
 {
-  if (tier < 0 || tier > 4 || !IsServerControlled() || IsCreatedAsPlayer() ||
+  if (tier < 0 || tier > kMaxNpcDifficultyTier || !IsServerControlled() ||
+      IsCreatedAsPlayer() ||
       GetProfileId() >= 0 || GetUserId() != Networking::InvalidUserId)
-    throw std::invalid_argument("Difficulty tier requires a server owned NPC and tier 0..4");
+    throw std::invalid_argument("Difficulty tier requires a server owned NPC and tier 0..5");
   SetPropertyValueDump("_skympNpcDifficultyTier", std::to_string(tier), false, false);
 }
 
 float MpActor::GetNpcHealthMultiplier() const
 {
-  static constexpr float values[] = {1.f, 1.f, 1.25f, 1.5f, 2.f};
+  static constexpr float values[kMaxNpcDifficultyTier + 1] = {
+    1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f
+  };
   return values[GetNpcDifficultyTier()];
 }
 
 float MpActor::GetNpcDamageMultiplier() const
 {
-  static constexpr float values[] = {1.f, 1.f, 1.1f, 1.2f, 1.35f};
+  static constexpr float values[kMaxNpcDifficultyTier + 1] = {
+    1.f, 1.f, 1.1f, 1.2f, 1.35f, 1.5f
+  };
   return values[GetNpcDifficultyTier()];
 }
 
