@@ -33,12 +33,11 @@ float ConditionFunctions::SkympWornHasKeywordCount::Execute(
     }
 
     std::vector<uint32_t> keywordIds =
-      res.rec->GetKeywordIds(worldState->GetEspmCache());
+      res.GetGlobalKeywordIds(worldState->GetEspmCache());
 
-    if (!std::any_of(keywordIds.begin(), keywordIds.end(),
-                     [&](uint32_t keywordId) {
-                       return res.ToGlobalId(keywordId) == parameter1;
-                     })) {
+    if (!std::any_of(
+          keywordIds.begin(), keywordIds.end(),
+          [&](uint32_t keywordId) { return keywordId == parameter1; })) {
       continue;
     }
 

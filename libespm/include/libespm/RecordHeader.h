@@ -29,6 +29,9 @@ public:
   void GetScriptData(
     ScriptData* out,
     CompressedFieldsCache& compressedFieldsCache) const noexcept;
+  // The KWDA as the record holds it: each keyword by its own plugin's master
+  // list, not by global id. LookupResult::GetGlobalKeywordIds gives the ids
+  // LookupById takes (Thornswood #8116).
   std::vector<uint32_t> GetKeywordIds(
     CompressedFieldsCache& compressedFieldsCache) const noexcept;
 

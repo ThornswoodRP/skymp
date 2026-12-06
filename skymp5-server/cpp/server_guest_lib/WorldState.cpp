@@ -1768,11 +1768,10 @@ bool WorldState::HasKeyword(uint32_t baseId, const char* keyword)
     return false;
   }
 
-  const auto keywordIds = lookupRes.rec->GetKeywordIds(GetEspmCache());
+  const auto keywordIds = lookupRes.GetGlobalKeywordIds(GetEspmCache());
 
   for (auto keywordId : keywordIds) {
-    auto keywordIdGlobal = lookupRes.ToGlobalId(keywordId);
-    auto rec = GetEspm().GetBrowser().LookupById(keywordIdGlobal).rec;
+    auto rec = GetEspm().GetBrowser().LookupById(keywordId).rec;
     if (rec && !Utils::stricmp(rec->GetEditorId(GetEspmCache()), keyword)) {
       return true;
     }

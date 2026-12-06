@@ -114,16 +114,15 @@ float ConditionFunctions::SpellHasKeyword::Execute(
     }
 
     std::vector<uint32_t> mgefKeywordIds =
-      mgefLookup.rec->GetKeywordIds(espmCache);
+      mgefLookup.GetGlobalKeywordIds(espmCache);
     spdlog::info("ConditionFunctions::SpellHasKeyword::Execute - MGEF {:x} "
                  "has {} keywords",
                  globalEffectId, mgefKeywordIds.size());
 
-    for (uint32_t localKeywordId : mgefKeywordIds) {
-      uint32_t globalKeywordId = mgefLookup.ToGlobalId(localKeywordId);
+    for (uint32_t globalKeywordId : mgefKeywordIds) {
       spdlog::info("ConditionFunctions::SpellHasKeyword::Execute - checking "
-                   "keyword local={:x}, global={:x} against target={:x}",
-                   localKeywordId, globalKeywordId, keywordId);
+                   "keyword global={:x} against target={:x}",
+                   globalKeywordId, keywordId);
       if (globalKeywordId == keywordId) {
         spdlog::info("ConditionFunctions::SpellHasKeyword::Execute - keyword "
                      "match found on MGEF {:x}, returning 1",
