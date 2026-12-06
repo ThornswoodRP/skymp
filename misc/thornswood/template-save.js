@@ -206,19 +206,25 @@ function rewrite(save, drop, replace) {
 // A starting save says where the character stands. It carries nothing in the
 // pack and nothing in the hands; the server sends what the character has.
 //
-// NOT DONE HERE: a third copy. Further on in the player's form, past the two
-// graphs and the actor values, the actor's own record names the axe twice
-// with the RightHand equip slot (0x13F42) between: at byte 17609 of the form
-// as the coc save had it, 01 00 00 00 41 37 90 41 3f 42 00 00 00 41 37 90
-// 00 00 00 00. Upstream's old Legendary Edition template, whose character held
-// nothing, has 22 bytes there in place of these 28, with no equip slot, and
-// nothing written about this part of the form (UESP leaves the rest of the
-// ACHR form unparsed) says how to read it, so it is not edited by guess. A
-// save the game itself writes of a character holding nothing is what replaces
-// it (Thornswood #7466).
+// THE THIRD COPY, AND WHY THE TEMPLATE WAS MADE AGAIN. Further on in the
+// player's form, past the two graphs and the actor values, the actor's own
+// record named the axe twice with the RightHand equip slot (0x13F42) between:
+// 01 00 00 00 41 37 90 41 3f 42 00 00 00 41 37 90 00 00 00 00. Nothing written
+// says how that part of an ACHR form is laid out (UESP leaves it unparsed), so
+// it was not edited by guess. On 6 Dec 2026 the template was made again
+// instead, by the game, on One: plain SkyrimSE 1.6.1170 from a folder holding
+// only the five masters and _ResourcePack, coc qasmoke from the main menu,
+// player.unequipall, player.additem f 1, save. That save names no hand slot
+// and no axe anywhere in the player's form; --write then emptied its pack and
+// dropped its saved locks. handProblems names any equip slot the player's form
+// points at, so a held item there cannot come back unseen.
 const PLAYER_REF = 0x14;
 const TYPE_ACHR = 1;
 const RIGHT_HAND_TYPE = 'iRightHandType';
+// Skyrim.esm's equip slots, as the save writes a RefID to them (type 1, a
+// form of the first master: 0x40 in the top bits): RightHand, LeftHand,
+// EitherHand, BothHands.
+const HAND_SLOTS = [0x13f42, 0x13f43, 0x13f44, 0x13f45];
 const GRAPH_INT = 1;
 
 function playerForm(save) {
@@ -325,6 +331,11 @@ function handProblems(save) {
     out.push('the pack holds ' + id + ' (count delta ' + e.delta + (e.worn ? ', worn' : '') + (e.wornLeft ? ', worn left' : '') + ')');
   }
   for (const t of h.rightHandTypes) if (t.value !== 0) out.push('a behaviour graph says iRightHandType ' + t.value);
+  for (const slot of HAND_SLOTS) {
+    const ref = Buffer.from([0x40 | (slot >> 16), (slot >> 8) & 0xff, slot & 0xff]);
+    const at = h.data.indexOf(ref);
+    if (at >= 0) out.push('the actor record names the hand slot ' + slot.toString(16) + ' at byte ' + at);
+  }
   return out;
 }
 
@@ -338,7 +349,7 @@ if (require.main === module) {
   console.log(found.length + ' REFR change form(s) in the template carry a lock' +
     (found.length ? ': ' + found.map((f) => name(save, f)).join(', ') : ''));
   const held = handProblems(save);
-  console.log(held.length ? 'the player is not bare: ' + held.join('; ') : 'the player\'s pack is empty and both graphs say nothing is in the right hand');
+  console.log(held.length ? 'the player is not bare: ' + held.join('; ') : 'the player\'s pack is empty, both graphs say nothing is in the right hand, and no hand slot is named');
   const bad = found.length > 0 || held.length > 0;
   if (process.argv.includes('--write')) {
     if (!bad) { console.log('nothing to write'); process.exit(0); }
