@@ -10,6 +10,12 @@ struct Equipment
   // but not worn.
   [[nodiscard]] std::string WornList() const;
 
+  // THORNSWOOD PATCH (Thornswood #4707). Gives each entry the name of a
+  // stack the server's pack holds of that record, never a name the game
+  // reported that the pack has no stack by. `record` is the equipment the
+  // server holds now. True when any name changed. Equipment.cpp says why.
+  bool TakeNamesFromPack(const Inventory& pack, const Inventory& record);
+
   // TODO: get rid in favor of Serialize
   nlohmann::json ToJson() const;
   static Equipment FromJson(const simdjson::dom::element& element);
