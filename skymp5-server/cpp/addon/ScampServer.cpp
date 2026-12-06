@@ -125,6 +125,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("set", &ScampServer::Set),
       InstanceMethod("compareAndSetInventory",
                      &ScampServer::CompareAndSetInventory),
+      InstanceMethod("setInventoriesTogether",
+                     &ScampServer::SetInventoriesTogether),
       InstanceMethod("compareAndSetInventoryAndProperty",
                      &ScampServer::CompareAndSetInventoryAndProperty),
       InstanceMethod("compareAndSetActorProperty",
@@ -670,13 +672,10 @@ uint32_t InventoryActorId(const Napi::Value& value)
   return static_cast<uint32_t>(number);
 }
 
-Inventory InventorySnapshot(const Napi::Value& value)
+// Each entry's numbers fit the native fields they are read into, so none is
+// cut short or wrapped by Inventory::FromJson.
+void CheckInventoryNumbers(const nlohmann::json& json)
 {
-  const auto dump = NapiHelper::Stringify(value.Env(), value);
-  if (dump.size() > 128 * 1024) {
-    throw std::runtime_error("Inventory snapshot exceeds 128 KiB");
-  }
-  const auto json = nlohmann::json::parse(dump);
   if (!json.is_object() || !json.contains("entries") ||
       !json.at("entries").is_array()) {
     throw std::runtime_error("Invalid inventory snapshot");
@@ -713,6 +712,16 @@ Inventory InventorySnapshot(const Napi::Value& value)
       }
     }
   }
+}
+
+Inventory InventorySnapshot(const Napi::Value& value)
+{
+  const auto dump = NapiHelper::Stringify(value.Env(), value);
+  if (dump.size() > 128 * 1024) {
+    throw std::runtime_error("Inventory snapshot exceeds 128 KiB");
+  }
+  const auto json = nlohmann::json::parse(dump);
+  CheckInventoryNumbers(json);
   auto inventory = Inventory::FromJson(json);
   if (inventory.ToJson() != json) {
     throw std::runtime_error(
@@ -741,6 +750,75 @@ Napi::Value ScampServer::CompareAndSetInventoryAndProperty(
   const Napi::CallbackInfo& info)
 {
   return CompareAndSetInventoryImpl(info, true);
+}
+
+// mp.setInventoriesTogether(firstId, firstInventory, secondId,
+// secondInventory) (Thornswood #5814): two people's packs, a trade's or a
+// sale's, set together or neither (MpObjectReference::SetInventoriesTogether).
+// Each inventory is what mp.set(id, 'inventory', ...) takes, but an entry
+// must have a base id and a count of at least 1, and no number may be past
+// its native field: a count past 4294967295 is refused here, not wrapped.
+// True when both are set and saved. False when neither is, because either
+// form cannot be saved now or was replaced while the inventories were read
+// (reading them can run the gamemode's own code). Throws, with neither set,
+// for anything it refuses.
+Napi::Value ScampServer::SetInventoriesTogether(const Napi::CallbackInfo& info)
+{
+  try {
+    const uint32_t ids[2] = { InventoryActorId(info[0]),
+                              InventoryActorId(info[2]) };
+    if (ids[0] == ids[1]) {
+      throw std::runtime_error("setInventoriesTogether needs two forms");
+    }
+    auto& world = partOne->worldState;
+    // Held, so neither form can be freed and its address given to another
+    // while the inventories are read.
+    std::shared_ptr<MpForm> held[2];
+    std::optional<uint64_t> runtime[2];
+    for (int i = 0; i < 2; ++i) {
+      held[i] = world.LookupFormById(ids[i]);
+      auto refr = held[i] ? held[i]->AsObjectReference() : nullptr;
+      if (!refr) {
+        throw std::runtime_error("setInventoriesTogether - form " +
+                                 std::to_string(ids[i]) +
+                                 " is not an object reference");
+      }
+      if (auto actor = refr->AsActor()) {
+        runtime[i] = actor->GetRuntimeIdentity();
+      }
+    }
+    Inventory inventories[2];
+    for (int i = 0; i < 2; ++i) {
+      const auto value = info[i * 2 + 1];
+      const auto json =
+        nlohmann::json::parse(NapiHelper::Stringify(info.Env(), value));
+      CheckInventoryNumbers(json);
+      for (const auto& entry : json["entries"]) {
+        if (entry.at("baseId") == 0 || entry.at("count") == 0) {
+          throw std::runtime_error(
+            "setInventoriesTogether - an entry with no base id or no count");
+        }
+      }
+      inventories[i] = Inventory::FromJson(json);
+    }
+    MpObjectReference* refs[2];
+    for (int i = 0; i < 2; ++i) {
+      if (world.LookupFormByIdNoLoad(ids[i]) != held[i]) {
+        return Napi::Boolean::New(info.Env(), false);
+      }
+      refs[i] = held[i]->AsObjectReference();
+      auto actor = refs[i]->AsActor();
+      if (runtime[i] && (!actor || !actor->HasRuntimeIdentity(*runtime[i]))) {
+        return Napi::Boolean::New(info.Env(), false);
+      }
+    }
+    return Napi::Boolean::New(
+      info.Env(),
+      MpObjectReference::SetInventoriesTogether(*refs[0], inventories[0],
+                                                *refs[1], inventories[1]));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
 }
 
 Napi::Value ScampServer::CompareAndSetActorProperty(const Napi::CallbackInfo& info)

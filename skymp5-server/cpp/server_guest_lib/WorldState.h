@@ -25,6 +25,8 @@ class MerchantTransferController;
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #ifdef AddForm
 #  undef AddForm
@@ -109,6 +111,15 @@ public:
   // Stages a complete snapshot before a caller's nonthrowing live commit.
   // False means saving is suspended or the reference is no longer registered.
   bool RequestPreparedSave(MpObjectReference& ref, MpChangeForm&& snapshot);
+  // THORNSWOOD (Thornswood #5814). Stages every snapshot, each of a different
+  // reference, or none of them: everything that can fail (each reference
+  // still registered, each queue entry made) happens before the first one is
+  // queued, and queuing them cannot fail. They go to storage in the same
+  // save batch. False, with nothing queued, where RequestPreparedSave would
+  // say false for any one of them. Throws, with nothing queued, when two
+  // snapshots are for the same reference.
+  bool RequestPreparedSavesTogether(
+    std::vector<std::pair<MpObjectReference*, MpChangeForm>>&& prepared);
   std::string GetSavedInventoryReceipt(MpObjectReference& ref);
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;

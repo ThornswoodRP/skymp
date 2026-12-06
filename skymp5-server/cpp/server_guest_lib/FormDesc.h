@@ -27,21 +27,27 @@ public:
   static FormDesc FromFormId(uint32_t formId,
                              const espm::LoadOrder& loadOrder);
 
-  friend bool operator==(const FormDesc& left, const FormDesc& right)
+  // THORNSWOOD (Thornswood #5814). Compared through references, not copies:
+  // std::make_tuple copied the file name, so every comparison of a long
+  // plugin name allocated and could throw, which made a lookup in a map keyed
+  // by FormDesc (the world's pending saves) a step that could fail. Two
+  // people's packs are queued together in a step that must not fail
+  // (WorldState::RequestPreparedSavesTogether).
+  friend bool operator==(const FormDesc& left, const FormDesc& right) noexcept
   {
-    return std::make_tuple(left.shortFormId, left.file) ==
-      std::make_tuple(right.shortFormId, right.file);
+    return std::tie(left.shortFormId, left.file) ==
+      std::tie(right.shortFormId, right.file);
   }
 
-  friend bool operator!=(const FormDesc& left, const FormDesc& right)
+  friend bool operator!=(const FormDesc& left, const FormDesc& right) noexcept
   {
     return !(left == right);
   }
 
-  friend bool operator<(const FormDesc& left, const FormDesc& right)
+  friend bool operator<(const FormDesc& left, const FormDesc& right) noexcept
   {
-    return std::make_tuple(left.shortFormId, left.file) <
-      std::make_tuple(right.shortFormId, right.file);
+    return std::tie(left.shortFormId, left.file) <
+      std::tie(right.shortFormId, right.file);
   }
 
   static FormDesc Tamriel();

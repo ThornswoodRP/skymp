@@ -44,6 +44,7 @@ const RUNS = [
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'disabled'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'interior'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'gates-off'] },
+  { test: 'skymp5-server/tests/setInventoriesTogether.js', args: ['order'] },
 ];
 // The tests this runs, so misc/thornswood/run-js-tests.js leaves them out.
 const TESTS = [...new Set(RUNS.map(r => r.test))];
