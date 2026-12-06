@@ -543,6 +543,17 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     equipmentInv = kept;
   }
 
+  // THORNSWOOD PATCH (Thornswood #4707). The record keeps the names the
+  // server gave, never one typed at the enchanting table: Thornswood reads a
+  // piece's condition and make off its name (Equipment::TakeNamesFromPack).
+  const bool namesTaken =
+    isAllowed && data.TakeNamesFromPack(inventory, actor->GetEquipment().inv);
+  if (namesTaken) {
+    spdlog::info("ActionListener::OnUpdateEquipment {:x} - named what the "
+                 "game reported as the pack names it",
+                 actorFormId);
+  }
+
   // THORNSWOOD. The gear strip.
   //
   // This ORs together the biped slot flags of everything worn and refuses the
@@ -672,11 +683,12 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   }
 
   if (isAllowed) {
-    if (refusedItemIds.empty()) {
+    if (refusedItemIds.empty() && !namesTaken) {
       SendToNeighbours(msg.idx, rawMsgData, true);
     } else {
       // The neighbours get what was stored, not the client's bytes, so
-      // nobody sees the refused item in hand.
+      // nobody sees the refused item in hand, or a name the pack does not
+      // give it (#4707).
       UpdateEquipmentMessage stored;
       stored.idx = msg.idx;
       stored.data = data;
