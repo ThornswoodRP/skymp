@@ -69,6 +69,15 @@ public:
   // enchanter: WICraftingEnchanting, and not DLC2StaffEnchanter.
   bool IsEnchanter(uint32_t workbenchId);
 
+  // public for CraftKeywordTest.cpp (Thornswood #4695). The keywords a
+  // bench's base carries, by global id. A record's KWDA names each keyword
+  // by its own plugin's master list, and a recipe's bench keyword is
+  // compared by global id, so they are mapped here through the base's own
+  // plugin before anything compares them.
+  static std::vector<uint32_t> WorkbenchKeywordIds(
+    const espm::LookupResult& workbenchBase,
+    espm::CompressedFieldsCache& cache);
+
   // public for CraftTest.cpp: how many crafts are being worked or wait to be
   // for this actor.
   size_t GetWorkCount(uint32_t actorId) const;
