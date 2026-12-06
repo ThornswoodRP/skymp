@@ -16,12 +16,15 @@
 //   2. the player's pack in it holds nothing (the server sends the pack);
 //   3. every saved iRightHandType of the player is 0, nothing in the hand,
 //      and there is one for each of the two graphs;
+//   3b. the player's form names no hand equip slot (RightHand 0x13F42 and the
+//      rest) and no Iron War Axe: the third copy, in the actor's own record,
+//      which is why the template was made again on 6 Dec 2026;
 //   4. the reader sees a held item when one is there: a copy of the template
 //      with the axe put back in the pack, worn, and the graphs at 3 reads as
 //      holding it.
 //
-// TEMPLATE=<file> runs 1 to 3 against another save; against the template
-// before the change checks 2 and 3 fail.
+// TEMPLATE=<file> runs 1 to 3b against another save; against the template
+// before 30 Nov checks 2, 3 and 3b fail, and against the one of 30 Nov 3b.
 'use strict';
 
 const fs = require('fs');
@@ -46,6 +49,12 @@ const types = h ? h.rightHandTypes : [];
 yes('both saved behaviour graphs say nothing is in the right hand (' + types.map((t) => t.value).join(', ') + ')',
   types.length === 2 && types.every((t) => t.value === 0));
 
+const slotted = h ? T.handProblems(save).filter((p) => /hand slot/.test(p)) : ['no player'];
+const axe = h ? h.data.indexOf(Buffer.from([0x41, 0x37, 0x90])) : 0;
+yes('the player\'s form names no hand slot and no Iron War Axe (' + slotted.length + ', ' + axe + ')',
+  slotted.length === 0 && axe === -1);
+for (const p of slotted) console.log('      ' + p);
+
 if (h) {
   // A copy of the template with the axe put back the way the coc save had it:
   // one pack entry, RefID 0x413790 (Skyrim.esm 0x13790), count delta 0, one
@@ -62,7 +71,7 @@ if (h) {
     f.width === 1 && f.l2 === 0 &&
     b.pack.entries.length === 1 && b.pack.entries[0].baseId === 0x13790 && b.pack.entries[0].worn &&
     b.rightHandTypes.length === 2 && b.rightHandTypes.every((t) => t.value === 3) &&
-    T.handProblems(planted).length === 3);
+    T.handProblems(planted).filter((p) => !/hand slot/.test(p)).length === 3);
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
