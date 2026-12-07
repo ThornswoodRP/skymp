@@ -683,25 +683,29 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   }
 
   if (isAllowed) {
-    if (refusedItemIds.empty() && !namesTaken) {
-      SendToNeighbours(msg.idx, rawMsgData, true);
-    } else {
-      // The neighbours get what was stored, not the client's bytes, so
-      // nobody sees the refused item in hand, or a name the pack does not
-      // give it (#4707).
-      UpdateEquipmentMessage stored;
-      stored.idx = msg.idx;
-      stored.data = data;
-      SendToNeighbours(msg.idx, rawMsgData.userId, stored, true);
-    }
-    // THORNSWOOD #6746 measurement. One line per stored change of a
-    // person's outfit: the number the game sent, the number the record had,
-    // and what is worn now. With the game's send line and the viewers'
-    // apply lines, it says which hop an outfit others did not see stopped at.
-    spdlog::info("OnUpdateEquipment {:x} - stored change {} (record had {}), "
+    // THORNSWOOD #6746. The change number is the record's own, like every
+    // other change the server makes to an outfit (ReplaceEquipment,
+    // EquipBestWeapon, DropWornPiecesThePackLacks): this one is the next.
+    // The game's own number counts from 1 again at every start and never
+    // sees the server's changes, so storing it handed two different outfits
+    // the same number (main, 29 Nov: server change 2 at the join, then the
+    // game's change 2 with a piece more). A view puts on an outfit only when
+    // its number differs from the one it holds, so a viewer kept the old
+    // outfit until the next change, or for good when that was the last.
+    const uint32_t gameSent = data.numChanges;
+    data.numChanges = actor->GetEquipment().numChanges + 1;
+    // The neighbours get what was stored, not the client's bytes: the
+    // record's number, no refused item in hand, and no name the pack does
+    // not give it (#4707).
+    UpdateEquipmentMessage stored;
+    stored.idx = msg.idx;
+    stored.data = data;
+    SendToNeighbours(msg.idx, rawMsgData.userId, stored, true);
+    // One line per stored change of a person's outfit: the number stored,
+    // the number the game sent, and what is worn now.
+    spdlog::info("OnUpdateEquipment {:x} - stored change {} (game sent {}), "
                  "worn {}",
-                 actorFormId, data.numChanges,
-                 actor->GetEquipment().numChanges, data.WornList());
+                 actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
     for (uint32_t itemId : refusedItemIds) {
       SpSnippetObjectArgument itemArg;

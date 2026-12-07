@@ -16,30 +16,92 @@ TEST_CASE("UpdateEquipment", "[PartOne]")
   partOne.CreateActor(0xffABCABC, { 11.f, 22.f, 33.f }, 180.f, 0x3c);
   partOne.SetUserActor(1, 0xffABCABC);
 
-  // createActor should contain equipment
+  // createActor should contain equipment, numbered by the record (#6746)
+  auto first = jEquipment["data"];
+  first["numChanges"] = 1;
   auto res = FindRefrMessageIdx<CreateActorMessage>(partOne, 0);
   REQUIRE(res.filteredMessages.size() == 1);
   REQUIRE(res.filteredMessages[0].equipment.has_value());
-  REQUIRE(res.filteredMessages[0].equipment->ToJson().dump() ==
-          jEquipment["data"].dump());
+  REQUIRE(res.filteredMessages[0].equipment->ToJson().dump() == first.dump());
 
   partOne.Messages().clear();
 
   DoMessage(partOne, 0, jEquipment);
 
+  auto second = jEquipment["data"];
+  second["numChanges"] = 2;
   REQUIRE(partOne.Messages().size() == 2);
-  REQUIRE(std::find_if(partOne.Messages().begin(), partOne.Messages().end(),
-                       [&](auto m) {
-                         return m.j["t"] == MsgType::UpdateEquipment &&
-                           m.j["idx"] == 0 && m.reliable && m.userId == 1 &&
-                           m.j["data"] == jEquipment["data"];
-                       }) != partOne.Messages().end());
-  REQUIRE(std::find_if(partOne.Messages().begin(), partOne.Messages().end(),
-                       [&](auto m) {
-                         return m.j["t"] == MsgType::UpdateEquipment &&
-                           m.j["idx"] == 0 && m.reliable && m.userId == 0 &&
-                           m.j["data"] == jEquipment["data"];
-                       }) != partOne.Messages().end());
+  REQUIRE(std::find_if(
+            partOne.Messages().begin(), partOne.Messages().end(), [&](auto m) {
+              return m.j["t"] == MsgType::UpdateEquipment && m.j["idx"] == 0 &&
+                m.reliable && m.userId == 1 && m.j["data"] == second;
+            }) != partOne.Messages().end());
+  REQUIRE(std::find_if(
+            partOne.Messages().begin(), partOne.Messages().end(), [&](auto m) {
+              return m.j["t"] == MsgType::UpdateEquipment && m.j["idx"] == 0 &&
+                m.reliable && m.userId == 0 && m.j["data"] == second;
+            }) != partOne.Messages().end());
+}
+
+namespace {
+std::vector<uint32_t> NumbersSentTo(PartOne& partOne, Networking::UserId user)
+{
+  std::vector<uint32_t> numbers;
+  for (auto& m : partOne.Messages()) {
+    if (m.j["t"] == MsgType::UpdateEquipment && m.j["idx"] == 0 &&
+        m.userId == user) {
+      numbers.push_back(m.j["data"]["numChanges"].get<uint32_t>());
+    }
+  }
+  partOne.Messages().clear();
+  return numbers;
+}
+}
+
+TEST_CASE("Thornswood #6746: every outfit change gets the record's next "
+          "number, whatever the game counted",
+          "[PartOne][6746]")
+{
+  PartOne partOne;
+  DoConnect(partOne, 0);
+  partOne.CreateActor(0xff000ABC, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
+  partOne.SetUserActor(0, 0xff000ABC);
+  auto& owner = partOne.worldState.GetFormAt<MpActor>(0xff000ABC);
+  GiveStoredAppearance(owner);
+  DoConnect(partOne, 1);
+  partOne.CreateActor(0xffABCABC, { 11.f, 22.f, 33.f }, 180.f, 0x3c);
+  partOne.SetUserActor(1, 0xffABCABC);
+  GiveStoredAppearance(partOne.worldState.GetFormAt<MpActor>(0xffABCABC));
+  partOne.Messages().clear();
+
+  auto gameSends = [&](uint32_t gameNumber) {
+    auto j = jEquipment;
+    j["data"]["numChanges"] = gameNumber;
+    DoMessage(partOne, 0, j);
+  };
+
+  // The game's first change.
+  gameSends(1);
+  REQUIRE(owner.GetEquipment().numChanges == 1);
+  REQUIRE(NumbersSentTo(partOne, 1) == std::vector<uint32_t>{ 1 });
+
+  // A change the server makes (a worn piece leaving the pack, a gamemode
+  // write) takes the record's next number ...
+  owner.ReplaceEquipment(owner.GetEquipment());
+  REQUIRE(NumbersSentTo(partOne, 1) == std::vector<uint32_t>{ 2 });
+
+  // ... and the game's next change, which the game counts as its second,
+  // is the record's third, so a viewer holding 2 still puts it on. On main
+  // on 29 Nov both were stored as 2.
+  gameSends(2);
+  REQUIRE(owner.GetEquipment().numChanges == 3);
+  REQUIRE(NumbersSentTo(partOne, 1) == std::vector<uint32_t>{ 3 });
+
+  // A relog: the game counts from 1 again, the record goes on.
+  gameSends(1);
+  gameSends(2);
+  REQUIRE(owner.GetEquipment().numChanges == 5);
+  REQUIRE(NumbersSentTo(partOne, 1) == std::vector<uint32_t>{ 4, 5 });
 }
 
 // THORNSWOOD #2262. onEquipItemAttempt: the gamemode refuses one item and the
@@ -197,6 +259,8 @@ TEST_CASE("An allowed item is stored and forwarded as the client sent it",
 
   auto j = EquipTwo(true, true);
   DoMessage(f.partOne, 0, j);
+  // Numbered by the record, not the game (#6746).
+  j["data"]["numChanges"] = 1;
 
   REQUIRE(f.gamemode->asked.size() == 2);
   REQUIRE(WornOf(f.actor(), kClub) != Inventory::Worn::None);
