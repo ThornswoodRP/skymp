@@ -3235,14 +3235,26 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     av == espm::ActorValue::MagickaRateMult_or_CombatHealthRegenMultPowerMod;
 
   if (isValue) { // other types are unsupported
+    /*
+      THORNSWOOD PATCH (Thornswood #8378). A detrimental effect on health,
+      stamina or magicka takes it away, as the game does (Damage Health is
+      Restore Health's archetype and value with the Detrimental flag). Until
+      eaten ingredients were applied nothing reached here with one, and this
+      restored whatever came: Imp Stool or Nightshade would have healed.
+    */
+    const bool detrimental = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+    float magnitude = effect.magnitude;
     if (hasSweetpie) {
       // this coefficient (workaround) has been added for sake of game
       // balance and because of disability to restrict players use potions
       // often on client side
       constexpr float kMagnitudeCoeff = 100.f;
-      RestoreActorValuePatched(this, av, effect.magnitude * kMagnitudeCoeff);
+      magnitude *= kMagnitudeCoeff;
+    }
+    if (detrimental) {
+      DamageActorValue(av, magnitude);
     } else {
-      RestoreActorValuePatched(this, av, effect.magnitude);
+      RestoreActorValuePatched(this, av, magnitude);
     }
   }
 
