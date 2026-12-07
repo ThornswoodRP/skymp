@@ -82,6 +82,63 @@ TEST_CASE("GetItemCount/AddItem", "[Papyrus][ObjectReference][espm]")
           VarValue(10));
 }
 
+TEST_CASE("GetItemCount and GetAllItemsCount never wrap past an Int",
+          "[Papyrus][ObjectReference][espm][Thornswood8355]")
+{
+  // Thornswood #8355. Two full stacks of one item: their sum passes what a
+  // Papyrus Int holds, and a cast wrapped it to a negative number.
+  PartOne p;
+  CreateMpObjectReference(p, 0xff000000);
+  EspmGameObject ironSword(GetEspmLoader().GetBrowser().LookupById(0x12eb7));
+  auto& refr = p.worldState.GetFormAt<MpObjectReference>(0xff000000);
+  auto item = VarValue(&ironSword);
+  constexpr auto kMost = std::numeric_limits<uint32_t>::max();
+  constexpr auto kMostInt = std::numeric_limits<int32_t>::max();
+
+  Inventory::Entry named(0x12eb7, kMost);
+  named.name = "Old Sword";
+  refr.AddItems({ { 0x12eb7, kMost }, named });
+  REQUIRE(refr.GetInventory().GetItemCount(0x12eb7) == 2ull * kMost);
+
+  REQUIRE(PapyrusObjectReference().GetItemCount(refr.ToVarValue(), { item }) ==
+          VarValue(kMostInt));
+  REQUIRE(PapyrusObjectReference().GetAllItemsCount(refr.ToVarValue(), {}) ==
+          VarValue(kMostInt));
+
+  // A count an Int holds is read as it is.
+  refr.RemoveAllItems();
+  refr.AddItem(0x12eb7, 2);
+  REQUIRE(PapyrusObjectReference().GetItemCount(refr.ToVarValue(), { item }) ==
+          VarValue(2));
+  REQUIRE(PapyrusObjectReference().GetAllItemsCount(refr.ToVarValue(), {}) ==
+          VarValue(2));
+}
+
+TEST_CASE("RemoveItem of all takes two full stacks of one item",
+          "[Papyrus][ObjectReference][espm][Thornswood8355]")
+{
+  // Thornswood #8355. All of two full plain stacks (FromJson keeps both) is
+  // more than one entry holds; it was asked for as the wrapped sum,
+  // 4294967294, which left one behind.
+  PartOne p;
+  CreateMpObjectReference(p, 0xff000000);
+  EspmGameObject ironSword(GetEspmLoader().GetBrowser().LookupById(0x12eb7));
+  auto& refr = p.worldState.GetFormAt<MpObjectReference>(0xff000000);
+  auto item = VarValue(&ironSword);
+  constexpr auto kMost = std::numeric_limits<uint32_t>::max();
+
+  Inventory pack;
+  pack.entries = { { 0x12eb7, kMost }, { 0x12eb7, kMost } };
+  refr.SetInventory(pack);
+  REQUIRE(refr.GetInventory().GetItemCount(0x12eb7) == 2ull * kMost);
+
+  PapyrusObjectReference().RemoveItem(
+    refr.ToVarValue(),
+    { item, VarValue(-1), VarValue(true), VarValue::None() });
+
+  REQUIRE(refr.GetInventory().GetItemCount(0x12eb7) == 0);
+}
+
 TEST_CASE("RemoveItem", "[Papyrus][ObjectReference][espm]")
 {
   PartOne p;
