@@ -79,6 +79,13 @@ export const getPcInventory = (): Inventory | undefined => {
   return undefined;
 };
 
+// THORNSWOOD PATCH (Thornswood #7628): one pack entry as the outfit check's
+// records name it, by its form and count and where it is worn, never by a
+// name somebody typed.
+const outfitEntry = (entry: Inventory['entries'][0]) => ({
+  baseId: entry.baseId, count: entry.count, worn: !!entry.worn, wornLeft: !!entry.wornLeft,
+});
+
 const setPcInventory = (inv: Inventory): void => {
   storage['pcInv'] = inv;
 };
@@ -660,32 +667,47 @@ export class RemoteServer extends ClientListener {
     let ownerArrivalCell = 0;
     let ownerBasePrepared = false;
     let initialInventoryLoaded = false;
+    // THORNSWOOD PATCH (Thornswood #7628). Every place the outfit check says
+    // "not yet" names what it is waiting for, and the check's records carry
+    // the last one, so a failed check says which worn piece or pack entry
+    // stopped it. Before this a record held at most 32 entries of the pack
+    // and of the game, and a reader had to work the difference out by hand
+    // from whatever the cut left (#6723).
+    const waitFor = (why: string, detail: Record<string, unknown> = {}): false => {
+      if (ownerIsCurrent()) { this.ownerOutfitWaiting = { why, ...detail }; }
+      return false;
+    };
     const ownerIsLoaded = (): boolean => {
       const pc = Game.getPlayer();
-      if (!pc?.is3DLoaded()) { return false; }
+      if (!pc?.is3DLoaded()) { return waitFor('3d-not-loaded'); }
       // A returning character can walk away while the same connection's
       // inventory is settling. Only the first arrival needs the spawn cell.
       if (!creation && ownerArrived) { return true; }
       const location = pc.getWorldSpace()?.getFormID() || pc.getParentCell()?.getFormID();
-      if (location !== msg.transform.worldOrCell) { return false; }
+      if (location !== msg.transform.worldOrCell) { return waitFor('spawn-location', { at: location || 0 }); }
       if (pc.getWorldSpace()) {
         // Distance alone can accept a nearby source cell while MoveTo is
         // pending. Check Skyrim's actual loaded cell grid before latching.
         const coordinates = this.sp.getExteriorCellCoordinates(pc.getParentCell()?.getFormID() || 0);
         if (!coordinates || coordinates[0] !== Math.floor(msg.transform.pos[0] / 4096)
-          || coordinates[1] !== Math.floor(msg.transform.pos[1] / 4096)) { return false; }
+          || coordinates[1] !== Math.floor(msg.transform.pos[1] / 4096)) { return waitFor('spawn-cell-grid', { at: coordinates || null }); }
       }
-      if (ownerArrived) { return pc.getParentCell()?.getFormID() === ownerArrivalCell; }
+      if (ownerArrived) {
+        return pc.getParentCell()?.getFormID() === ownerArrivalCell || waitFor('left-arrival-cell');
+      }
       const distance = Math.hypot(pc.getPositionX() - msg.transform.pos[0],
         pc.getPositionY() - msg.transform.pos[1], pc.getPositionZ() - msg.transform.pos[2]);
       ownerArrived = distance < 256;
       if (ownerArrived) { ownerArrivalCell = pc.getParentCell()?.getFormID() || 0; }
-      return ownerArrived;
+      return ownerArrived || waitFor('spawn-distance', { distance: Math.round(distance) });
     };
     const applyPcInv = (): boolean => {
       const pc = Game.getPlayer();
       let inv = this.ownerInventory;
-      if (!pc?.is3DLoaded() || !inv || isBadMenuShown() || Ui.isMenuOpen('RaceSex Menu')) { return false; }
+      if (!pc?.is3DLoaded()) { return waitFor('3d-not-loaded'); }
+      if (!inv) { return waitFor('no-pack'); }
+      if (isBadMenuShown()) { return waitFor('menu-open'); }
+      if (Ui.isMenuOpen('RaceSex Menu')) { return waitFor('race-menu-open'); }
       if (this.ownerInventoryIsSnapshot && msg.equipment) {
         inv = JSON.parse(JSON.stringify(inv)) as Inventory;
         for (const entry of inv.entries) { delete entry.worn; delete entry.wornLeft; }
@@ -694,7 +716,7 @@ export class RemoteServer extends ClientListener {
         for (const equipped of msg.equipment.inv.entries) {
           if (equipped.count <= 0 || (!equipped.worn && !equipped.wornLeft)) { continue; }
           const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true));
-          if (!owned) { return false; }
+          if (!owned) { return waitFor('worn-piece-not-in-pack', { entry: outfitEntry(equipped) }); }
           if (owned.count > 1) { inv.entries.push({...owned, count: owned.count - 1}); owned.count = 1; }
           owned.worn = equipped.worn; owned.wornLeft = equipped.wornLeft;
         }
@@ -705,7 +727,7 @@ export class RemoteServer extends ClientListener {
       if (this.ownerInventoryPending) {
         // Wait for execution, not the desired result. Paused natives can
         // reject a batch, and a newer snapshot can supersede its contents.
-        if (!this.ownerInventoryPending()) { return false; }
+        if (!this.ownerInventoryPending()) { return waitFor('native-queue'); }
         this.ownerInventoryPending = undefined;
       }
       if (!ownerBasePrepared && initialInventoryLoaded) {
@@ -718,18 +740,22 @@ export class RemoteServer extends ClientListener {
           ownerBasePrepared = true;
           this.ownerInventoryPending = this.sp.getInventoryQueueFence();
         }
-        return false;
+        return waitFor('container-reset');
       }
       const actual = getInventory(pc);
       setPcInventory(inv);
-      if (getDiff(inv, actual, true).entries.length !== 0) {
+      const packDiff = getDiff(inv, actual, true).entries;
+      if (packDiff.length !== 0) {
         // Even a partial apply that throws may have queued earlier entries.
         // Fence those entries before the next diff so they cannot duplicate.
         try { applyInventory(pc, inv, false, true); }
         finally { this.ownerInventoryPending = this.sp.getInventoryQueueFence(); }
-        return false;
+        // A positive count is what the game still lacks, a negative one
+        // what it holds that the pack does not.
+        return waitFor('pack-entries', { entries: packDiff.map(outfitEntry) });
       }
       let ready = true;
+      const takingOff: number[] = [], puttingOn: number[] = [], notInGame: number[] = [];
       // Inventory ownership and saved equipment are separate records. Restore
       // deliberate unequips too, without deleting owned items.
       for (const entry of actual.entries) {
@@ -738,16 +764,16 @@ export class RemoteServer extends ClientListener {
         if (!item || Ammo.from(item)) { continue; }
         const expected = inv.entries.filter(value => value.count > 0 && value.baseId === entry.baseId);
         if (Weapon.from(item)) {
-          if (entry.worn && !expected.some(value => value.worn)) { pc.unequipItemEx(item, 1, false); ready = false; }
-          if (entry.wornLeft && !expected.some(value => value.wornLeft)) { pc.unequipItemEx(item, 2, false); ready = false; }
+          if (entry.worn && !expected.some(value => value.worn)) { pc.unequipItemEx(item, 1, false); ready = false; takingOff.push(entry.baseId); }
+          if (entry.wornLeft && !expected.some(value => value.wornLeft)) { pc.unequipItemEx(item, 2, false); ready = false; takingOff.push(entry.baseId); }
         } else if (!expected.some(value => value.worn || value.wornLeft)) {
-          pc.unequipItem(item, false, true); ready = false;
+          pc.unequipItem(item, false, true); ready = false; takingOff.push(entry.baseId);
         }
       }
       for (const entry of inv.entries) {
         if (entry.count <= 0 || (!entry.worn && !entry.wornLeft)) { continue; }
         const item = Game.getFormEx(entry.baseId);
-        if (!item) { ready = false; continue; }
+        if (!item) { ready = false; notInGame.push(entry.baseId); continue; }
         if (Ammo.from(item)) { continue; }
         const weapon = Weapon.from(item);
         const equipped = weapon
@@ -760,7 +786,8 @@ export class RemoteServer extends ClientListener {
               if (entry.worn) { pc.equipItemEx(item, 1, false, false); }
               if (entry.wornLeft) { pc.equipItemEx(item, 2, false, false); }
             } else { pc.equipItem(item, false, true); }
-          }
+            puttingOn.push(entry.baseId);
+          } else { notInGame.push(entry.baseId); }
           ready = false;
         }
       }
@@ -768,7 +795,11 @@ export class RemoteServer extends ClientListener {
       // Refuse readiness if the wrong instance is worn; retain all metadata.
       const worn = (inventory: Inventory): Inventory => ({ entries: inventory.entries.filter(entry =>
         entry.count > 0 && (entry.worn || entry.wornLeft) && !Ammo.from(Game.getFormEx(entry.baseId))) });
-      return ready && getDiff(worn(inv), worn(getInventory(pc)), false).entries.length === 0;
+      if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
+      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false).entries;
+      if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
+      if (ownerIsCurrent()) { this.ownerOutfitWaiting = undefined; }
+      return true;
     };
     if (msg.isMe) { this.ownerOutfitIsReady = () => ownerIsCurrent() && ownerIsLoaded() && applyPcInv(); }
     if (msg.isMe && (msg.props?.isRaceMenuOpen || this.raceMenuRequested)) {
@@ -1388,6 +1419,7 @@ export class RemoteServer extends ClientListener {
     this.ownerInventoryIsSnapshot = false;
     this.ownerSpawnSettled = false;
     this.ownerOutfitIsReady = undefined;
+    this.ownerOutfitWaiting = undefined;
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
     delete storage['ownerInventorySettling'];
@@ -1401,20 +1433,38 @@ export class RemoteServer extends ClientListener {
       }));
       // The front writes these bounded transitions to its existing disk log.
       // Console-only readiness messages could not diagnose connected failures.
-      storage['ownerOutfitDiagnostic'] = JSON.stringify({
-        version: 'native-outfit-v1', at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
+      const actual = pc ? getInventory(pc) : undefined;
+      const check = {
+        at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
         loaded: !!pc?.is3DLoaded(), race: pc?.getRace()?.getFormID() || 0,
-        desired: summarize(this.ownerInventory), actual: pc ? summarize(getInventory(pc)) : [],
         cell: pc?.getParentCell()?.getFormID() || 0,
         world: pc?.getWorldSpace()?.getFormID() || 0,
         pendingQueue: !!this.ownerInventoryPending,
         queueComplete: this.ownerInventoryPending ? this.ownerInventoryPending() : true,
         target: this.ownerSpawnTarget,
         position: pc ? [pc.getPositionX(), pc.getPositionY(), pc.getPositionZ()] : undefined,
+        packEntries: this.ownerInventory?.entries.length ?? 0,
+        gameEntries: actual?.entries.length ?? 0,
+        waiting: this.ownerOutfitWaiting,
+      };
+      storage['ownerOutfitDiagnostic'] = JSON.stringify({
+        version: 'native-outfit-v2', ...check,
+        desired: summarize(this.ownerInventory), actual: summarize(actual),
       });
       // Native exports (including storage) are recreated for each plugin.
       // This console reaches the disk log even when the front cannot see it.
       logTrace(this, 'Owner outfit', storage['ownerOutfitDiagnostic']);
+      // THORNSWOOD PATCH (Thornswood #7628). The check's own records, every
+      // one, for the front to write to a small log of their own: the
+      // launcher sends the long logs by their tail, and a login half an hour
+      // back was gone from both of them (#6723). A queue, not the one note
+      // above, because two records in one frame would leave the front only
+      // the second. A pack arriving is not a step of the check.
+      if (stage !== 'inventory-received') {
+        const line = JSON.stringify(check);
+        const queue = storage['ownerOutfitChecks'];
+        if (Array.isArray(queue)) { queue.push(line); } else { storage['ownerOutfitChecks'] = [line]; }
+      }
     } catch (e) { logError(this, 'Could not capture owner outfit', e); }
   }
 
@@ -1455,6 +1505,7 @@ export class RemoteServer extends ClientListener {
         await Utility.wait(1);
       }
       logError(this, 'Menu outfit check did not settle; face menu stays closed');
+      this.recordOwnerOutfit('menu-outfit-failed');
     });
   }
 
@@ -1614,6 +1665,9 @@ export class RemoteServer extends ClientListener {
   private ownerInventoryIsSnapshot = false;
   private ownerSpawnSettled = false;
   private ownerOutfitIsReady?: () => boolean;
+  // THORNSWOOD PATCH (Thornswood #7628): what the outfit check last said it
+  // was waiting for, for its records.
+  private ownerOutfitWaiting?: Record<string, unknown>;
   private ownerSpawnTarget?: CreateActorMessage['transform'];
   private raceMenuRequested = false;
   private raceMenuRequest = 0;
