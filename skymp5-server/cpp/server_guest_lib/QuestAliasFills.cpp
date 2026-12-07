@@ -552,7 +552,9 @@ std::optional<bool> QuestAliasConditions::Hold(
         case espm::CTDA::RunOnTypeFlags::Subject:
           break;
         case espm::CTDA::RunOnTypeFlags::QuestAlias: {
-          auto alias = quest.GetAlias(condition.reference);
+          // The alias is Parameter #3, the field after Reference (xEdit
+          // wbDefinitionsTES5 CTDA); Reference is 0 on these.
+          auto alias = quest.GetAlias(condition.unknown2);
           runOn = alias ? alias->GetFilledId() : 0;
           runOnLocation = alias && alias->IsLocationAlias();
           break;
