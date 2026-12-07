@@ -1,12 +1,28 @@
 import { Actor, ActorBase, Game, Spell, printConsole } from 'skyrimPlatform';
 
+// THORNSWOOD (#8180). The spells the server owns on this character, cleared
+// at every spawn so the server's list is put back on a clean slate. Not every
+// spell on the actor: the game and the mods put abilities and powers of their
+// own on the player when a game loads (Emote Menu, Cathedral Weathers'
+// trigger spell, a worn armour set's bonus), which the server never sent and
+// has no say over, and a 28 Nov Main session's spawn took nine of them off.
+// What the server owns:
+//   - every spell it sent this game, in a spawn's list or by Actor.AddSpell
+//     (noteServerSpells), so a character switch takes the last character's
+//     spells, blessings included, off before the next one's go on;
+//   - every spell cast from the hands that is not an ability, because those
+//     are what a tome or a mod's spell menu teaches, and only the server's
+//     list may say a person knows one (college.ts, "a menu");
+//   - the Player record's spells but its abilities (#1688): Flames and
+//     Healing, if a load order gives the record them.
+// Everything else stays: abilities, powers, lesser powers, diseases.
 export const removeAllSpells = (actor: Actor) => {
   let spellToRemove = new Array<Spell>();
 
   for (let i = 0; i < actor.getSpellCount(); i++) {
     const spell = actor.getNthSpell(i);
 
-    if (spell) {
+    if (spell && isServerOwnedSpell(spell)) {
       spellToRemove.push(spell);
     }
   }
@@ -36,6 +52,36 @@ export const removeAllSpells = (actor: Actor) => {
     );
   }
 };
+
+// Every spell id the server has sent this client since the scripts loaded.
+const serverSentSpells = new Set<number>();
+
+// THORNSWOOD (#8180). Called with a spawn's list (learnSpells) and with each
+// Actor.AddSpell the server sends the player (spSnippetService.ts).
+export const noteServerSpells = (spellIds: Array<number>) => {
+  for (const id of spellIds) {
+    serverSentSpells.add(id);
+  }
+};
+
+// Skyrim.esm's equip slots a spell is cast from: RightHand, LeftHand,
+// EitherHand, BothHands. A power or a lesser power is cast with the voice
+// (VoiceEquip 0x25bee).
+const kHandSlots = [0x13f42, 0x13f43, 0x13f44, 0x13f45];
+
+// A spell the player casts from a hand. Abilities often carry EitherHand in
+// their record too, so a spell all of whose effects are constant effects is
+// not one (isPlayerRecordAbility).
+export const isHandCastSpell = (spell: Spell): boolean => {
+  const slot = spell.getEquipType();
+  if (!slot || kHandSlots.indexOf(slot.getFormID()) === -1) {
+    return false;
+  }
+  return !isPlayerRecordAbility(spell);
+};
+
+export const isServerOwnedSpell = (spell: Spell): boolean =>
+  serverSentSpells.has(spell.getFormID()) || isHandCastSpell(spell);
 
 const kPlayerRecordId = 0x7;
 const kConstantEffect = 0;
@@ -76,6 +122,7 @@ export const playerRecordSpellsToDrop = (actor: Actor): Array<Spell> => {
 };
 
 export const learnSpells = (actor: Actor, spellsIds: Array<number>) => {
+  noteServerSpells(spellsIds);
   for (let spellId of spellsIds) {
     const spell = Spell.from(Game.getFormEx(spellId));
 

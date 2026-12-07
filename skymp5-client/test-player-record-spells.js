@@ -24,6 +24,19 @@
 //   6. remoteServer.ts still clears the spells before it learns the list.
 //
 // Against the code before the change (SPELL=<that copy>), 1 fails.
+//
+// Thornswood #8180. The spawn took off every spell on the player, the game's
+// and the mods' own abilities and powers among them (Emote Menu, Cathedral
+// Weathers' trigger spell, an armour set's bonus). It now takes off only what
+// the server owns. What it checks as well:
+//   7. a mod's ability (constant effect, EitherHand in its record) stays;
+//   8. a mod's lesser power (cast with the voice) stays;
+//   9. a hand-cast spell no server list named (a mod's spell menu) comes off;
+//  10. a spell the server sent, ability or power, comes off at the next spawn
+//      (a character switch), whether it came in a list or by Actor.AddSpell;
+//  11. spSnippetService.ts notes each Actor.AddSpell the server sends the
+//      player.
+// Against the code before #8180, 7 and 8 fail.
 'use strict';
 
 const fs = require('fs');
@@ -78,8 +91,12 @@ function load(file, stubs) {
 // 2 concentration (MagicEffect.GetCastingType).
 const forms = {};
 function effect(castingType) { return { getCastingType: function () { return castingType; } }; }
-function spell(id, name, castingTypes) {
+// Skyrim.esm's equip slots: EitherHand and the voice.
+const EITHER_HAND = { getFormID: function () { return 0x13f44; } };
+const VOICE = { getFormID: function () { return 0x25bee; } };
+function spell(id, name, castingTypes, slot) {
   const s = {
+    getEquipType: function () { return slot === undefined ? EITHER_HAND : slot; },
     getFormID: function () { return id; },
     getName: function () { return name; },
     getNumEffects: function () { return castingTypes.length; },
@@ -93,6 +110,14 @@ const HEALING = spell(0x12fcc, 'Healing', [2]);
 const HEAL_RATE = spell(0x1031d3, 'PCHealRateCombat', [0]);
 const SPARKS = spell(0x2dd2a, 'Sparks', [2]);
 const OAKFLESH = spell(0x5ad5c, 'Oakflesh', [1]);
+// Spells the game and the mods put on the player themselves, as the 28 Nov
+// session logged them (form ids of that load order).
+const MOD_ABILITY = spell(0x1e140d36, 'CathedralTriggerSpell', [0]);
+const SET_BONUS = spell(0x1711d, 'Shrouded Armor Full Set', [0, 0]);
+const MOD_POWER = spell(0x1d005390, 'Emote Menu', [1], VOICE);
+const MENU_SPELL = spell(0x17123456, 'A spell a mod menu taught', [1]);
+const BLESSING = spell(0xfb995, 'Blessing of Arkay', [0]);
+const SERVER_POWER = spell(0x12345, 'A power the server granted', [1], VOICE);
 
 // An actor as the game keeps one: the spells added to it, and its base
 // record's spell list. RemoveSpell on the player takes a spell off either,
@@ -158,6 +183,34 @@ const npc = makeActor(0x10abac, [FLAMES, HEALING], []);
 M.removeAllSpells(npc);
 yes('an actor on another base keeps its base spells',
     JSON.stringify(npc.spellIds()) === JSON.stringify([0x12fcc, 0x12fcd]));
+
+// 7-9. A spawn in a game where the mods put their own spells on the player,
+// and a mod's spell menu taught a hand-cast spell no server list names.
+const modded = makeActor(0x7, [HEAL_RATE], [MOD_ABILITY, SET_BONUS, MOD_POWER, MENU_SPELL]);
+M.removeAllSpells(modded);
+const kept = modded.spellIds();
+yes('a mod ability stays on the player', kept.indexOf(0x1e140d36) !== -1);
+yes('a game armour set bonus stays on the player', kept.indexOf(0x1711d) !== -1);
+yes('a mod lesser power stays on the player', kept.indexOf(0x1d005390) !== -1);
+yes('a hand-cast spell no server list named comes off', kept.indexOf(0x17123456) === -1);
+
+// 10. Character A's blessing (in A's spawn list) and a power the server added
+// later by Actor.AddSpell come off when character B spawns in the same game.
+const a = makeActor(0x7, [HEAL_RATE], [MOD_POWER]);
+M.learnSpells(a, [0xfb995]);
+M.noteServerSpells([0x12345]);
+a.addSpell(SERVER_POWER);
+yes('character A holds the blessing its list named', a.added.indexOf(BLESSING) !== -1);
+M.removeAllSpells(a);
+const b = a.spellIds();
+yes('the last character\'s blessing comes off at the next spawn', b.indexOf(0xfb995) === -1);
+yes('a power the server added comes off at the next spawn', b.indexOf(0x12345) === -1);
+yes('the mod power still stays', b.indexOf(0x1d005390) !== -1);
+
+// 11. The server's Actor.AddSpell on the player is noted.
+const snippets = fs.readFileSync(path.join(ROOT, 'src', 'services', 'services', 'spSnippetService.ts'), 'utf8');
+yes('spSnippetService notes the server\'s AddSpell on the player',
+    /functionLowerCase === "addspell"[\s\S]{0,200}=== 0x14[\s\S]{0,300}noteServerSpells\(/.test(snippets));
 
 // 6. The spawn path still clears before it learns.
 const remote = fs.readFileSync(REMOTE, 'utf8');

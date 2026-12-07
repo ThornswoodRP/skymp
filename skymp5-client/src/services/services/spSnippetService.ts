@@ -8,6 +8,7 @@ import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { remoteIdToLocalId } from '../../view/worldViewMisc';
 import { logError, logTrace } from "../../logging";
 import { WorldView } from "../../view/worldView";
+import { noteServerSpells } from "../../sync/spell";
 
 export class SpSnippetService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
@@ -63,6 +64,17 @@ export class SpSnippetService extends ClientListener {
   private async run(snippet: SpSnippetMessage): Promise<unknown> {
     const functionLowerCase = snippet.function.toLowerCase();
     const classLowerCase = snippet.class.toLowerCase();
+
+    // THORNSWOOD (#8180). A spell the server puts on this person is one it
+    // owns, so the next spawn (a character switch) takes it off again before
+    // that character's list goes on. sync/spell.ts removeAllSpells.
+    if (classLowerCase === "actor" && functionLowerCase === "addspell"
+      && snippet.selfId && remoteIdToLocalId(snippet.selfId) === 0x14) {
+      const arg = snippet.arguments[0];
+      if (arg && typeof arg === "object" && typeof arg.formId === "number") {
+        noteServerSpells([remoteIdToLocalId(arg.formId)]);
+      }
+    }
 
     // keep in sync with remoteServer.ts
     if (classLowerCase === "objectreference") {
