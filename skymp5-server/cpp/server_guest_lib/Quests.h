@@ -16,6 +16,7 @@ class WorldState;
 class MpActor;
 class Quests;
 class QuestGameObject;
+class QuestAliasWorld;
 
 // The first script in this script's line of parents (the script, the one it
 // extends, and so on) that the script storage doesn't have, or "": a
@@ -34,11 +35,11 @@ std::string FindMissingScript(VirtualMachine& vm, const std::string& name);
 // starts, fills its aliases, runs its scripts and its stage fragments, and
 // sends the events of a reference an alias holds to that alias's scripts.
 //
-// What is not done yet is said where it happens: an alias filled in a way
-// the server can't fill (a created object, a location alias's reference, an
-// event or conditions) is left empty, and a quest whose required alias is
-// left empty does not start, as the game does it; the quest's state is not
-// saved, so a restart starts the game's start-up quests again.
+// An alias is filled the way the game fills it (Thornswood #8375, below in
+// QuestGameObject::Fill); a quest whose required alias is left empty does
+// not start, as the game does it, and the log says which alias and why. The
+// quest's state is not saved, so a restart starts the game's start-up
+// quests again (Thornswood #8377).
 
 // A quest's alias: a ReferenceAlias or a LocationAlias. It holds the form id
 // of what fills it, or nothing, and its own scripts.
@@ -56,6 +57,7 @@ public:
   const std::string& GetName() const noexcept { return name; }
   bool IsLocationAlias() const noexcept { return isLocationAlias; }
   bool IsOptional() const noexcept;
+  bool HasFlag(uint32_t flag) const noexcept;
 
   // The form id of the reference or location in the alias, or 0.
   uint32_t GetFilledId() const noexcept { return filledId; }
@@ -133,8 +135,19 @@ protected:
   void AddScript(std::shared_ptr<ActivePexInstance> script) noexcept override;
 
 private:
-  // Why an alias can't be filled, or nullopt when it is.
-  std::optional<std::string> Fill(AliasGameObject& alias);
+  // Why an alias can't be filled, or nullopt when it is (Thornswood #8375).
+  // startedBy is the person the quest starts for, or null.
+  std::optional<std::string> Fill(AliasGameObject& alias, MpActor* startedBy);
+  std::optional<std::string> FillExternal(AliasGameObject& alias);
+  // Fills the alias with the first candidate (the nearest to startedBy when
+  // the alias says Closest) its conditions hold for and it may take.
+  std::optional<std::string> FillFirstMatch(
+    AliasGameObject& alias, const std::vector<uint32_t>& candidates,
+    MpActor* startedBy, const std::string& whatWasSearched);
+  // Whether a found reference or location may go in the alias: the game's
+  // reuse, reservation, disabled and dead rules for a search.
+  bool MayTake(AliasGameObject& alias, uint32_t id);
+  void Put(AliasGameObject& alias, uint32_t id);
   void AttachQuestScripts();
   void AttachAliasScripts(AliasGameObject& alias);
   void RunFragment(int32_t stage, int32_t logIndex, MpActor* actor);
@@ -165,6 +178,7 @@ class Quests
 {
 public:
   explicit Quests(WorldState& worldState);
+  ~Quests();
 
   WorldState& GetWorldState() const noexcept { return worldState; }
 
@@ -183,6 +197,13 @@ public:
   // The placed actor of a unique actor base, or 0 (an alias's ALUA fill).
   uint32_t FindUniqueActorReference(uint32_t baseId);
 
+  // What alias fills read from the plugins (Thornswood #8375).
+  QuestAliasWorld& GetAliasWorld();
+
+  // The alias of a running quest that reserves this reference or location
+  // ("Reserves Reference/Location"), or null.
+  AliasGameObject* ReservedBy(uint32_t id) const;
+
   // Sends an event to a quest's or an alias's scripts (Thornswood #8191),
   // for the person eventActor (the policy's actor for the event's stack).
   void SendEvent(const std::shared_ptr<IGameObject>& object,
@@ -197,9 +218,15 @@ public:
 
 private:
   friend class AliasGameObject;
+  friend class QuestGameObject;
   void OnFilled(AliasGameObject* alias, uint32_t oldId, uint32_t newId);
 
+  void Reserve(AliasGameObject* alias, uint32_t id);
+  void ReleaseReservations(QuestGameObject* quest);
+
   WorldState& worldState;
+  std::unique_ptr<QuestAliasWorld> aliasWorld;
+  std::unordered_map<uint32_t, AliasGameObject*> reservations;
   std::unordered_map<uint32_t, std::shared_ptr<QuestGameObject>> quests;
   std::unordered_map<uint32_t, std::vector<AliasGameObject*>> holders;
   std::optional<std::unordered_map<uint32_t, uint32_t>> uniqueActorRefs;

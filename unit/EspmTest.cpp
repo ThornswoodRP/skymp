@@ -1,8 +1,10 @@
 #include "TestUtils.hpp"
+#include "libespm/CELL.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
 #include "libespm/Loader.h"
 #include "libespm/QUST.h"
+#include "libespm/REFR.h"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <cctype>
@@ -805,4 +807,85 @@ TEST_CASE("Reads a quest's stage fragments, its aliases' scripts and alias "
     }
   }
   REQUIRE(found);
+}
+
+// THORNSWOOD (Thornswood #8375). What a quest alias is filled from: its
+// fill fields and its own conditions, and a placed reference's and a cell's
+// location, location ref types and linked references.
+TEST_CASE("Reads a quest alias's fill and conditions, and the locations of "
+          "references and cells",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  auto aliasesOf = [&](uint32_t questId) {
+    auto lookup = br.LookupById(questId);
+    REQUIRE(lookup.rec->GetType() == "QUST");
+    return reinterpret_cast<const espm::QUST*>(lookup.rec)
+      ->GetQuestAliases(cache);
+  };
+
+  // DA06's DA06ShagrolHammerAlias (alias 20) is an object created in
+  // alias 6's reference.
+  auto da06 = aliasesOf(0x3b681);
+  REQUIRE(da06.size() == 21);
+  REQUIRE(da06[17].aliasID == 20);
+  REQUIRE(da06[17].aliasCreatedObject == 0x223fb);
+  REQUIRE(da06[17].hasCreateAt);
+  REQUIRE(da06[17].createAtAlias == 6);
+  REQUIRE(da06[17].createIn);
+  REQUIRE(da06[17].conditions.empty());
+
+  // MS14's Innkeeper is whoever its three conditions hold for; the quest's
+  // other CTDA (its own, its stages') are not the alias's.
+  auto ms14 = aliasesOf(0x25f3e);
+  REQUIRE(ms14[5].aliasID == 8);
+  REQUIRE(ms14[5].conditions.size() == 3);
+  REQUIRE(ms14[5].conditions[0].functionIndex == 565);
+  REQUIRE(ms14[5].conditions[1].functionIndex == 71);
+  REQUIRE(ms14[5].conditions[2].functionIndex == 72);
+
+  // CW's ExiledImperialMarker is location alias 9's reference of the
+  // location ref type 0x1bdf1.
+  auto cw = aliasesOf(0x19e53);
+  REQUIRE(cw[9].isLocationAlias);
+  REQUIRE(cw[9].locationID == 9);
+  REQUIRE(cw[10].aliasID == 10);
+  REQUIRE(cw[10].hasReferenceAliasLocation);
+  REQUIRE(cw[10].referenceAliasLocation == 9);
+  REQUIRE(cw[10].aliasReferenceType == 0x1bdf1);
+
+  auto refData = [&](uint32_t refId) {
+    auto lookup = br.LookupById(refId);
+    REQUIRE(lookup.rec->GetType() == "REFR");
+    return reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
+  };
+
+  // The marker has the type and no location of its own: its cell's is its.
+  auto marker = refData(0x72142);
+  REQUIRE(marker.persistentLocationId == 0);
+  REQUIRE(marker.locationRefTypeIds == std::vector<uint32_t>{ 0x1bdf1 });
+  REQUIRE(marker.linkedRefs.empty());
+
+  // CWFieldCOImperialRiftCamp's marker: a persistent location and two
+  // linked references.
+  auto riftCamp = refData(0x38045);
+  REQUIRE(riftCamp.persistentLocationId == 0x1926e);
+  REQUIRE(riftCamp.locationRefTypeIds == std::vector<uint32_t>{ 0x205cc });
+  REQUIRE(riftCamp.linkedRefs.size() == 2);
+  REQUIRE(riftCamp.linkedRefs[0] ==
+          std::pair<uint32_t, uint32_t>(0xc4a96, 0x9698b));
+  REQUIRE(riftCamp.linkedRefs[1] ==
+          std::pair<uint32_t, uint32_t>(0xc4a95, 0xc4abb));
+
+  auto cellData = [&](uint32_t cellId) {
+    auto lookup = br.LookupById(cellId);
+    REQUIRE(lookup.rec->GetType() == "CELL");
+    return reinterpret_cast<const espm::CELL*>(lookup.rec)->GetData(cache);
+  };
+  // SolitudeJusticiarsHeadquarters is in SolitudeBluePalaceLocation.
+  auto headquarters = cellData(0x71ffe);
+  REQUIRE(headquarters.locationId == 0x20086);
+  REQUIRE_FALSE(headquarters.hasGrid);
 }
