@@ -74,6 +74,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The whole days sp.setCalendarDaysPassed gives the game's Calendar
+  # (Thornswood #4661).
+  add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
+  target_include_directories(calendar-days-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS calendar-days-test)
+  add_test(NAME calendar_days COMMAND calendar-days-test)
+
   # Which plugins SkyrimPlatform preloads in SKSE's preload phase (Thornswood
   # #7524), on the real file system.
   add_executable(preload-list-test "${CMAKE_SOURCE_DIR}/misc/tests/preload_list_test.cpp")

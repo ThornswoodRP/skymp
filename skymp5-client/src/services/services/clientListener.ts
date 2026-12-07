@@ -39,6 +39,10 @@ declare module "skyrimPlatform" {
     function getTextRefrNode(textId: number): string;
     function getTextRefrOffset(textId: number): number[];
     function getTextRefrScreenOffset(textId: number): number[];
+    // Thornswood #4661. Sets the whole days the game's Calendar counts, which
+    // the day of the week is taken from. Writing the GameDaysPassed global
+    // alone is lost the next frame. A whole number from 0 below 2^24.
+    function setCalendarDaysPassed(wholeDays: number): void;
 }
 
 export type Sp = Omit<typeof sp, "on" | "once">;

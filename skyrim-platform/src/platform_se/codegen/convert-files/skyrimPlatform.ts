@@ -83,6 +83,11 @@ export declare function loadGame(pos: number[], angle: number[], worldOrCell: nu
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
+ * the day of the week from them (whole days modulo 7, Sundas first) and writes the
+ * GameDaysPassed global from them every frame, so a write of that global alone is lost.
+ * wholeDays is a whole number from 0 below 2^24. Call it in update. */
+export declare function setCalendarDaysPassed(wholeDays: number): void
 
 export type PacketType = 'message' | 'disconnect' | 'connectionAccepted' | 'connectionFailed' | 'connectionDenied'
 
