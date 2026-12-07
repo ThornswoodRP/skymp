@@ -64,6 +64,7 @@ export class WorldCleanerService extends ClientListener {
     if (this.isActorInDialogue(actor)) {
       // Deleting actor in dialogue crashes Skyrim
       // https://github.com/skyrim-multiplayer/issue-tracker/issues/13
+      this.sayRemoved(actor, "in dialogue, so moved to 0, 0, 0 and hidden");
       actor.setPosition(0, 0, 0);
       actor.disableNoWait(true); // Seems to not crash
       return;
@@ -89,6 +90,7 @@ export class WorldCleanerService extends ClientListener {
             return;
           }
           logTrace(this, `Deleting chicken anomaly`, actorId.toString(16));
+          this.sayRemoved(actor, "a chicken placed where the game loaded");
           actor.killSilent(null);
           actor.blockActivation(true);
           actor.disableNoWait(false);
@@ -98,6 +100,7 @@ export class WorldCleanerService extends ClientListener {
       }
     }
 
+    this.sayRemoved(actor, "not the server's");
     actor.disable(false).then(() => {
       const ac = this.sp.Actor.from(this.sp.Game.getFormEx(actorId));
       if (!ac || this.isActorInDialogue(ac)) {
@@ -107,11 +110,44 @@ export class WorldCleanerService extends ClientListener {
     });
   }
 
+  // THORNSWOOD PATCH (Thornswood #8169, #7947). The cleaner removed every
+  // actor it took and said nothing, so a report of somebody flashing into a
+  // room could not be matched to anything: Thornswood's front log is the log a
+  // tester's session sends, and this file wrote only to the console. Each
+  // removal now leaves one note in storage, which the front writes to its log
+  // when it changes. `n` counts every removal since the game started, so a
+  // note the front did not see between two lines still shows as a gap.
+  private sayRemoved(actor: Actor, why: string) {
+    this.removedCount += 1;
+    let base = 0;
+    let name = "";
+    let cell = 0;
+    let pos: number[] = [];
+    try {
+      base = actor.getBaseObject()?.getFormID() || 0;
+      name = actor.getDisplayName() || "";
+      cell = actor.getParentCell()?.getFormID() || 0;
+      pos = [actor.getPositionX(), actor.getPositionY(), actor.getPositionZ()].map((v) => Math.round(v));
+    } catch (e) {
+      name = name || "(could not be read: " + e + ")";
+    }
+    this.sp.storage["worldCleanerRemoved"] = JSON.stringify({
+      n: this.removedCount,
+      id: actor.getFormID().toString(16),
+      base: base.toString(16),
+      name,
+      cell: cell.toString(16),
+      pos,
+      why,
+    });
+  }
+
   private isActorInDialogue(ac: Actor) {
     return ac.isInDialogueWithPlayer() || ac.getDialogueTarget() !== null;
   }
 
   private protection = new Map<number, number>();
+  private removedCount = 0;
   private initialPos?: NiPoint3;
   private initialCellOrWorld?: number;
 }
