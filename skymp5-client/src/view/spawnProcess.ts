@@ -45,6 +45,41 @@ export class SpawnProcess {
   */
   private spawnPos: NiPoint3;
 
+  /*
+    THORNSWOOD PATCH (Thornswood #4584). A CHARACTER WITH AN APPEARANCE
+    CANNOT BE TALKED TO.
+
+    Looking at another person drew Skyrim's own "Talk <name>" over
+    Thornswood's look panel, the adventure menu and the name tags, and in
+    third person Better Third Person Selection drew a second copy of the
+    same line at the person. A person's character is a clone of a vanilla
+    NPC with that person's race, and every playable race carries "Allow PC
+    Dialogue", so the game offered a conversation nobody can have: the
+    client blocks the activation (movementApply.ts), and the line stayed.
+
+    Measured, not guessed. The front's look line (thornswood-front.js,
+    gamePromptSaid) read the HUD's own rollover on Main on 24 Nov 2026:
+    "TalkPatrickTestie", activation blocked yes. SkyrimSE.exe 1.6.1170
+    says where that text comes from: TESNPC's GetActivateText (Address
+    Library id 24716) writes the "sTalk" setting only when the actor's
+    CanTalkToPlayer (id 37469) is true, and CanTalkToPlayer reads the
+    reference's ExtraCanTalkToPlayer first and the race's Allow PC Dialogue
+    flag only when there is none. AllowPCDialogue(false) writes that extra
+    data, so the game has no text to draw. Nothing else asks it: the HUD's
+    crosshair data (id 40621) looks the picked reference up before it asks
+    for any text, and that lookup is where SKSE's crosshair hook sits
+    (skse64_1_6_1170.dll patches the call at 0x744eb8), so
+    Game.getCurrentCrosshairRef still answers the person and Thornswood's
+    own panel still finds them. Only the Talk line hangs on it: every other
+    line GetActivateText can write is chosen before CanTalkToPlayer is
+    asked. NPCs have no appearance and keep their prompts.
+
+    It is written after resurrect, the last thing that resets the actor,
+    and once: the extra data lives on the reference until it goes, and a
+    new reference (a respawn, a new appearance) comes back through here.
+  */
+  private isPerson: boolean;
+
   constructor(
     appearance: Appearance | null,
     pos: NiPoint3,
@@ -52,6 +87,7 @@ export class SpawnProcess {
     private callback: () => void,
   ) {
     this.spawnPos = pos;
+    this.isPerson = !!appearance;
 
     const refr = ObjectReference.from(Game.getFormEx(refrId));
     if (!refr || refr.getFormID() !== refrId) {
@@ -111,6 +147,10 @@ export class SpawnProcess {
       return;
     }
     traceSpawnStage(step, refrId);
+
+    if (this.isPerson) {
+      Actor.from(refr)?.allowPCDialogue(false);
+    }
 
     return refr.setPosition(...this.spawnPos).then(() => {
       traceSpawnEnd("settled", refrId);
