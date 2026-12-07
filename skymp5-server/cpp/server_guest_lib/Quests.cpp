@@ -664,30 +664,37 @@ bool QuestGameObject::Start(MpActor* startedBy)
   };
 
   created.clear();
-  for (auto& alias : aliases) {
-    // An alias another alias forced its reference into (ALFI) is filled
-    // already; one "Forced By Aliases" is filled by nothing else.
-    if (alias->GetFilledId() ||
-        (!alias->IsLocationAlias() &&
-         alias->HasFlag(Flags::ForcedByAliases))) {
-      continue;
+  {
+    // A fill reads the references it may take, persistent ones from across
+    // the world among them, and loads them to read them. Loading one is not
+    // somebody arriving near it, so the chunks around it stay unloaded
+    // (Thornswood #8375: the start-game fills loaded most of the world).
+    WorldState::ChunkDiscoveryDeferral readOnly(quests.GetWorldState());
+    for (auto& alias : aliases) {
+      // An alias another alias forced its reference into (ALFI) is filled
+      // already; one "Forced By Aliases" is filled by nothing else.
+      if (alias->GetFilledId() ||
+          (!alias->IsLocationAlias() &&
+           alias->HasFlag(Flags::ForcedByAliases))) {
+        continue;
+      }
+      auto whyNot = Fill(*alias, startedBy);
+      if (!whyNot) {
+        continue;
+      }
+      if (alias->IsOptional()) {
+        spdlog::debug("{}: optional {} is left empty, it {}", GetStringID(),
+                      alias->GetStringID(), *whyNot);
+        continue;
+      }
+      return refuse(*alias, *whyNot);
     }
-    auto whyNot = Fill(*alias, startedBy);
-    if (!whyNot) {
-      continue;
-    }
-    if (alias->IsOptional()) {
-      spdlog::debug("{}: optional {} is left empty, it {}", GetStringID(),
-                    alias->GetStringID(), *whyNot);
-      continue;
-    }
-    return refuse(*alias, *whyNot);
-  }
-  for (auto& alias : aliases) {
-    if (!alias->GetFilledId() && !alias->IsOptional()) {
-      return refuse(*alias,
-                    "is filled only by another alias forcing its reference "
-                    "into it, and none did");
+    for (auto& alias : aliases) {
+      if (!alias->GetFilledId() && !alias->IsOptional()) {
+        return refuse(*alias,
+                      "is filled only by another alias forcing its reference "
+                      "into it, and none did");
+      }
     }
   }
 
@@ -964,6 +971,7 @@ void Quests::StartGameEnabledQuests()
   }
   std::sort(ids.begin(), ids.end());
 
+  const size_t npcsBefore = worldState.GetLoadedNpcIds().size();
   size_t startGameEnabled = 0, started = 0;
   for (auto id : ids) {
     auto quest = Get(id);
@@ -976,8 +984,9 @@ void Quests::StartGameEnabledQuests()
     }
   }
   spdlog::info("Quests: {} of the {} quests that start with the game "
-               "started on the server",
-               started, startGameEnabled);
+               "started on the server; their fills loaded {} NPCs",
+               started, startGameEnabled,
+               worldState.GetLoadedNpcIds().size() - npcsBefore);
 }
 
 std::vector<std::shared_ptr<AliasGameObject>> Quests::AliasesHolding(
