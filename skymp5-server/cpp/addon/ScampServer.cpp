@@ -1515,6 +1515,20 @@ Napi::Value ScampServer::GetConnectionStats(const Napi::CallbackInfo& info)
     out.Set("packetLoss", Napi::Number::New(env, s.packetLoss));
     out.Set("limitedByCongestion",
             Napi::Boolean::New(env, s.limitedByCongestion));
+    // THORNSWOOD PATCH (Thornswood #6253). Since this connection opened:
+    // CreateActor messages sent to it, and plugin references left out because
+    // its own plugins already place them so. See PartOne's onSubscribe.
+    uint64_t createsSent = 0, placedAsPluginsNotSent = 0;
+    auto& userInfo = partOne->serverState.userInfo;
+    if (userId < userInfo.size() && userInfo[userId]) {
+      createsSent = userInfo[userId]->createsSent;
+      placedAsPluginsNotSent = userInfo[userId]->placedAsPluginsNotSent;
+    }
+    out.Set("createsSent",
+            Napi::Number::New(env, static_cast<double>(createsSent)));
+    out.Set(
+      "placedAsPluginsNotSent",
+      Napi::Number::New(env, static_cast<double>(placedAsPluginsNotSent)));
     return out;
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), std::string(e.what()));

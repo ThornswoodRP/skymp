@@ -198,6 +198,15 @@ export class RemoteServer extends ClientListener {
     this.controller.emitter.on("spellCastMessage", (e) => this.onSpellCastMessage(e));
     this.controller.emitter.on("updateAnimVariablesMessage", (e) => this.onUpdateAnimVariablesMessage(e));
 
+    // THORNSWOOD PATCH (Thornswood #6253). The server no longer announces a
+    // plugin reference nothing has changed, so the ones it holds are dealt
+    // with here as their cell loads. See ObjectReferenceEx.dealWithPlacedRefs.
+    this.controller.on("cellFullyLoaded", (e) => {
+      if (e.cell) {
+        ObjectReferenceEx.dealWithPlacedRefs(e.cell);
+      }
+    });
+
   }
 
   private onHostStartMessage(event: ConnectionMessage<HostStartMessage>) {
