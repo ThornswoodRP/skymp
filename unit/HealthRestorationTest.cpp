@@ -225,3 +225,54 @@ TEST_CASE("A runtime form that is not a brewed bottle is neither drunk nor "
   auto& ls = p.worldState.listeners;
   ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
 }
+
+namespace {
+// Thornswood #8378: eats one of an ingredient off a fresh actor at the given
+// health and answers its health afterwards.
+float EatIngredientAt(uint32_t ingredient, float health)
+{
+  using namespace std::chrono_literals;
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+  ac.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now() -
+                                        10s);
+  ac.AddItem(ingredient, 1);
+  ac.SetPercentages({ health, 0.f, 0.f });
+
+  RawMessageData rawMsgData;
+  rawMsgData.userId = 0;
+  OnEquipMessage msg;
+  msg.baseId = ingredient;
+  p.GetActionListener().OnEquip(rawMsgData, msg);
+
+  REQUIRE(ac.GetInventory().GetItemCount(ingredient) == 0);
+  float after = ac.GetChangeForm().actorValues.healthPercentage;
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+  return after;
+}
+}
+
+// Thornswood #8378. The server applied a potion's effects but never an
+// ingredient's (EatItemEvent left the line commented out), so eating one did
+// nothing there and its effect's scripts never ran. The game gives the eater
+// the ingredient's first effect only.
+TEST_CASE("Eating an ingredient applies its first effect on the server",
+          "[Restoration]")
+{
+  // MountainFlower01Blue: Restore Health, Fortify Conjuration, Fortify
+  // Health, Damage Magicka Regen.
+  constexpr uint32_t kBlueMountainFlower = 0x77e1c;
+  REQUIRE(EatIngredientAt(kBlueMountainFlower, 0.1f) > 0.1f);
+
+  // Mushroom04 (Imp Stool): Damage Health, Lingering Damage Health,
+  // Paralysis, Restore Health. Its first effect is detrimental and takes
+  // health away; before #8378 a health effect could only restore it.
+  constexpr uint32_t kImpStool = 0x4da23;
+  REQUIRE(EatIngredientAt(kImpStool, 0.5f) < 0.5f);
+}

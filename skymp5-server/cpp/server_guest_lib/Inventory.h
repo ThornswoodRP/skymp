@@ -279,8 +279,15 @@ public:
   */
   std::vector<Entry> ResolveRemoval(const std::vector<Entry>& wanted) const;
   bool HasItem(uint32_t baseId) const;
-  uint32_t GetItemCount(uint32_t baseId) const;
-  uint32_t GetTotalItemCount() const;
+
+  // THORNSWOOD PATCH (Thornswood #8355). Each stack holds at most what
+  // Entry::count holds, but a pack can hold several stacks of one item
+  // (AddItems keeps stacks that differ in anything but their count apart,
+  // and FromJson keeps every stack it reads), so their sum can pass it. The
+  // counts below are summed and answered in 64 bits, which no sum of
+  // 32-bit stacks in one pack can pass, so they never wrap.
+  uint64_t GetItemCount(uint32_t baseId) const;
+  uint64_t GetTotalItemCount() const;
   bool IsEmpty() const;
 
   std::vector<Entry> entries;

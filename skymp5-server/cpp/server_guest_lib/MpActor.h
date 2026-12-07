@@ -121,8 +121,9 @@ public:
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
   // How many of `baseId` this actor carries and does not wear: what a
-  // pickpocket can take. A worn piece stays on its wearer.
-  uint32_t GetUnwornCount(uint32_t baseId) const;
+  // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
+  // Inventory::GetItemCount is (Thornswood #8355).
+  uint64_t GetUnwornCount(uint32_t baseId) const;
 
   std::unique_ptr<const Appearance> GetAppearance() const;
   const std::string& GetAppearanceAsJson();
