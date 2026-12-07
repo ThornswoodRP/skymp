@@ -31,6 +31,10 @@
 // FORMVIEWARRAY=<that file>: the visit and call counts fail there and it
 // prints the numbers it measured.
 //
+// Thornswood #8486: the same clocks leave a note when the game's state is
+// not what the view last set (noteViewCorrection), and never for the
+// server's own changes.
+//
 // It also reads remoteServer.ts: every handler that writes to a form calls
 // this.changed(form), or the view would not see the write.
 'use strict';
@@ -119,12 +123,15 @@ function rig() {
     w.forms[b[0]] = bases[b[0]];
   });
   function reference(id, b) {
-    const state = { disabled: false, open: 0, harvested: false, loaded: true };
+    const state = { disabled: false, open: 0, harvested: false, loaded: true, pos: [0, 0, 0] };
     const r = game('Ref.', {
       getFormID: function () { return id; },
       getBaseObject: function () { return b; },
       getWorldSpace: function () { return worldSpace; },
       getParentCell: function () { return null; },
+      getPositionX: function () { return state.pos[0]; },
+      getPositionY: function () { return state.pos[1]; },
+      getPositionZ: function () { return state.pos[2]; },
       is3DLoaded: function () { return state.loaded; },
       isDisabled: function () { return state.disabled; },
       isDeleted: function () { return false; },
@@ -161,6 +168,7 @@ function rig() {
       getPlayer: function () { return player; },
       getFormEx: function (id) { return w.forms[id] || null; },
       getForm: function (id) { return w.forms[id] || null; },
+      findClosestActor: function () { return null; },
     }),
     ObjectReference: game('ObjectReference.', { from: function (f) { return f || null; } }),
     Actor: game('Actor.', { from: function (f) { return f && f.actor ? f : null; } }),
@@ -217,7 +225,11 @@ function rig() {
       wornList: function () { return ''; },
     },
     '../sync/movementApply': {
-      applyMovement: function (refr) { const id = refr.getFormID(); w.moves[id] = (w.moves[id] || 0) + 1; },
+      // Puts the reference where the server has it, as the real one does.
+      applyMovement: function (refr, m) {
+        const id = refr.getFormID(); w.moves[id] = (w.moves[id] || 0) + 1;
+        if (refr.state && m && m.pos) { refr.state.pos = m.pos.slice(); }
+      },
     },
     '../sync/movementGet': { getMovement: function () { return { worldOrCell: WORLD }; } },
     '../lib/errors': { RespawnNeededError: function RespawnNeededError() { } },
@@ -343,9 +355,12 @@ run('a busy scene with nothing changing', function () {
   // The code before this change makes 107,466 here (FORMVIEW and
   // FORMVIEWARRAY set to it). What is left is mostly the people's faces and
   // names over the head, which follow the camera every frame, and the NPCs'
-  // and doors' own clocks.
-  yes('the scene makes under 15,000 calls into the game a second (was 107,466 here): ' + perSecond,
-    perSecond < 15000);
+  // and doors' own clocks. #6254 left 14,382; the notes of #8486 read the
+  // game's state on each clock (about 840 a second here: an NPC's position
+  // every 2 s, every view's switched-on state every 666 ms, a door's open
+  // state every 133 ms) and go with the clocks.
+  yes('the scene makes under 15,500 calls into the game a second (was 107,466 here): ' + perSecond,
+    perSecond < 15500);
   yes('no open state is set on an actor or an item (SetOpen does nothing on one)',
     s.npcs.concat(s.people, s.items).every(function (i) { return !w.opens[w.localOf(i)]; }));
   yes('the player\'s world or cell is not read once for every view (getWorldSpace ' +
@@ -444,6 +459,73 @@ run('the clocks a view keeps', function () {
   const after = w.localOf(j);
   yes('an NPC whose reference the game deleted is spawned again within 666 ms', after !== 0 && after !== before && !!w.forms[after]);
 });
+
+// ------------------------------------- what the clocks note (#8486)
+
+run('what the clocks note', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const notes = function () {
+    return (w.storage.viewStateCorrections || []).map(function (x) { return JSON.parse(x); });
+  };
+  yes('a settled scene leaves no note: setting the server\'s state the first time is not a correction',
+    notes().length === 0 && !w.storage.viewStateCorrectionCount);
+
+  const door = w.world.forms[s.doors[2]];
+  door.isOpen = true;
+  w.changed(door);
+  w.frames(1);
+  yes('a door the server opened leaves no note', notes().length === 0);
+
+  const i = s.npcs[30];
+  const local = w.localOf(i);
+  w.forms[local].state.disabled = true;
+  w.frames(0.8);
+  let n = notes();
+  yes('an NPC the game switched off leaves one "enabled" note with the reference, the server\'s id and both states',
+    n.length === 1 && n[0].what === 'enabled' && n[0].id === local.toString(16) &&
+    n[0].remote === w.world.forms[i].refrId.toString(16) && n[0].had === 'disabled' && n[0].server === 'enabled' &&
+    n[0].kind === 'actor' && n[0].base === NPC_BASE.toString(16) && n[0].n === 1);
+
+  const d = w.world.forms[s.doors[6]];
+  w.forms[d.refrId].state.open = 1;
+  w.frames(0.2);
+  n = notes();
+  yes('a door the game opened by itself leaves one "open" note (game 1, server shut)',
+    n.length === 2 && n[1].what === 'open' && n[1].id === d.refrId.toString(16) && n[1].had === 1 && n[1].server === false);
+
+  w.forms[d.refrId].state.open = 1;
+  w.frames(0.2);
+  w.forms[d.refrId].state.open = 1;
+  w.frames(0.2);
+  yes('the same door opened again is counted, not noted again (count ' + w.storage.viewStateCorrectionCount + ')',
+    notes().length === 2 && w.storage.viewStateCorrectionCount === 4);
+
+  const j = s.npcs[31];
+  const form = w.world.forms[j];
+  form.movement = { worldOrCell: WORLD, pos: [400, 0, 0], rot: [0, 0, 0], isWeapDrawn: false };
+  form.numMovementChanges++;
+  w.changed(form);
+  w.frames(2.2);
+  yes('a move the server sent leaves no note', notes().length === 2);
+
+  w.forms[w.localOf(j)].state.pos = [400, 120, 0];
+  w.frames(2.2);
+  n = notes();
+  yes('an NPC the game moved 120 units off the server\'s place leaves one "moved" note at the 2 s clock',
+    n.length === 3 && n[2].what === 'moved' && n[2].dist === 120 && n[2].had[1] === 120 && n[2].server[0] === 400);
+
+  w.forms[w.localOf(s.npcs[32])].state.pos = [3, 0, 0];
+  w.frames(2.2);
+  yes('a drift under 8 units is not a move', notes().length === 3);
+});
+
+{
+  const src = fs.readFileSync(FORMVIEW, 'utf8');
+  yes('formView.ts keeps the last ' + 'VIEW_CORRECTIONS_KEPT notes and never lets one throw into the update',
+    /export const VIEW_CORRECTIONS_KEPT = 20;/.test(src) && /while \(list\.length > VIEW_CORRECTIONS_KEPT\)/.test(src));
+}
 
 // ------------------------------------------------- every write is counted
 
