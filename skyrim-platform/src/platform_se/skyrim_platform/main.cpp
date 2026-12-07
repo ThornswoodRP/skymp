@@ -13,6 +13,7 @@
 #include "GameAudioRoute.h"
 #include "GameplayMenuUnpaused.h"
 #include "InteractionLoadCancel.h"
+#include "PickpocketPrompt.h"
 #include "Hooks.h"
 #include "IPC.h"
 #include "InputConverter.h"
@@ -209,6 +210,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any actor's AI runs, so no furniture load is ever left with a
   // freed listener (Thornswood #6884).
   InteractionLoadCancel::Install();
+  // Before the HUD asks any actor for its line, so only a person's
+  // character ever offers Pickpocket (Thornswood #8331).
+  PickpocketPrompt::Install();
 
   // init custom events first
   // and the rest at DataLoaded, to be safe

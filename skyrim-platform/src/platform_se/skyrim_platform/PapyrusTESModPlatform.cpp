@@ -5,6 +5,7 @@
 #include "ExceptionPrinter.h"
 #include "NullPointerException.h"
 #include "PapyrusUpdateWay.h"
+#include "PickpocketPrompt.h"
 
 #include <RE/B/BSPointerHandle.h>
 #include <RE/N/NiPoint3.h>
@@ -334,8 +335,13 @@ RE::TESNPC* TESModPlatform::CreateNpc(IVM* vm, StackID stackId,
                                       RE::StaticFunctionTag*)
 {
   constexpr uint32_t kAADeleteWhenDoneTestJeremyRegular = 0x0010D13E;
-  return CloneNpc(kAADeleteWhenDoneTestJeremyRegular,
-                  AiPackagesMode::ReplaceWithDoNothing);
+  auto npc = CloneNpc(kAADeleteWhenDoneTestJeremyRegular,
+                      AiPackagesMode::ReplaceWithDoNothing);
+  // THORNSWOOD (Thornswood #8331). This is the base of a person's character:
+  // the client makes one here for each appearance (sync/appearance.ts), and
+  // NPCs come from their own records. Only these offer Pickpocket.
+  PickpocketPrompt::AddPersonBase(npc);
+  return npc;
 }
 
 RE::TESNPC* TESModPlatform::EvaluateLeveledNpc(
