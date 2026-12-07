@@ -1,6 +1,8 @@
 #include "PapyrusClassesFactory.h"
 
+#include "PapyrusActiveMagicEffect.h"
 #include "PapyrusActor.h"
+#include "PapyrusAlias.h"
 #include "PapyrusBook.h"
 #include "PapyrusCell.h"
 #include "PapyrusDebug.h"
@@ -52,6 +54,11 @@ PapyrusClassesFactory::CreateAndRegister(
   result.emplace_back(std::make_unique<PapyrusLeveledItem>());
   result.emplace_back(std::make_unique<PapyrusLeveledSpell>());
   result.emplace_back(std::make_unique<PapyrusBook>());
+  // THORNSWOOD (Thornswood #8191)
+  result.emplace_back(std::make_unique<PapyrusAlias>());
+  result.emplace_back(std::make_unique<PapyrusReferenceAlias>());
+  result.emplace_back(std::make_unique<PapyrusLocationAlias>());
+  result.emplace_back(std::make_unique<PapyrusActiveMagicEffect>());
 
   for (auto& papyrusClass : result) {
     papyrusClass->Register(vm, compatibilityPolicy);

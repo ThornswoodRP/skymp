@@ -1392,9 +1392,13 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
   if (!emitter->pImpl->onInitEventSent &&
       listener->GetChangeForm().profileId != -1) {
     emitter->pImpl->onInitEventSent = true;
-    emitter->SendPapyrusEvent("OnInit");
-    emitter->SendPapyrusEvent("OnCellLoad");
-    emitter->SendPapyrusEvent("OnLoad");
+    // THORNSWOOD (Thornswood #8192). These three happen because this
+    // person came near, so they are the person each is sent for: a
+    // CritterSpawn's OnLoad asks Game.GetPlayer() how far away they are.
+    auto arrived = listener->AsActor();
+    emitter->SendPapyrusEvent("OnInit", nullptr, 0, arrived);
+    emitter->SendPapyrusEvent("OnCellLoad", nullptr, 0, arrived);
+    emitter->SendPapyrusEvent("OnLoad", nullptr, 0, arrived);
   }
 
   const bool hasPrimitive = emitter->HasPrimitive();
@@ -1753,13 +1757,15 @@ void MpObjectReference::VisitNeighbours(const Visitor& visitor)
 
 void MpObjectReference::SendPapyrusEvent(const char* eventName,
                                          const VarValue* arguments,
-                                         size_t argumentsCount)
+                                         size_t argumentsCount,
+                                         MpActor* eventActor)
 {
   if (!pImpl->scriptsInited) {
     InitScripts();
     pImpl->scriptsInited = true;
   }
-  return MpForm::SendPapyrusEvent(eventName, arguments, argumentsCount);
+  return MpForm::SendPapyrusEvent(eventName, arguments, argumentsCount,
+                                  eventActor);
 }
 
 void MpObjectReference::Init(WorldState* parent, uint32_t formId,
@@ -2381,27 +2387,14 @@ void MpObjectReference::InitScripts()
     }
   }
 
-  // A hardcoded hack to remove unsupported scripts
-  // TODO: make is a server setting with proper conditions or an API
-  auto isScriptEraseNeeded = [](const std::string& val) {
-    // 1. GetStage in OnTrigger
-    // 2. Unable to determine Actor for 'Game.GetPlayer' in 'OnLoad'
-    const bool isRemoveNeeded =
-      !Utils::stricmp(val.data(), "DA06PreRitualSceneTriggerScript") ||
-      !Utils::stricmp(val.data(), "CritterSpawn");
-
-    // THORNSWOOD (Thornswood #5035). Said only for a script that is dropped:
-    // this used to say "Skipping script" for every script a reference
-    // carried, the ones it kept included.
-    if (isRemoveNeeded) {
-      spdlog::info("Skipping script {}", val);
-    }
-
-    return isRemoveNeeded;
-  };
-  scriptNames.erase(std::remove_if(scriptNames.begin(), scriptNames.end(),
-                                   isScriptEraseNeeded),
-                    scriptNames.end());
+  // THORNSWOOD (Thornswood #8192). Upstream dropped two scripts here by
+  // name: DA06PreRitualSceneTriggerScript, because Quest.GetStage answered 0
+  // for every quest, and CritterSpawn, because Game.GetPlayer() in its
+  // OnLoad had no actor ("Unable to determine Actor for 'Game.GetPlayer' in
+  // 'OnLoad'"). Quests are server objects with their real stage now
+  // (Quests.h, #8191), and OnInit, OnCellLoad and OnLoad are sent for the
+  // person whose arrival loaded the object (Subscribe), so both run as the
+  // game's other scripts do and no script is dropped by name.
 
   if (!scriptNames.empty()) {
     pImpl->scriptState = std::make_unique<ScriptState>();

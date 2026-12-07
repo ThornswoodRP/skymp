@@ -32,10 +32,10 @@ void MpForm::Update()
 }
 
 void MpForm::SendPapyrusEvent(const char* eventName, const VarValue* arguments,
-                              size_t argumentsCount)
+                              size_t argumentsCount, MpActor* eventActor)
 {
   PapyrusEventEvent papyrusEventEvent(this, eventName, arguments,
-                                      argumentsCount);
+                                      argumentsCount, eventActor);
   papyrusEventEvent.Fire(parent);
 }
 

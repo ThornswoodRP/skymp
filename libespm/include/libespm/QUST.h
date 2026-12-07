@@ -149,6 +149,9 @@ public:
 
     uint32_t aliasID;
     uint32_t locationID;
+    // THORNSWOOD (Thornswood #8191). Set for an alias that ALLS starts: its
+    // id is locationID, and it holds a location, not a reference.
+    bool isLocationAlias = false;
     const char* aliasName;
     AliasFlags flags;
     uint32_t forcedIntoAlias;
@@ -190,7 +193,7 @@ public:
     const char* editorId = "";
     ScriptData scriptData;
     const char* questName = "";
-    const QuestData* questData;
+    const QuestData* questData = nullptr;
     const char* eventName = "";
     uint32_t displayGlobals = 0;
     const char* objectWindowFilter = "";
@@ -200,6 +203,32 @@ public:
     int32_t nextAliasId = 0;
     std::vector<Alias> aliases;
   };
+
+  // THORNSWOOD (Thornswood #8191). What a quest's VMAD holds after its own
+  // scripts: the stage fragments (the function of the quest's fragment
+  // script a stage runs when it is set) and each alias's own scripts.
+  struct StageFragment
+  {
+    uint16_t stage = 0;
+    int32_t logIndex = 0;
+    std::string scriptName;
+    std::string fragmentName;
+  };
+
+  struct AliasScripts
+  {
+    int16_t aliasId = -1;
+    ScriptData scriptData;
+  };
+
+  struct Fragments
+  {
+    std::vector<StageFragment> stages;
+    std::vector<AliasScripts> aliases;
+  };
+
+  Fragments GetFragments(
+    CompressedFieldsCache& compressedFieldsCache) const noexcept;
 
   std::vector<Alias> GetQuestAliases(
     CompressedFieldsCache& compressedFieldsCache) const noexcept;

@@ -41,6 +41,8 @@ class ISaveStorage;
 }
 class IScriptStorage;
 class GameModeEvent;
+class Quests;
+class MagicEffectScripts;
 
 class WorldState
 {
@@ -162,8 +164,35 @@ public:
   // No loading version of LookupFormById
   const std::shared_ptr<MpForm>& LookupFormByIdNoLoad(uint32_t formId);
 
+  // eventActor (Thornswood #8192): the person the event happens for when
+  // its arguments don't name one. The event also reaches the scripts of the
+  // quest aliases that hold the form (Thornswood #8191).
   void SendPapyrusEvent(MpForm* form, const char* eventName,
-                        const VarValue* arguments, size_t argumentsCount);
+                        const VarValue* arguments, size_t argumentsCount,
+                        MpActor* eventActor = nullptr);
+
+  // THORNSWOOD (Thornswood #8191). An event to a script object that is not
+  // a form (a quest, an alias, a magic effect), with the policy told who it
+  // happens for: form is the form whose event it echoes, or null.
+  void SendScriptObjectEvent(const std::shared_ptr<IGameObject>& object,
+                             const char* eventName,
+                             const std::vector<VarValue>& arguments,
+                             MpForm* form, MpActor* eventActor);
+
+  // THORNSWOOD (Thornswood #8191). Calls a function of a script object's
+  // scripts on a stack of its own whose actor is actor: a quest's stage
+  // fragment, run for the person whose script set the stage.
+  VarValue CallScriptObjectMethod(IGameObject* object, const char* methodName,
+                                  std::vector<VarValue>& arguments,
+                                  MpActor* actor);
+
+  // THORNSWOOD (Thornswood #8191). The server's quests, and the scripts of
+  // the magic effects on its actors. Need espm.
+  Quests& GetQuests();
+  MagicEffectScripts& GetMagicEffectScripts();
+
+  // The actor the policy gives a script's stack, without its warning.
+  MpActor* FindDefaultActor(int32_t stackId) const;
 
   const std::set<MpObjectReference*>& GetNeighborsByPosition(
     uint32_t cellOrWorld, int16_t cellX, int16_t cellY);

@@ -1,5 +1,6 @@
 #include "ScriptVariablesHolder.h"
 
+#include "Quests.h"
 #include "WorldState.h"
 #include "libespm/Property.h"
 #include "papyrus-vm/Utils.h"
@@ -20,6 +21,20 @@ ScriptVariablesHolder::ScriptVariablesHolder(
   , compressedFieldsCache(compressedFieldsCache_)
   , worldState(worldState_)
 {
+}
+
+ScriptVariablesHolder::ScriptVariablesHolder(
+  const espm::Script& script, espm::LookupResult owner,
+  const espm::CombineBrowser* browser_,
+  espm::CompressedFieldsCache* compressedFieldsCache_, WorldState* worldState_)
+  : myScriptName(script.scriptName)
+  , browser(browser_)
+  , compressedFieldsCache(compressedFieldsCache_)
+  , worldState(worldState_)
+{
+  givenScript = Script{ script, [owner](uint32_t rawId) {
+                         return owner.ToGlobalId(rawId);
+                       } };
 }
 
 VarValue* ScriptVariablesHolder::GetVariableByName(const char* name,
@@ -51,7 +66,8 @@ VarValue* ScriptVariablesHolder::GetVariableByName(const char* name,
 
 void ScriptVariablesHolder::FillProperties()
 {
-  auto baseScript = GetScript(baseRecordWithScripts);
+  auto baseScript =
+    givenScript ? givenScript : GetScript(baseRecordWithScripts);
   auto refrScript = GetScript(refrRecordWithScripts);
 
   for (auto& script : { baseScript, refrScript }) {
@@ -137,7 +153,13 @@ VarValue ScriptVariablesHolder::CastPrimitivePropertyValue(
       spdlog::trace(
         "CastPrimitivePropertyValue {} - Prop to global id {:x} -> {:x}",
         myScriptName, propValue.formId, propValueFormIdGlobal);
-      auto& gameObject = st.objectsHolder[propValueFormIdGlobal];
+      // THORNSWOOD (Thornswood #8191). A property can name one of a quest's
+      // aliases (aliasId), not the quest; it was read as the quest.
+      const uint64_t cacheKey =
+        (static_cast<uint64_t>(static_cast<uint16_t>(propValue.aliasId))
+         << 32) |
+        propValueFormIdGlobal;
+      auto& gameObject = st.objectsHolder[cacheKey];
       if (!gameObject) {
         auto lookupResult = br.LookupById(propValueFormIdGlobal);
         if (!lookupResult.rec) {
@@ -146,7 +168,22 @@ VarValue ScriptVariablesHolder::CastPrimitivePropertyValue(
             myScriptName, propValueFormIdGlobal);
         } else {
           auto type = lookupResult.rec->GetType();
-          if (type == espm::REFR::kType || type == espm::ACHR::kType) {
+          if (type == espm::QUST::kType && worldState) {
+            // The quest's one object (and its aliases), shared by every
+            // script, so its stage and its fills are the same for all.
+            auto quest = worldState->GetQuests().Get(propValueFormIdGlobal);
+            if (quest && propValue.aliasId >= 0) {
+              gameObject = quest->GetAlias(propValue.aliasId);
+              if (!gameObject) {
+                spdlog::error("CastPrimitivePropertyValue {} - {} has no "
+                              "alias {}",
+                              myScriptName, quest->GetStringID(),
+                              propValue.aliasId);
+              }
+            } else {
+              gameObject = quest;
+            }
+          } else if (type == espm::REFR::kType || type == espm::ACHR::kType) {
             if (worldState) {
               std::stringstream traceStream;
               auto& form = worldState->LookupFormById(propValueFormIdGlobal,

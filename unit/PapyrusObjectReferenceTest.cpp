@@ -28,11 +28,12 @@ public:
 
   void SendPapyrusEvent(const char* eventName,
                         const VarValue* arguments = nullptr,
-                        size_t argumentsCount = 0) override
+                        size_t argumentsCount = 0,
+                        MpActor* eventActor = nullptr) override
   {
     events.push_back(eventName);
     return MpObjectReference::SendPapyrusEvent(eventName, arguments,
-                                               argumentsCount);
+                                               argumentsCount, eventActor);
   }
 
   std::vector<std::string> events;

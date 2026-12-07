@@ -52,7 +52,8 @@ TEST_CASE("RegisterForSingleUpdate triggers Papyrus OnUpdate event",
   {
   public:
     void SendPapyrusEvent(const char* eventName, const VarValue* arguments,
-                          size_t argumentsCount)
+                          size_t argumentsCount,
+                          MpActor* eventActor = nullptr) override
     {
       if (!strcmp(eventName, "OnUpdate") && !argumentsCount)
         sent = true;

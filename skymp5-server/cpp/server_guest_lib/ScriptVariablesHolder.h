@@ -19,6 +19,15 @@ public:
                         espm::CompressedFieldsCache* compressedFieldsCache,
                         WorldState* worldState);
 
+  // THORNSWOOD (Thornswood #8191). For a script whose properties are not in
+  // a record's own script list: a quest alias's script, which the quest's
+  // VMAD holds after the quest's own scripts. owner is the record that holds
+  // it, whose plugin its form ids are relative to.
+  ScriptVariablesHolder(const espm::Script& script, espm::LookupResult owner,
+                        const espm::CombineBrowser* browser,
+                        espm::CompressedFieldsCache* compressedFieldsCache,
+                        WorldState* worldState);
+
   VarValue* GetVariableByName(const char* name, const PexScript& pex) override;
 
 private:
@@ -38,7 +47,8 @@ private:
 
   struct ScriptsCache
   {
-    std::unordered_map<uint32_t, std::shared_ptr<IGameObject>> objectsHolder;
+    // By form id, and the alias id above it for a quest alias (#8191).
+    std::unordered_map<uint64_t, std::shared_ptr<IGameObject>> objectsHolder;
   };
 
   VarValue CastPrimitivePropertyValue(
@@ -56,6 +66,7 @@ private:
 
   espm::LookupResult baseRecordWithScripts;
   espm::LookupResult refrRecordWithScripts;
+  std::optional<Script> givenScript;
   std::string myScriptName;
   const espm::CombineBrowser* const browser;
   std::unique_ptr<CIMap<VarValue>> vars;

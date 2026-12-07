@@ -1,5 +1,6 @@
 #include "MpActor.h"
 #include "ActiveMagicEffectsMap.h"
+#include "MagicEffectScripts.h"
 #include "ActorValues.h"
 #include "ChangeFormGuard.h"
 #include "CropRegeneration.h"
@@ -3322,6 +3323,13 @@ void MpActor::ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
 {
   for (auto& effect : effects) {
     ApplyMagicEffect(effect, hasSweetpie, durationOverriden);
+    // THORNSWOOD (Thornswood #8191). The effect's own scripts start once it
+    // has landed. A reapplied effect (durationOverriden: the actor came
+    // back with it still on) does not start them again.
+    if (!durationOverriden && GetParent()) {
+      GetParent()->GetMagicEffectScripts().OnEffectApplied(*this, this,
+                                                           effect);
+    }
   }
 }
 
