@@ -411,3 +411,45 @@ TEST_CASE("Death ends a health effect with a duration", "[Restoration]")
   REQUIRE(t.Health() == respawned);
   REQUIRE_FALSE(t.actor->IsDead());
 }
+
+// Thornswood #8408. A Peak Value Modifier effect (Fortify Health) moves the
+// maximum, and the value with it, for its duration and gives it back; the
+// server healed by its magnitude once and gave nothing back.
+TEST_CASE("Fortify Health raises maximum and health for its duration only",
+          "[Restoration]")
+{
+  using Catch::Matchers::WithinAbs;
+  using namespace std::chrono_literals;
+  ValueOverTimeActor t(GetPartOne());
+  const float base = t.maxHealth;
+  const float health = 0.5f * base;
+
+  // AlchFortifyHealth: Peak Value Modifier, Recover.
+  t.Apply(kFortifyHealth, 20.f, 3);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs((health + 20.f) / (base + 20.f), 1e-5));
+
+  t.Wait(2s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  t.Wait(1s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs(0.5f, 1e-5));
+
+  // With no duration it is over as soon as it starts.
+  t.Apply(kFortifyHealth, 20.f, 0);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs(0.5f, 1e-5));
+
+  // Death ends it.
+  t.Apply(kFortifyHealth, 20.f, 30);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  t.actor->Kill();
+  REQUIRE(t.actor->IsDead());
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  t.actor->Respawn(false);
+  t.Wait(30s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+}
