@@ -1,9 +1,14 @@
 #pragma once
 #include "concepts/Concepts.h"
+#include <cmath>
+#include <fmt/format.h>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -55,6 +60,12 @@ public:
     value.clear();
 
     const auto& arr = j.at(key);
+    // nlohmann iterates a number or a string as a list of that one value,
+    // and an object as its values, so only an array is read as a list.
+    if (!arr.is_array()) {
+      throw std::runtime_error(
+        fmt::format("{} is {}, which is not a list", key, arr.dump()));
+    }
     nlohmann::json childArchiveInput = nlohmann::json::object();
     for (auto& elementJson : arr) {
       typename T::value_type element;
@@ -80,10 +91,16 @@ public:
     return *this;
   }
 
+  // THORNSWOOD PATCH (Thornswood #5819). A number is read only into a field
+  // that holds it as it is: an integer field takes a whole number in its
+  // range, a float field a number in its range, a bool true or false.
+  // Anything else throws, and the field is left as it was. nlohmann's own
+  // get<T>() is a static_cast, so an inventory count of 4294967300 was read
+  // as 4, -1 as 4294967295 and 2.5 as 2, and the pack was written with it.
   template <Arithmetic T>
   JsonInputArchive& Serialize(const char* key, T& value)
   {
-    value = j.at(key).get<T>();
+    value = ReadNumber<T>(key, j.at(key));
     return *this;
   }
 
@@ -160,5 +177,61 @@ public:
   }
 
 private:
+  [[noreturn]] static void Refuse(const char* key, const nlohmann::json& value,
+                                  const std::string& wanted)
+  {
+    throw std::runtime_error(
+      fmt::format("{} is {}, which is not {}", key, value.dump(), wanted));
+  }
+
+  template <Arithmetic T>
+  static T ReadNumber(const char* key, const nlohmann::json& value)
+  {
+    if constexpr (std::is_same_v<T, bool>) {
+      if (!value.is_boolean()) {
+        Refuse(key, value, "true or false");
+      }
+      return value.get<bool>();
+    } else if constexpr (std::is_integral_v<T>) {
+      if (value.is_number_unsigned()) {
+        const auto n = value.get<uint64_t>();
+        if (std::in_range<T>(n)) {
+          return static_cast<T>(n);
+        }
+      } else if (value.is_number_integer()) {
+        const auto n = value.get<int64_t>();
+        if (std::in_range<T>(n)) {
+          return static_cast<T>(n);
+        }
+      } else if (value.is_number_float()) {
+        // A whole number written as a float (4.0, or 1e3). 2 to the power
+        // of T's digits is the first whole number past T's maximum and a
+        // double holds it exactly, so neither bound is rounded.
+        const auto n = value.get<double>();
+        const double past = std::ldexp(1.0, std::numeric_limits<T>::digits);
+        const double lowest = std::is_signed_v<T> ? -past : 0.0;
+        if (std::isfinite(n) && std::trunc(n) == n && n >= lowest &&
+            n < past) {
+          return static_cast<T>(n);
+        }
+      }
+      Refuse(key, value,
+             fmt::format("a whole number from {} to {}",
+                         +std::numeric_limits<T>::min(),
+                         +std::numeric_limits<T>::max()));
+    } else {
+      if (value.is_number()) {
+        const auto n = value.get<double>();
+        if (std::isfinite(n) && std::abs(n) <= std::numeric_limits<T>::max()) {
+          return static_cast<T>(n);
+        }
+      }
+      Refuse(key, value,
+             fmt::format("a number from {} to {}",
+                         std::numeric_limits<T>::lowest(),
+                         std::numeric_limits<T>::max()));
+    }
+  }
+
   const nlohmann::json& j;
 };

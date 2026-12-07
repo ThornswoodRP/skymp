@@ -371,3 +371,17 @@ Inventory Inventory::FromJson(const nlohmann::json& j)
   res.Serialize(ar);
   return res;
 }
+
+Inventory Inventory::FromGamemodeJson(const nlohmann::json& j)
+{
+  auto res = FromJson(j);
+  for (const auto& entry : res.entries) {
+    if (entry.baseId == 0 || entry.count == 0) {
+      throw std::runtime_error(fmt::format(
+        "Inventory entry {:#x} x {}: an entry must name an item and hold "
+        "from 1 to {} of it",
+        entry.baseId, entry.count, std::numeric_limits<uint32_t>::max()));
+    }
+  }
+  return res;
+}
