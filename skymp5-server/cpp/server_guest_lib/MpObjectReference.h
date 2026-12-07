@@ -331,6 +331,8 @@ private:
   bool ProcessActivateSecond(MpObjectReference& activationSource);
   void GivePickupItemsToActivationSource(MpObjectReference& activationSource,
                                          const espm::LookupResult& base);
+  void SendPickUpItemEvent(MpObjectReference& activationSource,
+                           uint32_t baseId, uint32_t count);
   void ActivateChilds();
   bool CheckIfObjectCanStartOccupyThis(MpObjectReference& activationSource,
                                        float occupationReach);
