@@ -596,15 +596,25 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
   REQUIRE(bookRef.IsDisabled());
   REQUIRE(bookRef.GetBaseType() == "BOOK");
   auto& chest = world.GetFormAt<MpObjectReference>(kHoldingChest);
-  REQUIRE(chest.GetInventory().References() == std::vector<uint32_t>{ book });
+  // Other start-game quests create their items in the same chest, so the
+  // book is one of the chest's references.
+  const auto holds = [](const MpObjectReference& holder, uint32_t ref) {
+    const auto refs = holder.GetInventory().References();
+    return std::find(refs.begin(), refs.end(), ref) != refs.end();
+  };
+  REQUIRE(holds(chest, book));
   REQUIRE(world.GetItemHolder(book) == kHoldingChest);
   REQUIRE(quests.AliasesHolding(book).size() == 1);
   const uint32_t bookBase = bookRef.GetBaseId();
 
-  // Taken from the chest by its kind, it is in the person's pack as itself.
+  // Taken from the chest, it is in the person's pack as itself.
   auto& person = server.AddPerson(chest, 0xff0ffff0);
-  chest.RemoveItems({ Inventory::Entry(bookBase, 1) }, &person);
-  REQUIRE(chest.GetInventory().References().empty());
+  auto inChest = std::find_if(
+    chest.GetInventory().entries.begin(), chest.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == book; });
+  REQUIRE(inChest != chest.GetInventory().entries.end());
+  chest.RemoveItems({ Inventory::Entry(*inChest) }, &person);
+  REQUIRE_FALSE(holds(chest, book));
   REQUIRE(person.GetInventory().References() ==
           std::vector<uint32_t>{ book });
   REQUIRE(world.GetItemHolder(book) == person.GetFormId());
