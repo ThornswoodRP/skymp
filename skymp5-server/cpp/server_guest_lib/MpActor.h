@@ -343,6 +343,23 @@ public:
   void RemoveAllMagicEffects();
   void ReapplyMagicEffects();
 
+  /*
+    THORNSWOOD PATCH (Thornswood #8416). What the gamemode puts on the
+    actor's values, by value, on top of everything the server reads itself
+    (ActorCombatValues): Thornswood's skill tree, needs and injuries, the
+    same totals its client sets in the game. The valueAdds property writes
+    the whole of it at once. In memory only: the gamemode writes it again
+    for each character it puts in the world, and a new change form clears
+    it, as it ends the timed effects.
+  */
+  void SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds);
+  const std::map<espm::ActorValue, float>& GetGamemodeValueAdds() const;
+
+  // THORNSWOOD PATCH (Thornswood #8416). What the timed effects of eaten and
+  // drunk items hold on a value other than health, stamina and magicka
+  // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
+  float GetHeldValueDelta(espm::ActorValue av) const;
+
   bool GetConsoleCommandsAllowedFlag() const;
   void SetConsoleCommandsAllowedFlag(bool newValue);
 
@@ -464,9 +481,16 @@ private:
   // effect on health, stamina or magicka: moves the maximum by maxDelta and
   // the value by currentDelta for the duration, then gives them back.
   // EndValuesOverTime ends these too, giving nothing back.
+  //
+  // THORNSWOOD PATCH (Thornswood #8416). On any other value the change is
+  // held as it is for the duration, for the server's own reads of the value
+  // (ActorCombatValues), and nothing is sent: the server keeps no current
+  // value of it. effectId names the magic effect: a second one of the same
+  // effect on the same value takes the first one's place, as a second potion
+  // of the same kind does in the game.
   void StartHeldValueChange(espm::ActorValue av, float maxDelta,
                             float currentDelta, uint32_t seconds,
-                            bool noDeathDispel);
+                            bool noDeathDispel, uint32_t effectId = 0);
   void EndHeldValueChange(uint64_t id);
 
   // Thornswood #1626. Fires onDying for a death a health write is about to

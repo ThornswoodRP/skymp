@@ -1,5 +1,7 @@
 #pragma once
 #include "RecordHeader.h"
+#include <utility>
+#include <vector>
 
 #pragma pack(push, 1)
 
@@ -118,6 +120,14 @@ public:
     // THORNSWOOD (Thornswood #8376). XLCN, a persistent reference's own
     // location, or 0: its editor location when it has one.
     uint32_t persistentLocationId = 0;
+
+    // THORNSWOOD (Thornswood #8375). Every XLKR (keyword, reference) in
+    // record order: a reference can be linked under several keywords, and
+    // linkedRefKeywordId/linkedRefId above keep only the last.
+    std::vector<std::pair<uint32_t, uint32_t>> linkedRefs;
+
+    // XLRT: the location reference types (LCRT) the reference has.
+    std::vector<uint32_t> locationRefTypeIds;
 
     // FULL: in-game name of the map marker.
     lstring mapMarkerName = 0;

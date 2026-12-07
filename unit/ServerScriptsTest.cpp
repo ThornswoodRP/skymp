@@ -1,6 +1,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "GameClock.h"
 #include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
@@ -538,6 +539,56 @@ TEST_CASE("The quests that start with the game start with the world, but "
   REQUIRE_FALSE(server.World().GetQuests().Get(0x77d2f));
 }
 
+// THORNSWOOD (Thornswood #8375). The alias fills the game has beside a
+// forced reference, a unique actor and a forced location, on quests that
+// start with the game. Before them, each of these quests did not start.
+TEST_CASE("Quest aliases are filled from a location's references, by their "
+          "conditions and from another alias's location",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  // The world's NPCs, as the servers run with them: an alias's conditions
+  // on an actor (MS14's Innkeeper is in a faction) are answered by the
+  // actor the server has.
+  server.World().npcEnabled = true;
+  server.World().npcAllowEssential = true;
+  server.World().npcAllowCrimeFaction = true;
+  auto& quests = server.World().GetQuests();
+  quests.StartGameEnabledQuests();
+
+  // CW: location alias 9 is SolitudeBluePalaceLocation, and alias 10 is its
+  // reference of the location ref type 0x1bdf1, a marker in
+  // SolitudeJusticiarsHeadquarters; the same for Windhelm in 11 and 12.
+  auto cw = quests.Get(0x19e53);
+  REQUIRE(cw->IsRunning());
+  REQUIRE(cw->GetAlias(9)->GetFilledId() == 0x20086);
+  REQUIRE(cw->GetAlias(10)->GetFilledId() == 0x72142);
+  REQUIRE(cw->GetAlias(11)->GetFilledId() == 0x209f2);
+  REQUIRE(cw->GetAlias(12)->GetFilledId() == 0x209dc);
+
+  // CWObj: alias 5 is location alias 26's (MilitaryCampRiftImperialLocation)
+  // reference of the type 0x205cc, by the reference's own XLRT.
+  auto cwObj = quests.Get(0x29940);
+  REQUIRE(cwObj->IsRunning());
+  REQUIRE(cwObj->GetAlias(26)->GetFilledId() == 0x1926e);
+  REQUIRE(cwObj->GetAlias(5)->GetFilledId() == 0x38045);
+
+  // MS14's Innkeeper is the one reference its conditions hold for: Jonna.
+  auto ms14 = quests.Get(0x25f3e);
+  REQUIRE(ms14->IsRunning());
+  REQUIRE(ms14->GetAlias(8)->GetFilledId() == 0x1aa62);
+
+  // MGR21's Book is created in another alias's reference, which waits on
+  // the quest being saved (Thornswood #8377): it does not start, and
+  // leaves nothing filled.
+  auto mgr21 = quests.Get(0xe0e04);
+  REQUIRE_FALSE(mgr21->IsRunning());
+  for (auto& alias : mgr21->GetAliases()) {
+    REQUIRE(alias->GetFilledId() == 0);
+  }
+}
+
 TEST_CASE("A magic effect's own script starts and finishes with the effect",
           "[Papyrus][espm]")
 {
@@ -742,6 +793,39 @@ TEST_CASE("A quest stage's log entry can ask a global variable, which "
   // Not a global.
   REQUIRE_FALSE(server.World().GetGlobalVariables().Get(kDa08));
   REQUIRE_FALSE(server.World().GetGlobalVariables().Set(kDa08, 1.f));
+}
+
+// Thornswood #8449: the calendar globals are the server's game clock, the
+// same date, hour and days the clients' TimeService sets, and a script does
+// not move them.
+TEST_CASE("The calendar globals read the game clock", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(FragmentsReportingNames("QF_DA08_0004A37B", {}));
+  auto& globals = server.World().GetGlobalVariables();
+
+  auto before = GameClock::Now();
+  auto daysPassed = globals.Get(GameClock::kGameDaysPassed);
+  auto year = globals.Get(GameClock::kGameYear);
+  auto month = globals.Get(GameClock::kGameMonth);
+  auto day = globals.Get(GameClock::kGameDay);
+  auto hour = globals.Get(GameClock::kGameHour);
+  auto after = GameClock::Now();
+  REQUIRE(daysPassed);
+  REQUIRE(*daysPassed >= static_cast<float>(before.daysPassed) - 0.001f);
+  REQUIRE(*daysPassed <= static_cast<float>(after.daysPassed) + 0.001f);
+  REQUIRE(year == static_cast<float>(after.year));
+  REQUIRE(month == static_cast<float>(after.month));
+  REQUIRE(day == static_cast<float>(after.day));
+  REQUIRE(hour);
+  REQUIRE(*hour >= 0.f);
+  REQUIRE(*hour < 24.f);
+
+  REQUIRE_FALSE(globals.Set(GameClock::kGameHour, 3.f));
+  REQUIRE_FALSE(globals.Set(GameClock::kGameDaysPassed, 1.f));
+  auto stillDays = globals.Get(GameClock::kGameDaysPassed);
+  REQUIRE(stillDays);
+  REQUIRE(*stillDays > 340.f);
 }
 
 TEST_CASE("A quest stage's log entry that asks about the player asks about "

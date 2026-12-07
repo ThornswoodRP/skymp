@@ -18,10 +18,13 @@ class GlobalVariables
 public:
   explicit GlobalVariables(WorldState& worldState);
 
-  // The global's value now, or nullopt when the id is not a global's.
+  // The global's value now, or nullopt when the id is not a global's. The
+  // calendar globals (GameYear, GameMonth, GameDay, GameHour, GameDaysPassed)
+  // are the game clock's now (GameClock.h, Thornswood #8449).
   std::optional<float> Get(uint32_t globalId);
 
-  // False when the id is not a global's.
+  // False when the id is not a global's, or is a calendar global's, which
+  // only the clock moves.
   bool Set(uint32_t globalId, float value);
 
 private:

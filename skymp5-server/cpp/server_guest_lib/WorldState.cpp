@@ -1480,6 +1480,19 @@ const std::set<MpObjectReference*>& WorldState::GetLoadedNeighborsByPosition(
   return GetNeighborsByPosition(cellOrWorld, cellX, cellY);
 }
 
+WorldState::ChunkDiscoveryDeferral::ChunkDiscoveryDeferral(
+  WorldState& worldState)
+  : inProgress(worldState.pImpl->chunkLoadingInProgress)
+  , previous(worldState.pImpl->chunkLoadingInProgress)
+{
+  inProgress = true;
+}
+
+WorldState::ChunkDiscoveryDeferral::~ChunkDiscoveryDeferral()
+{
+  inProgress = previous;
+}
+
 size_t WorldState::PrepareNpcLoad()
 {
   if (!pImpl->placedActorIds) {

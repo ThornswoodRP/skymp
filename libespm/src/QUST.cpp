@@ -11,29 +11,53 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
 {
   std::vector<Alias> result;
 
+  // THORNSWOOD (Thornswood #8375). An alias runs from its ALST or ALLS to
+  // its ALED. Fields of the same name come before the first alias (the
+  // quest's own conditions, its stages' and its objectives' CTDA), so a
+  // field is the alias's only between the two.
+  bool inAlias = false;
+
   RecordHeaderAccess::IterateFields(
     this,
     [&](const char* type, uint32_t dataSize, const char* data) {
       if (!std::memcmp(type, "ALST", 4)) {
         result.push_back(Alias());
         result.back().aliasID = *reinterpret_cast<const uint32_t*>(data);
+        inAlias = true;
       } else if (!std::memcmp(type, "ALLS", 4)) {
         result.push_back(Alias());
         result.back().locationID = *reinterpret_cast<const uint32_t*>(data);
         result.back().isLocationAlias = true;
+        inAlias = true;
+      } else if (!inAlias) {
+        return;
+      } else if (!std::memcmp(type, "ALED", 4)) {
+        inAlias = false;
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        if (dataSize >= sizeof(CTDA)) {
+          result.back().conditions.push_back(
+            *reinterpret_cast<const CTDA*>(data));
+        }
       } else if (!std::memcmp(type, "ALID", 4)) {
         result.back().aliasName = data;
-      } else if (!std::memcmp(type, "FNAM", 4) && result.size() != 0) {
+      } else if (!std::memcmp(type, "FNAM", 4)) {
         result.back().flags =
           *reinterpret_cast<const Alias::AliasFlags*>(data);
       } else if (!std::memcmp(type, "ALFI", 4)) {
         result.back().forcedIntoAlias =
           *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasForcedIntoAlias =
+          *reinterpret_cast<const int32_t*>(data) >= 0;
       } else if (!std::memcmp(type, "ALCO", 4)) {
         result.back().aliasCreatedObject =
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALCA", 4)) {
+        // int16 alias, uint16 create: 0x0000 at the alias, 0x8000 in it.
         result.back().createAt = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasCreateAt = true;
+        result.back().createAtAlias = *reinterpret_cast<const int16_t*>(data);
+        result.back().createIn =
+          (*reinterpret_cast<const uint16_t*>(data + 2) & 0x8000) != 0;
       } else if (!std::memcmp(type, "ALCL", 4)) {
         result.back().createLevel =
           *reinterpret_cast<const Alias::Level*>(data);
@@ -42,9 +66,13 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALEA", 4)) {
         result.back().externalAlias = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasExternalAlias = true;
       } else if (!std::memcmp(type, "ALFA", 4)) {
+        // A reference alias's Location Alias Reference (with ALRT), or a
+        // location alias's Reference Alias Location (with KNAM).
         result.back().referenceAliasLocation =
           *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasReferenceAliasLocation = true;
       } else if (!std::memcmp(type, "KNAM", 4)) {
         result.back().keyword = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALRT", 4)) {
@@ -62,6 +90,7 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALNA", 4)) {
         result.back().nearAlias = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasNearAlias = true;
       } else if (!std::memcmp(type, "ALNT", 4)) {
         result.back().nearType = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALUA", 4)) {
@@ -70,7 +99,10 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
       } else if (!std::memcmp(type, "KSIZ", 4)) {
         result.back().keywordsCount = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "KWDA", 4)) {
-        result.back().keywords = GetKeywordIds(compressedFieldsCache);
+        // The alias's own KWDA: GetKeywordIds reads the record's first.
+        result.back().keywords.assign(reinterpret_cast<const uint32_t*>(data),
+                                      reinterpret_cast<const uint32_t*>(data) +
+                                        dataSize / 4);
       } else if (!std::memcmp(type, "COCT", 4)) {
         result.back().containersCount =
           *reinterpret_cast<const uint32_t*>(data);
