@@ -1636,6 +1636,11 @@ export declare function getTextRefrScreenOffset(textId: number): number[];
 export declare function getNumCreatedTexts(): number;
 
 export declare function getFileInfo(filename: string): { crc32: number, size: number };
+/** Reads a file on a worker thread and calls callback with its whole text, or with
+ * undefined and why when it could not be read, on a later tick (Thornswood #8344).
+ * The path is relative to the game folder, as fs takes it. The callback runs on tick,
+ * at the main menu as well as in the world, where no game function can be called. */
+export declare function readFileInBackground(path: string, callback: (text: string | undefined, error?: string) => void): void;
 
 export interface Extra {
   health?: number;

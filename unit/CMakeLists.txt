@@ -101,6 +101,16 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS whole-file-write-test)
   add_test(NAME whole_file_write COMMAND whole-file-write-test "${CMAKE_BINARY_DIR}/whole-file-write-tests")
 
+  # sp.readFileInBackground's reads (Thornswood #8344), on the real file
+  # system: asked on one thread, read on another, each handed back once.
+  add_executable(background-file-reads-test "${CMAKE_SOURCE_DIR}/misc/tests/background_file_reads_test.cpp")
+  target_include_directories(background-file-reads-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  find_package(Threads REQUIRED)
+  target_link_libraries(background-file-reads-test PRIVATE Threads::Threads)
+  apply_default_settings(TARGETS background-file-reads-test)
+  add_test(NAME background_file_reads COMMAND background-file-reads-test "${CMAKE_BINARY_DIR}/background-file-reads-tests")
+  set_tests_properties(background_file_reads PROPERTIES TIMEOUT 60)
+
   # scam_native.node has Windows report a native crash of the server
   # (Thornswood #1267): two real crashes with LocalDumps armed, before and
   # after CrashReporting::Allow.

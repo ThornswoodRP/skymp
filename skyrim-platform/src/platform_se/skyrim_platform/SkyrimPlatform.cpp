@@ -10,6 +10,7 @@
 #include "EventsApi.h"
 #include "ExceptionPrinter.h"
 #include "FileInfoApi.h"
+#include "FileReadApi.h"
 #include "FileUtils.h"
 #include "HttpClient.h"
 #include "HttpClientApi.h"
@@ -203,6 +204,9 @@ private:
     }
 
     HttpClientApi::GetHttpClient().ExecuteQueuedCallbacks(env);
+    // On tick, which fires at the main menu as well as in the world
+    // (Thornswood #8344).
+    FileReadApi::DeliverFinished(env);
 
     EventsApi::SendEvent("tick", {});
   }
@@ -364,6 +368,7 @@ private:
       BrowserApi::Register(env, e);
       Win32Api::Register(env, e);
       FileInfoApi::Register(env, e);
+      FileReadApi::Register(env, e);
       TextApi::Register(env, e);
       InventoryApi::Register(env, e);
       BookTextApi::Register(env, e);
