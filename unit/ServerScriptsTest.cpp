@@ -689,8 +689,8 @@ TEST_CASE("A quest's state is written and read back whole", "[save]")
   state.completed = true;
   state.currentStage = 20;
   state.stagesDone = { 10, 20 };
-  state.aliasFills[6] = FormDesc(0x77d2f, "Skyrim.esm");
-  state.aliasFills[7] = FormDesc(0x1a, "");
+  state.aliasFills = { { 6, FormDesc(0x77d2f, "Skyrim.esm") },
+                       { 7, FormDesc(0x1a, "") } };
   saved.quest = state;
 
   auto json = MpChangeForm::ToJson(saved).dump();

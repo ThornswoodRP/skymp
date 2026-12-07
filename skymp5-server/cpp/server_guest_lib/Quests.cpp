@@ -394,13 +394,16 @@ QuestState QuestGameObject::GetState() const
   state.running = running;
   state.completed = completed;
   state.currentStage = currentStage;
-  state.stagesDone = stagesDone;
+  state.stagesDone.assign(stagesDone.begin(), stagesDone.end());
   for (auto& alias : aliases) {
     if (alias->GetFilledId()) {
-      state.aliasFills[alias->GetId()] =
-        FormDesc::FromFormId(alias->GetFilledId(), espmFiles);
+      state.aliasFills.emplace_back(
+        alias->GetId(),
+        FormDesc::FromFormId(alias->GetFilledId(), espmFiles));
     }
   }
+  std::sort(state.aliasFills.begin(), state.aliasFills.end(),
+            [](auto& a, auto& b) { return a.first < b.first; });
   return state;
 }
 
@@ -410,7 +413,8 @@ void QuestGameObject::ApplySaved(const QuestState& state)
   running = state.running;
   completed = state.completed;
   currentStage = state.currentStage;
-  stagesDone = state.stagesDone;
+  stagesDone = std::set<int32_t>(state.stagesDone.begin(),
+                                state.stagesDone.end());
   resumePending = running;
   for (auto& [aliasId, filledBy] : state.aliasFills) {
     auto alias = GetAlias(aliasId);

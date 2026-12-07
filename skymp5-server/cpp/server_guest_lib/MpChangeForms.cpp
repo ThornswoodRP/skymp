@@ -156,9 +156,7 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
       { "running", quest.running },
       { "completed", quest.completed },
       { "currentStage", quest.currentStage },
-      { "stagesDone",
-        std::vector<int32_t>(quest.stagesDone.begin(),
-                             quest.stagesDone.end()) },
+      { "stagesDone", quest.stagesDone },
       { "aliasFills", aliases }
     };
   }
@@ -483,9 +481,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
     ReadEx(jQuest, completed, &state.completed);
     ReadEx(jQuest, currentStage, &state.currentStage);
 
-    std::vector<int32_t> stages;
-    ReadVector(jQuest, stagesDone, &stages);
-    state.stagesDone.insert(stages.begin(), stages.end());
+    ReadVector(jQuest, stagesDone, &state.stagesDone);
 
     std::vector<simdjson::dom::element> fills;
     ReadVector(jQuest, aliasFills, &fills);
@@ -494,7 +490,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
       ReadEx(jFill, id, &aliasId);
       const char* filledBy = nullptr;
       ReadEx(jFill, formDesc, &filledBy);
-      state.aliasFills[aliasId] = FormDesc::FromString(filledBy);
+      state.aliasFills.emplace_back(aliasId, FormDesc::FromString(filledBy));
     }
     res.quest = std::move(state);
   }
