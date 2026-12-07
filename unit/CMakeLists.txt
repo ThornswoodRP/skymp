@@ -87,6 +87,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS interaction-load-patch-test)
   add_test(NAME interaction_load_patch COMMAND interaction-load-patch-test)
 
+  # Only a person's character offers Pickpocket (Thornswood #8331), run on
+  # the game's own bytes.
+  add_executable(pickpocket-prompt-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/pickpocket_prompt_patch_test.cpp")
+  target_include_directories(pickpocket-prompt-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS pickpocket-prompt-patch-test)
+  add_test(NAME pickpocket_prompt_patch COMMAND pickpocket-prompt-patch-test)
+
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.
   add_executable(private-ledger-test "${CMAKE_SOURCE_DIR}/misc/tests/private_ledger_test.cpp")
