@@ -356,9 +356,12 @@ std::vector<Inventory::Entry> Inventory::ResolveReferences(
         const uint32_t part = std::min(entry.count, remaining);
         Entry piece = entry;
         piece.count = part;
+        // Pieces of one kind join into one taken entry only while the sum
+        // fits a count; two full stacks stay two entries.
         auto it =
           std::find_if(taken.begin(), taken.end(), [&](const Entry& t) {
-            return t.EqualExceptCount(piece);
+            return t.EqualExceptCount(piece) &&
+              t.count <= std::numeric_limits<uint32_t>::max() - part;
           });
         if (it == taken.end()) {
           taken.push_back(piece);
