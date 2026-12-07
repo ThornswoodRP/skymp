@@ -61,6 +61,9 @@ public:
   {
     REFR = 0,
     ACHR = 1,
+    // THORNSWOOD (Thornswood #8377). A quest's state, not a reference: its
+    // formDesc is the quest's, and only 'quest' below is read from it.
+    QUST = 2,
   };
 
   int recType = RecType::REFR;
@@ -131,8 +134,9 @@ public:
   // Used for Faction (FACT) synchronization
   std::optional<std::vector<Faction>> factions;
 
-  // Used for Quest (QUST) synchronization
-  std::optional<std::vector<Quest>> quests;
+  // THORNSWOOD (Thornswood #8377). The quest's state, in a QUST change form
+  // only (Quest.h).
+  std::optional<QuestState> quest;
 
   // THORNSWOOD PATCH (Thornswood #3498). A reference an actor dropped: the
   // extra of the entry it was dropped as (MpObjectReference::SetPickupExtra,
@@ -171,7 +175,7 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy);
+      droppedBy, quest);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

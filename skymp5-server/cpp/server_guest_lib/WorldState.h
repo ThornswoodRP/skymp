@@ -122,6 +122,12 @@ public:
   // snapshots are for the same reference.
   bool RequestPreparedSavesTogether(
     std::vector<std::pair<MpObjectReference*, MpChangeForm>>&& prepared);
+  // THORNSWOOD (Thornswood #8377). Queues a quest's state (a QUST change
+  // form, Quest.h) for the next save batch, replacing what that quest had
+  // queued. Not suspended while forms load: a quest's change is its own,
+  // never the echo of a change form being applied. Throws when the snapshot
+  // is not a quest's.
+  void RequestQuestSave(MpChangeForm&& snapshot);
   std::string GetSavedInventoryReceipt(MpObjectReference& ref);
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;

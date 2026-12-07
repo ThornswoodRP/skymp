@@ -3,18 +3,24 @@
 
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
+#include "MpChangeForms.h"
 #include "Quests.h"
+#include "database_drivers/FileDatabase.h"
+#include "save_storages/AsyncSaveStorage.h"
 #include "script_objects/MpFormGameObject.h"
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
 
-// THORNSWOOD (Thornswood #8191, #8192). The game scripts the server never
-// started: a quest's and its aliases' scripts and stage fragments, a magic
-// effect's scripts, and the two scripts InitScripts dropped by name
+// THORNSWOOD (Thornswood #8191, #8192, #8377). The game scripts the server
+// never started: a quest's and its aliases' scripts and stage fragments, a
+// magic effect's scripts, and the two scripts InitScripts dropped by name
 // (CritterSpawn, DA06PreRitualSceneTriggerScript). Each test gives the
 // server compiled scripts named as Skyrim.esm's records name them, which
 // report what they see to a native the test registers.
@@ -492,7 +498,7 @@ TEST_CASE("The quests that start with the game start with the world, but "
   using namespace server_scripts_test;
   Server server(std::make_shared<MemoryScriptStorage>());
 
-  server.World().GetQuests().StartGameEnabledQuests();
+  server.World().GetQuests().StartQuests();
   // DialogueWhiterunGuardGateStop starts with the game, its one alias
   // forced to a gate.
   REQUIRE(server.World().GetQuests().Get(0xd1984)->IsRunning());
@@ -507,6 +513,202 @@ TEST_CASE("The quests that start with the game start with the world, but "
 
   // Not a quest.
   REQUIRE_FALSE(server.World().GetQuests().Get(0x77d2f));
+}
+
+namespace server_scripts_test {
+
+// A save storage on a folder of its own, as the server's world folder is.
+struct WorldFolder
+{
+  std::filesystem::path root = std::filesystem::temp_directory_path() /
+    ("thornswood-quests-" +
+     std::to_string(
+       std::chrono::steady_clock::now().time_since_epoch().count()));
+
+  ~WorldFolder() { std::filesystem::remove_all(root); }
+
+  std::shared_ptr<
+    Viet::AsyncSaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>>
+  Open() const
+  {
+    return std::make_shared<
+      Viet::AsyncSaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>>(
+      std::make_shared<FileDatabase>(root.string(), spdlog::default_logger()),
+      spdlog::default_logger(), "file");
+  }
+};
+
+// Stops the server's world the way the server stops: every save it accepted
+// is written before it goes.
+void StopWorld(PartOne& partOne)
+{
+  const auto result = partOne.worldState.CompleteSavesForShutdown(10000);
+  REQUIRE(result.phase ==
+          WorldState::SaveCompletionResult::Phase::WritesCompleted);
+}
+
+// Whether one of this quest's aliases holds the form.
+bool HeldBy(Server& server, uint32_t formId, const QuestGameObject& quest)
+{
+  for (auto& alias : server.World().GetQuests().AliasesHolding(formId)) {
+    if (alias->GetQuest() == &quest) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// How many times this quest's own script reported its OnInit.
+size_t InitsOf(const Server& server, QuestGameObject& quest)
+{
+  size_t n = 0;
+  for (auto& value : server.Reported("quest init")) {
+    if (static_cast<IGameObject*>(value) == &quest) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+std::shared_ptr<MemoryScriptStorage> GateStopScripts()
+{
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("ReferenceAlias", PexBuilder("ReferenceAlias", "Alias").Build());
+  scripts->Put("WhiterunStableScene3Script",
+               PexBuilder("WhiterunStableScene3Script", "Quest")
+                 .Function({ "OnInit",
+                             {},
+                             {},
+                             { Report("quest init", Id("self")) } })
+                 .Build());
+  scripts->Put(
+    "QF_DialogueWhiterunGuardGateS_000D1984",
+    PexBuilder("QF_DialogueWhiterunGuardGateS_000D1984", "Quest")
+      .Function({ "Fragment_2",
+                  {},
+                  { { "stage", "Int" } },
+                  { CallMethod("GetStage", "self", "stage"),
+                    Report("fragment stage", Id("stage")) } })
+      .Build());
+  scripts->Put(
+    "defaultsetstagealiasscript",
+    PexBuilder("defaultsetstagealiasscript", "ReferenceAlias")
+      .Function({ "OnInit",
+                  {},
+                  { { "ref", "ObjectReference" } },
+                  { CallMethod("GetReference", "self", "ref"),
+                    Report("alias init", Id("ref")) } })
+      .Build());
+  return scripts;
+}
+
+}
+
+TEST_CASE("A quest's state on the server survives a restart",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kGateStop = 0xd1984; // DialogueWhiterunGuardGateStop
+  constexpr uint32_t kInteriorGate = 0x1b1f3;
+  constexpr uint32_t kCritterSpawner = 0x77d2f;
+  WorldFolder folder;
+
+  // Before the restart: the quest runs, is at stage 10, and a script has
+  // moved its InteriorGate alias from the gate to a critter spawner.
+  {
+    Server server(GateStopScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->Start(nullptr));
+    REQUIRE(quest->SetStage(10, nullptr));
+    REQUIRE(server.Reported("fragment stage").size() == 1);
+    quest->GetAlias(6)->ForceTo(kCritterSpawner);
+    StopWorld(*server.partOne);
+  }
+
+  // After it: the quest is running at stage 10 with what was in its alias,
+  // its scripts are new and get OnInit, and stage 10's fragment, which ran
+  // before the restart, does not run again.
+  {
+    Server server(GateStopScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    server.World().GetQuests().StartQuests();
+
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->IsRunning());
+    REQUIRE(quest->GetCurrentStage() == 10);
+    REQUIRE(quest->IsStageDone(10));
+    REQUIRE(quest->HasScript("WhiterunStableScene3Script"));
+    REQUIRE(quest->GetAlias(6)->GetFilledId() == kCritterSpawner);
+    REQUIRE(HeldBy(server, kCritterSpawner, *quest));
+    REQUIRE_FALSE(HeldBy(server, kInteriorGate, *quest));
+    // Other quests that start with the game start beside it, some with
+    // the same scripts, so what each script reports is told apart by who
+    // reported it.
+    REQUIRE(InitsOf(server, *quest) == 1);
+    auto aliasInits = server.Reported("alias init");
+    REQUIRE(std::count_if(aliasInits.begin(), aliasInits.end(), [&](auto& v) {
+              return FormIdOf(v) == kCritterSpawner;
+            }) == 1);
+    REQUIRE(server.Reported("fragment stage").empty());
+    REQUIRE_FALSE(quest->SetStage(10, nullptr));
+
+    // Stopped now, by a script.
+    quest->Stop();
+    StopWorld(*server.partOne);
+  }
+
+  // A quest that starts with the game and was stopped stays stopped, with
+  // the stages it had done.
+  {
+    Server server(GateStopScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    server.World().GetQuests().StartQuests();
+
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->IsStartGameEnabled());
+    REQUIRE_FALSE(quest->IsRunning());
+    REQUIRE(quest->IsStageDone(10));
+    REQUIRE(quest->GetAlias(6)->GetFilledId() == 0);
+    REQUIRE_FALSE(HeldBy(server, kInteriorGate, *quest));
+    REQUIRE(InitsOf(server, *quest) == 0);
+  }
+}
+
+TEST_CASE("A quest's state is written and read back whole", "[save]")
+{
+  MpChangeForm saved;
+  saved.recType = MpChangeForm::QUST;
+  saved.formDesc = FormDesc(0xd1984, "Skyrim.esm");
+  saved.baseDesc = saved.formDesc;
+  QuestState state;
+  state.running = true;
+  state.completed = true;
+  state.currentStage = 20;
+  state.stagesDone = { 10, 20 };
+  state.aliasFills = { { 6, FormDesc(0x77d2f, "Skyrim.esm") },
+                       { 7, FormDesc(0x1a, "") } };
+  saved.quest = state;
+
+  auto json = MpChangeForm::ToJson(saved).dump();
+  simdjson::dom::parser parser;
+  auto element = parser.parse(json).value();
+  auto read = MpChangeForm::JsonToChangeForm(element);
+  REQUIRE(read.recType == MpChangeForm::QUST);
+  REQUIRE(read.quest == saved.quest);
+  REQUIRE(read.formDesc == saved.formDesc);
+  REQUIRE(read == saved);
+
+  // A reference's change form has no quest state.
+  MpChangeForm reference;
+  reference.formDesc = FormDesc(0x77d2f, "Skyrim.esm");
+  json = MpChangeForm::ToJson(reference).dump();
+  REQUIRE(nlohmann::json::parse(json).count("quest") == 0);
+  element = parser.parse(json).value();
+  REQUIRE_FALSE(MpChangeForm::JsonToChangeForm(element).quest.has_value());
 }
 
 TEST_CASE("A magic effect's own script starts and finishes with the effect",
