@@ -155,7 +155,7 @@ const main = async () => {
 
   setupStreams(scampNative.getScampNative());
 
-  manifestGen.generateManifest(settingsObject);
+  manifestGen.generateManifest(settingsObject, scampNative.writeFileWhole);
   ui.main(settingsObject);
 
   let server: any;

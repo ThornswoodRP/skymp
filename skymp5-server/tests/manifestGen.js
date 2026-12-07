@@ -7,6 +7,10 @@
 //
 // Runs ts/manifestGen.ts (or the file MANIFEST_GEN names) on plugin files it
 // writes into a folder of its own, and reads back the manifest.json it writes.
+//
+// Thornswood #4624: the manifest is written whole, through the writer the
+// server hands generateManifest (the addon's writeFileWhole), never in place.
+// tests/manifestWhole.js runs it with the built addon's writer under a reader.
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), Module = require('node:module');
 const ts = require('typescript');
 
@@ -55,14 +59,22 @@ try {
 
   const order = ['Skyrim.esm', 'KhisartinBeards.esp', 'Thornswood-Content.esp', 'ccQDRSSE001-SurvivalMode.esl',
                  'MoreCraftableEquipment.esp', 'Embers XD.esm', 'NotOnDisk.esp'];
+  // Thornswood #4624: the manifest goes out through the whole-file writer it
+  // is handed (the addon's writeFileWhole on the server), never written in
+  // place by manifestGen. This one records each call and then writes.
+  const writes = [];
+  const writer = (p, text) => { writes.push({ p, text }); fs.writeFileSync(p, text); };
   const errors = [];
   const realError = console.error;
   console.error = (...a) => errors.push(a.join(' '));
   try {
-    manifestGen.generateManifest({ dataDir, loadOrder: order });
+    manifestGen.generateManifest({ dataDir, loadOrder: order }, writer);
   } finally {
     console.error = realError;
   }
+  check('the manifest is written once, through the whole-file writer it is given, at dataDir/manifest.json',
+        writes.length === 1 && writes[0].p === path.join(dataDir, 'manifest.json'),
+        JSON.stringify(writes.map((w) => w.p)));
   const m = JSON.parse(fs.readFileSync(path.join(dataDir, 'manifest.json'), 'utf8'));
   const names = (list) => (list || []).map((e) => e.filename);
 
@@ -81,6 +93,31 @@ try {
         JSON.stringify(m.loadOrder) === JSON.stringify(order), JSON.stringify(m.loadOrder));
   check('a plugin in the load order and not on disk is named and left out',
         errors.some((e) => e.indexOf('NotOnDisk.esp') !== -1), JSON.stringify(errors));
+
+  // A writer that fails: generateManifest says so, and the manifest a reader
+  // finds is the one that was there, not an emptied or half-written file.
+  const before = fs.readFileSync(path.join(dataDir, 'manifest.json'), 'utf8');
+  let thrown = null;
+  console.error = () => {};
+  try {
+    manifestGen.generateManifest({ dataDir, loadOrder: ['Skyrim.esm'] },
+      () => { throw new Error('refused on purpose'); });
+  } catch (e) {
+    thrown = e;
+  } finally {
+    console.error = realError;
+  }
+  check('a refused whole write stops the start with its error', !!thrown && /refused on purpose/.test(thrown.message),
+        String(thrown));
+  check('and leaves the manifest that was there as it was',
+        fs.readFileSync(path.join(dataDir, 'manifest.json'), 'utf8') === before);
+
+  // Nothing in manifestGen writes, renames or opens a file to write: the only
+  // way out for the manifest is the writer.
+  const source = fs.readFileSync(file, 'utf8').replace(/\/\/.*$/gm, '');
+  const inPlace = source.match(/\bfs\.(?:writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|copyFileSync|createWriteStream|openSync|writeSync)\b/g) || [];
+  check('manifestGen.ts itself writes no file in place (found ' + inPlace.length + ')', inPlace.length === 0,
+        inPlace.join(', '));
 
   const isLight = manifestGen.isLightPlugin;
   check('isLightPlugin is exported', typeof isLight === 'function');

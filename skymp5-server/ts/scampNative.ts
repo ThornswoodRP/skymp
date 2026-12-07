@@ -232,6 +232,12 @@ export const createScampServer = (serverSettings: Record<string, unknown>) => {
   return res;
 }
 
+/** Thornswood #4624: the same whole write as ScampServer.writeFileWhole, for
+ * a file the server writes before it makes a ScampServer (the manifest). */
+export const writeFileWhole = (path: string, text: string): void => {
+  scampNativeNode.writeFileWhole(path, text);
+};
+
 export const getScampNative = () => {
   return scampNativeNode;
 }

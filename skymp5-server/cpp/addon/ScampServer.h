@@ -29,6 +29,9 @@ public:
   ScampServer(const Napi::CallbackInfo& info);
 
   static Napi::Value WriteLogs(const Napi::CallbackInfo& info);
+  // writeFileWhole as the addon's own export, for files written before a
+  // ScampServer exists (the manifest, Thornswood #4624).
+  static Napi::Value WriteFileWholeExport(const Napi::CallbackInfo& info);
 
   // private methods, not intended for use in gamemode
   Napi::Value _SetSelf(const Napi::CallbackInfo& info);
