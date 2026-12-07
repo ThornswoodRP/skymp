@@ -452,7 +452,7 @@ std::optional<VarValue> QuestGameObject::GetScriptVariable(
   auto& vm = quests.GetWorldState().GetPapyrusVm();
   for (auto& script : scripts) {
     // A script, then the one it extends, each with its own variables.
-    for (auto instance = script; instance;
+    for (auto instance = script; instance && instance->IsValid();
          instance = instance->GetParentInstance()) {
       auto pex = vm.GetPexByName(instance->GetSourcePexName());
       auto loaded = pex.fn ? pex.fn() : nullptr;
