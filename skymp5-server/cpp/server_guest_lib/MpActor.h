@@ -457,6 +457,15 @@ private:
   void TickValueOverTime(uint64_t id);
   void EndValuesOverTime(bool death);
 
+  // THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier or Recover
+  // effect on health, stamina or magicka: moves the maximum by maxDelta and
+  // the value by currentDelta for the duration, then gives them back.
+  // EndValuesOverTime ends these too, giving nothing back.
+  void StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                            float currentDelta, uint32_t seconds,
+                            bool noDeathDispel);
+  void EndHeldValueChange(uint64_t id);
+
   // Thornswood #1626. Fires onDying for a death a health write is about to
   // make. std::nullopt lets the death go ahead; a value is the health share
   // a listener's refusal keeps the actor alive at. The caller checks the

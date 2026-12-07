@@ -136,6 +136,17 @@ struct MpActor::Impl
     std::optional<uint32_t> timerId;
   };
   std::map<uint64_t, ValueOverTime> valuesOverTime;
+
+  // THORNSWOOD PATCH (Thornswood #8408). See MpActor::StartHeldValueChange.
+  struct HeldValueChange
+  {
+    espm::ActorValue av = espm::ActorValue::None;
+    float maxDelta = 0.f;
+    float currentDelta = 0.f;
+    bool noDeathDispel = false;
+    std::optional<uint32_t> timerId;
+  };
+  std::map<uint64_t, HeldValueChange> heldValueChanges;
 };
 
 namespace {
@@ -3003,7 +3014,32 @@ float MpActor::GetNpcDamageMultiplier() const
 
 BaseActorValues MpActor::GetMaximumValues()
 {
-  return GetBaseValues();
+  /*
+    THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
+    (Fortify Health, Ravage Health) moves the value's maximum for its
+    duration. The maximum is never under 1, so a percentage of it is always
+    a number.
+  */
+  BaseActorValues values = GetBaseValues();
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    switch (held.av) {
+      case espm::ActorValue::Health:
+        values.health += held.maxDelta;
+        break;
+      case espm::ActorValue::Stamina:
+        values.stamina += held.maxDelta;
+        break;
+      case espm::ActorValue::Magicka:
+        values.magicka += held.maxDelta;
+        break;
+      default:
+        break;
+    }
+  }
+  values.health = std::max(values.health, 1.f);
+  values.stamina = std::max(values.stamina, 1.f);
+  values.magicka = std::max(values.magicka, 1.f);
+  return values;
 }
 
 void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
@@ -3282,10 +3318,27 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       reapplied effect (durationOverriden) is never one of these: only rate
       and multiplier effects are kept in activeMagicEffects.
     */
+    const bool recover = data.IsFlagSet(espm::MGEF::Flags::Recover);
+    const bool peak = type == espm::MGEF::EffectType::PeakValueMod;
     const bool overTime = type == espm::MGEF::EffectType::ValueMod &&
-      !data.IsFlagSet(espm::MGEF::Flags::Recover) && effect.duration > 0 &&
-      !durationOverriden;
-    if (overTime) {
+      !recover && effect.duration > 0 && !durationOverriden;
+    /*
+      THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
+      (Fortify Health, Ravage Health) moves the value's maximum, and the
+      value with it, for its duration; an effect with the Recover flag gives
+      back what it changed when it ends. Both landed here as a one-off
+      restore or damage of their magnitude, so Fortify Health healed and
+      Ravage Health hurt, and nothing came back at the end. With no duration
+      such an effect is over as soon as it starts and changes nothing.
+    */
+    const bool held = peak || recover;
+    if (held) {
+      if (effect.duration > 0 && !durationOverriden) {
+        const float delta = detrimental ? -magnitude : magnitude;
+        StartHeldValueChange(av, peak ? delta : 0.f, delta, effect.duration,
+                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+      }
+    } else if (overTime) {
       StartValueOverTime(av, magnitude, detrimental, effect.duration,
                          data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
     } else if (detrimental) {
@@ -3511,6 +3564,99 @@ void MpActor::TickValueOverTime(uint64_t id)
   QueueValueOverTimeTick(id);
 }
 
+namespace {
+float GetPercentage(const ActorValues& values, espm::ActorValue av)
+{
+  switch (av) {
+    case espm::ActorValue::Health:
+      return values.healthPercentage;
+    case espm::ActorValue::Stamina:
+      return values.staminaPercentage;
+    case espm::ActorValue::Magicka:
+      return values.magickaPercentage;
+    default:
+      throw std::invalid_argument("Not health, stamina or magicka");
+  }
+}
+
+void SetPercentageOf(ActorValues& values, espm::ActorValue av, float value)
+{
+  value = std::min(value, 1.f);
+  switch (av) {
+    case espm::ActorValue::Health:
+      values.healthPercentage = value;
+      break;
+    case espm::ActorValue::Stamina:
+      values.staminaPercentage = value;
+      break;
+    case espm::ActorValue::Magicka:
+      values.magickaPercentage = value;
+      break;
+    default:
+      throw std::invalid_argument("Not health, stamina or magicka");
+  }
+}
+}
+
+void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                                   float currentDelta, uint32_t seconds,
+                                   bool noDeathDispel)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || seconds == 0 || IsDead()) {
+    return;
+  }
+  ActorValues values = GetChangeForm().actorValues;
+  const float current =
+    GetPercentage(values, av) * GetMaximumValues().GetValue(av);
+
+  const uint64_t id = NextValueOverTimeId();
+  Impl::HeldValueChange entry;
+  entry.av = av;
+  entry.maxDelta = maxDelta;
+  entry.currentDelta = currentDelta;
+  entry.noDeathDispel = noDeathDispel;
+  uint32_t timerId = 0;
+  worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
+    .Then([worldState, formId = GetFormId(), id](Viet::Void) {
+      // A copy: the end may end in the actor's removal (a death's events).
+      const std::shared_ptr<MpForm> form =
+        worldState->LookupFormByIdNoLoad(formId);
+      if (auto actor = form ? form->AsActor() : nullptr) {
+        actor->EndHeldValueChange(id);
+      }
+    });
+  entry.timerId = timerId;
+  pImpl->heldValueChanges[id] = entry;
+
+  // The value moves with its maximum: what it lacks of the maximum (its
+  // damage) is the same before and after.
+  SetPercentageOf(values, av,
+                  (current + currentDelta) / GetMaximumValues().GetValue(av));
+  NetSetPercentages(values, nullptr, std::vector<espm::ActorValue>{ av });
+}
+
+void MpActor::EndHeldValueChange(uint64_t id)
+{
+  auto it = pImpl->heldValueChanges.find(id);
+  if (it == pImpl->heldValueChanges.end()) {
+    return; // Ended, or queued for an actor this one replaced.
+  }
+  const Impl::HeldValueChange entry = it->second;
+  ActorValues values = GetChangeForm().actorValues;
+  const float current =
+    GetPercentage(values, entry.av) * GetMaximumValues().GetValue(entry.av);
+  pImpl->heldValueChanges.erase(it);
+  if (IsDead()) {
+    return; // Kept through death (No Death Dispel): only its maximum goes.
+  }
+  SetPercentageOf(values, entry.av,
+                  (current - entry.currentDelta) /
+                    GetMaximumValues().GetValue(entry.av));
+  NetSetPercentages(values, nullptr,
+                    std::vector<espm::ActorValue>{ entry.av });
+}
+
 void MpActor::EndValuesOverTime(bool death)
 {
   WorldState* worldState = GetParent();
@@ -3524,6 +3670,20 @@ void MpActor::EndValuesOverTime(bool death)
       worldState->RemoveEffectTimer(*it->second.timerId);
     }
     it = pImpl->valuesOverTime.erase(it);
+  }
+  // Thornswood #8408. A held change ends with them, giving nothing back: a
+  // dead actor's values are nothing, and a new change form or the actor's
+  // removal replaces them.
+  for (auto it = pImpl->heldValueChanges.begin();
+       it != pImpl->heldValueChanges.end();) {
+    if (death && it->second.noDeathDispel) {
+      ++it;
+      continue;
+    }
+    if (worldState && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    it = pImpl->heldValueChanges.erase(it);
   }
 }
 

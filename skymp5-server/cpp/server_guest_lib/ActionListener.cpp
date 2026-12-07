@@ -1253,17 +1253,14 @@ bool IsUnarmedAttack(const uint32_t sourceFormId)
   return sourceFormId == 0x1f4;
 }
 
-float CalculateCurrentHealthPercentage(const MpActor& actor, float damage,
+float CalculateCurrentHealthPercentage(MpActor& actor, float damage,
                                        float healthPercentage,
                                        float* outBaseHealth)
 {
-  const uint32_t baseId = actor.GetBaseId();
-  const uint32_t raceId = actor.GetRaceId();
-  WorldState* espmProvider = actor.GetParent();
-
-  const float baseHealth =
-    GetBaseActorValues(espmProvider, baseId, raceId, actor.GetTemplateChain())
-      .health * actor.GetNpcHealthMultiplier();
+  // THORNSWOOD PATCH (Thornswood #8408). The hit takes its share of the
+  // actor's maximum health, Fortify Health and Ravage Health included
+  // (MpActor::GetMaximumValues), not of the record's base alone.
+  const float baseHealth = actor.GetMaximumValues().health;
 
   if (outBaseHealth) {
     *outBaseHealth = baseHealth;
