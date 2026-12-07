@@ -139,6 +139,10 @@ private:
   // startedBy is the person the quest starts for, or null.
   std::optional<std::string> Fill(AliasGameObject& alias, MpActor* startedBy);
   std::optional<std::string> FillExternal(AliasGameObject& alias);
+  std::optional<std::string> FillCreated(AliasGameObject& alias);
+  // A start that fails takes back what it created (FillCreated): the game
+  // deletes the references a quest that did not start made.
+  void DeleteCreated();
   // Fills the alias with the first candidate (the nearest to startedBy when
   // the alias says Closest) its conditions hold for and it may take.
   std::optional<std::string> FillFirstMatch(
@@ -161,6 +165,8 @@ private:
   std::vector<espm::QUST::QuestStage> stages;
   espm::QUST::Fragments fragments;
   std::vector<std::shared_ptr<AliasGameObject>> aliases;
+  // The references this start has created so far (FillCreated).
+  std::vector<uint32_t> created;
 
   bool running = false;
   bool completed = false;

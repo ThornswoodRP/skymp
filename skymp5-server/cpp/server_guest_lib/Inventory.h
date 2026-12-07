@@ -189,6 +189,7 @@ public:
       if constexpr (!std::is_same_v<Archive, BitStreamInputArchive> &&
                     !std::is_same_v<Archive, BitStreamOutputArchive>) {
         archive.Serialize("npcEquipment", npcEquipment);
+        archive.Serialize("reference", reference);
       }
     }
 
@@ -210,6 +211,13 @@ public:
     // Inherited NPC gear is owned for combat and appearance, never body loot.
     // Ordinary script assignments have no marker and remain separate stacks.
     std::optional<bool> npcEquipment;
+    // THORNSWOOD (Thornswood #8404). The form id of the item's own reference,
+    // for an item that is one (a quest made it, Thornswood #8375): the game
+    // keeps such an item a reference while it sits in an inventory, so a
+    // quest alias holds it wherever it goes. One item each (count 1). The
+    // server's own: saved, never sent to a client and never shown to or
+    // taken from the gamemode (WithoutReferences, KeepReferences).
+    std::optional<uint32_t> reference;
   };
 
   class Entry : public ExtraData
@@ -278,6 +286,38 @@ public:
     wrong piece. Only an entry that names no stack goes on to the others.
   */
   std::vector<Entry> ResolveRemoval(const std::vector<Entry>& wanted) const;
+
+  /*
+    THORNSWOOD (Thornswood #8404). Items with their own reference.
+
+    A client and the gamemode name an item by what it is, never by its
+    reference (Entry::reference is the server's own), so the server keeps
+    the reference with the item the way it keeps a name: a wanted entry
+    that names no reference takes the stacks that match it exactly first,
+    then the items that differ from it only in their reference
+    (ResolveReferences, and ResolveRemoval's last pass). What a client or
+    the gamemode is shown has no references, each such item counted in the
+    stack of its kind as the game shows it (WithoutReferences), and a pack
+    the gamemode writes keeps each reference the pack held while it still
+    holds that item (KeepReferences).
+  */
+  std::vector<Entry> ResolveReferences(const std::vector<Entry>& wanted) const;
+  Inventory WithoutReferences() const;
+  std::vector<uint32_t> References() const;
+
+  // written with every reference of before that it lacks given back to an
+  // item of written that differs only in having none (or, failing that,
+  // also in its name), taken from the first such stack (one item split off
+  // it); a reference whose item written no longer holds is left out. What
+  // the gamemode writes names no reference (FromGamemodeJson and
+  // MpObjectReference::ValidateTransactionInventory refuse one).
+  static Inventory KeepReferences(const Inventory& before,
+                                  const Inventory& written);
+  // The items with their own reference that before holds and after does
+  // not: what a change gave up, for the other side of a trade to keep
+  // (KeepReferences with this as before).
+  static Inventory ReferencesGone(const Inventory& before,
+                                  const Inventory& after);
   bool HasItem(uint32_t baseId) const;
 
   // THORNSWOOD PATCH (Thornswood #8355). Each stack holds at most what

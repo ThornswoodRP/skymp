@@ -106,6 +106,17 @@ VarValue PapyrusObjectReference::AddItem(
     return VarValue::None();
   }
 
+  // THORNSWOOD (Thornswood #8404). AddItem of an item that is its own
+  // reference moves that very item here, from the world or another pack.
+  if (auto itemRefr = GetFormPtr<MpObjectReference>(arguments[0])) {
+    auto selfRefr = GetFormPtr<MpObjectReference>(self);
+    if (selfRefr && selfRefr->GetParent() &&
+        MpObjectReference::MoveOwnItem(*selfRefr->GetParent(),
+                                       itemRefr->GetFormId(), selfRefr)) {
+      return VarValue::None();
+    }
+  }
+
   const auto& item = GetRecordPtr(arguments[0]);
   auto count = static_cast<int>(arguments[1]);
   bool silent = static_cast<bool>(arguments[2].CastToBool());
@@ -194,6 +205,22 @@ VarValue PapyrusObjectReference::RemoveItem(
   if (arguments.size() < 4) {
     spdlog::error("PapyrusObjectReference::RemoveItem - not enough arguments");
     return VarValue::None();
+  }
+
+  // THORNSWOOD (Thornswood #8404). RemoveItem of an item that is its own
+  // reference and is in this pack moves that very item to akOtherContainer,
+  // or uses it up when there is none.
+  if (auto itemRefr = GetFormPtr<MpObjectReference>(arguments[0])) {
+    auto selfRefr = GetFormPtr<MpObjectReference>(self);
+    auto world = selfRefr ? selfRefr->GetParent() : nullptr;
+    if (world &&
+        world->GetItemHolder(itemRefr->GetFormId()) ==
+          selfRefr->GetFormId() &&
+        MpObjectReference::MoveOwnItem(
+          *world, itemRefr->GetFormId(),
+          GetFormPtr<MpObjectReference>(arguments[3]))) {
+      return VarValue::None();
+    }
   }
 
   const auto& item = GetRecordPtr(arguments[0]);

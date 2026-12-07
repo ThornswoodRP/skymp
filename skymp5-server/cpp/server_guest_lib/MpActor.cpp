@@ -380,7 +380,8 @@ bool MpActor::CompareAndSetActorInventoryAndEquipment(
   }
   if (change.expectedLifeGeneration > kMaxLife ||
       change.expectedLifeGeneration != (life.is_null() ? 0 : life.get<uint64_t>()) ||
-      GetInventory().ToJson() != change.expectedInventory.ToJson() ||
+      GetInventory().WithoutReferences().ToJson() !=
+        change.expectedInventory.ToJson() ||
       GetEquipment() != change.expectedEquipment) {
     return false;
   }
@@ -453,7 +454,10 @@ bool MpActor::CompareAndSetActorInventoryAndEquipment(
       expectedEquipment == replacementEquipment) {
     return false;
   }
-  auto nextInventory = change.replacementInventory;
+  // Thornswood #8404: the pack keeps its items' references.
+  auto nextInventory =
+    Inventory::KeepReferences(GetInventory(), change.replacementInventory);
+  const auto heldBefore = GetInventory().References();
   auto nextEquipment = change.replacementEquipment;
   UpdateEquipmentMessage equipmentMessage;
   equipmentMessage.data = nextEquipment;
@@ -467,6 +471,8 @@ bool MpActor::CompareAndSetActorInventoryAndEquipment(
     return false;
   }
   CommitPreparedInventoryAndEquipment(std::move(nextInventory), std::move(nextEquipment));
+  NoteGainedItems(heldBefore);
+  NoteLostItems(heldBefore);
   try {
     SendInventoryUpdate();
   } catch (const std::exception& error) {
@@ -2694,7 +2700,10 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
               Inventory inventory = GetInventory();
               Inventory inventoryToKeep;
               for (auto& entry : inventory.entries) {
-                if (worldState->HasKeyword(entry.baseId, "SweetCantDrop")) {
+                // An item that is its own reference (Thornswood #8404) is
+                // not the base container's either: a quest put it there.
+                if (worldState->HasKeyword(entry.baseId, "SweetCantDrop") ||
+                    entry.reference) {
                   inventoryToKeep.entries.push_back(entry);
                 }
               }
@@ -3033,6 +3042,37 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
     lookupRes.rec->GetEditorId(worldState->GetEspmCache());
 
   spdlog::trace("MpActor::DropItem - dropping {}", editorId);
+
+  // THORNSWOOD (Thornswood #8404). An item that is its own reference is
+  // put down as itself: its reference goes back into the world where the
+  // dropper stands, rather than a new reference of its base. It is told
+  // first that it lies in the world, so leaving the pack is not taken for
+  // being used up (NoteLostItems).
+  if (entry.reference) {
+    auto item = std::dynamic_pointer_cast<MpObjectReference>(
+      worldState->LookupFormById(*entry.reference));
+    if (!item || item->IsDeleted()) {
+      throw std::runtime_error(
+        fmt::format("MpActor::DropItem {:x} - the pack's item {:x} has no "
+                    "reference to put down",
+                    GetFormId(), *entry.reference));
+    }
+    worldState->SetItemHolder(*entry.reference, 0);
+    RemoveItems({ entry });
+    Inventory::ExtraData extra = entry;
+    extra.worn_ = std::nullopt;
+    extra.wornLeft = std::nullopt;
+    item->SetPickupExtra(extra);
+    item->SetCellOrWorld(GetCellOrWorld());
+    item->SetPos(GetPos());
+    if (IsCreatedAsPlayer()) {
+      item->SetDroppedBy(GetFormId());
+    }
+    item->Enable();
+    SendContainerChanged(*entry.reference, 0, GetFormId());
+    return;
+  }
+
   RemoveItems({ entry });
 
   PapyrusObjectReference papyrusObjectReference;

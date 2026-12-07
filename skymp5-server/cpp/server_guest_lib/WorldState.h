@@ -191,6 +191,16 @@ public:
   Quests& GetQuests();
   MagicEffectScripts& GetMagicEffectScripts();
 
+  // THORNSWOOD (Thornswood #8404). Where each item with its own reference
+  // (Inventory::Entry::reference) is: the form whose inventory holds it, or
+  // 0 while it lies in the world. Kept as inventories change
+  // (MpObjectReference::NoteGainedItems, NoteLostItems) and read back from
+  // every saved inventory as the world loads. nullopt for an id that is no
+  // such item.
+  void SetItemHolder(uint32_t itemRefId, uint32_t holderId);
+  std::optional<uint32_t> GetItemHolder(uint32_t itemRefId) const;
+  void ForgetItemHolder(uint32_t itemRefId);
+
   // The actor the policy gives a script's stack, without its warning.
   MpActor* FindDefaultActor(int32_t stackId) const;
 

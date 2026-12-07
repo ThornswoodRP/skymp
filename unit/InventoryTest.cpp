@@ -201,3 +201,73 @@ TEST_CASE("ResolveRemoval takes a wanted entry that carries a name off that "
   REQUIRE_THROWS_AS(inv.ResolveRemoval({ Named(0xf, 1, "Iron Sword (50%)") }),
                     std::runtime_error);
 }
+
+namespace {
+Inventory::Entry OwnItem(uint32_t baseId, uint32_t reference)
+{
+  Inventory::ExtraData extra;
+  extra.reference = reference;
+  return Inventory::Entry(baseId, 1, extra);
+}
+}
+
+TEST_CASE("An item with its own reference is taken after the plain stack, "
+          "kept through a gamemode write and never shown (Thornswood #8404)",
+          "[Inventory]")
+{
+  constexpr uint32_t kItemRef = 0xff000001;
+  Inventory inv;
+  inv.AddItems({ Inventory::Entry(0xf, 2), OwnItem(0xf, kItemRef) });
+  REQUIRE(inv.entries.size() == 2);
+  REQUIRE(inv.References() == std::vector<uint32_t>{ kItemRef });
+
+  // A plain entry takes the plain stack first, then the item.
+  auto taken = inv.ResolveReferences({ Inventory::Entry(0xf, 2) });
+  REQUIRE(taken.size() == 1);
+  REQUIRE(taken[0] == Inventory::Entry(0xf, 2));
+  taken = inv.ResolveReferences({ Inventory::Entry(0xf, 3) });
+  REQUIRE(taken.size() == 2);
+  REQUIRE(taken[0] == Inventory::Entry(0xf, 2));
+  REQUIRE(taken[1] == OwnItem(0xf, kItemRef));
+  REQUIRE_THROWS_AS(inv.ResolveReferences({ Inventory::Entry(0xf, 4) }),
+                    std::runtime_error);
+  taken = inv.ResolveRemoval({ Inventory::Entry(0xf, 3) });
+  REQUIRE(taken.size() == 2);
+  REQUIRE(taken[1] == OwnItem(0xf, kItemRef));
+
+  // The gamemode and clients see the items, not the reference.
+  // One stack, as the game shows it.
+  auto shown = inv.WithoutReferences();
+  REQUIRE(shown.entries.size() == 1);
+  REQUIRE(shown.entries[0] == Inventory::Entry(0xf, 3));
+  REQUIRE_THROWS_AS(Inventory::FromGamemodeJson(inv.ToJson()),
+                    std::runtime_error);
+
+  // A write that still holds the item keeps its reference on it.
+  Inventory written;
+  written.AddItems({ Inventory::Entry(0xf, 2) });
+  auto kept = Inventory::KeepReferences(inv, written);
+  REQUIRE(kept.GetItemCount(0xf) == 2);
+  REQUIRE(kept.WithoutReferences().ToJson() == written.ToJson());
+  // What the gamemode reads and writes back unchanged keeps it too.
+  REQUIRE(Inventory::KeepReferences(inv, shown).ToJson() == inv.ToJson());
+  REQUIRE(kept.References() == std::vector<uint32_t>{ kItemRef });
+  REQUIRE(Inventory::ReferencesGone(inv, kept).entries.empty());
+
+  // A write that no longer holds it leaves the reference out, for the
+  // other side of a trade to keep.
+  auto none = Inventory::KeepReferences(inv, Inventory());
+  REQUIRE(none.entries.empty());
+  auto gone = Inventory::ReferencesGone(inv, none);
+  REQUIRE(gone.entries.size() == 1);
+  REQUIRE(gone.entries[0] == OwnItem(0xf, kItemRef));
+  Inventory other;
+  other.AddItems({ Inventory::Entry(0xf, 1) });
+  auto received = Inventory::KeepReferences(gone, other);
+  REQUIRE(received.entries.size() == 1);
+  REQUIRE(received.entries[0] == OwnItem(0xf, kItemRef));
+
+  // Saved with the pack: JSON round trip keeps it.
+  REQUIRE(Inventory::FromJson(inv.ToJson()).References() ==
+          std::vector<uint32_t>{ kItemRef });
+}

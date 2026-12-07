@@ -697,7 +697,7 @@ Inventory InventorySnapshot(const Napi::Value& value)
   const auto json = nlohmann::json::parse(dump);
   // FromJson refuses a number its field cannot hold (Thornswood #5819).
   auto inventory = Inventory::FromJson(json);
-  if (inventory.ToJson() != json) {
+  if (inventory.ToJson() != json || !inventory.References().empty()) {
     throw std::runtime_error(
       "Inventory snapshot cannot be represented exactly");
   }

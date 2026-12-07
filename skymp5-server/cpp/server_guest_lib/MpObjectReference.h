@@ -223,7 +223,9 @@ public:
                                const std::string& expectedReceipt,
                                const Inventory& replacement,
                                uint64_t sequence,
-                               const InventoryPropertyChange* property = nullptr);
+                               const InventoryPropertyChange* property = nullptr,
+                               const Inventory& received = Inventory(),
+                               uint32_t handedTo = 0);
   // THORNSWOOD PATCH (Thornswood #3026). An entry's extra data may come with
   // it (a crafted garment's name), so a named entry is added as itself.
   void AddItem(uint32_t baseId, uint32_t count,
@@ -233,6 +235,38 @@ public:
   void RemoveItems(const std::vector<Inventory::Entry>& entries,
                    MpObjectReference* target = nullptr);
   void RemoveAllItems(MpObjectReference* target = nullptr);
+
+  // THORNSWOOD (Thornswood #8404). Items with their own reference
+  // (Inventory::Entry::reference). After this form's inventory changes,
+  // NoteGainedItems tells each such item it now holds that its container
+  // changed (OnContainerChanged, to its scripts and its aliases' scripts) and
+  // records where it is (WorldState::SetItemHolder); NoteLostItems then
+  // deletes each one it held that went to no other inventory and not into
+  // the world: it was used up, as the game deletes it. before is
+  // GetInventory().References() from before the change. Gained items are
+  // noted before lost ones when two forms change together, so an item that
+  // moved is never taken for one that went. With handedTo, the lost items
+  // went to that form (a trade that gives them over later, a merchant's):
+  // they are recorded there, not deleted, and its NoteGainedItems then has
+  // nothing more to tell.
+  void NoteGainedItems(const std::vector<uint32_t>& before);
+  void NoteLostItems(const std::vector<uint32_t>& before,
+                     uint32_t handedTo = 0);
+  void SendContainerChanged(uint32_t itemRefId, uint32_t newHolderId,
+                            uint32_t oldHolderId);
+
+  // Moves the item with its own reference itemRefId, wherever it is, into
+  // to's inventory, or out of its inventory to nowhere (used up) when to is
+  // null: a script's AddItem or RemoveItem of the reference. False when
+  // itemRefId is no such item.
+  static bool MoveOwnItem(WorldState& world, uint32_t itemRefId,
+                          MpObjectReference* to);
+
+  // Puts the base record's contents in the inventory once (a container's
+  // when it is first opened, an actor's at Init). Public for a quest that
+  // creates an item in a container nobody opened yet (Thornswood #8404):
+  // AddItems marks the contents added.
+  void EnsureBaseContainerAdded(espm::Loader& espm);
   void RelootContainer();
   void RegisterProfileId(int32_t profileId);
   void RegisterPrivateIndexedProperty(
@@ -312,8 +346,6 @@ public:
 
 protected:
   void Init(WorldState* parent, uint32_t formId, bool hasChangeForm) override;
-
-  void EnsureBaseContainerAdded(espm::Loader& espm);
 
   void SendMessageToActorListeners(const IMessageBase& msg,
                                    bool reliable) const;

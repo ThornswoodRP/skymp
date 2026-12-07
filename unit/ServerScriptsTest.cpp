@@ -497,13 +497,17 @@ TEST_CASE("The quests that start with the game start with the world, but "
   // forced to a gate.
   REQUIRE(server.World().GetQuests().Get(0xd1984)->IsRunning());
 
-  // DA06's DA06ShagrolHammerAlias is filled by creating an object.
-  auto da06 = server.World().GetQuests().Get(0x3b681);
-  REQUIRE(da06);
-  REQUIRE_FALSE(da06->Start(nullptr));
-  REQUIRE_FALSE(da06->IsRunning());
-  REQUIRE(da06->GetAlias(0)->GetFilledId() == 0);
-  REQUIRE_FALSE(da06->SetStage(10, nullptr));
+  // TG00's TG00PlayerAlias is forced to the player, whom the server has
+  // not (Thornswood #8191).
+  auto tg00 = server.World().GetQuests().Get(0x21556);
+  REQUIRE(tg00);
+  REQUIRE(tg00->IsStartGameEnabled());
+  REQUIRE_FALSE(tg00->Start(nullptr));
+  REQUIRE_FALSE(tg00->IsRunning());
+  for (auto& alias : tg00->GetAliases()) {
+    REQUIRE(alias->GetFilledId() == 0);
+  }
+  REQUIRE_FALSE(tg00->SetStage(10, nullptr));
 
   // Not a quest.
   REQUIRE_FALSE(server.World().GetQuests().Get(0x77d2f));
@@ -543,14 +547,58 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
   REQUIRE(ms14->IsRunning());
   REQUIRE(ms14->GetAlias(8)->GetFilledId() == 0x1aa62);
 
-  // MGR21's Book is created in another alias's reference, which waits on
-  // the quest being saved (Thornswood #8377): it does not start, and
-  // leaves nothing filled.
+  // MGR21's Book is created in alias 5's reference, MGHoldingChestRef,
+  // drawn from the leveled list MGR21BookList: an item that is its own
+  // reference (Thornswood #8404), out of the world, in the chest.
+  constexpr uint32_t kHoldingChest = 0xd762e;
   auto mgr21 = quests.Get(0xe0e04);
-  REQUIRE_FALSE(mgr21->IsRunning());
-  for (auto& alias : mgr21->GetAliases()) {
-    REQUIRE(alias->GetFilledId() == 0);
-  }
+  REQUIRE(mgr21->IsRunning());
+  REQUIRE(mgr21->GetAlias(5)->GetFilledId() == kHoldingChest);
+  const uint32_t book = mgr21->GetAlias(4)->GetFilledId();
+  REQUIRE(book >= 0xff000000);
+  auto& world = server.World();
+  auto& bookRef = world.GetFormAt<MpObjectReference>(book);
+  REQUIRE(bookRef.IsDisabled());
+  REQUIRE(bookRef.GetBaseType() == "BOOK");
+  auto& chest = world.GetFormAt<MpObjectReference>(kHoldingChest);
+  REQUIRE(chest.GetInventory().References() == std::vector<uint32_t>{ book });
+  REQUIRE(world.GetItemHolder(book) == kHoldingChest);
+  REQUIRE(quests.AliasesHolding(book).size() == 1);
+  const uint32_t bookBase = bookRef.GetBaseId();
+
+  // Taken from the chest by its kind, it is in the person's pack as itself.
+  auto& person = server.AddPerson(chest, 0xff0ffff0);
+  chest.RemoveItems({ Inventory::Entry(bookBase, 1) }, &person);
+  REQUIRE(chest.GetInventory().References().empty());
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE(world.GetItemHolder(book) == person.GetFormId());
+
+  // Dropped, the reference is back in the world where the person stands.
+  auto held = std::find_if(
+    person.GetInventory().entries.begin(), person.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == book; });
+  REQUIRE(held != person.GetInventory().entries.end());
+  person.DropItem(bookBase, Inventory::Entry(*held));
+  REQUIRE(person.GetInventory().References().empty());
+  REQUIRE_FALSE(bookRef.IsDisabled());
+  REQUIRE(world.GetItemHolder(book) == 0);
+  REQUIRE(bookRef.GetPickupExtra());
+  REQUIRE(bookRef.GetPickupExtra()->reference == book);
+
+  // Picked up, it leaves the world and is in the pack again.
+  bookRef.Activate(person);
+  REQUIRE(bookRef.IsDisabled());
+  REQUIRE_FALSE(bookRef.IsDeleted());
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE(world.GetItemHolder(book) == person.GetFormId());
+
+  // Used up (taken to nowhere), it is deleted, as the game deletes it.
+  person.RemoveItems({ Inventory::Entry(bookBase, 1) });
+  REQUIRE(person.GetInventory().References().empty());
+  REQUIRE(bookRef.IsDeleted());
+  REQUIRE_FALSE(world.GetItemHolder(book));
 }
 
 TEST_CASE("A magic effect's own script starts and finishes with the effect",
