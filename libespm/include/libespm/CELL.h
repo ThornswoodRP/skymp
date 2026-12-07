@@ -25,10 +25,11 @@ public:
   struct Data
   {
     uint16_t flags = 0;
-
-    // THORNSWOOD (Thornswood #8375). XLCN, the cell's location (raw plugin
-    // id, 0 when absent), and XCLC, an exterior cell's grid position.
+    // THORNSWOOD (Thornswood #8376, #8375). XLCN, the location the cell is
+    // in, or 0: what GetInCurrentLoc, GetIsEditorLocation and a quest
+    // alias's location fills read. Many wilderness cells have none.
     uint32_t locationId = 0;
+    // XCLC, an exterior cell's grid position in its worldspace.
     bool hasGrid = false;
     int32_t gridX = 0;
     int32_t gridY = 0;

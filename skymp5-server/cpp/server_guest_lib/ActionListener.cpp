@@ -840,6 +840,35 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   }
 }
 
+namespace {
+// THORNSWOOD PATCH (Thornswood #8348, #8300, #4916). The client moves an item
+// on its own screen first and asks after (containersService.ts, the drop
+// service). A put, take or drop the server does not make, whoever refuses
+// it, is answered with the mover's pack as the server has it, so the item is
+// back where it was: the gamemode's onPutItem, onTakeItem or onDropItem
+// (move returns false), or the engine itself (SweetCantDrop, a target that
+// is not there, a mover who does not occupy the container, a pickpocket who
+// can no longer pickpocket or takes a worn piece, gold, the drop limits, a
+// count the giver does not hold, a stack past its limit). A move that goes
+// through sends the pack already (MpObjectReference::RemoveItems). Every
+// client move passes through here, so this is the one place that answers
+// one; an engine refusal still throws on, so it is logged as before.
+template <class Move>
+void AnswerMove(MpActor& mover, Move&& move)
+{
+  bool moved = false;
+  try {
+    moved = move();
+  } catch (...) {
+    mover.SendInventoryUpdate();
+    throw;
+  }
+  if (!moved) {
+    mover.SendInventoryUpdate();
+  }
+}
+}
+
 void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
                                const PutItemMessage& msg)
 {
@@ -848,26 +877,30 @@ void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
     return;
   }
 
-  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
+  AnswerMove(*actor, [&] {
+    auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
 
-  auto worldState = actor->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+    auto worldState = actor->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to put SweetCantDrop item {:x}",
-                         actor->GetFormId());
-  }
+    if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to put SweetCantDrop item {:x}",
+                    actor->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry;
-  entry.baseId = msg.baseId;
-  entry.count = msg.count;
-  static_cast<Inventory::ExtraData&>(entry) =
-    static_cast<const Inventory::ExtraData&>(msg);
-  entry.SetWorn(Inventory::Worn::None);
+    Inventory::Entry entry;
+    entry.baseId = msg.baseId;
+    entry.count = msg.count;
+    static_cast<Inventory::ExtraData&>(entry) =
+      static_cast<const Inventory::ExtraData&>(msg);
+    entry.SetWorn(Inventory::Worn::None);
 
-  ref.PutItem(*actor, entry);
+    return ref.PutItem(*actor, entry);
+  });
 }
 
 void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
@@ -878,25 +911,29 @@ void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
     return;
   }
 
-  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
+  AnswerMove(*actor, [&] {
+    auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
 
-  auto worldState = actor->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+    auto worldState = actor->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to take SweetCantDrop item {:x}",
-                         actor->GetFormId());
-  }
+    if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to take SweetCantDrop item {:x}",
+                    actor->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry;
-  entry.baseId = msg.baseId;
-  entry.count = msg.count;
-  static_cast<Inventory::ExtraData&>(entry) =
-    static_cast<const Inventory::ExtraData&>(msg);
+    Inventory::Entry entry;
+    entry.baseId = msg.baseId;
+    entry.count = msg.count;
+    static_cast<Inventory::ExtraData&>(entry) =
+      static_cast<const Inventory::ExtraData&>(msg);
 
-  ref.TakeItem(*actor, entry);
+    return ref.TakeItem(*actor, entry);
+  });
 }
 
 namespace {
@@ -939,20 +976,24 @@ void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
                          rawMsgData.userId);
   }
 
-  auto worldState = ac->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+  AnswerMove(*ac, [&] {
+    auto worldState = ac->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to drop SweetCantDrop item {:x}",
-                         ac->GetFormId());
-  }
+    if (worldState->HasKeyword(baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to drop SweetCantDrop item {:x}",
+                    ac->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry =
-    ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
+    Inventory::Entry entry =
+      ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
 
-  ac->DropItem(baseId, entry);
+    return ac->DropItem(baseId, entry);
+  });
 }
 
 void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
@@ -1253,17 +1294,14 @@ bool IsUnarmedAttack(const uint32_t sourceFormId)
   return sourceFormId == 0x1f4;
 }
 
-float CalculateCurrentHealthPercentage(const MpActor& actor, float damage,
+float CalculateCurrentHealthPercentage(MpActor& actor, float damage,
                                        float healthPercentage,
                                        float* outBaseHealth)
 {
-  const uint32_t baseId = actor.GetBaseId();
-  const uint32_t raceId = actor.GetRaceId();
-  WorldState* espmProvider = actor.GetParent();
-
-  const float baseHealth =
-    GetBaseActorValues(espmProvider, baseId, raceId, actor.GetTemplateChain())
-      .health * actor.GetNpcHealthMultiplier();
+  // THORNSWOOD PATCH (Thornswood #8408). The hit takes its share of the
+  // actor's maximum health, Fortify Health and Ravage Health included
+  // (MpActor::GetMaximumValues), not of the record's base alone.
+  const float baseHealth = actor.GetMaximumValues().health;
 
   if (outBaseHealth) {
     *outBaseHealth = baseHealth;

@@ -171,10 +171,23 @@ std::vector<QUST::QuestObjective> QUST::GetQuestObjectives(
   return result;
 }
 
+namespace {
+std::string ReadZString(const char* data, uint32_t dataSize)
+{
+  return std::string(data, strnlen(data, dataSize));
+}
+}
+
+// A log entry is QSDT, then its CTDA conditions (each with its CIS1/CIS2
+// string parameters), then CNAM, its text. CTDA also comes before the
+// stages (the quest's dialogue and event conditions), in an objective's
+// targets and in an alias, so a field belongs to a log entry only between
+// its QSDT and the next stage, objective or alias.
 std::vector<QUST::QuestStage> QUST::GetQuestStages(
   CompressedFieldsCache& compressedFieldsCache) const noexcept
 {
   std::vector<QuestStage> result;
+  QuestStage::QuestLogEntry* entry = nullptr;
 
   RecordHeaderAccess::IterateFields(
     this,
@@ -183,12 +196,37 @@ std::vector<QUST::QuestStage> QUST::GetQuestStages(
         result.push_back(QuestStage());
         result.back().journalIndex =
           reinterpret_cast<const QuestStage::JournalIndex*>(data);
-      } else if (!std::memcmp(type, "QSDT", 4)) {
+        entry = nullptr;
+      } else if (!std::memcmp(type, "QSDT", 4) && !result.empty()) {
         result.back().logEntries.push_back(QuestStage::QuestLogEntry());
-        result.back().logEntries.back().logFlags =
+        entry = &result.back().logEntries.back();
+        entry->logFlags =
           *reinterpret_cast<const QuestStage::QuestLogEntry::LogFlags*>(data);
+      } else if (!std::memcmp(type, "QOBJ", 4) ||
+                 !std::memcmp(type, "ANAM", 4) ||
+                 !std::memcmp(type, "ALST", 4) ||
+                 !std::memcmp(type, "ALLS", 4)) {
+        entry = nullptr;
+      } else if (!entry) {
+        return;
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        if (dataSize >= sizeof(CTDA)) {
+          ConditionRecord condition;
+          std::memcpy(&condition.ctda, data, sizeof(CTDA));
+          entry->conditions.push_back(std::move(condition));
+        }
+      } else if (!std::memcmp(type, "CIS1", 4)) {
+        if (!entry->conditions.empty()) {
+          entry->conditions.back().firstStringParameter =
+            ReadZString(data, dataSize);
+        }
+      } else if (!std::memcmp(type, "CIS2", 4)) {
+        if (!entry->conditions.empty()) {
+          entry->conditions.back().secondStringParameter =
+            ReadZString(data, dataSize);
+        }
       } else if (!std::memcmp(type, "CNAM", 4)) {
-        result.back().logEntries.back().journalEntry = data;
+        entry->journalEntry = data;
       }
     },
     compressedFieldsCache);

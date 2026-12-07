@@ -139,6 +139,44 @@ TEST_CASE("RemoveItem of all takes two full stacks of one item",
   REQUIRE(refr.GetInventory().GetItemCount(0x12eb7) == 0);
 }
 
+TEST_CASE("RemoveItem takes from a plain and a named stack of one item",
+          "[Papyrus][ObjectReference][espm][Thornswood8390]")
+{
+  // Thornswood #8390. RemoveItem counted the named stack but asked only the
+  // plain one for the whole count, so these removals were refused and
+  // nothing was taken.
+  PartOne p;
+  CreateMpObjectReference(p, 0xff000000);
+  CreateMpObjectReference(p, 0xff000001);
+  EspmGameObject ironSword(GetEspmLoader().GetBrowser().LookupById(0x12eb7));
+  auto& refr = p.worldState.GetFormAt<MpObjectReference>(0xff000000);
+  auto& refr2 = p.worldState.GetFormAt<MpObjectReference>(0xff000001);
+  auto item = VarValue(&ironSword);
+
+  Inventory::Entry named(0x12eb7, 5);
+  named.name = "Old Sword";
+  refr.AddItems({ { 0x12eb7, 3 }, named });
+  REQUIRE(PapyrusObjectReference().GetItemCount(refr.ToVarValue(), { item }) ==
+          VarValue(8));
+
+  // Five: all three plain, then two of the named stack.
+  PapyrusObjectReference().RemoveItem(
+    refr.ToVarValue(),
+    { item, VarValue(5), VarValue(true), VarValue::None() });
+  auto namedLeft = named;
+  namedLeft.count = 3;
+  REQUIRE(refr.GetInventory().entries ==
+          std::vector<Inventory::Entry>{ namedLeft });
+
+  // All of what is left goes to the other reference, its name kept.
+  PapyrusObjectReference().RemoveItem(
+    refr.ToVarValue(),
+    { item, VarValue(-1), VarValue(true), refr2.ToVarValue() });
+  REQUIRE(refr.GetInventory().GetItemCount(0x12eb7) == 0);
+  REQUIRE(refr2.GetInventory().entries ==
+          std::vector<Inventory::Entry>{ namedLeft });
+}
+
 TEST_CASE("RemoveItem", "[Papyrus][ObjectReference][espm]")
 {
   PartOne p;

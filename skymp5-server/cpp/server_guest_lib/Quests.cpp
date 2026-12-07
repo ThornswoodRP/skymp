@@ -675,16 +675,31 @@ bool QuestGameObject::SetStage(int32_t stage, MpActor* setBy)
   stagesDone.insert(stage);
   spdlog::info("{} is at stage {}", GetStringID(), stage);
 
-  // The game picks the first log entry whose conditions hold; the server
-  // can't test a log entry's conditions yet, so it takes the first.
-  constexpr int32_t kLogIndex = 0;
-  RunFragment(stage, kLogIndex, setBy);
-
-  if (!found->logEntries.empty() &&
-      (found->logEntries.front().logFlags &
-       espm::QUST::QuestStage::QuestLogEntry::CompleteQuest)) {
-    completed = true;
+  // Every log entry whose conditions hold runs its fragment, in the
+  // record's order (Thornswood #8376). The conditions are read as each
+  // entry comes up, so an earlier entry's fragment can change a later
+  // entry's answer, as in the game.
+  auto& conditions = quests.GetConditions();
+  const auto& entries = found->logEntries;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const auto answer =
+      conditions.Evaluate(*this, entries[i].conditions, setBy);
+    if (answer.kind == QuestConditions::Answer::Kind::kFails) {
+      continue;
+    }
+    if (answer.kind == QuestConditions::Answer::Kind::kUnknown) {
+      spdlog::error("{} stage {}: log entry {} is not run, the server can't "
+                    "tell whether it holds: {}",
+                    GetStringID(), stage, i, answer.why);
+      continue;
+    }
+    RunFragment(stage, static_cast<int32_t>(i), setBy);
+    if (entries[i].logFlags &
+        espm::QUST::QuestStage::QuestLogEntry::CompleteQuest) {
+      completed = true;
+    }
   }
+
   if (found->journalIndex->flags &
       espm::QUST::QuestStage::JournalIndex::ShutDownStage) {
     Stop();
@@ -717,6 +732,32 @@ void QuestGameObject::RunFragment(int32_t stage, int32_t logIndex,
   }
 }
 
+std::optional<VarValue> QuestGameObject::GetScriptVariable(
+  const std::string& name)
+{
+  auto& vm = quests.GetWorldState().GetPapyrusVm();
+  for (auto& script : scripts) {
+    // A script, then the one it extends, each with its own variables.
+    for (auto instance = script; instance && instance->IsValid();
+         instance = instance->GetParentInstance()) {
+      auto pex = vm.GetPexByName(instance->GetSourcePexName());
+      auto loaded = pex.fn ? pex.fn() : nullptr;
+      if (!loaded || loaded->objectTable.empty()) {
+        continue;
+      }
+      const auto& variables = loaded->objectTable[0].variables;
+      const bool declared =
+        std::any_of(variables.begin(), variables.end(), [&](auto& variable) {
+          return !Utils::stricmp(variable.name.data(), name.data());
+        });
+      if (declared) {
+        return instance->GetVariableValueByName(nullptr, name);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 const std::vector<std::shared_ptr<ActivePexInstance>>&
 QuestGameObject::ListActivePexInstances() const
 {
@@ -731,6 +772,7 @@ void QuestGameObject::AddScript(
 
 Quests::Quests(WorldState& worldState_)
   : worldState(worldState_)
+  , conditions(worldState_)
 {
 }
 

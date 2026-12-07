@@ -264,39 +264,26 @@ VarValue PapyrusObjectReference::RemoveItem(
     runSkympHacks = true;
   }
 
+  // Thornswood #8390: RemoveItem takes what GetItemCount counted, from every
+  // stack that holds it (Inventory::StacksForScriptRemoval). It asked only
+  // the plain stack for the whole count, so with 3 plain and 5 named, a
+  // removal of 5 or of all was refused and nothing was taken. A negative
+  // count takes all, which can be more than one entry holds; each stack is
+  // its own entry, so none passes it (#8355).
+  // Inherited NPC gear stays out of a removal to somewhere: combat ownership
+  // includes it, but that is not a transfer allowance, and RemoveItems
+  // refuses it. A null destination is trusted script destruction.
+  const auto selfActor = selfRefr->AsActor();
+  const bool keepNpcEquipment =
+    refrToAdd && selfActor && !selfActor->IsCreatedAsPlayer();
+  const uint64_t wanted =
+    count < 0 ? Inventory::kAllOfIt : static_cast<uint64_t>(count);
   for (auto itemId : formIds) {
-    const auto actor = selfRefr->AsActor();
-    if (actor && !actor->IsCreatedAsPlayer() && actor->GetProfileId() < 0) {
-      // Count only eligible copies, retaining each assigned stack's metadata.
-      // Combat ownership includes inherited gear, but that is not a transfer
-      // allowance. A null destination is trusted script destruction.
-      uint64_t left = count < 0 ? UINT64_MAX : static_cast<uint64_t>(count);
-      std::vector<Inventory::Entry> entries;
-      for (const auto& held : selfRefr->GetInventory().entries) {
-        if (!left) break;
-        if (held.baseId != itemId || !held.count ||
-            (refrToAdd && held.npcEquipment.value_or(false))) continue;
-        auto taken = held;
-        taken.count = static_cast<uint32_t>(std::min<uint64_t>(left, held.count));
-        entries.push_back(taken);
-        left -= taken.count;
-      }
-      if (!entries.empty()) selfRefr->RemoveItems(entries, refrToAdd);
-      continue;
+    const auto entries = selfRefr->GetInventory().StacksForScriptRemoval(
+      itemId, wanted, keepNpcEquipment);
+    if (!entries.empty()) {
+      selfRefr->RemoveItems(entries, refrToAdd);
     }
-    // Thornswood #8355: a negative count takes all, and all can be more than
-    // one entry holds, so it is asked for in entries of at most that much.
-    const uint64_t held = selfRefr->GetInventory().GetItemCount(itemId);
-    uint64_t left =
-      count < 0 ? held : std::min<uint64_t>(static_cast<uint64_t>(count), held);
-    std::vector<Inventory::Entry> entries;
-    do {
-      const auto part = static_cast<uint32_t>(std::min<uint64_t>(
-        left, std::numeric_limits<uint32_t>::max()));
-      entries.push_back({ itemId, part });
-      left -= part;
-    } while (left);
-    selfRefr->RemoveItems(entries, refrToAdd);
   }
 
   if (runSkympHacks) {
@@ -412,7 +399,12 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
 
+  // THORNSWOOD (Thornswood #8406). Each time nothing is placed, the log says
+  // why; a caller (MpActor::DropItem) points to these lines.
   if (!selfRefr || arguments.size() < 4) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing: {}",
+                 selfRefr ? "fewer than 4 arguments"
+                          : "no reference to place at");
     return VarValue::None();
   }
 
@@ -422,6 +414,9 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   bool abInitiallyDisabled = static_cast<bool>(arguments[3].CastToBool());
 
   if (!akFormToPlace.rec) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing at "
+                 "{:#x}: the form to place has no record",
+                 selfRefr->GetFormId());
     return VarValue::None();
   }
 
