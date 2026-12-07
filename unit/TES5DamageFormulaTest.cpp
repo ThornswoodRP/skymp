@@ -35,6 +35,12 @@ Inventory::ExtraData WornNamed(const std::string& name, bool left = false)
 }
 }
 
+// THORNSWOOD (Thornswood #8432): a weapon's blow is multiplied by its skill.
+// These actors are people of the Player record's race, Nord, whose
+// One-Handed is 20: 1 + 20 / 200. The checks of what a piece's name does
+// read the blow without it.
+constexpr float kNordOneHandedMult = 1.1f;
+
 PartOne& GetPartOne();
 extern espm::Loader l;
 using namespace std::chrono_literals;
@@ -57,7 +63,8 @@ TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")
   hitData.source = 0x0001397E; // iron dagger 4 damage
 
   TES5DamageFormula formula{};
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 4.0f);
+  // 4, times the Nord person's One-Handed 20.
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == Catch::Approx(4.4f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -90,8 +97,9 @@ TEST_CASE("Damage is reduced based on target's armor", "[TES5DamageFormula]")
   ac.SetEquipment(eq);
 
   TES5DamageFormula formula{};
-  // 4 * 0.01 * (100 - 20 * .12) = 3,904
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 3.903999805f);
+  // 4 * 1.1 (the skill) * 0.01 * (100 - 20 * .12) = 4.2944
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(3.904f * kNordOneHandedMult));
 
   auto repeatativeEntry = Inventory::Entry(77382, 1, kExtraWornTrue);
   Equipment eq2;
@@ -105,8 +113,9 @@ TEST_CASE("Damage is reduced based on target's armor", "[TES5DamageFormula]")
 
   // Armor rating is 700 * 0.12% = 84%
   // But fMaxArmorRating = 80%
-  // 4 * 0.01 * (100 - 80) = 4 * 0.2 = 0.8
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 0.7999999523f);
+  // 4 * 1.1 * 0.01 * (100 - 80) = 4.4 * 0.2 = 0.88
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(0.8f * kNordOneHandedMult));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -170,7 +179,7 @@ TEST_CASE("THORNSWOOD: a weapon at 120% condition does 5% more damage",
     Equipment eq;
     eq.inv.entries = std::move(entries);
     ac.SetEquipment(eq);
-    return formula.CalculateDamage(ac, ac, hitData);
+    return formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult;
   };
 
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
@@ -180,30 +189,33 @@ TEST_CASE("THORNSWOOD: a weapon at 120% condition does 5% more damage",
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
                                   WornNamed("Iron Dagger (130%)")) }) ==
           Catch::Approx(4.2f));
-  REQUIRE(with({ Inventory::Entry(0x1397E, 1,
-                                  WornNamed("Iron Dagger (119%)")) }) ==
-          4.0f);
+  REQUIRE(
+    with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (119%)")) }) ==
+    Catch::Approx(4.0f));
   REQUIRE(with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger")) }) ==
-          4.0f);
-  REQUIRE(with({ Inventory::Entry(0x1397E, 1, kExtraWornTrue) }) == 4.0f);
-  REQUIRE(with({ Inventory::Entry(0x1397E, 1,
-                                  WornNamed("Iron Dagger (12a%)")) }) ==
-          4.0f);
+          Catch::Approx(4.0f));
+  REQUIRE(with({ Inventory::Entry(0x1397E, 1, kExtraWornTrue) }) ==
+          Catch::Approx(4.0f));
+  REQUIRE(
+    with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (12a%)")) }) ==
+    Catch::Approx(4.0f));
   // Carried and not worn is not the weapon that struck.
   {
     Inventory::ExtraData carried;
     carried.name = "Iron Dagger (120%)";
-    REQUIRE(with({ Inventory::Entry(0x1397E, 1, carried) }) == 4.0f);
+    REQUIRE(with({ Inventory::Entry(0x1397E, 1, carried) }) ==
+            Catch::Approx(4.0f));
   }
   // Another weapon at 120% does not lend this one its buff.
-  REQUIRE(with({ Inventory::Entry(0x12EB7, 1,
-                                  WornNamed("Iron Sword (120%)")) }) == 4.0f);
+  REQUIRE(
+    with({ Inventory::Entry(0x12EB7, 1, WornNamed("Iron Sword (120%)")) }) ==
+    Catch::Approx(4.0f));
   // Two of the same dagger, one in each hand: HitData names no hand, so the
   // buff is given only when both are at 120%.
-  REQUIRE(with({ Inventory::Entry(0x1397E, 1,
-                                  WornNamed("Iron Dagger (120%)")),
-                 Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger", true)) }) ==
-          4.0f);
+  REQUIRE(
+    with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (120%)")),
+           Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger", true)) }) ==
+    Catch::Approx(4.0f));
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
                                   WornNamed("Iron Dagger (120%)")),
                  Inventory::Entry(0x1397E, 1,
@@ -238,7 +250,8 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   plain.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
   ac.SetEquipment(plain);
   // 4 * 0.01 * (100 - 20 * .12) = 3.904
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 3.903999805f);
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
+          Catch::Approx(3.904f));
 
   // The gauntlets at 120%: 10 * 1.05 + 10 = 20.5
   // 4 * 0.01 * (100 - 20.5 * .12) = 3.9016
@@ -247,7 +260,7 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
     Inventory::Entry(77382, 1, WornNamed("Iron Gauntlets (120%)")));
   one.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
   ac.SetEquipment(one);
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
           Catch::Approx(3.9016f));
 
   // Both at 120%: 21 -> 4 * 0.01 * (100 - 21 * .12) = 3.8992
@@ -257,7 +270,7 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   both.inv.entries.push_back(
     Inventory::Entry(77387, 1, WornNamed("Iron Boots (120%)")));
   ac.SetEquipment(both);
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
           Catch::Approx(3.8992f));
 
   // Below 120% is a plain piece, and a piece carried at 120% gives nothing.
@@ -271,7 +284,8 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
     worse.inv.entries.push_back(Inventory::Entry(77389, 1, carried));
   }
   ac.SetEquipment(worse);
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 3.903999805f);
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
+          Catch::Approx(3.904f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -297,7 +311,7 @@ TEST_CASE("THORNSWOOD: a crude or masterwork weapon does a tenth less or more "
     Equipment eq;
     eq.inv.entries = std::move(entries);
     ac.SetEquipment(eq);
-    return formula.CalculateDamage(ac, ac, hitData);
+    return formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult;
   };
 
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
@@ -319,23 +333,26 @@ TEST_CASE("THORNSWOOD: a crude or masterwork weapon does a tenth less or more "
       0x1397E, 1, WornNamed("Master-Lined Iron Dagger (Masterwork)")) }) ==
     Catch::Approx(4.4f));
   // Only the tier as the gamemode writes it.
+  REQUIRE(with({ Inventory::Entry(0x1397E, 1,
+                                  WornNamed("Iron Dagger(Masterwork)")) }) ==
+          Catch::Approx(4.0f));
   REQUIRE(with({ Inventory::Entry(
-            0x1397E, 1, WornNamed("Iron Dagger(Masterwork)")) }) == 4.0f);
-  REQUIRE(with({ Inventory::Entry(
-            0x1397E, 1, WornNamed("Iron Dagger (Masterwork) x")) }) == 4.0f);
+            0x1397E, 1, WornNamed("Iron Dagger (Masterwork) x")) }) ==
+          Catch::Approx(4.0f));
   REQUIRE(with({ Inventory::Entry(0x1397E, 1, WornNamed(" (Masterwork)")) }) ==
-          4.0f);
+          Catch::Approx(4.0f));
   // Carried and not worn is not the weapon that struck.
   {
     Inventory::ExtraData carried;
     carried.name = "Iron Dagger (Masterwork)";
-    REQUIRE(with({ Inventory::Entry(0x1397E, 1, carried) }) == 4.0f);
+    REQUIRE(with({ Inventory::Entry(0x1397E, 1, carried) }) ==
+            Catch::Approx(4.0f));
   }
   // Two of the same dagger, one in each hand: the hit counts as the weaker.
   REQUIRE(
     with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (Masterwork)")),
            Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger", true)) }) ==
-    4.0f);
+    Catch::Approx(4.0f));
   REQUIRE(
     with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (Masterwork)")),
            Inventory::Entry(0x1397E, 1,
@@ -374,7 +391,7 @@ TEST_CASE("THORNSWOOD: a crude or masterwork armour piece gives a tenth less "
     eq.inv.entries.push_back(Inventory::Entry(77382, 1, WornNamed(gauntlets)));
     eq.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
     ac.SetEquipment(eq);
-    return formula.CalculateDamage(ac, ac, hitData);
+    return formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult;
   };
 
   // 11 + 10 = 21 -> 4 * 0.01 * (100 - 21 * .12) = 3.8992
@@ -385,7 +402,7 @@ TEST_CASE("THORNSWOOD: a crude or masterwork armour piece gives a tenth less "
   REQUIRE(with("Iron Gauntlets (Masterwork) (120%)") ==
           Catch::Approx(3.89656f));
   // A plain name is the piece as its record has it.
-  REQUIRE(with("Iron Gauntlets") == 3.903999805f);
+  REQUIRE(with("Iron Gauntlets") == Catch::Approx(3.904f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

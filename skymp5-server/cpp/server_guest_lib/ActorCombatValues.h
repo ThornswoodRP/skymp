@@ -21,8 +21,10 @@ class MpActor;
   and this is where the server reads the same ones, from what the server
   holds:
 
-    the value's own start: 1 for AttackDamageMult, 0 for every other value
-      this is asked about (the game's own start for them);
+    the value's own start: 1 for AttackDamageMult, a skill's level for the
+      eighteen skills (Thornswood #8432: the base record's, with the race's
+      boost when the actor's race is not the record's), 0 for every other
+      value this is asked about (the game's own start for them);
     the abilities (SPEL of type Ability) of the actor's race and of its base
       record, through the base record's templates;
     the constant effects of the enchantments on the armour it wears, the
