@@ -4,8 +4,7 @@
 
 namespace espm {
 
-ALCH::Data ALCH::GetData(
-  CompressedFieldsCache& compressedFieldsCache) const noexcept
+ALCH::Data ALCH::GetData(CompressedFieldsCache& compressedFieldsCache) const
 {
   Data result;
   result.effects = Effects(this).GetData(compressedFieldsCache).effects;

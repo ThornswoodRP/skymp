@@ -7,6 +7,8 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <fmt/format.h>
+#include <stdexcept>
 #include <string>
 
 namespace internal {
@@ -246,9 +248,17 @@ float TES5DamageFormulaImpl::CalcArmorRatingComponent(
     }
     if (armorData.enchantmentFormId) {
       // TODO(#632) refactor this effect with actor effect system
-      const auto enchantmentData =
-        espm::GetData<espm::ENCH>(armorData.enchantmentFormId, espmProvider);
-      ac += CalcMagicEffects(enchantmentData.effects);
+      // THORNSWOOD PATCH (Thornswood #8378). The piece's EITM and the
+      // enchantment's EFIDs are in their own plugins' numbering; both are
+      // looked up by global id, so a plugin's own enchanted armor counts.
+      auto& br = espmProvider->GetEspm().GetBrowser();
+      const auto piece = br.LookupById(opponentEquipmentEntry.baseId);
+      const auto enchantment =
+        br.LookupById(piece.ToGlobalId(armorData.enchantmentFormId));
+      if (enchantment.rec && enchantment.rec->GetType() == "ENCH") {
+        ac += CalcMagicEffects(
+          enchantment.GetGlobalEffects(espmProvider->GetEspmCache()));
+      }
     }
 
     return ac;
@@ -350,19 +360,27 @@ TES5SpellDamageFormulaImpl::TES5SpellDamageFormulaImpl(
 
 float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
 {
-  const auto spellData =
-    espm::GetData<espm::SPEL>(spellCastData.spell, espmProvider);
+  // THORNSWOOD PATCH (Thornswood #8378). Each effect by its global id: the
+  // spell's EFIDs are in its own plugin's numbering, so a plugin's own
+  // damage effect was looked up as another record or none.
+  const auto spell =
+    espmProvider->GetEspm().GetBrowser().LookupById(spellCastData.spell);
+  if (!spell.rec || spell.rec->GetType() != "SPEL") {
+    throw std::runtime_error(
+      fmt::format("Expected record {:#x} to be SPEL", spellCastData.spell));
+  }
 
   float damage = 0.f;
 
-  for (const auto& effect : spellData.effects) {
+  for (const auto& effect :
+       spell.GetGlobalEffects(espmProvider->GetEspmCache())) {
 
-    if (!effect.effectItem || effect.effectFormId == 0) {
+    if (effect.effectId == 0) {
       continue;
     }
 
     auto magicEffect =
-      espm::GetData<espm::MGEF>(effect.effectFormId, espmProvider);
+      espm::GetData<espm::MGEF>(effect.effectId, espmProvider);
 
     const bool needAddDamage =
       magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
@@ -371,7 +389,7 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     if (needAddDamage &&
         magicEffect.data.primaryAV == espm::ActorValue::Health) {
 
-      damage += effect.effectItem->magnitude;
+      damage += effect.magnitude;
     }
   }
   return damage;
