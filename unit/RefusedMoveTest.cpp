@@ -344,8 +344,8 @@ TEST_CASE("The engine's own refusals of a put or take send the mover their "
 
   // A put into something that is not there.
   p.Messages().clear();
-  REQUIRE_THROWS(
-    DoMessage(p, 0, MoveMessage(MsgType::PutItem, 0xff0fff0f, kIronDagger, 2)));
+  REQUIRE_THROWS(DoMessage(
+    p, 0, MoveMessage(MsgType::PutItem, 0xff0fff0f, kIronDagger, 2)));
   REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
 
   // Opened: a put of more than the mover holds, and a take of more than the
@@ -359,7 +359,8 @@ TEST_CASE("The engine's own refusals of a put or take send the mover their "
 
   p.Messages().clear();
   REQUIRE_THROWS(DoMessage(
-    p, 0, MoveMessage(MsgType::TakeItem, kBarrel, kIronDagger, inBarrel + 100)));
+    p, 0,
+    MoveMessage(MsgType::TakeItem, kBarrel, kIronDagger, inBarrel + 100)));
   REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
   REQUIRE(barrel.GetInventory().GetItemCount(kIronDagger) == inBarrel);
 
@@ -383,8 +384,8 @@ TEST_CASE("A pickpocket's refused take sends the thief their pack",
   eq.inv.AddItems({ Worn(kSword) });
   eq.numChanges = 1;
   mark.SetEquipment(eq);
-  thief.SetAnimationVariableBool(
-    AnimationVariableBool::kVariable_IsSneaking, true);
+  thief.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
+                                 true);
   mark.Activate(thief); // the steal window opens
   p.Tick();
 
@@ -401,8 +402,8 @@ TEST_CASE("A pickpocket's refused take sends the thief their pack",
   }
 
   // The thief stood up: no more takes.
-  thief.SetAnimationVariableBool(
-    AnimationVariableBool::kVariable_IsSneaking, false);
+  thief.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
+                                 false);
   p.Messages().clear();
   REQUIRE_THROWS_WITH(
     DoMessage(p, 0, MoveMessage(MsgType::TakeItem, kRefusingMark, kGold, 1)),
