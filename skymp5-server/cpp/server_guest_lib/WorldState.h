@@ -299,6 +299,7 @@ public:
     }
 
     forms.erase(it);
+    ForgetAllFormsOf(formId);
   };
 
   espm::Loader& GetEspm() const;
@@ -441,6 +442,11 @@ private:
   void RememberInventoryReceipt(MpObjectReference& ref);
   void ForgetInventoryReceipt(MpObjectReference& ref);
   void KeepUnreadableChangeForm(uint32_t formId, int32_t profileId);
+  // Drops GetAllForms' answer for the plugin that owns formId, so the next
+  // call lists that plugin again. Every change to the forms GetAllForms reads
+  // (forms, the deferred ChangeForms, the attach failures) calls it
+  // (Thornswood #8316).
+  void ForgetAllFormsOf(uint32_t formId);
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,

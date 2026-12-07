@@ -187,6 +187,7 @@ void WorldState::Clear()
     pImpl->merchantTransfers = std::make_shared<MerchantTransferController>(*this);
   }
   forms.clear();
+  pImpl->allFormsByModIndexCache.clear();
   grids.clear();
   formIdxManager.reset();
 }
@@ -296,11 +297,13 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
   }
 
   auto it = forms.insert({ formId, std::move(ownedForm) }).first;
+  ForgetAllFormsOf(formId);
 
   if (optionalChangeFormToApply) {
     auto refr = it->second->AsObjectReference();
     if (!refr) {
       forms.erase(it); // Rollback changes due to exception
+      ForgetAllFormsOf(formId);
       throw std::runtime_error(
         "Unable to apply ChangeForm, cast to ObjectReference failed");
     }
@@ -418,6 +421,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
       }
     } else {
       pImpl->changeFormsForDeferredLoad[formId] = changeForm;
+      ForgetAllFormsOf(formId);
     }
     return;
   }
@@ -951,6 +955,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
 
   if (!attached) {
     pImpl->attachEspmRecordFailures.push_back(formId);
+    ForgetAllFormsOf(formId);
   }
 
   if (attached) {
@@ -1517,15 +1522,32 @@ WorldState::NpcLoadBatch WorldState::LoadNpcBatch(size_t cursor, size_t limit)
   return result;
 }
 
+namespace {
+// GetAllForms' modIndex is a form id's top byte: a full plugin's index, 0x00
+// to 0xFD, or 0xFF for the forms the server made. Thornswood #1715: a light
+// plugin has no top byte of its own, every light form has 0xFE there, so a
+// light plugin is 0x100 + its light index, the index SKSE's Game.GetModName
+// takes for it (CallNativeApi.cpp, kLightModOffset).
+constexpr uint32_t kLightModOffset = 0x100;
+
+uint32_t AllFormsModIndexOf(uint32_t formId)
+{
+  const auto topByte = formId >> 24;
+  if (topByte == espm::PluginSlot::kLightTopByte) {
+    return kLightModOffset + ((formId >> 12) & 0xFFF);
+  }
+  return topByte;
+}
+}
+
+void WorldState::ForgetAllFormsOf(uint32_t formId)
+{
+  pImpl->allFormsByModIndexCache.erase(AllFormsModIndexOf(formId));
+}
+
 std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
   uint32_t modIndex)
 {
-  // modIndex is a form id's top byte: a full plugin's index, 0x00 to 0xFD,
-  // or 0xFF for the forms the server made. Thornswood #1715: a light plugin
-  // has no top byte of its own, every light form has 0xFE there, so a light
-  // plugin is 0x100 + its light index, the index SKSE's Game.GetModName
-  // takes for it (CallNativeApi.cpp, kLightModOffset).
-  constexpr uint32_t kLightModOffset = 0x100;
   const bool light = modIndex >= kLightModOffset &&
     modIndex < kLightModOffset + espm::PluginSlot::kMaxLightPlugins;
   if (!light &&
@@ -1534,13 +1556,12 @@ std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
     return nullptr;
   }
   const auto inMod = [&](uint32_t formId) {
-    if (light) {
-      return (formId >> 24) == espm::PluginSlot::kLightTopByte &&
-        ((formId >> 12) & 0xFFF) == modIndex - kLightModOffset;
-    }
-    return (formId >> 24) == modIndex;
+    return AllFormsModIndexOf(formId) == modIndex;
   };
 
+  // The answer is kept until a form of this plugin is added or removed
+  // (ForgetAllFormsOf). A caller keeps the list it was given: a later change
+  // makes a new list and never edits one handed out.
   auto& resCache = pImpl->allFormsByModIndexCache[modIndex];
 
   if (!resCache) {
