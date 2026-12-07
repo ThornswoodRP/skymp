@@ -1,25 +1,25 @@
 #include "QuestConditions.h"
 
+#include "FormDesc.h"
 #include "GlobalVariables.h"
 #include "MpActor.h"
+#include "QuestAliasFills.h"
 #include "Quests.h"
 #include "WorldState.h"
-#include "libespm/CELL.h"
 #include "libespm/Convert.h"
 #include "libespm/FLST.h"
-#include "libespm/GroupUtils.h"
-#include "libespm/LCTN.h"
 #include "libespm/RACE.h"
-#include "libespm/REFR.h"
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <fmt/format.h>
-#include <set>
+#include <map>
 
 namespace {
 // The condition functions, by the index the game gives them (xEdit's
-// wbDefinitionsTES5 and the Creation Kit's list).
+// wbDefinitionsTES5 and the Creation Kit's list): those the log entries of
+// the five masters use (measured 7 Dec 2026, Thornswood #8376) and those
+// their aliases' Match Conditions use that the server answers (Thornswood
+// #8375).
 enum Function : uint16_t
 {
   kGetDisabled = 35,
@@ -30,21 +30,31 @@ enum Function : uint16_t
   kGetStageDone = 59,
   kGetInCell = 67,
   kGetInFaction = 71,
+  kGetIsID = 72,
   kGetGlobalValue = 74,
   kGetDeadCount = 84,
+  kGetIsReference = 136,
+  kHasSameEditorLocAsRef = 180,
+  kHasSameEditorLocAsRefAlias = 181,
   kGetInCurrentLoc = 359,
   kIsChild = 365,
   kGetQuestCompleted = 543,
+  kHasKeyword = 560,
+  kHasRefType = 561,
+  kLocationHasKeyword = 562,
+  kLocationHasRefType = 563,
   kGetIsEditorLocation = 565,
   kGetIsAliasRef = 566,
+  kGetIsEditorLocAlias = 567,
   kLocAliasIsLocation = 605,
   kLocAliasHasKeyword = 610,
-  kGetVMQuestVariable = 629
+  kGetVMQuestVariable = 629,
+  kIsLinkedTo = 650
 };
 
-// The functions that ask about the reference the condition runs on. The
-// rest ask about quests, globals and aliases, whatever it runs on.
-bool AsksAboutReference(uint16_t function)
+// The functions that ask about what the condition runs on. The rest ask
+// about quests, globals and aliases, whatever it runs on.
+bool AsksAboutSubject(uint16_t function)
 {
   switch (function) {
     case kGetDisabled:
@@ -52,10 +62,20 @@ bool AsksAboutReference(uint16_t function)
     case kGetItemCount:
     case kGetInCell:
     case kGetInFaction:
+    case kGetIsID:
+    case kGetIsReference:
+    case kHasSameEditorLocAsRef:
+    case kHasSameEditorLocAsRefAlias:
     case kGetInCurrentLoc:
     case kIsChild:
+    case kHasKeyword:
+    case kHasRefType:
+    case kLocationHasKeyword:
+    case kLocationHasRefType:
     case kGetIsEditorLocation:
     case kGetIsAliasRef:
+    case kGetIsEditorLocAlias:
+    case kIsLinkedTo:
       return true;
     default:
       return false;
@@ -65,13 +85,11 @@ bool AsksAboutReference(uint16_t function)
 // The CTDA type byte: the comparison in its top three bits, then the flags.
 constexpr uint8_t kFlagOr = 0x01;
 constexpr uint8_t kFlagUseGlobal = 0x04;
+constexpr uint8_t kFlagSwapSubjectAndTarget = 0x10;
 
-// The player's own reference. A condition that runs on it asks about the
-// person whose script set the stage.
+// The player's own reference. A condition that names it asks about the
+// person whose script set the stage or started the quest.
 constexpr uint32_t kPlayerRefId = 0x14;
-
-// Exterior cells are 4096 units on a side.
-constexpr float kCellSize = 4096.f;
 
 bool Compare(float a, espm::CTDA::Operator op, float b)
 {
@@ -108,14 +126,15 @@ std::optional<float> ToFloat(const VarValue& value)
 
 std::string Describe(const espm::CTDA& ctda)
 {
-  return fmt::format("condition function {} ({:x}, {:x})", ctda.functionIndex,
+  return fmt::format("{} ({:x}, {:x})",
+                     QuestConditions::FunctionName(ctda.functionIndex),
                      ctda.GetDefaultData().firstParameter,
                      ctda.GetDefaultData().secondParameter);
 }
 }
 
-QuestConditions::QuestConditions(WorldState& worldState_)
-  : worldState(worldState_)
+QuestConditions::QuestConditions(Quests& quests_)
+  : quests(quests_)
 {
 }
 
@@ -130,20 +149,88 @@ bool QuestConditions::IsKnownFunction(uint16_t functionIndex)
     case kGetStageDone:
     case kGetInCell:
     case kGetInFaction:
+    case kGetIsID:
     case kGetGlobalValue:
     case kGetDeadCount:
+    case kGetIsReference:
+    case kHasSameEditorLocAsRef:
+    case kHasSameEditorLocAsRefAlias:
     case kGetInCurrentLoc:
     case kIsChild:
     case kGetQuestCompleted:
+    case kHasKeyword:
+    case kHasRefType:
+    case kLocationHasKeyword:
+    case kLocationHasRefType:
     case kGetIsEditorLocation:
     case kGetIsAliasRef:
+    case kGetIsEditorLocAlias:
     case kLocAliasIsLocation:
     case kLocAliasHasKeyword:
     case kGetVMQuestVariable:
+    case kIsLinkedTo:
       return true;
     default:
       return false;
   }
+}
+
+std::string QuestConditions::FunctionName(uint16_t functionIndex)
+{
+  // The functions the server answers, and the others the alias conditions
+  // of the five masters use most (measured 7 Dec 2026), named for the log.
+  static const std::map<uint16_t, const char*> kNames = {
+    { 1, "GetDistance" },
+    { 14, "GetActorValue" },
+    { 18, "GetCurrentTime" },
+    { kGetDisabled, "GetDisabled" },
+    { kGetDead, "GetDead" },
+    { kGetItemCount, "GetItemCount" },
+    { kGetQuestRunning, "GetQuestRunning" },
+    { kGetStage, "GetStage" },
+    { kGetStageDone, "GetStageDone" },
+    { kGetInCell, "GetInCell" },
+    { 69, "GetIsRace" },
+    { 70, "GetIsSex" },
+    { kGetInFaction, "GetInFaction" },
+    { kGetIsID, "GetIsID" },
+    { kGetGlobalValue, "GetGlobalValue" },
+    { kGetDeadCount, "GetDeadCount" },
+    { 125, "IsGuard" },
+    { kGetIsReference, "GetIsReference" },
+    { 161, "GetIsCurrentPackage" },
+    { kHasSameEditorLocAsRef, "HasSameEditorLocAsRef" },
+    { kHasSameEditorLocAsRefAlias, "HasSameEditorLocAsRefAlias" },
+    { 258, "HasAssociationType" },
+    { 300, "IsInInterior" },
+    { 353, "IsActor" },
+    { 354, "IsEssential" },
+    { kGetInCurrentLoc, "GetInCurrentLoc" },
+    { 360, "GetInCurrentLocAlias" },
+    { kIsChild, "IsChild" },
+    { 403, "GetRelationshipRank" },
+    { 426, "GetIsVoiceType" },
+    { 444, "GetInCurrentLocFormList" },
+    { 503, "GetAllowWorldInteractions" },
+    { kGetQuestCompleted, "GetQuestCompleted" },
+    { kHasKeyword, "HasKeyword" },
+    { kHasRefType, "HasRefType" },
+    { kLocationHasKeyword, "LocationHasKeyword" },
+    { kLocationHasRefType, "LocationHasRefType" },
+    { kGetIsEditorLocation, "GetIsEditorLocation" },
+    { kGetIsAliasRef, "GetIsAliasRef" },
+    { kGetIsEditorLocAlias, "GetIsEditorLocAlias" },
+    { kLocAliasIsLocation, "LocAliasIsLocation" },
+    { kLocAliasHasKeyword, "LocAliasHasKeyword" },
+    { kGetVMQuestVariable, "GetVMQuestVariable" },
+    { 641, "IsUnique" },
+    { kIsLinkedTo, "IsLinkedTo" },
+    { 651, "GetKeywordDataForCurrentLocation" },
+  };
+  auto it = kNames.find(functionIndex);
+  return it == kNames.end()
+    ? fmt::format("condition function {}", functionIndex)
+    : fmt::format("{} ({})", it->second, functionIndex);
 }
 
 // The game's order: OR binds closer than AND. A condition with the OR flag
@@ -153,7 +240,7 @@ bool QuestConditions::IsKnownFunction(uint16_t functionIndex)
 // soon as one group fails, whatever the server can't answer elsewhere.
 QuestConditions::Answer QuestConditions::Evaluate(
   QuestGameObject& quest, const std::vector<espm::ConditionRecord>& conditions,
-  MpActor* subject)
+  Subject subject, MpActor* person)
 {
   Answer result;
   Answer group{ Answer::Kind::kFails, "" };
@@ -161,7 +248,7 @@ QuestConditions::Answer QuestConditions::Evaluate(
   for (size_t i = 0; i < conditions.size(); ++i) {
     const auto& condition = conditions[i];
     if (group.kind != Answer::Kind::kHolds) {
-      auto one = EvaluateOne(quest, condition, subject);
+      auto one = EvaluateOne(quest, condition, subject, person);
       if (one.kind == Answer::Kind::kHolds) {
         group = one;
       } else if (one.kind == Answer::Kind::kUnknown &&
@@ -188,49 +275,46 @@ QuestConditions::Answer QuestConditions::Evaluate(
 
 QuestConditions::Answer QuestConditions::EvaluateOne(
   QuestGameObject& quest, const espm::ConditionRecord& condition,
-  MpActor* subject)
+  Subject subject, MpActor* person)
 {
   const auto& ctda = condition.ctda;
   if (!IsKnownFunction(ctda.functionIndex)) {
     return { Answer::Kind::kUnknown,
-             fmt::format("{} is not one the server answers",
+             fmt::format("{} is not one the server answers", Describe(ctda)) };
+  }
+  if (ctda.operatorFlag & kFlagSwapSubjectAndTarget) {
+    return { Answer::Kind::kUnknown,
+             fmt::format("{} swaps its subject and target, and a quest has "
+                         "no target",
                          Describe(ctda)) };
   }
 
-  MpObjectReference* runsOn = nullptr;
-  if (AsksAboutReference(ctda.functionIndex)) {
-    const auto noPerson = [&] {
-      return Answer{ Answer::Kind::kUnknown,
-                     fmt::format("{} asks about the person who set the "
-                                 "stage, and no person's script set it",
-                                 Describe(ctda)) };
-    };
+  Subject runsOn;
+  if (AsksAboutSubject(ctda.functionIndex)) {
     switch (ctda.runOnType) {
       case espm::CTDA::RunOnTypeFlags::Subject:
-      case espm::CTDA::RunOnTypeFlags::Target:
-        if (!subject) {
-          return noPerson();
+        if (!subject.id) {
+          return { Answer::Kind::kUnknown,
+                   fmt::format("{} asks about the person who set the "
+                               "stage, and no person's script set it",
+                               Describe(ctda)) };
         }
         runsOn = subject;
         break;
       case espm::CTDA::RunOnTypeFlags::Reference: {
         const uint32_t refId =
           quest.ToGlobalId(static_cast<uint32_t>(ctda.reference));
-        if (refId == kPlayerRefId) {
-          if (!subject) {
-            return noPerson();
-          }
-          runsOn = subject;
+        if (refId != kPlayerRefId) {
+          runsOn = { refId, false };
           break;
         }
-        auto& form = worldState.LookupFormById(refId);
-        runsOn = form ? dynamic_cast<MpObjectReference*>(form.get()) : nullptr;
-        if (!runsOn) {
+        if (!person) {
           return { Answer::Kind::kUnknown,
-                   fmt::format("{} runs on {:x}, which is not a reference on "
-                               "the server",
-                               Describe(ctda), refId) };
+                   fmt::format("{} asks about the player, and no person's "
+                               "script set the stage or started the quest",
+                               Describe(ctda)) };
         }
+        runsOn = { person->GetFormId(), false };
         break;
       }
       case espm::CTDA::RunOnTypeFlags::QuestAlias: {
@@ -246,22 +330,18 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
         if (!alias->GetFilledId()) {
           return { Answer::Kind::kFails, "" };
         }
-        auto& form = worldState.LookupFormById(alias->GetFilledId());
-        runsOn = form ? dynamic_cast<MpObjectReference*>(form.get()) : nullptr;
-        if (!runsOn) {
-          return { Answer::Kind::kUnknown,
-                   fmt::format("{} runs on alias {}, whose {:x} is not a "
-                               "reference on the server",
-                               Describe(ctda), ctda.unknown2,
-                               alias->GetFilledId()) };
-        }
+        runsOn = { alias->GetFilledId(), alias->IsLocationAlias() };
         break;
       }
       default:
         return { Answer::Kind::kUnknown,
-                 fmt::format("{} runs on {}, which a quest stage does not "
-                             "have",
+                 fmt::format("{} runs on {} (run on type {}), which a quest "
+                             "does not have",
                              Describe(ctda),
+                             ctda.runOnType ==
+                                 espm::CTDA::RunOnTypeFlags::EventData
+                               ? "its event's data"
+                               : "its target",
                              static_cast<uint32_t>(ctda.runOnType)) };
     }
   }
@@ -277,7 +357,7 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
     uint32_t rawGlobal = 0;
     std::memcpy(&rawGlobal, &ctda.comparisonValue, sizeof(rawGlobal));
     const uint32_t globalId = quest.ToGlobalId(rawGlobal);
-    auto global = worldState.GetGlobalVariables().Get(globalId);
+    auto global = quests.GetWorldState().GetGlobalVariables().Get(globalId);
     if (!global) {
       return { Answer::Kind::kUnknown,
                fmt::format("{} is compared with {:x}, which is not a global",
@@ -294,15 +374,19 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
 
 QuestConditions::Value QuestConditions::CallFunction(
   QuestGameObject& quest, const espm::ConditionRecord& condition,
-  MpObjectReference* runsOn)
+  Subject runsOn)
 {
   const auto& ctda = condition.ctda;
   const auto params = ctda.GetDefaultData();
-  const auto formParam = [&](uint32_t raw) { return quest.ToGlobalId(raw); };
-  auto& quests = quest.GetQuests();
+  const auto formParam = [&](uint32_t raw) {
+    return raw ? quest.ToGlobalId(raw) : 0;
+  };
+  auto& worldState = quests.GetWorldState();
+  auto& world = quests.GetAliasWorld();
   auto& br = worldState.GetEspm().GetBrowser();
   auto& cache = worldState.GetEspmCache();
 
+  const auto yes = [](bool b) { return Value{ b ? 1.f : 0.f, "" }; };
   const auto questParam = [&]() -> std::shared_ptr<QuestGameObject> {
     return quests.Get(formParam(params.firstParameter));
   };
@@ -311,7 +395,19 @@ QuestConditions::Value QuestConditions::CallFunction(
                   fmt::format("names {:x}, which is not a quest",
                               formParam(params.firstParameter)) };
   };
-  const auto yes = [](bool b) { return Value{ b ? 1.f : 0.f, "" }; };
+  // The alias the first parameter names, of the kind the function wants.
+  const auto aliasParam =
+    [&](bool location) -> std::shared_ptr<AliasGameObject> {
+    auto alias = quest.GetAlias(static_cast<int32_t>(params.firstParameter));
+    return alias && alias->IsLocationAlias() == location ? alias : nullptr;
+  };
+  const auto notAlias = [&](bool location) {
+    return Value{ std::nullopt,
+                  fmt::format("names alias {}, which is not a {} alias of "
+                              "the quest",
+                              params.firstParameter,
+                              location ? "location" : "reference") };
+  };
 
   switch (ctda.functionIndex) {
     case kGetQuestRunning: {
@@ -320,9 +416,8 @@ QuestConditions::Value QuestConditions::CallFunction(
     }
     case kGetStage: {
       auto other = questParam();
-      return other
-        ? Value{ static_cast<float>(other->GetCurrentStage()), "" }
-        : notQuest();
+      return other ? Value{ static_cast<float>(other->GetCurrentStage()), "" }
+                   : notQuest();
     }
     case kGetStageDone: {
       auto other = questParam();
@@ -369,12 +464,9 @@ QuestConditions::Value QuestConditions::CallFunction(
                "" };
     case kLocAliasIsLocation:
     case kLocAliasHasKeyword: {
-      auto alias = quest.GetAlias(static_cast<int32_t>(params.firstParameter));
-      if (!alias || !alias->IsLocationAlias()) {
-        return { std::nullopt,
-                 fmt::format("names alias {}, which is not a location alias "
-                             "of the quest",
-                             params.firstParameter) };
+      auto alias = aliasParam(true);
+      if (!alias) {
+        return notAlias(true);
       }
       const uint32_t location = alias->GetFilledId();
       if (!location) {
@@ -384,27 +476,125 @@ QuestConditions::Value QuestConditions::CallFunction(
       if (ctda.functionIndex == kLocAliasIsLocation) {
         return yes(location == wanted);
       }
-      auto keywords = br.LookupById(location).GetGlobalKeywordIds(cache);
-      return yes(std::find(keywords.begin(), keywords.end(), wanted) !=
-                 keywords.end());
+      return yes(world.LocationHasKeyword(location, wanted));
     }
     default:
       break;
   }
 
-  if (!runsOn) {
-    return { std::nullopt, "has no reference to run on" };
+  // The functions about what the condition runs on.
+  const uint32_t id = runsOn.id;
+  if (runsOn.isLocation) {
+    switch (ctda.functionIndex) {
+      case kHasKeyword:
+      case kLocationHasKeyword:
+        return yes(
+          world.LocationHasKeyword(id, formParam(params.firstParameter)));
+      case kLocationHasRefType:
+        return yes(
+          world.LocationHasRefType(id, formParam(params.firstParameter)));
+      default:
+        // Asks about a reference, and a location is none.
+        return yes(false);
+    }
   }
-  MpActor* actor = runsOn->AsActor();
+
+  // Read from the plugins, whether or not the server has loaded the
+  // reference.
+  switch (ctda.functionIndex) {
+    case kLocationHasKeyword:
+    case kLocationHasRefType:
+      // Asks about a location, and a reference is none.
+      return yes(false);
+    case kGetIsID:
+      return yes(world.BaseOf(id) == formParam(params.firstParameter));
+    case kGetIsReference:
+      return yes(id == formParam(params.firstParameter));
+    case kGetIsAliasRef: {
+      auto alias = aliasParam(false);
+      if (!alias) {
+        return notAlias(false);
+      }
+      return yes(alias->GetFilledId() && alias->GetFilledId() == id);
+    }
+    // The editor location is the one given or one of its child locations
+    // (the Creation Kit wiki: "is (or has a parent location of)").
+    case kGetIsEditorLocation:
+      return yes(world.IsOrIsIn(world.EditorLocationOf(id),
+                                formParam(params.firstParameter)));
+    case kGetIsEditorLocAlias: {
+      auto alias = aliasParam(true);
+      if (!alias) {
+        return notAlias(true);
+      }
+      const uint32_t location = alias->GetFilledId();
+      return yes(location &&
+                 world.IsOrIsIn(world.EditorLocationOf(id), location));
+    }
+    case kHasSameEditorLocAsRef:
+    case kHasSameEditorLocAsRefAlias: {
+      uint32_t other = 0;
+      if (ctda.functionIndex == kHasSameEditorLocAsRef) {
+        other = formParam(params.firstParameter);
+      } else {
+        auto alias = aliasParam(false);
+        if (!alias) {
+          return notAlias(false);
+        }
+        other = alias->GetFilledId();
+      }
+      if (!other) {
+        return yes(false);
+      }
+      // Both editor locations, each taken up to its first location with the
+      // keyword (any location for none).
+      const uint32_t keyword = formParam(params.secondParameter);
+      const uint32_t mine =
+        world.LocationOrParentWithKeyword(world.EditorLocationOf(id), keyword);
+      return yes(mine &&
+                 mine ==
+                   world.LocationOrParentWithKeyword(
+                     world.EditorLocationOf(other), keyword));
+    }
+    case kHasKeyword: {
+      auto keywords = world.BaseKeywordsOf(id);
+      return yes(std::find(keywords.begin(), keywords.end(),
+                           formParam(params.firstParameter)) !=
+                 keywords.end());
+    }
+    case kHasRefType:
+      return yes(world.RefHasRefType(id, formParam(params.firstParameter)));
+    case kIsLinkedTo:
+      return yes(world.IsLinkedTo(id, formParam(params.firstParameter),
+                                  formParam(params.secondParameter)));
+    case kGetInCell:
+      return yes(world.CurrentCellOf(id) == formParam(params.firstParameter));
+    case kGetInCurrentLoc:
+      return yes(world.IsOrIsIn(world.CurrentLocationOf(id),
+                                formParam(params.firstParameter)));
+    default:
+      break;
+  }
+
+  // The server's own state of the reference.
+  auto& form = worldState.LookupFormById(id);
+  auto refr = dynamic_cast<MpObjectReference*>(form.get());
+  if (!refr) {
+    return { std::nullopt,
+             fmt::format("runs on {:x}, which is not a reference on the "
+                         "server",
+                         id) };
+  }
+  MpActor* actor = refr->AsActor();
 
   switch (ctda.functionIndex) {
     case kGetDisabled:
-      return yes(runsOn->IsDisabled());
+      return yes(refr->IsDisabled());
     case kGetDead:
       return yes(actor && actor->IsDead());
     case kGetItemCount: {
       const uint32_t itemId = formParam(params.firstParameter);
-      auto& inventory = runsOn->GetInventory();
+      auto& inventory = refr->GetInventory();
       auto lookup = br.LookupById(itemId);
       if (auto list = espm::Convert<espm::FLST>(lookup.rec)) {
         // A form list counts every item on it.
@@ -416,163 +606,20 @@ QuestConditions::Value QuestConditions::CallFunction(
       }
       return { static_cast<float>(inventory.GetItemCount(itemId)), "" };
     }
-    case kGetInCell:
-      return yes(CurrentCell(*runsOn) == formParam(params.firstParameter));
-    case kGetInFaction: {
-      if (!actor) {
-        return yes(false);
-      }
-      const auto faction = FormDesc::FromFormId(
-        formParam(params.firstParameter), worldState.espmFiles);
-      // A member is in a faction at rank 0 and up; -1 is not a member.
-      for (auto& membership : actor->GetFactions(0, 127)) {
-        if (membership.formDesc == faction) {
-          return yes(true);
-        }
-      }
-      return yes(false);
-    }
-    case kGetInCurrentLoc:
-      return yes(IsOrIsIn(CurrentLocation(*runsOn),
-                          formParam(params.firstParameter)));
-    case kGetIsEditorLocation:
-      return yes(IsOrIsIn(EditorLocation(*runsOn),
-                          formParam(params.firstParameter)));
+    case kGetInFaction:
+      return yes(actor &&
+                 actor->IsInFaction(FormDesc::FromFormId(
+                   formParam(params.firstParameter), worldState.espmFiles)));
     case kIsChild: {
       if (!actor) {
         return yes(false);
       }
-      auto race = espm::Convert<espm::RACE>(br.LookupById(actor->GetRaceId()).rec);
+      auto race =
+        espm::Convert<espm::RACE>(br.LookupById(actor->GetRaceId()).rec);
       return yes(race &&
                  (race->GetData(cache).flags & espm::RACE::Flags::kChild));
-    }
-    case kGetIsAliasRef: {
-      auto alias = quest.GetAlias(static_cast<int32_t>(params.firstParameter));
-      if (!alias || alias->IsLocationAlias()) {
-        return { std::nullopt,
-                 fmt::format("names alias {}, which is not a reference alias "
-                             "of the quest",
-                             params.firstParameter) };
-      }
-      return yes(alias->GetFilledId() &&
-                 alias->GetFilledId() == runsOn->GetFormId());
     }
     default:
       return { std::nullopt, "is not one the server answers" };
   }
-}
-
-uint32_t QuestConditions::ExteriorCell(uint32_t worldId, float x, float y)
-{
-  if (!exteriorCells) {
-    exteriorCells.emplace();
-    auto& br = worldState.GetEspm().GetBrowser();
-    auto& cache = worldState.GetEspmCache();
-    for (auto& lookup : br.GetDistinctRecordsByType(espm::CELL::kType)) {
-      auto cell = espm::Convert<espm::CELL>(lookup.rec);
-      if (!cell) {
-        continue;
-      }
-      const auto data = cell->GetData(cache);
-      if ((data.flags & espm::CELL::Interior) || !data.hasGrid) {
-        continue;
-      }
-      uint32_t rawWorld = 0;
-      auto group = espm::GetExteriorWorldGroup(br, lookup.rec);
-      if (!group || !group->GetParentWRLD(rawWorld)) {
-        continue;
-      }
-      (*exteriorCells)[{ lookup.ToGlobalId(rawWorld), data.gridX,
-                         data.gridY }] = lookup.ToGlobalId(cell->GetId());
-    }
-  }
-  const auto gridX = static_cast<int32_t>(std::floor(x / kCellSize));
-  const auto gridY = static_cast<int32_t>(std::floor(y / kCellSize));
-  auto it = exteriorCells->find({ worldId, gridX, gridY });
-  return it == exteriorCells->end() ? 0 : it->second;
-}
-
-uint32_t QuestConditions::CurrentCell(MpObjectReference& ref)
-{
-  const uint32_t cellOrWorld = ref.GetCellOrWorld().ToFormId(worldState.espmFiles);
-  auto lookup = worldState.GetEspm().GetBrowser().LookupById(cellOrWorld);
-  if (!lookup.rec) {
-    return 0;
-  }
-  if (lookup.rec->GetType() == espm::CELL::kType) {
-    return cellOrWorld;
-  }
-  const auto& pos = ref.GetPos();
-  return ExteriorCell(cellOrWorld, pos.x, pos.y);
-}
-
-uint32_t QuestConditions::CellLocation(uint32_t cellId)
-{
-  auto lookup = worldState.GetEspm().GetBrowser().LookupById(cellId);
-  auto cell = espm::Convert<espm::CELL>(lookup.rec);
-  if (!cell) {
-    return 0;
-  }
-  const uint32_t raw = cell->GetData(worldState.GetEspmCache()).locationId;
-  return raw ? lookup.ToGlobalId(raw) : 0;
-}
-
-uint32_t QuestConditions::CurrentLocation(MpObjectReference& ref)
-{
-  return CellLocation(CurrentCell(ref));
-}
-
-// A reference's editor location is its own persistent location, else the
-// location of the cell its plugin places it in. A form the server made has
-// none.
-uint32_t QuestConditions::EditorLocation(MpObjectReference& ref)
-{
-  auto& br = worldState.GetEspm().GetBrowser();
-  auto& cache = worldState.GetEspmCache();
-  auto lookup = br.LookupById(ref.GetFormId());
-  if (!lookup.rec ||
-      (lookup.rec->GetType() != "REFR" && lookup.rec->GetType() != "ACHR")) {
-    return 0;
-  }
-  const auto data =
-    reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
-  if (data.persistentLocationId) {
-    return lookup.ToGlobalId(data.persistentLocationId);
-  }
-  const uint32_t rawCellOrWorld = espm::GetWorldOrCell(br, lookup.rec);
-  if (!rawCellOrWorld) {
-    return 0;
-  }
-  const uint32_t cellOrWorld = lookup.ToGlobalId(rawCellOrWorld);
-  auto parent = br.LookupById(cellOrWorld);
-  if (parent.rec && parent.rec->GetType() == espm::CELL::kType) {
-    return CellLocation(cellOrWorld);
-  }
-  if (!data.loc) {
-    return 0;
-  }
-  return CellLocation(
-    ExteriorCell(cellOrWorld, data.loc->pos[0], data.loc->pos[1]));
-}
-
-bool QuestConditions::IsOrIsIn(uint32_t location, uint32_t ancestor)
-{
-  auto& br = worldState.GetEspm().GetBrowser();
-  auto& cache = worldState.GetEspmCache();
-  // The parents of a location, until one is the ancestor or the chain ends
-  // (or comes back on itself, which a plugin could make).
-  std::set<uint32_t> seen;
-  while (location && seen.insert(location).second) {
-    if (location == ancestor) {
-      return true;
-    }
-    auto lookup = br.LookupById(location);
-    auto lctn = espm::Convert<espm::LCTN>(lookup.rec);
-    if (!lctn) {
-      return false;
-    }
-    const uint32_t rawParent = lctn->GetData(cache).parentLocationId;
-    location = rawParent ? lookup.ToGlobalId(rawParent) : 0;
-  }
-  return false;
 }

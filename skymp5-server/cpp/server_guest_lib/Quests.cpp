@@ -354,20 +354,21 @@ std::optional<std::string> QuestGameObject::FillFirstMatch(
   MpActor* startedBy, const std::string& whatWasSearched)
 {
   const auto& conditionList = alias.GetRecord().conditions;
-  QuestAliasConditions conditions(quests.GetAliasWorld(), *this);
+  auto& conditions = quests.GetConditions();
   const bool closest = startedBy && alias.HasFlag(espm::QUST::Alias::Closest);
   auto& worldState = quests.GetWorldState();
 
   uint32_t found = 0;
   float foundDistance = 0.f;
   for (auto id : candidates) {
-    std::string whyUnknown;
-    auto holds =
-      conditions.Hold(conditionList, id, alias.IsLocationAlias(), &whyUnknown);
-    if (!holds) {
-      return whyUnknown;
+    const auto answer = conditions.Evaluate(
+      *this, conditionList, { id, alias.IsLocationAlias() }, startedBy);
+    if (answer.kind == QuestConditions::Answer::Kind::kUnknown) {
+      return fmt::format("has conditions the server can't test: {}",
+                         answer.why);
     }
-    if (!*holds || !MayTake(alias, id)) {
+    if (answer.kind == QuestConditions::Answer::Kind::kFails ||
+        !MayTake(alias, id)) {
       continue;
     }
     if (!closest) {
@@ -690,7 +691,8 @@ bool QuestGameObject::SetStage(int32_t stage, MpActor* setBy)
   const auto& entries = found->logEntries;
   for (size_t i = 0; i < entries.size(); ++i) {
     const auto answer =
-      conditions.Evaluate(*this, entries[i].conditions, setBy);
+      conditions.Evaluate(*this, entries[i].conditions,
+                          { setBy ? setBy->GetFormId() : 0, false }, setBy);
     if (answer.kind == QuestConditions::Answer::Kind::kFails) {
       continue;
     }
@@ -779,7 +781,7 @@ void QuestGameObject::AddScript(
 
 Quests::Quests(WorldState& worldState_)
   : worldState(worldState_)
-  , conditions(worldState_)
+  , conditions(*this)
 {
 }
 

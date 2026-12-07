@@ -174,8 +174,10 @@ public:
     bool hasExternalAlias = false;
     bool hasReferenceAliasLocation = false;
     bool hasNearAlias = false;
-    // The alias's own conditions (Match Conditions), in record order.
-    std::vector<CTDA> conditions;
+    // The alias's own conditions (Match Conditions), in record order, with
+    // their string parameters (Thornswood #8376: one condition type for a
+    // quest's aliases and its log entries).
+    std::vector<ConditionRecord> conditions;
     uint32_t externalAliasReference;
     uint32_t externalAlias;
     uint32_t referenceAliasLocation;
