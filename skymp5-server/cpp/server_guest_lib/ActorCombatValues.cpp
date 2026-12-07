@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -349,6 +350,74 @@ float FromWornEnchantments(const MpActor& actor, espm::ActorValue av)
   return sum;
 }
 
+// How many points a race starts higher in a skill (its RACE DATA skill
+// boosts), or 0.
+float RaceBoost(WorldState* worldState, uint32_t raceId, espm::ActorValue av)
+{
+  const auto race = worldState->GetEspm().GetBrowser().LookupById(raceId);
+  const auto record = espm::Convert<espm::RACE>(race.rec);
+  if (!record) {
+    return 0.f;
+  }
+  float boost = 0.f;
+  for (const auto& skill :
+       record->GetData(worldState->GetEspmCache()).skillBoosts) {
+    if (skill.actorValue == static_cast<int32_t>(av)) {
+      boost += static_cast<float>(skill.boost);
+    }
+  }
+  return boost;
+}
+
+// THORNSWOOD PATCH (Thornswood #8432). A skill's level, from the base
+// record's DNAM (its value and offset), through its templates the way the
+// game takes them (Use Stats). The Creation Kit works the values out with
+// the record's own race, so an actor of another race, which only a person's
+// own look gives, has the record's race's boost taken off and its own put
+// on: a Breton person's One-Handed is the Player record's 20 less the Nord's
+// 5, 15, and the record's Nord-only Two-Handed 25 is 15. That is the start a
+// new character has in the game, and a person keeps it, because the client
+// turns the game's skill experience off (skymp5-client
+// DisableSkillAdvanceService) and the starting save is level 1.
+float BaseSkill(const MpActor& actor, espm::ActorValue av)
+{
+  using Npc = espm::NPC_::Data;
+  const int32_t index = static_cast<int32_t>(av) - Npc::kFirstSkill;
+  if (index < 0 || index >= static_cast<int32_t>(Npc::kSkillCount)) {
+    return 0.f;
+  }
+  WorldState* worldState = actor.GetParent();
+  struct Stats
+  {
+    float value = 0.f;
+    uint32_t race = 0;
+  };
+  const auto stats = EvaluateTemplateNoThrow<espm::NPC_::UseStats>(
+    worldState, actor.GetBaseId(), actor.GetTemplateChain(),
+    [&](const auto& npcLookupResult,
+        const auto& npcData) -> std::optional<Stats> {
+      if (!npcData.hasSkills) {
+        return std::nullopt;
+      }
+      Stats result;
+      result.value = static_cast<float>(npcData.skillValues[index]) +
+        static_cast<float>(npcData.skillOffsets[index]);
+      result.race =
+        npcData.race ? npcLookupResult.ToGlobalId(npcData.race) : 0;
+      return result;
+    },
+    nullptr);
+  if (!stats || !*stats) {
+    return 0.f;
+  }
+  float value = (*stats)->value;
+  const uint32_t race = actor.GetRaceId();
+  if ((*stats)->race && race && race != (*stats)->race) {
+    value += RaceBoost(worldState, race, av) -
+      RaceBoost(worldState, (*stats)->race, av);
+  }
+  return value;
+}
 }
 
 namespace ActorCombatValues {
@@ -359,6 +428,7 @@ float Get(const MpActor& actor, espm::ActorValue av)
   if (!actor.GetParent()) {
     return value;
   }
+  value += BaseSkill(actor, av);
   value += FromRace(actor, av);
   value += FromBaseRecord(actor, av);
   value += FromWornEnchantments(actor, av);

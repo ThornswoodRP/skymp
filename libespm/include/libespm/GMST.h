@@ -14,6 +14,9 @@ public:
   static constexpr uint32_t kFCombatDistance = 0x00055640;
   static constexpr uint32_t kFMaxArmorRating = 0x00037DEB;
   static constexpr uint32_t kFArmorScalingFactor = 0x00021A72;
+  // THORNSWOOD (Thornswood #8432): what a person's blow is multiplied by at
+  // skill 100 (Skyrim.esm sets 1.5).
+  static constexpr uint32_t kFDamagePCSkillMax = 0x000C5C0F;
 
   struct Data
   {

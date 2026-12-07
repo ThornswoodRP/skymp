@@ -1,5 +1,6 @@
 #pragma once
 #include "RecordHeader.h"
+#include <array>
 #include <set>
 #include <string>
 #include <vector>
@@ -91,6 +92,17 @@ public:
     // to the defaults.
     uint32_t walkMovementType = 0;
     uint32_t runMovementType = 0;
+
+    // THORNSWOOD (Thornswood #8432). DATA's first 14 bytes: the seven skills
+    // the race starts higher in, each an actor value index (signed, -1 for
+    // none) and how many points (Nord: Two-Handed 10, One-Handed, Block,
+    // Smithing, Light Armor and Speech 5 each).
+    struct SkillBoost
+    {
+      int8_t actorValue = -1;
+      uint8_t boost = 0;
+    };
+    std::array<SkillBoost, 7> skillBoosts = {};
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

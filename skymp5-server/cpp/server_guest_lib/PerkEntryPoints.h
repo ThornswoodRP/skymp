@@ -1,0 +1,98 @@
+#pragma once
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+class MpActor;
+
+/*
+  THORNSWOOD PATCH (Thornswood #8432). THE PERKS AN ACTOR HOLDS, ON A BLOW OR
+  A SPELL THE SERVER WORKS OUT.
+
+  The game changes a blow or a spell through the perks the attacker and the
+  target hold: each perk's entry point effects (PERK PRKE type 2) change one
+  number when their conditions hold. The server works out every hit itself
+  (TES5DamageFormula), and it held no perk of anybody, so none of them changed
+  a hit: a creature's crExtraDamage (its own blows 1.12 to 2.5 times), an
+  NPC's Bone Breaker, Augmented Flames or Savage Strike, a dragon's halved
+  damage from anybody who is not a person (crDragonResistNPCs, by the
+  PlayerKeyword the Player record gives every person), and the game's two
+  hidden perks every person holds, which make a Fortify enchantment or potion
+  count.
+
+  What an actor holds: the perks of its base record (PRKR), through its
+  templates the way the game takes them (Use Spell List). A person's base is
+  the Player record, so a person holds that record's twelve; a person never
+  earns one, because the client turns the game's skill and level experience
+  off (skymp5-client DisableSkillAdvanceService).
+
+  Measured on Skyrim.esm and Update.esm, 7 Dec 2026: 7993 PRKR entries on
+  NPC_ records name 105 perks; the effects among them on these entry points
+  ask 12 condition functions, all answered below. An entry applies when the
+  actor holds the perk at a rank above the entry's own (PRKR ranks are 1),
+  and every tab's conditions hold, each tab running on its own subject (the
+  perk's owner, the weapon or spell, the other actor). A condition the server
+  cannot answer (IsAttackType: a hit says it was a power attack, not which
+  one; GetActorValue of a value the server keeps no state of; a condition
+  run on another reference than its tab's) leaves the entry out, and the log
+  says which perk and why, once.
+
+  The function changes the number: Set, Add, Multiply, or by one of the
+  owner's values (the hidden perks multiply by 1 + value x 0.01). Entries go
+  in their priority's order, the lower first; every one measured on these
+  entry points multiplies, so the order changes nothing for them.
+*/
+namespace PerkEntryPoints {
+
+// The entry points a hit reads (the PERK DATA's first byte).
+enum class EntryPoint : uint8_t
+{
+  kModPowerAttackDamage = 28,
+  kModSpellMagnitude = 29,
+  kModAttackDamage = 35,
+  kModIncomingDamage = 36,
+  kModTargetDamageResistance = 37,
+};
+
+// What one condition tab runs on: an actor, a weapon (its global id, the
+// unarmed record 0x1f4 for a blow with no weapon), or a magic effect (its
+// global id).
+struct Subject
+{
+  static Subject Actor(const MpActor& actor)
+  {
+    Subject s;
+    s.actor = &actor;
+    return s;
+  }
+  static Subject Weapon(uint32_t weaponId)
+  {
+    Subject s;
+    s.weaponId = weaponId;
+    return s;
+  }
+  static Subject Effect(uint32_t effectId)
+  {
+    Subject s;
+    s.effectId = effectId;
+    return s;
+  }
+
+  const MpActor* actor = nullptr;
+  uint32_t weaponId = 0;
+  uint32_t effectId = 0;
+};
+
+// value after the effects on entryPoint of every perk owner holds. tabs are
+// the subjects of the entry point's tabs, tab 0 first (the owner):
+//   Mod Attack Damage, Mod Power Attack Damage, Mod Target Damage
+//     Resistance: the attacker, the weapon, the target;
+//   Mod Incoming Damage: the target, the attacker, the attacker's weapon;
+//   Mod Spell Magnitude: the caster, the effect, the target.
+float Apply(EntryPoint entryPoint, const MpActor& owner,
+            const std::vector<Subject>& tabs, float value);
+
+// The perks the actor holds: global id and rank.
+std::vector<std::pair<uint32_t, uint8_t>> PerksOf(const MpActor& actor);
+
+}
