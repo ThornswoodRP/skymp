@@ -323,7 +323,10 @@ public:
   BaseActorValues GetBaseValues();
   BaseActorValues GetMaximumValues();
 
-  void DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
+  // false when it was refused, a throw when the engine refused it with an
+  // error. ActionListener answers the dropper (AnswerMove).
+  bool DropItem(const uint32_t baseId, const Inventory::Entry& entry);
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
   NiPoint3 GetViewDirection() const;

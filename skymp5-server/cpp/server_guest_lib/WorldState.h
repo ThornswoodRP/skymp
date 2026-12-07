@@ -418,6 +418,13 @@ public:
   // puts on (onEquipItemAttempt). Off by default.
   bool equipItemAttemptEnabled = false;
 
+  // THORNSWOOD (Thornswood #8348). MpActor::DropItem's limits, for this
+  // world: drops stop for good once a drop could not be placed, and after
+  // kMaxDrops drops (each takes a form id) until the server restarts.
+  static constexpr int kMaxDrops = 1'000'000;
+  bool dropItemDisabled = false;
+  int numDrops = 0;
+
   // Races the server refuses to take over. The playable ten are deliberately
   // NOT in this default any more. They were, and since every human, elf, orc,
   // khajiit and argonian in the game is one of them, that single line was the

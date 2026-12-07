@@ -696,7 +696,7 @@ void MpObjectReference::SetOpen(bool open)
   }
 }
 
-void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -707,10 +707,10 @@ void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
   }
 
   PutItemEvent putItemEvent(&ac, this, e);
-  putItemEvent.Fire(GetParent());
+  return putItemEvent.Fire(GetParent());
 }
 
-void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -737,7 +737,7 @@ void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
   }
 
   TakeItemEvent takeItemEvent(&ac, this, e);
-  takeItemEvent.Fire(GetParent());
+  return takeItemEvent.Fire(GetParent());
 }
 
 void MpObjectReference::SetRelootTime(

@@ -2984,31 +2984,35 @@ BaseActorValues MpActor::GetMaximumValues()
   return GetBaseValues();
 }
 
-void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
+bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 {
   if (!IsCreatedAsPlayer() && entry.npcEquipment.value_or(false))
     throw std::runtime_error("Inherited NPC equipment cannot be dropped");
   constexpr float kDeletionTimeSeconds = 2 * 60;
   constexpr size_t kDroppedItemsQueueMax = 10;
 
-  static std::atomic<bool> g_dropItemDisabledGlobally = false;
-  static std::atomic<int> g_numDrops = 0;
+  auto worldState = GetParent();
 
-  if (g_dropItemDisabledGlobally) {
-    return;
+  // THORNSWOOD (Thornswood #8348). The two limits are the world's
+  // (WorldState::dropItemDisabled, numDrops), not statics of this function
+  // shared by every world in the process, where a test could not reach them.
+  if (worldState->dropItemDisabled) {
+    spdlog::warn("MpActor::DropItem {:x} - drops are off on this server",
+                 GetFormId());
+    return false;
   }
 
-  if (g_numDrops > 1'000'000) {
+  if (worldState->numDrops > WorldState::kMaxDrops) {
     spdlog::warn(
       "MpActor::DropItem - Too many item drops, server restart needed");
-    return;
+    return false;
   }
 
   constexpr uint32_t kGold001 = 0x0000000f;
   if (baseId == kGold001) {
     spdlog::warn("MpActor::DropItem {:x} - Attempt to drop Gold001 by actor",
                  GetFormId());
-    return;
+    return false;
   }
 
   const int count = entry.count;
@@ -3020,10 +3024,8 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
     spdlog::info("MpActor::DropItem {:x} - blocked by MpApiDropItem "
                  "(baseId={:x}, count={})",
                  GetFormId(), baseId, count);
-    return;
+    return false;
   }
-
-  auto worldState = GetParent();
 
   espm::LookupResult lookupRes =
     worldState->GetEspm().GetBrowser().LookupById(baseId);
@@ -3062,8 +3064,9 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   if (!placedObject) {
     spdlog::error("MpActor::DropItem - placedObject was null, disabling "
                   "DropItem for all players");
-    g_dropItemDisabledGlobally = true;
-    return;
+    worldState->dropItemDisabled = true;
+    // The entry already left the pack above, and RemoveItems sent the pack.
+    return true;
   }
 
   placedObject->SetCount(count);
@@ -3127,10 +3130,11 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   // drop saved before a restart stayed in the world for good. A deleted drop
   // leaves the queue above on this actor's next drop. Drops are counted here,
   // as each one takes a form id.
-  ++g_numDrops;
+  ++worldState->numDrops;
   placedObject->SetDeleteDatetime(
     worldState->GetTimerNow() +
     Viet::TimeUtils::To<std::chrono::milliseconds>(kDeletionTimeSeconds));
+  return true;
 }
 
 void MpActor::SetIsBlockActive(bool active)
