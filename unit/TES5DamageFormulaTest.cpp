@@ -141,8 +141,10 @@ TEST_CASE("Formula is race-dependent for unarmed attack",
   ac.SetPercentages({ 1, 1, 1 });
 
   {
+    // The race's 10, and Thornswood #8416: the RaceKhajiitClaws ability's
+    // +12 UnarmedDamage, which the game adds and the server left out.
     TES5DamageFormula formula{};
-    REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 10.0f);
+    REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 22.0f);
   }
 
   p.DestroyActor(0xff000000);
