@@ -122,6 +122,20 @@ struct MpActor::Impl
   uint64_t runtimeLifeIdentity = 0;
   bool hostedAuthorityReleased = false;
   uint64_t godModeRuntime = 0;
+
+  // THORNSWOOD PATCH (Thornswood #8391). See MpActor::StartValueOverTime.
+  // Keyed by an id no other actor's entry ever has, so a tick queued for an
+  // actor that was since replaced at the same form id finds nothing.
+  struct ValueOverTime
+  {
+    espm::ActorValue av = espm::ActorValue::None;
+    float perSecond = 0.f;
+    bool detrimental = false;
+    bool noDeathDispel = false;
+    uint32_t secondsLeft = 0;
+    std::optional<uint32_t> timerId;
+  };
+  std::map<uint64_t, ValueOverTime> valuesOverTime;
 };
 
 namespace {
@@ -1549,6 +1563,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   }
   ReleaseHostedActors();
   InvalidateRuntimeIdentity();
+  // THORNSWOOD PATCH (Thornswood #8391). Values over time belong to the
+  // state the new change form replaces; it carries none of its own.
+  EndValuesOverTime(false);
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -2175,6 +2192,10 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
     nextGeneration = saved.is_null() ? 1 : saved.get<int64_t>() + 1;
   }
 
+  // THORNSWOOD PATCH (Thornswood #8391). Death ends the values over time it
+  // dispels, as the game's does, before anything else of the death runs.
+  if (isDead && !IsDead())
+    EndValuesOverTime(true);
   if (isDead != IsDead()) InvalidateRuntimeIdentity(isDead);
   const auto runtimeIdentity = GetRuntimeIdentity();
   auto respawnMsg = GetDeathStateMsg(position, isDead, shouldTeleport);
@@ -2501,6 +2522,7 @@ void MpActor::BeforeDestroy()
 {
   ReleaseHostedActors();
   InvalidateRuntimeIdentity();
+  EndValuesOverTime(false); // Thornswood #8391: their timers go with it.
   for (auto& sink : pImpl->destroyEventSinks) {
     sink->BeforeDestroy(*this);
   }
@@ -3251,7 +3273,22 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       constexpr float kMagnitudeCoeff = 100.f;
       magnitude *= kMagnitudeCoeff;
     }
-    if (detrimental) {
+    /*
+      THORNSWOOD PATCH (Thornswood #8391). The game applies a Value Modifier
+      effect that has a duration, and no Recover flag, as its magnitude every
+      second for that duration: Lingering Damage Health takes its magnitude
+      each second, a food's Restore Health over time gives it each second.
+      This applied the magnitude once, at once, whatever the duration. A
+      reapplied effect (durationOverriden) is never one of these: only rate
+      and multiplier effects are kept in activeMagicEffects.
+    */
+    const bool overTime = type == espm::MGEF::EffectType::ValueMod &&
+      !data.IsFlagSet(espm::MGEF::Flags::Recover) && effect.duration > 0 &&
+      !durationOverriden;
+    if (overTime) {
+      StartValueOverTime(av, magnitude, detrimental, effect.duration,
+                         data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+    } else if (detrimental) {
       DamageActorValue(av, magnitude);
     } else {
       RestoreActorValuePatched(this, av, magnitude);
@@ -3388,6 +3425,106 @@ void MpActor::ReapplyMagicEffects()
     modFiles.begin(), modFiles.end(),
     [](std::string_view fileName) { return fileName == "SweetPie.esp"; });
   ApplyMagicEffects(activeEffects, hasSweetpie, true);
+}
+
+namespace {
+uint64_t NextValueOverTimeId() noexcept
+{
+  static uint64_t next = 0;
+  return ++next;
+}
+}
+
+void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
+                                 bool detrimental, uint32_t seconds,
+                                 bool noDeathDispel)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || seconds == 0) {
+    return;
+  }
+  const uint64_t id = NextValueOverTimeId();
+  Impl::ValueOverTime entry;
+  entry.av = av;
+  entry.perSecond = std::abs(perSecond);
+  entry.detrimental = detrimental;
+  entry.noDeathDispel = noDeathDispel;
+  entry.secondsLeft = seconds;
+
+  pImpl->valuesOverTime[id] = entry;
+  QueueValueOverTimeTick(id);
+}
+
+// One timer a second: each tick lands that second's magnitude and queues
+// the next, so the whole effect lands over its duration and no more.
+void MpActor::QueueValueOverTimeTick(uint64_t id)
+{
+  WorldState* worldState = GetParent();
+  auto it = pImpl->valuesOverTime.find(id);
+  if (!worldState || it == pImpl->valuesOverTime.end()) {
+    return;
+  }
+  uint32_t timerId = 0;
+  worldState->SetEffectTimer(std::chrono::seconds(1), &timerId)
+    .Then([worldState, formId = GetFormId(), id](Viet::Void) {
+      // A copy: the tick may end in the actor's removal (a death's events).
+      const std::shared_ptr<MpForm> form =
+        worldState->LookupFormByIdNoLoad(formId);
+      if (auto actor = form ? form->AsActor() : nullptr) {
+        actor->TickValueOverTime(id);
+      }
+    });
+  it->second.timerId = timerId;
+}
+
+void MpActor::TickValueOverTime(uint64_t id)
+{
+  auto it = pImpl->valuesOverTime.find(id);
+  if (it == pImpl->valuesOverTime.end()) {
+    return; // Ended, or queued for an actor this one replaced.
+  }
+  Impl::ValueOverTime entry = it->second;
+  pImpl->valuesOverTime.erase(it);
+  entry.timerId.reset();
+  --entry.secondsLeft;
+
+  // An effect kept through death (No Death Dispel) does not move a dead
+  // actor's values; it runs on and moves them again once it is alive.
+  const uint64_t life = GetRuntimeLifeIdentity();
+  if (!IsDead()) {
+    if (entry.detrimental) {
+      DamageActorValue(entry.av, entry.perSecond);
+    } else {
+      RestoreActorValue(entry.av, entry.perSecond);
+    }
+  }
+
+  // The second's damage may have killed the actor, and the death ended the
+  // effects it dispels; this one was out of the list while it landed, so it
+  // is put back only if death would have kept it. A death's events may also
+  // have given the actor a new life or a new change form, which end it.
+  if (entry.secondsLeft == 0 || GetRuntimeLifeIdentity() != life ||
+      (IsDead() && !entry.noDeathDispel)) {
+    return;
+  }
+  pImpl->valuesOverTime[id] = entry;
+  QueueValueOverTimeTick(id);
+}
+
+void MpActor::EndValuesOverTime(bool death)
+{
+  WorldState* worldState = GetParent();
+  for (auto it = pImpl->valuesOverTime.begin();
+       it != pImpl->valuesOverTime.end();) {
+    if (death && it->second.noDeathDispel) {
+      ++it;
+      continue;
+    }
+    if (worldState && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    it = pImpl->valuesOverTime.erase(it);
+  }
 }
 
 std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedWeapon()

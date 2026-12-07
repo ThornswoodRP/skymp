@@ -445,6 +445,18 @@ private:
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
 
+  // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
+  // stamina or magicka with a duration changes the value by its magnitude
+  // every second of that duration, as the game does, on the world's effect
+  // timers. EndValuesOverTime ends the running ones: at death all but those
+  // whose effect has the No Death Dispel flag, at a new change form all.
+  void StartValueOverTime(espm::ActorValue av, float perSecond,
+                          bool detrimental, uint32_t seconds,
+                          bool noDeathDispel);
+  void QueueValueOverTimeTick(uint64_t id);
+  void TickValueOverTime(uint64_t id);
+  void EndValuesOverTime(bool death);
+
   // Thornswood #1626. Fires onDying for a death a health write is about to
   // make. std::nullopt lets the death go ahead; a value is the health share
   // a listener's refusal keeps the actor alive at. The caller checks the
