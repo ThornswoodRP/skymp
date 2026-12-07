@@ -399,7 +399,12 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
 
+  // THORNSWOOD (Thornswood #8406). Each time nothing is placed, the log says
+  // why; a caller (MpActor::DropItem) points to these lines.
   if (!selfRefr || arguments.size() < 4) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing: {}",
+                 selfRefr ? "fewer than 4 arguments"
+                          : "no reference to place at");
     return VarValue::None();
   }
 
@@ -409,6 +414,9 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   bool abInitiallyDisabled = static_cast<bool>(arguments[3].CastToBool());
 
   if (!akFormToPlace.rec) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing at "
+                 "{:#x}: the form to place has no record",
+                 selfRefr->GetFormId());
     return VarValue::None();
   }
 

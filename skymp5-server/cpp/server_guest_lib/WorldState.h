@@ -419,11 +419,10 @@ public:
   // puts on (onEquipItemAttempt). Off by default.
   bool equipItemAttemptEnabled = false;
 
-  // THORNSWOOD (Thornswood #8348). MpActor::DropItem's limits, for this
-  // world: drops stop for good once a drop could not be placed, and after
-  // kMaxDrops drops (each takes a form id) until the server restarts.
+  // THORNSWOOD (Thornswood #8348). MpActor::DropItem's limit, for this
+  // world: drops stop after kMaxDrops drops (each takes a form id) until the
+  // server restarts.
   static constexpr int kMaxDrops = 1'000'000;
-  bool dropItemDisabled = false;
   int numDrops = 0;
 
   // Races the server refuses to take over. The playable ten are deliberately

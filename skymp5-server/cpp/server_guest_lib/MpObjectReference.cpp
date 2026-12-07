@@ -706,6 +706,9 @@ bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
     throw std::runtime_error(err.str());
   }
 
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  ac.CheckCanGive({ e }, this);
+
   PutItemEvent putItemEvent(&ac, this, e);
   return putItemEvent.Fire(GetParent());
 }
@@ -735,6 +738,9 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
         ac.GetFormId(), e.count, e.baseId, GetFormId()));
     }
   }
+
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  CheckCanGive({ e }, &ac);
 
   TakeItemEvent takeItemEvent(&ac, this, e);
   return takeItemEvent.Fire(GetParent());
@@ -1231,8 +1237,9 @@ void MpObjectReference::RemoveItem(uint32_t baseId, uint32_t count,
   RemoveItems({ { baseId, count } }, target);
 }
 
-void MpObjectReference::RemoveItems(
-  const std::vector<Inventory::Entry>& entries, MpObjectReference* target)
+void MpObjectReference::CheckCanGive(
+  const std::vector<Inventory::Entry>& entries,
+  const MpObjectReference* target) const
 {
   // Keep inherited gear in the authoritative inventory for combat, but refuse
   // to turn it into somebody else's goods, even with an exact stack request.
@@ -1243,14 +1250,24 @@ void MpObjectReference::RemoveItems(
         throw std::runtime_error("Inherited NPC equipment cannot be transferred");
     }
   }
-  // Refused before the source gives anything up, so a target that can't
-  // take the entries leaves both as they were.
+  // THORNSWOOD (Thornswood #8405). Throws RemoveItems's own words when this
+  // holds too few, on a copy, so nothing changes.
+  Inventory(GetInventory()).RemoveItems(entries);
   if (target && !target->GetInventory().CanAddItems(entries)) {
     throw std::runtime_error(fmt::format(
       "MpObjectReference::RemoveItems - {:#x} can't take the entries from "
       "{:#x}: a stack would pass its limit",
       target->GetFormId(), GetFormId()));
   }
+}
+
+void MpObjectReference::RemoveItems(
+  const std::vector<Inventory::Entry>& entries, MpObjectReference* target)
+{
+  // Refused before the source gives anything up, so a target that can't
+  // take the entries leaves both as they were.
+  CheckCanGive(entries, target);
+  const auto actor = AsActor();
 
   // THORNSWOOD (Thornswood #6717). The record loses, in the same edit, any
   // worn piece the pack no longer holds. See

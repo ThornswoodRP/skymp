@@ -3051,15 +3051,9 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 
   auto worldState = GetParent();
 
-  // THORNSWOOD (Thornswood #8348). The two limits are the world's
-  // (WorldState::dropItemDisabled, numDrops), not statics of this function
-  // shared by every world in the process, where a test could not reach them.
-  if (worldState->dropItemDisabled) {
-    spdlog::warn("MpActor::DropItem {:x} - drops are off on this server",
-                 GetFormId());
-    return false;
-  }
-
+  // THORNSWOOD (Thornswood #8348). The limit is the world's
+  // (WorldState::numDrops), not a static of this function shared by every
+  // world in the process, where a test could not reach it.
   if (worldState->numDrops > WorldState::kMaxDrops) {
     spdlog::warn(
       "MpActor::DropItem - Too many item drops, server restart needed");
@@ -3070,6 +3064,28 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   if (baseId == kGold001) {
     spdlog::warn("MpActor::DropItem {:x} - Attempt to drop Gold001 by actor",
                  GetFormId());
+    return false;
+  }
+
+  // THORNSWOOD (Thornswood #8405, #8406). What can refuse the drop is asked
+  // before the gamemode is: that the dropper holds the entry, and that it is
+  // something PlaceAtMe can put on the ground, a record of the load order
+  // and not an explosion. A record that was not there used to be read
+  // through a null pointer below.
+  CheckCanGive({ entry });
+
+  espm::LookupResult lookupRes =
+    worldState->GetEspm().GetBrowser().LookupById(baseId);
+  if (!lookupRes.rec) {
+    spdlog::warn("MpActor::DropItem {:x} - {:#x} has no record in the load "
+                 "order, so there is nothing to put on the ground",
+                 GetFormId(), baseId);
+    return false;
+  }
+  if (lookupRes.rec->GetType() == "EXPL") {
+    spdlog::warn("MpActor::DropItem {:x} - {:#x} is an explosion, which "
+                 "can't be put on the ground",
+                 GetFormId(), baseId);
     return false;
   }
 
@@ -3085,15 +3101,15 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
     return false;
   }
 
-  espm::LookupResult lookupRes =
-    worldState->GetEspm().GetBrowser().LookupById(baseId);
-  lookupRes.rec->GetId();
+  // The gamemode's handlers run in between and may change the pack, so it is
+  // read again before anything is placed: the entry leaves the pack after
+  // the placing, which must then not be refused.
+  CheckCanGive({ entry });
 
   std::string editorId =
     lookupRes.rec->GetEditorId(worldState->GetEspmCache());
 
   spdlog::trace("MpActor::DropItem - dropping {}", editorId);
-  RemoveItems({ entry });
 
   PapyrusObjectReference papyrusObjectReference;
   auto baseForm = VarValue(std::make_shared<EspmGameObject>(lookupRes));
@@ -3119,14 +3135,19 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   MpObjectReference* placedObject =
     GetFormPtr<MpObjectReference>(placedObjectWrap);
 
+  // THORNSWOOD (Thornswood #8406). The entry leaves the pack only once it
+  // lies on the ground. It used to leave first, so a drop PlaceAtMe could
+  // not place was lost from both, and drops were then turned off for
+  // everybody until a restart. Now that drop alone is refused, and the pack
+  // keeps it.
   if (!placedObject) {
-    spdlog::error("MpActor::DropItem - placedObject was null, disabling "
-                  "DropItem for all players");
-    worldState->dropItemDisabled = true;
-    // The entry already left the pack above, and RemoveItems sent the pack.
-    return true;
+    spdlog::error("MpActor::DropItem {:x} - {} ({:#x}) could not be placed "
+                  "(PlaceAtMe says why above); the pack keeps it",
+                  GetFormId(), editorId, baseId);
+    return false;
   }
 
+  RemoveItems({ entry });
   placedObject->SetCount(count);
 
   // The placed reference carries the dropped entry's extra, so the pickup
