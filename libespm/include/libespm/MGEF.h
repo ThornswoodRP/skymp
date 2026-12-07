@@ -90,6 +90,11 @@ public:
     Flags flags;
     ActorValue primaryAV = espm::ActorValue::None;
     EffectType effectType;
+    // THORNSWOOD PATCH (Thornswood #8416). The effect's school (Destruction
+    // for Fire Damage) and the value that resists it (FireResist), None for
+    // none. DATA at 0x0C and 0x10.
+    ActorValue magicSkill = espm::ActorValue::None;
+    ActorValue resistValue = espm::ActorValue::None;
 
     [[nodiscard]] inline bool IsFlagSet(Flags flag) const
     {

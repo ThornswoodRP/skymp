@@ -21,6 +21,12 @@ MGEF::Data MGEF::GetData(
         result.data.primaryAV = ActorValue(
           *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
                                                                        0x44));
+        result.data.magicSkill = ActorValue(
+          *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
+                                                                       0x0C));
+        result.data.resistValue = ActorValue(
+          *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
+                                                                       0x10));
       }
     },
     compressedFieldsCache);

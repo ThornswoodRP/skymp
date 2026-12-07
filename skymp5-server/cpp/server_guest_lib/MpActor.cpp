@@ -145,8 +145,12 @@ struct MpActor::Impl
     float currentDelta = 0.f;
     bool noDeathDispel = false;
     std::optional<uint32_t> timerId;
+    uint32_t effectId = 0; // Thornswood #8416
   };
   std::map<uint64_t, HeldValueChange> heldValueChanges;
+
+  // THORNSWOOD PATCH (Thornswood #8416). See MpActor::SetGamemodeValueAdds.
+  std::map<espm::ActorValue, float> gamemodeValueAdds;
 };
 
 namespace {
@@ -1577,6 +1581,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // THORNSWOOD PATCH (Thornswood #8391). Values over time belong to the
   // state the new change form replaces; it carries none of its own.
   EndValuesOverTime(false);
+  // Thornswood #8416. So do the gamemode's additions: it writes them again
+  // for the character it puts in the world.
+  pImpl->gamemodeValueAdds.clear();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -3373,6 +3380,29 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     }
   }
 
+  /*
+    THORNSWOOD PATCH (Thornswood #8416). A Value Modifier or Peak Value
+    Modifier effect with a duration on any other value: a Resist Fire or
+    Fortify One-Handed potion, a Weakness to Fire poison eaten. The game
+    holds it on the value for the duration. Nothing here applied it, so on
+    the server no such effect changed anything, and the server works out
+    every hit (ActorCombatValues reads it now). A reapplied effect
+    (durationOverriden) is never one of these: only rate and multiplier
+    effects are kept in activeMagicEffects.
+  */
+  const bool otherValue =
+    !isValue && !isRate && !isMult && av != espm::ActorValue::None;
+  const bool modifies = type == espm::MGEF::EffectType::ValueMod ||
+    type == espm::MGEF::EffectType::PeakValueMod;
+  if (otherValue && modifies && effect.duration > 0 && !durationOverriden) {
+    const float delta = data.IsFlagSet(espm::MGEF::Flags::Detrimental)
+      ? -effect.magnitude
+      : effect.magnitude;
+    StartHeldValueChange(av, delta, delta, effect.duration,
+                         data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
+                         effect.effectId);
+  }
+
   if (isRate || isMult) {
     MpChangeForm changeForm = GetChangeForm();
     BaseActorValues baseValues = GetBaseActorValues(
@@ -3623,12 +3653,54 @@ void SetPercentageOf(ActorValues& values, espm::ActorValue av, float value)
 }
 }
 
+namespace {
+bool IsPoolValue(espm::ActorValue av)
+{
+  return av == espm::ActorValue::Health || av == espm::ActorValue::Stamina ||
+    av == espm::ActorValue::Magicka;
+}
+}
+
 void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
                                    float currentDelta, uint32_t seconds,
-                                   bool noDeathDispel)
+                                   bool noDeathDispel, uint32_t effectId)
 {
   WorldState* worldState = GetParent();
   if (!worldState || seconds == 0 || IsDead()) {
+    return;
+  }
+  if (!IsPoolValue(av)) {
+    // Thornswood #8416. See the header: held as it is, nothing sent.
+    for (auto it = pImpl->heldValueChanges.begin();
+         it != pImpl->heldValueChanges.end();) {
+      if (effectId != 0 && it->second.av == av &&
+          it->second.effectId == effectId) {
+        if (it->second.timerId) {
+          worldState->RemoveEffectTimer(*it->second.timerId);
+        }
+        it = pImpl->heldValueChanges.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    const uint64_t id = NextValueOverTimeId();
+    Impl::HeldValueChange entry;
+    entry.av = av;
+    entry.maxDelta = maxDelta;
+    entry.currentDelta = currentDelta;
+    entry.noDeathDispel = noDeathDispel;
+    entry.effectId = effectId;
+    uint32_t timerId = 0;
+    worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
+      .Then([worldState, formId = GetFormId(), id](Viet::Void) {
+        const std::shared_ptr<MpForm> form =
+          worldState->LookupFormByIdNoLoad(formId);
+        if (auto actor = form ? form->AsActor() : nullptr) {
+          actor->EndHeldValueChange(id);
+        }
+      });
+    entry.timerId = timerId;
+    pImpl->heldValueChanges[id] = entry;
     return;
   }
   ActorValues values = GetChangeForm().actorValues;
@@ -3668,6 +3740,10 @@ void MpActor::EndHeldValueChange(uint64_t id)
     return; // Ended, or queued for an actor this one replaced.
   }
   const Impl::HeldValueChange entry = it->second;
+  if (!IsPoolValue(entry.av)) {
+    pImpl->heldValueChanges.erase(it); // Thornswood #8416: nothing to send.
+    return;
+  }
   ActorValues values = GetChangeForm().actorValues;
   const float current =
     GetPercentage(values, entry.av) * GetMaximumValues().GetValue(entry.av);
@@ -3680,6 +3756,30 @@ void MpActor::EndHeldValueChange(uint64_t id)
                     GetMaximumValues().GetValue(entry.av));
   NetSetPercentages(values, nullptr,
                     std::vector<espm::ActorValue>{ entry.av });
+}
+
+void MpActor::SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds)
+{
+  pImpl->gamemodeValueAdds = std::move(adds);
+}
+
+const std::map<espm::ActorValue, float>& MpActor::GetGamemodeValueAdds() const
+{
+  return pImpl->gamemodeValueAdds;
+}
+
+float MpActor::GetHeldValueDelta(espm::ActorValue av) const
+{
+  if (IsPoolValue(av)) {
+    return 0.f; // Those are on the value itself (GetMaximumValues).
+  }
+  float sum = 0.f;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    if (held.av == av) {
+      sum += held.maxDelta;
+    }
+  }
+  return sum;
 }
 
 void MpActor::EndValuesOverTime(bool death)
