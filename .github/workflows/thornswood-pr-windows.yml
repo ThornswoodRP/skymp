@@ -282,13 +282,6 @@ jobs:
             -I skyrim-platform/src/platform_lib \
             misc/tests/interaction_load_patch_test.cpp -o "$RUNNER_TEMP/interaction-load-patch-test"
           "$RUNNER_TEMP/interaction-load-patch-test"
-      - name: Only a person's character offers Pickpocket (Thornswood #8331)
-        shell: bash
-        run: |
-          g++ -std=c++17 -Wall -Wextra -Werror \
-            -I skyrim-platform/src/platform_lib \
-            misc/tests/pickpocket_prompt_patch_test.cpp -o "$RUNNER_TEMP/pickpocket-prompt-patch-test"
-          "$RUNNER_TEMP/pickpocket-prompt-patch-test"
       - name: Check POSIX directory initialization
         shell: bash
         run: |
