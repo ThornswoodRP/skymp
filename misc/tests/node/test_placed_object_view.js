@@ -25,14 +25,18 @@ const apply = method('view/formView.ts', 'applyAll', {
   Game: { getFormEx: (id) => id }, Cell: { from: () => null }, WorldSpace: { from: (id) => id },
   TESModPlatform: { moveRefrToPosition: (...args) => moves.push(args) },
 });
+// The real hosting check applyAll asks (#6254), over the same empty storage.
+const isHostedHere = method('view/formView.ts', 'isHostedHere', { storage: {}, localIdToRemoteId: (id) => id });
 const idx = 12;
 const board = 0xff000100;
 const clients = [0xff005000, 0xff006000].map((id) => {
   const form = { idx, refrId: board, movement: { pos: [0, 0, 0], rot: [0, 0, 0], worldOrCell: 60 } };
   return {
     form, ref: { id, is3DLoaded: () => false },
-    view: { removeNickname() {}, movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true },
+    view: { removeNickname() {}, drawOverHead() {}, isHostedHere, movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true },
     server: { worldModel: { forms: [form] }, getIdManager: () => ({ getId: () => 0 }),
+      // RemoteServer.changed, as written (#6254): one more change on the form.
+      changed(f) { f.numChanges = (f.numChanges || 0) + 1; },
       skipFormViewCreation: () => false, extractUpdatePropertyMessageData: (m) => JSON.parse(m.dataDump) },
   };
 });

@@ -124,6 +124,10 @@ function formViewRig() {
     '../extensions/objectReferenceEx': {
       ObjectReferenceEx: { getWorldOrCell: function () { return w.playerWorld; } },
     },
+    // The player's world or cell, read once a frame for every view (#6254).
+    './playerCharacterDataHolder': {
+      PlayerCharacterDataHolder: { getWorldOrCell: function () { return w.playerWorld; } },
+    },
     '../services/spApiInteractor': {
       SpApiInteractor: { getControllerInstance: function () { return controller; } },
     },

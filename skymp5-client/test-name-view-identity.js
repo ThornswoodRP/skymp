@@ -34,6 +34,7 @@ function rig() {
   const { FormView } = load('view/formView.ts', {
     skyrimPlatform: {
       storage, once() {}, Actor: { from: () => null },
+      FormType: { Activator: 24, Container: 28, Door: 29, Furniture: 40, NPC: 43 },
       Game: { getPlayer: () => ({ getDistance: () => visibility.distance, hasLOS: () => true }) },
       Utility: { getINIInt: () => 1000 },
       NetImmerse: { getNodeWorldPositionX: () => 0, getNodeWorldPositionY: () => 0,
@@ -53,7 +54,7 @@ function rig() {
   // Model-to-actor spawning is outside this identity regression's scope.
   FormView.prototype.update = function (form) {
     this.refrId = 0xff000001;
-    this.applyAll({ is3DLoaded: () => false, getDisplayName: () => form.appearance.name }, form);
+    this.applyAll({ is3DLoaded: () => false, getBaseObject: () => null, getDisplayName: () => form.appearance.name }, form);
   };
   const { FormViewArray } = load('view/formViewArray.ts', {
     './formView': { FormView },

@@ -38,7 +38,60 @@ export const getScreenResolution = (): ScreenResolution => {
 export class FormView {
   constructor(private remoteRefrId?: number) { }
 
+  /*
+    THORNSWOOD (Thornswood #6254). Whether this view has anything to do this
+    frame. FormViewArray asked every view on every frame, changed or not, and
+    an unchanged NPC cost a dozen calls into the game a frame for nothing
+    (test-6254-form-view-visits.js counts them). A view is now updated when:
+
+    - the server said something about the form since its last update
+      (FormModel.numChanges, written by RemoteServer.changed);
+    - its last update left something to finish: not spawned or not ready
+      yet, its reference not loaded, a door not dealt with, an outfit or an
+      animation not put on yet, or a return before the end;
+    - it moves with this game rather than the server: the reference under
+      the crosshair, a form the gamemode's neighbour scripts read (they are
+      written to run every frame), or this game starting or stopping
+      hosting it;
+    - one of its own clocks is due: the open state every 133 ms (only for
+      what has one), harvested and enabled every 666 ms, and a move every
+      2 s. These were already that often; they are kept as they were.
+
+    A person's face and name over the head follow the camera, so those are
+    drawn every frame on their own (drawEachFrame).
+  */
+  wants(model: FormModel, now: number): boolean {
+    if (!this.settled || (model.numChanges || 0) !== this.seenChanges) {
+      return true;
+    }
+    if (this.refrId && PlayerCharacterDataHolder.getCrosshairRefId() === this.refrId) {
+      return true;
+    }
+    if (this.isHostedHere() !== this.wasHostedHere) {
+      return true;
+    }
+    const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
+    if (gamemodeUpdateService.hasNeighborWork(model)) {
+      return true;
+    }
+    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
+      return true;
+    }
+    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
+      return true;
+    }
+    if (model.movement && !model.placedTransform && now - this.movState.lastApply > FormView.moveEveryMs) {
+      return true;
+    }
+    return false;
+  }
+
   update(model: FormModel): void {
+    // THORNSWOOD (Thornswood #6254). See wants(). Settled again only by an
+    // update that runs to the end with nothing left over (applyAll).
+    this.settled = false;
+    this.seenChanges = model.numChanges || 0;
+
     // Other players mutate into PC clones when moving to another location
     if (model.movement) {
       if (!this.lastWorldOrCell)
@@ -68,7 +121,10 @@ export class FormView {
 
     // Players with different worldOrCell should be invisible
     if (model.movement) {
-      const worldOrCell = ObjectReferenceEx.getWorldOrCell(Game.getPlayer() as Actor);
+      // THORNSWOOD (Thornswood #6254). Read once a frame for every view
+      // (PlayerCharacterDataHolder.updateData, before WorldView updates
+      // them), not three calls into the game for each view.
+      const worldOrCell = PlayerCharacterDataHolder.getWorldOrCell();
       if (
         worldOrCell !== 0 &&
         model.movement.worldOrCell !== worldOrCell
@@ -386,10 +442,14 @@ export class FormView {
         actor.setActorValue("magicka", 1000000);
         this.localImmortal = true;
       }
-      this.applyAll(refr, model);
+      const leftOver = this.applyAll(refr, model);
 
       const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
       gamemodeUpdateService.updateNeighbor(refr, model, this.state);
+
+      // THORNSWOOD (Thornswood #6254). Nothing left for a later frame unless
+      // the form changes or a clock is due (wants()).
+      this.settled = !leftOver && (!refId || this.dealtWith);
     }
   }
 
@@ -468,7 +528,8 @@ export class FormView {
   private isSetNodeTextureSetApplied = false;
   private isSetNodeScaleApplied = false;
 
-  private applyAll(refr: ObjectReference, model: FormModel) {
+  // Whether something is left to do on a later frame (see wants()).
+  private applyAll(refr: ObjectReference, model: FormModel): boolean {
     let forcedWeapDrawn: boolean | null = null;
 
     if (PlayerCharacterDataHolder.getCrosshairRefId() === this.refrId) {
@@ -476,11 +537,22 @@ export class FormView {
       this.lastOpenApply = 0;
     }
     const now = Date.now();
-    if (now - this.lastHarvestedApply > 666) {
+    // THORNSWOOD (Thornswood #6254). Only a door, a container, an activator
+    // or furniture has an open state: SetOpen does nothing on an actor or an
+    // item, and asking it of every NPC and dropped item every 133 ms made
+    // their views due that often (wants()). Read once for each reference.
+    this.isActorView = !!Actor.from(refr);
+    if (this.kindOf !== this.refrId) {
+      this.kindOf = this.refrId;
+      const type = this.isActorView ? FormType.NPC : refr.getBaseObject()?.getType();
+      this.opens = type === FormType.Door || type === FormType.Container ||
+        type === FormType.Activator || type === FormType.Furniture;
+    }
+    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
       this.lastHarvestedApply = now;
       ModelApplyUtils.applyModelIsHarvested(refr, !!model.isHarvested);
     }
-    if (now - this.lastOpenApply > 133) {
+    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
       this.lastOpenApply = now;
       ModelApplyUtils.applyModelIsOpen(refr, !!model.isOpen);
     }
@@ -515,16 +587,8 @@ export class FormView {
       }
     }
 
-    // TODO: make host service
-    const hosted = storage['hosted'];
-    let alreadyHosted = false;
-    if (Array.isArray(hosted)) {
-      const remoteId = localIdToRemoteId(this.refrId);
-
-      if (hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000)) {
-        alreadyHosted = true;
-      }
-    }
+    const alreadyHosted = this.isHostedHere();
+    this.wasHostedHere = alreadyHosted;
     setDefaultAnimsDisabled(this.refrId, alreadyHosted ? false : true);
 
     if (alreadyHosted) {
@@ -561,7 +625,7 @@ export class FormView {
       if (
         +(model.numMovementChanges as number) !==
         this.movState.lastNumChanges ||
-        Date.now() - this.movState.lastApply > 2000
+        Date.now() - this.movState.lastApply > FormView.moveEveryMs
       ) {
         this.movState.lastApply = Date.now();
         if (model.isHostedByOther || !this.movState.everApplied) {
@@ -578,7 +642,7 @@ export class FormView {
               this.destroy();
               this.refrId = 0;
               this.appearanceBasedBaseId = 0;
-              return;
+              return true;
             } else {
               throw e;
             }
@@ -615,7 +679,8 @@ export class FormView {
       }
     }
 
-    if (refr.is3DLoaded()) {
+    const loaded3D = refr.is3DLoaded();
+    if (loaded3D) {
       if (model.animation) {
         applyAnimation(refr, model.animation, this.animState);
       }
@@ -624,6 +689,63 @@ export class FormView {
     }
 
 
+    if (model.equipment) {
+      if (this.eqState.lastNumChanges !== model.equipment.numChanges) {
+        const ac = Actor.from(refr);
+        // If we do not block inventory here, we will be able to reproduce the bug:
+        // 1. Place ~90 bots and force them to reequip iron swords to the left hand (rate should be ~50ms)
+        // 2. Open your inventory and reequip different items fast
+        // 3. After 1-2 minutes close your inventory and see that HUD disappeared
+        if (
+          ac &&
+          !isBadMenuShown() &&
+          Date.now() - this.eqState.lastEqMoment > 500 &&
+          Date.now() - this.spawnMoment > -1 &&
+          this.spawnMoment > 0
+        ) {
+          //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
+          if (applyEquipment(ac, model.equipment)) {
+            this.eqState.lastNumChanges = model.equipment.numChanges;
+            if (model.appearance) {
+              this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
+            }
+          }
+          this.eqState.lastEqMoment = Date.now();
+          //}
+          //const res: boolean = applyEquipment(ac, model.equipment);
+          //if (res) this.eqState.lastNumChanges = model.equipment.numChanges;
+        }
+      }
+    }
+
+    this.drawOverHead(refr, model);
+
+    return (!!model.animation && !loaded3D)
+      || (!!model.equipment && this.isActorView && this.eqState.lastNumChanges !== model.equipment.numChanges)
+      || (!!model.movement && !model.placedTransform && !this.movState.everApplied);
+  }
+
+  /*
+    THORNSWOOD (Thornswood #6254). What follows the camera rather than the
+    server: a person's face is tinted again when it comes on screen, and
+    their name over the head moves with them on the screen. FormViewArray
+    runs this alone, every frame, for a view with nothing else to do
+    (drawEachFrame), and applyAll runs it as part of a whole update.
+  */
+  drawEachFrame(model: FormModel): void {
+    if (!model.appearance || !this.refrId) {
+      return;
+    }
+    const refr = ObjectReference.from(Game.getFormEx(this.refrId));
+    if (!refr) {
+      // Gone: a whole update on the next frame finds out why.
+      this.settled = false;
+      return;
+    }
+    this.drawOverHead(refr, model);
+  }
+
+  private drawOverHead(refr: ObjectReference, model: FormModel): void {
     if (model.appearance) {
       const actor = Actor.from(refr);
       if (actor && !PlayerCharacterDataHolder.isInJumpState()) {
@@ -657,35 +779,6 @@ export class FormView {
             actor.queueNiNodeUpdate();
             (Game.getPlayer() as Actor).queueNiNodeUpdate();
           }
-        }
-      }
-    }
-
-    if (model.equipment) {
-      if (this.eqState.lastNumChanges !== model.equipment.numChanges) {
-        const ac = Actor.from(refr);
-        // If we do not block inventory here, we will be able to reproduce the bug:
-        // 1. Place ~90 bots and force them to reequip iron swords to the left hand (rate should be ~50ms)
-        // 2. Open your inventory and reequip different items fast
-        // 3. After 1-2 minutes close your inventory and see that HUD disappeared
-        if (
-          ac &&
-          !isBadMenuShown() &&
-          Date.now() - this.eqState.lastEqMoment > 500 &&
-          Date.now() - this.spawnMoment > -1 &&
-          this.spawnMoment > 0
-        ) {
-          //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
-          if (applyEquipment(ac, model.equipment)) {
-            this.eqState.lastNumChanges = model.equipment.numChanges;
-            if (model.appearance) {
-              this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
-            }
-          }
-          this.eqState.lastEqMoment = Date.now();
-          //}
-          //const res: boolean = applyEquipment(ac, model.equipment);
-          //if (res) this.eqState.lastNumChanges = model.equipment.numChanges;
         }
       }
     }
@@ -730,6 +823,18 @@ export class FormView {
     } else {
       this.removeNickname();
     }
+  }
+
+  // Whether this game hosts the form (storage['hosted'], which RemoteServer
+  // writes when the server hands hosting over or takes it back).
+  private isHostedHere(): boolean {
+    // TODO: make host service
+    const hosted = storage['hosted'];
+    if (!Array.isArray(hosted) || !this.refrId) {
+      return false;
+    }
+    const remoteId = localIdToRemoteId(this.refrId);
+    return hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000);
   }
 
   private isSweetHidePerson(refr: ObjectReference): boolean {
@@ -877,6 +982,16 @@ export class FormView {
   private state = {};
   private localImmortal = false;
   private textNameId: number | undefined = undefined;
+  // THORNSWOOD (Thornswood #6254). See wants().
+  private settled = false;
+  private seenChanges = -1;
+  private isActorView = false;
+  private opens = false;
+  private kindOf = 0;
+  private wasHostedHere = false;
+  private static readonly openEveryMs = 133;
+  private static readonly harvestedEveryMs = 666;
+  private static readonly moveEveryMs = 2000;
 
 
   public static isDisplayingNicknames: boolean = true;
