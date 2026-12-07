@@ -13,6 +13,7 @@
 // afterwards.
 #include "CrashReporting.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -68,10 +69,42 @@ int Dumps(const fs::path& dir)
   return n;
 }
 
+// What Windows recorded about crashes in the last two minutes: the
+// Application log's "Application Error" (1000) and "Windows Error Reporting"
+// (1001) events, newest first, and whether the WER service is running.
+// Printed after the crash after Allow (Thornswood #8428): on 7 Dec one run on
+// a Windows runner left no dump with nothing to say why, so every run now
+// says what Windows did with that crash.
+void PrintWhatWindowsRecorded(DWORD pid)
+{
+  std::cout << "      what Windows recorded for the crash of process " << pid
+            << ":\n";
+  const char* commands[] = {
+    "wevtutil qe Application /rd:true /c:10 /f:text "
+    "\"/q:*[System[(Provider[@Name='Application Error'] or "
+    "Provider[@Name='Windows Error Reporting']) and "
+    "TimeCreated[timediff(@SystemTime) <= 120000]]]\" 2>&1",
+    "sc query WerSvc 2>&1"
+  };
+  for (const char* command : commands) {
+    std::cout << "      > " << command << "\n";
+    FILE* out = _popen(command, "r");
+    if (!out) {
+      std::cout << "      (could not run it)\n";
+      continue;
+    }
+    char buffer[512];
+    while (fgets(buffer, sizeof(buffer), out)) {
+      std::cout << "      " << buffer;
+    }
+    std::cout << "      (ended " << _pclose(out) << ")\n";
+  }
+}
+
 // Runs this program again as `how`, with LocalDumps writing into `dir`, and
-// says what it ended with and how many dumps it left.
+// says what it ended with, how many dumps it left and which process it was.
 void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
-               int& dumps)
+               int& dumps, DWORD& pid)
 {
   std::error_code ec;
   fs::remove_all(dir, ec);
@@ -97,8 +130,10 @@ void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
   STARTUPINFOW si{ sizeof(si) };
   PROCESS_INFORMATION pi{};
   exitCode = 0;
+  pid = 0;
   if (CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, 0, nullptr,
                      nullptr, &si, &pi)) {
+    pid = pi.dwProcessId;
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
@@ -167,7 +202,8 @@ int main(int argc, char** argv)
 
     DWORD code = 0;
     int dumps = 0;
-    CrashOnce(L"crash-as-node", root / "as-node", code, dumps);
+    DWORD pid = 0;
+    CrashOnce(L"crash-as-node", root / "as-node", code, dumps, pid);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "with libuv's error mode alone the crash ends the process with "
           "0xC0000005, as the dev server's task did (exit code " +
@@ -176,12 +212,15 @@ int main(int argc, char** argv)
           "and leaves no dump although LocalDumps is armed, as on the box (" +
             std::to_string(dumps) + " dumps)");
 
-    CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps);
+    CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps, pid);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "after Allow the same crash ends it with 0xC0000005 (exit code " +
             std::to_string(code) + ")");
     Check(dumps == 1,
           "and Windows writes its dump (" + std::to_string(dumps) + " dumps)");
+    // Every run, so a run that keeps its dump shows what Windows records
+    // when it works, beside the run that misses one.
+    PrintWhatWindowsRecorded(pid);
 
     RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kLocalDumps, 0, 0);
   }
