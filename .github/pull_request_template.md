@@ -28,9 +28,16 @@ again. -->
 
 Release note: 
 
-<!-- A fix people would notice carries its test task, as Thornswood's
-pull request template says:
+<!-- Say which of three it is for each Thornswood issue this names. The
+"Release note" check refuses a body that names one and says none of them,
+and the engine pin carries the line over (Thornswood #8339).
+A fix people would notice carries its test task, as Thornswood's pull
+request template says:
 Test task for Thornswood #N: <title, at most 45 characters>
 Server: Main
 1. Plain steps.
-What should happen: what the tester sees. -->
+What should happen: what the tester sees.
+A fix nobody would notice, whose issue the main release then closes:
+No test task for Thornswood #N: nobody would notice this fix.
+Work that leaves the issue open:
+More to come on Thornswood #N: <what is left after this pull request> -->

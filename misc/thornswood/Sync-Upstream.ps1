@@ -130,6 +130,13 @@ $body.Add('**Merge with a merge commit, never a squash.** A squash drops upstrea
 $body.Add('')
 $body.Add("Once merged, the push build of $Base builds it and Thornswood's engine-pin.yml moves the pin to it (Thornswood #5148).")
 $body.Add('')
+# What the sync does of the Thornswood issue it names (Thornswood #8339):
+# a sync pull request opened with no hand step is what #5154 asked for, and
+# nobody would notice it, so the pin carries this line and the main release
+# closes the issue. Once #5154 is closed the fork's check and the pin pass
+# over it.
+$body.Add('No test task for Thornswood #5154: nobody would notice this fix.')
+$body.Add('')
 # The line Thornswood's engine pin joins into the release's note (Thornswood
 # #5219). Upstream's changes are written for upstream's own servers, so the
 # sync says none, and the person who merges it changes that to a note when
