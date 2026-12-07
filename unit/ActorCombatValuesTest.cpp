@@ -30,12 +30,15 @@ constexpr uint32_t kBretonRace = 0x13741;     // RaceBreton: MagicResist 25
 constexpr uint32_t kAlchResistFire = 0x3eaea; // Peak, FireResist
 constexpr uint32_t kAlchFortifyOneHanded = 0x3eb19; // Peak, OneHandedPowerMod
 constexpr uint32_t kIronGreatsword = 0x1359d;       // 15 damage, two-handed
+constexpr uint32_t kIronSword = 0x12eb7;            // 7 damage, one-handed
 
 // Thornswood #8432. NPC records, each holding one perk that changes a blow:
 // crNerfDamage05 (a blow x 0.5), crExtraDamage02 (x 1.5 with a two-handed
 // weapon, x 2 otherwise) and crDragonResistNPCs (x 0.5 on what lands from
-// anybody without the PlayerKeyword). The bandits are Nords, One-Handed 20
-// and Two-Handed 25, and no template gives them stats or perks.
+// anybody without the PlayerKeyword). The bandits are Nords and no template
+// gives them stats or perks. EncBandit01TemplateMelee is One-Handed 20 and
+// Two-Handed 25; Dragonborn.esm, which the tests load, makes
+// EncBandit04TemplateMelee One-Handed 48 and Two-Handed 53.
 constexpr uint32_t kEncBandit01TemplateMelee = 0x39cfd;
 constexpr uint32_t kEncBandit04TemplateMelee = 0x1e60d;
 constexpr uint32_t kEncDragon01Fire = 0x1ca03;
@@ -226,8 +229,12 @@ TEST_CASE("A drunk Resist or Fortify potion holds for its duration",
   t.Drink(*t.attacker, kAlchFortifyOneHanded, 20.f, 60);
   REQUIRE(t.attacker->GetHeldValueDelta(espm::ActorValue::OneHandedPowerMod) ==
           20.f);
-  // The hidden AlchemySkillBoosts perk: 1 + 20 / 100.
-  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult * 1.2f));
+  // The hidden AlchemySkillBoosts perk: 1 + 20 / 100, on a mace, a sword or
+  // a war axe. Skyrim.esm's entry names no dagger, so in the game a dagger
+  // gains nothing from the potion, and here neither.
+  REQUIRE(t.Blow(kIronSword) ==
+          Catch::Approx(7.f * kNordOneHandedMult * 1.2f));
+  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult));
 
   t.Drink(*t.target, kAlchResistFire, 40.f, 60);
   REQUIRE(t.Flames() == Catch::Approx(8.f * 0.6f));
@@ -237,7 +244,7 @@ TEST_CASE("A drunk Resist or Fortify potion holds for its duration",
   REQUIRE(t.Flames() == Catch::Approx(8.f * 0.6f));
 
   t.Wait(31s); // the Fortify One-Handed has run out, the second Resist not
-  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult));
+  REQUIRE(t.Blow(kIronSword) == Catch::Approx(7.f * kNordOneHandedMult));
   REQUIRE(t.Flames() == Catch::Approx(8.f * 0.6f));
   t.Wait(30s);
   REQUIRE(t.Flames() == Catch::Approx(8.f));
@@ -283,14 +290,15 @@ TEST_CASE("The perks an NPC holds change its blows and what lands on it",
 {
   Pair t(GetPartOne());
   // crExtraDamage02: x 1.5 with a two-handed weapon, x 2 with any other.
+  // One-Handed 48 is 1 + 2 x 0.48, Two-Handed 53 is 1 + 2 x 0.53.
   auto& bandit = t.Npc(0xff000010, kEncBandit04TemplateMelee);
   HitData hitData;
   hitData.source = kIronDagger;
   REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
-          Catch::Approx(4.f * 1.4f * 2.f));
+          Catch::Approx(4.f * 1.96f * 2.f));
   hitData.source = kIronGreatsword;
   REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
-          Catch::Approx(15.f * 1.5f * 1.5f));
+          Catch::Approx(15.f * 2.06f * 1.5f));
 
   // crDragonResistNPCs: what lands on the dragon from an NPC is halved, from
   // a person (the PlayerKeyword) not.
