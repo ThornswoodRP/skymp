@@ -122,7 +122,7 @@ function fixture(save = false, options = {}) {
       for (let k = 0; k < 8; k++) await Promise.resolve();
     }
   };
-  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
+  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get checks() {return Array.isArray(sp.storage.ownerOutfitChecks) ? sp.storage.ownerOutfitChecks.map(line => JSON.parse(line)) : [];}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
 }
 
 (async () => {
@@ -291,5 +291,32 @@ function fixture(save = false, options = {}) {
   const recordDecides = fixture(false, {equipment: []}); recordDecides.spawn(true); await recordDecides.advance(300);
   assert.equal(recordDecides.opens, 1); assert.equal(recordDecides.worn.size, 0, 'the equipment record, not the pack, says what is worn');
   assert.equal(recordDecides.items.get(100), 1, 'and the pack still holds the clothes');
+  // Thornswood #7628: every step of the outfit check is queued for the
+  // front's own small log, none lost to a later one in the same frame, and
+  // each says what the check was still waiting for.
+  const settled = fixture(false, {nativeDelay: 20}); settled.spawn(true); await settled.advance(300);
+  const steps = settled.checks.map(check => check.stage);
+  assert.equal(steps[0], 'spawn-snapshot', 'the check starts with the snapshot');
+  assert(steps.includes('outfit-wait-1') && steps.includes('outfit-ready'), 'every step is queued: ' + steps.join(', '));
+  assert(steps.indexOf('outfit-wait-1') < steps.indexOf('outfit-ready'), 'in the order they were taken');
+  assert.equal(settled.checks.find(check => check.stage === 'outfit-ready').waiting, undefined, 'a check that is done waits for nothing');
+  assert.equal(settled.diagnostic.version, 'native-outfit-v2');
+  settled.emit('setInventoryMessage', {inventory: {entries: [{baseId: 102, count: 1}]}}); await settled.advance(10);
+  assert.equal(settled.diagnostic.stage, 'inventory-received', 'a pack arriving is still noted');
+  assert(!settled.checks.some(check => check.stage === 'inventory-received'), 'but it is not a step of the check');
+  const strayWorn = fixture(false, {returning: true, basePrepared: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 300, count: 1, worn: true}]});
+  strayWorn.spawn(); await strayWorn.advance(1400);
+  const strayEnd = strayWorn.checks.at(-1);
+  assert.equal(strayEnd.stage, 'outfit-failed', 'a worn piece the pack does not hold fails the check');
+  assert.equal(strayWorn.checks.find(check => check.stage === 'outfit-wait-5').waiting.why, 'worn-piece-not-in-pack', 'a wait names what the tries before it waited for');
+  assert.deepEqual(strayEnd.waiting, {why: 'worn-piece-not-in-pack', entry: {baseId: 300, count: 1, worn: true, wornLeft: false}}, 'and the failure names that piece');
+  const shortPack = fixture(false, {returning: true, basePrepared: true, actualEntries: [{baseId: 7, count: 1}], entries: [{baseId: 100, count: 2}]});
+  shortPack.spawn(); await shortPack.advance(1400);
+  const shortEnd = shortPack.checks.at(-1);
+  assert.equal(shortEnd.stage, 'outfit-failed');
+  assert.equal(shortEnd.waiting.why, 'pack-entries');
+  assert.deepEqual(shortEnd.waiting.entries, [{baseId: 100, count: 2, worn: false, wornLeft: false}, {baseId: 7, count: -1, worn: false, wornLeft: false}],
+    'a pack the game never takes names what it lacks and what it holds besides');
+  assert.equal(shortEnd.packEntries, 1); assert.equal(shortEnd.gameEntries, 1);
   console.log('PASS real creation handlers: delayed inventory, asynchronous equip, both spawn paths, cancellation and early request');
 })().catch(e => { console.error(e); process.exitCode = 1; });
