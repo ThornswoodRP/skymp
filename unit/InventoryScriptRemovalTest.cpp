@@ -12,27 +12,27 @@
 // ones first, then the unworn others, then worn ones.
 
 namespace {
-constexpr uint32_t kIronSword = 0x12eb7;
-constexpr uint32_t kGold = 0xf;
+constexpr uint32_t kRemovalSword = 0x12eb7;
+constexpr uint32_t kRemovalGold = 0xf;
 
-Inventory::Entry Named(uint32_t count)
+Inventory::Entry NamedSword(uint32_t count)
 {
-  Inventory::Entry e(kIronSword, count);
+  Inventory::Entry e(kRemovalSword, count);
   e.name = "Old Sword";
   return e;
 }
 
-Inventory::Entry Worn(uint32_t count)
+Inventory::Entry WornSword(uint32_t count)
 {
-  Inventory::Entry e(kIronSword, count);
+  Inventory::Entry e(kRemovalSword, count);
   e.SetWorn(Inventory::Worn::Right);
   return e;
 }
 
-Inventory PlainAndNamed()
+Inventory PlainAndNamedPack()
 {
   Inventory pack;
-  pack.AddItems({ Named(5), { kGold, 7 }, { kIronSword, 3 } });
+  pack.AddItems({ NamedSword(5), { kRemovalGold, 7 }, { kRemovalSword, 3 } });
   return pack;
 }
 }
@@ -40,74 +40,79 @@ Inventory PlainAndNamed()
 TEST_CASE("A script removal past the plain stack takes the named one too",
           "[Inventory][Thornswood8390]")
 {
-  auto pack = PlainAndNamed();
-  REQUIRE(pack.GetItemCount(kIronSword) == 8);
+  auto pack = PlainAndNamedPack();
+  REQUIRE(pack.GetItemCount(kRemovalSword) == 8);
 
-  const auto taken = pack.StacksForScriptRemoval(kIronSword, 5, false);
-  REQUIRE(taken ==
-          std::vector<Inventory::Entry>{ { kIronSword, 3 }, Named(2) });
+  const auto taken = pack.StacksForScriptRemoval(kRemovalSword, 5, false);
+  REQUIRE(
+    taken ==
+    std::vector<Inventory::Entry>{ { kRemovalSword, 3 }, NamedSword(2) });
 
   REQUIRE_NOTHROW(pack.RemoveItems(taken));
-  REQUIRE(pack.GetItemCount(kIronSword) == 3);
+  REQUIRE(pack.GetItemCount(kRemovalSword) == 3);
   REQUIRE(pack.entries ==
-          std::vector<Inventory::Entry>{ Named(3), { kGold, 7 } });
+          std::vector<Inventory::Entry>{ NamedSword(3), { kRemovalGold, 7 } });
 }
 
 TEST_CASE("A script removal of all takes every stack of the item",
           "[Inventory][Thornswood8390]")
 {
-  auto pack = PlainAndNamed();
+  auto pack = PlainAndNamedPack();
   const auto taken =
-    pack.StacksForScriptRemoval(kIronSword, Inventory::kAllOfIt, false);
-  REQUIRE(taken ==
-          std::vector<Inventory::Entry>{ { kIronSword, 3 }, Named(5) });
+    pack.StacksForScriptRemoval(kRemovalSword, Inventory::kAllOfIt, false);
+  REQUIRE(
+    taken ==
+    std::vector<Inventory::Entry>{ { kRemovalSword, 3 }, NamedSword(5) });
   pack.RemoveItems(taken);
-  REQUIRE(pack.GetItemCount(kIronSword) == 0);
-  REQUIRE(pack.GetItemCount(kGold) == 7);
+  REQUIRE(pack.GetItemCount(kRemovalSword) == 0);
+  REQUIRE(pack.GetItemCount(kRemovalGold) == 7);
 }
 
 TEST_CASE("A script removal the plain stack covers leaves the named one",
           "[Inventory][Thornswood8390]")
 {
-  const auto pack = PlainAndNamed();
-  REQUIRE(pack.StacksForScriptRemoval(kIronSword, 2, false) ==
-          std::vector<Inventory::Entry>{ { kIronSword, 2 } });
+  const auto pack = PlainAndNamedPack();
+  REQUIRE(pack.StacksForScriptRemoval(kRemovalSword, 2, false) ==
+          std::vector<Inventory::Entry>{ { kRemovalSword, 2 } });
 }
 
 TEST_CASE("A script removal takes a worn piece last",
           "[Inventory][Thornswood8390]")
 {
   Inventory pack;
-  pack.entries = { Worn(1), Named(1), { kIronSword, 1 } };
-  REQUIRE(pack.StacksForScriptRemoval(kIronSword, 2, false) ==
-          std::vector<Inventory::Entry>{ { kIronSword, 1 }, Named(1) });
+  pack.entries = { WornSword(1), NamedSword(1), { kRemovalSword, 1 } };
   REQUIRE(
-    pack.StacksForScriptRemoval(kIronSword, 3, false) ==
-    std::vector<Inventory::Entry>{ { kIronSword, 1 }, Named(1), Worn(1) });
+    pack.StacksForScriptRemoval(kRemovalSword, 2, false) ==
+    std::vector<Inventory::Entry>{ { kRemovalSword, 1 }, NamedSword(1) });
+  REQUIRE(pack.StacksForScriptRemoval(kRemovalSword, 3, false) ==
+          std::vector<Inventory::Entry>{
+            { kRemovalSword, 1 }, NamedSword(1), WornSword(1) });
 }
 
 TEST_CASE("A script removal past what is held takes what is held",
           "[Inventory][Thornswood8390]")
 {
-  const auto pack = PlainAndNamed();
-  REQUIRE(pack.StacksForScriptRemoval(kIronSword, 100, false) ==
-          std::vector<Inventory::Entry>{ { kIronSword, 3 }, Named(5) });
+  const auto pack = PlainAndNamedPack();
+  REQUIRE(
+    pack.StacksForScriptRemoval(kRemovalSword, 100, false) ==
+    std::vector<Inventory::Entry>{ { kRemovalSword, 3 }, NamedSword(5) });
   REQUIRE(pack.StacksForScriptRemoval(0x12345, 1, false).empty());
-  REQUIRE(pack.StacksForScriptRemoval(kIronSword, 0, false).empty());
+  REQUIRE(pack.StacksForScriptRemoval(kRemovalSword, 0, false).empty());
 }
 
 TEST_CASE("A script removal to somebody keeps inherited NPC gear",
           "[Inventory][Thornswood8390]")
 {
-  Inventory::Entry inherited(kIronSword, 2);
+  Inventory::Entry inherited(kRemovalSword, 2);
   inherited.npcEquipment = true;
   Inventory pack;
-  pack.entries = { inherited, Named(1) };
-  REQUIRE(pack.StacksForScriptRemoval(kIronSword, Inventory::kAllOfIt, true) ==
-          std::vector<Inventory::Entry>{ Named(1) });
+  pack.entries = { inherited, NamedSword(1) };
   REQUIRE(
-    pack.StacksForScriptRemoval(kIronSword, Inventory::kAllOfIt, false) ==
-    std::vector<Inventory::Entry>{ inherited, Named(1) });
+    pack.StacksForScriptRemoval(kRemovalSword, Inventory::kAllOfIt, true) ==
+    std::vector<Inventory::Entry>{ NamedSword(1) });
+  REQUIRE(
+    pack.StacksForScriptRemoval(kRemovalSword, Inventory::kAllOfIt, false) ==
+    std::vector<Inventory::Entry>{ inherited, NamedSword(1) });
 }
 
 TEST_CASE("A script removal of all takes two full stacks without wrapping",
@@ -115,9 +120,9 @@ TEST_CASE("A script removal of all takes two full stacks without wrapping",
 {
   constexpr auto kMost = std::numeric_limits<uint32_t>::max();
   Inventory pack;
-  pack.entries = { { kIronSword, kMost }, Named(kMost) };
+  pack.entries = { { kRemovalSword, kMost }, NamedSword(kMost) };
   const auto taken =
-    pack.StacksForScriptRemoval(kIronSword, Inventory::kAllOfIt, false);
+    pack.StacksForScriptRemoval(kRemovalSword, Inventory::kAllOfIt, false);
   REQUIRE(taken == pack.entries);
   pack.RemoveItems(taken);
   REQUIRE(pack.IsEmpty());
