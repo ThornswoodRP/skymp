@@ -76,7 +76,11 @@ public:
   void AddObject(std::shared_ptr<IGameObject> self,
                  const std::vector<ScriptInfo>& scripts);
 
-  void RemoveObject(std::shared_ptr<IGameObject> self); // ?
+  // THORNSWOOD (Thornswood #8379). The machine lets go of the object it was
+  // given in AddObject. The object goes once nothing else holds it; a
+  // function of its scripts that is still running or waiting on a latent
+  // call holds it until that function returns.
+  void RemoveObject(const std::shared_ptr<IGameObject>& self);
 
   void RegisterFunction(const std::string& className,
                         const std::string& functionName,

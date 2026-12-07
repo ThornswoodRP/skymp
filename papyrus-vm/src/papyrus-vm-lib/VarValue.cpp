@@ -48,7 +48,7 @@ VarValue VarValue::CastToBool() const
 {
   switch (this->type) {
     case kType_Object:
-      if (this->data.id == nullptr) {
+      if (GetObjectPtr() == nullptr) {
         return VarValue(false);
       } else {
         return VarValue(true);
@@ -146,6 +146,10 @@ VarValue::VarValue(IGameObject* object)
 {
   this->type = this->kType_Object;
   this->data.id = object;
+  if (object) {
+    objectWatch = object->weak_from_this();
+    objectWatched = !objectWatch.expired();
+  }
 }
 
 VarValue::VarValue(int32_t value)
@@ -383,7 +387,7 @@ VarValue VarValue::operator!()
   switch (this->type) {
     case kType_Object:
       var.type = this->kType_Bool;
-      var.data.b = (this->data.id == nullptr);
+      var.data.b = (GetObjectPtr() == nullptr);
       return var;
     case kType_Identifier:
       spdlog::error("VarValue::operator! - Wrong type");
@@ -428,10 +432,10 @@ bool VarValue::operator==(const VarValue& argument2) const
 {
   switch (this->type) {
     case VarValue::kType_Object: {
+      auto mine = GetObjectPtr();
+      auto theirs = argument2.GetObjectPtr();
       return argument2.type == VarValue::kType_Object &&
-        (argument2.data.id == data.id ||
-         (argument2.data.id && data.id &&
-          data.id->EqualsByValue(*argument2.data.id)));
+        (theirs == mine || (theirs && mine && mine->EqualsByValue(*theirs)));
     }
     case VarValue::kType_Identifier:
     case VarValue::kType_String: {
@@ -539,7 +543,8 @@ std::ostream& operator<<(std::ostream& os, const VarValue& varValue)
   switch (varValue.type) {
     case VarValue::kType_Object:
       os << "[Object '"
-         << (varValue.data.id ? varValue.data.id->GetStringID() : "None")
+         << (varValue.GetObjectPtr() ? varValue.GetObjectPtr()->GetStringID()
+                                     : "None")
          << "']";
       break;
     case VarValue::kType_Identifier:
@@ -587,6 +592,8 @@ VarValue& VarValue::operator=(const VarValue& arg2)
   data = arg2.data;
   type = arg2.type;
   owningObject = arg2.owningObject;
+  objectWatch = arg2.objectWatch;
+  objectWatched = arg2.objectWatched;
 
   // TODO: Is this check actually needed?
   if (arg2.type >= arg2._ArraysStart && arg2.type < arg2._ArraysEnd) {

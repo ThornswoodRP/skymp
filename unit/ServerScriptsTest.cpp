@@ -562,4 +562,10 @@ TEST_CASE("A magic effect's own script starts and finishes with the effect",
   effectScripts.Finish(lasting[0]);
   REQUIRE(server.Reported("effect finish").size() == 2);
   REQUIRE(effectScripts.EffectsOn(drinker.GetFormId()).empty());
+
+  // THORNSWOOD (Thornswood #8379). The script machine let go of the finished
+  // effect, so it is freed with its scripts once the test drops it.
+  std::weak_ptr<ActiveMagicEffectGameObject> finished = lasting[0];
+  lasting.clear();
+  REQUIRE(finished.expired());
 }

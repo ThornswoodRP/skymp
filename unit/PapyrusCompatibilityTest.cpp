@@ -120,3 +120,33 @@ TEST_CASE("OnTriggerEnter crash in MovarthsLairExterior01", "[PartOne][espm]")
 
   REQUIRE(ref.HasScript("ms14ghoruunentrance"));
 }
+
+// THORNSWOOD (Thornswood #8379). A reference with scripts gives its object
+// to the script machine; the machine lets go of it when the reference is
+// destroyed.
+TEST_CASE("A destroyed reference's script object is freed",
+          "[Papyrus][espm][RemoveObject]")
+{
+  auto& partOne = GetPartOne();
+
+  auto& nirnrootRef = partOne.worldState.GetFormAt<MpObjectReference>(0xa4de9);
+  constexpr uint32_t kRefId = 0xff000001;
+  partOne.worldState.AddForm(
+    std::make_unique<MpObjectReference>(
+      LocationalData{ nirnrootRef.GetPos(), NiPoint3(),
+                      nirnrootRef.GetCellOrWorld() },
+      FormCallbacks::DoNothing(), nirnrootRef.GetBaseId(), "ACTI"),
+    kRefId);
+  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(kRefId);
+
+  // Any event starts the reference's scripts.
+  ref.SendPapyrusEvent("OnThornswoodNothing");
+  REQUIRE(ref.HasScript("NirnrootACTIVATORScript"));
+
+  std::weak_ptr<IGameObject> watch = ref.ToGameObject();
+  VarValue value = ref.ToVarValue();
+  partOne.worldState.DestroyForm(kRefId);
+
+  REQUIRE(watch.expired());
+  REQUIRE(value == VarValue::None());
+}
