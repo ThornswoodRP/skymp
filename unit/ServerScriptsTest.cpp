@@ -633,11 +633,15 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
   REQUIRE(bookRef.IsDisabled());
   REQUIRE(world.GetItemHolder(book) == person.GetFormId());
 
-  // Nor sold to a merchant.
+  // Nor sold to a merchant. The merchant is made from Hulda's base record:
+  // an actor's default base 0x7 is a person, whom the server never runs.
+  auto hulda = world.LookupFormById(0x1a66e);
+  REQUIRE(hulda);
+  REQUIRE(hulda->AsActor());
   world.AddForm(std::make_unique<MpActor>(
                   LocationalData{ chest.GetPos(), NiPoint3(),
                                   chest.GetCellOrWorld() },
-                  FormCallbacks::DoNothing()),
+                  FormCallbacks::DoNothing(), hulda->AsActor()->GetBaseId()),
                 0xff0ffff1);
   auto& merchant = world.GetFormAt<MpActor>(0xff0ffff1);
   merchant.SetServerControlled(true);
