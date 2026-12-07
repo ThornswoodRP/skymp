@@ -124,6 +124,7 @@ function newWorld() {
       r.isDead = function () { return r.dead; };
       // A reset returns a placeAtMe actor to where it was made: the person.
       r.resurrect = function () { w.calls.push(['resurrect', id]); r.pos = PLAYER.slice(); return Promise.resolve(); };
+      r.allowPCDialogue = function (talk) { w.calls.push(['allowPCDialogue', id, talk]); };
     }
     w.refs.set(id, r);
     return r;
@@ -177,8 +178,11 @@ function stage(line) { return line.split(' ')[2]; }
     ['applyTints', A, { name: 'Guard' }],
     ['enable', A, false],
     ['resurrect', A],
+    ['allowPCDialogue', A, false],
     ['setPosition', A].concat(TARGET),
   ];
+  // allowPCDialogue is Thornswood #4584's, for a character with an appearance
+  // (test-person-no-talk.js); the rest is the list before the logging.
   yes('A1 the same engine calls, in the same order, as before the logging: ' + JSON.stringify(env.calls),
       JSON.stringify(env.calls) === JSON.stringify(want));
   yes('A2 the callback runs once, after the put-back', called === 1);
