@@ -13,6 +13,7 @@ public:
 
 private:
   void OnFireSuccess(WorldState* worldState) override;
+  void OnFireBlocked(WorldState* worldState) override;
 
   uint32_t refrId = 0;
   uint32_t baseId = 0;

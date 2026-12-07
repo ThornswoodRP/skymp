@@ -1,5 +1,8 @@
 #include "DropItemEvent.h"
 
+#include "MpActor.h"
+#include "WorldState.h"
+
 DropItemEvent::DropItemEvent(uint32_t refrId_, uint32_t baseId_,
                              uint32_t count_)
   : refrId(refrId_)
@@ -29,4 +32,11 @@ std::string DropItemEvent::GetArgumentsJsonArray() const
 void DropItemEvent::OnFireSuccess(WorldState*)
 {
   // Do nothing. Handled in MpActor
+}
+
+// THORNSWOOD PATCH (Thornswood #8300). See PutItemEvent::OnFireBlocked. The
+// dropper is refrId, the actor MpActor::DropItem fired this for.
+void DropItemEvent::OnFireBlocked(WorldState* worldState)
+{
+  worldState->GetFormAt<MpActor>(refrId).SendInventoryUpdate();
 }
