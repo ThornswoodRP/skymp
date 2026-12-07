@@ -194,6 +194,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
   exports.Set("ScampServer", func);
 
   exports.Set("writeLogs", Napi::Function::New(env, WriteLogs));
+  exports.Set("writeFileWhole",
+              Napi::Function::New(env, WriteFileWholeExport));
   return exports;
 }
 
@@ -650,6 +652,14 @@ Napi::Value ScampServer::WritePrivateEconomyLedger(const Napi::CallbackInfo& inf
 // runs. WholeFileWrite.h says how and why. Throws, and leaves the file as it
 // was, when it cannot.
 Napi::Value ScampServer::WriteFileWhole(const Napi::CallbackInfo& info)
+{
+  return WriteFileWholeExport(info);
+}
+
+// The same write as the addon's export, writeFileWhole(path, text), which
+// needs no ScampServer: the server writes data/manifest.json at start before
+// it makes one (Thornswood #4624).
+Napi::Value ScampServer::WriteFileWholeExport(const Napi::CallbackInfo& info)
 {
   try {
     const auto path = NapiHelper::ExtractString(info[0], "path");
