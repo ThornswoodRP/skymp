@@ -30,9 +30,14 @@
   +0x307 is where a race that cannot be pickpocketed lands: while the player
   sneaks at an actor who is not a teammate, it writes no line at all (the
   Talk line, sTalk at +0x330, is only for somebody not sneaking or a
-  teammate). Every playable race allows pickpocketing, and an NPC and a
-  person share those races, so the race cannot carry the rule, and nothing
-  on the reference can either.
+  teammate). 24917 is named by that use: asked of the player, it opens
+  Pickpocket and closes Talk for anybody but a teammate, which is what
+  sneaking does in the game; the earlier reading of this function for
+  Thornswood #4584 named it the same way.
+
+  Every playable race allows pickpocketing, and an NPC and a person share
+  those races, so the race cannot carry the rule, and nothing on the
+  reference can either.
 
   So the game's own three checks stay as they are, and a fourth is added
   where all three have passed: is this actor a person's character. A
