@@ -8,8 +8,11 @@
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
 #include "PendingSaveBatch.h"
+#include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "Quests.h"
+#include "libespm/ACHR.h"
+#include "libespm/Convert.h"
 #include "libespm/GroupUtils.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -136,6 +139,7 @@ struct WorldState::Impl
   std::shared_ptr<IPapyrusCompatibilityPolicy> policy;
   std::unique_ptr<Quests> quests;
   std::unique_ptr<MagicEffectScripts> magicEffectScripts;
+  std::unique_ptr<GlobalVariables> globalVariables;
   std::unordered_map<uint32_t, MpChangeForm> changeFormsForDeferredLoad;
   bool chunkLoadingInProgress = false;
   bool formLoadingInProgress = false;
@@ -150,6 +154,10 @@ struct WorldState::Impl
     allFormsByModIndexCache;
   std::vector<uint32_t> attachEspmRecordFailures;
   std::optional<std::vector<uint32_t>> placedActorIds;
+  // THORNSWOOD (Thornswood #8376). Placed actors by base, for
+  // CountDeadActorsOfBase.
+  std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>
+    placedActorsByBase;
   std::unordered_set<uint32_t> npcPlacementExclusions;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
@@ -210,6 +218,7 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
   pImpl->placedActorIds.reset();
+  pImpl->placedActorsByBase.reset();
 }
 
 void WorldState::AttachSaveStorage(
@@ -1357,6 +1366,64 @@ MagicEffectScripts& WorldState::GetMagicEffectScripts()
     pImpl->magicEffectScripts = std::make_unique<MagicEffectScripts>(*this);
   }
   return *pImpl->magicEffectScripts;
+}
+
+GlobalVariables& WorldState::GetGlobalVariables()
+{
+  if (!pImpl->globalVariables) {
+    pImpl->globalVariables = std::make_unique<GlobalVariables>(*this);
+  }
+  return *pImpl->globalVariables;
+}
+
+uint32_t WorldState::CountDeadActorsOfBase(uint32_t baseId)
+{
+  uint32_t dead = 0;
+  for (auto& [formId, form] : forms) {
+    auto actor = dynamic_cast<MpActor*>(form.get());
+    if (actor && actor->GetBaseId() == baseId && actor->IsDead()) {
+      ++dead;
+    }
+  }
+  if (!espm) {
+    return dead;
+  }
+
+  auto& br = espm->GetBrowser();
+  if (!pImpl->placedActorsByBase) {
+    pImpl->placedActorsByBase.emplace();
+    for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
+      auto achr = espm::Convert<espm::ACHR>(lookup.rec);
+      if (!achr) {
+        continue;
+      }
+      const auto base = lookup.ToGlobalId(achr->GetData(GetEspmCache()).baseId);
+      (*pImpl->placedActorsByBase)[base].push_back(
+        lookup.ToGlobalId(achr->GetId()));
+    }
+  }
+
+  // A placed actor that is not loaded is as its saved state says, and with
+  // none, as its record says.
+  auto it = pImpl->placedActorsByBase->find(baseId);
+  if (it == pImpl->placedActorsByBase->end()) {
+    return dead;
+  }
+  for (auto refId : it->second) {
+    if (forms.count(refId)) {
+      continue;
+    }
+    auto saved = pImpl->changeFormsForDeferredLoad.find(refId);
+    if (saved != pImpl->changeFormsForDeferredLoad.end()) {
+      dead += saved->second.isDead ? 1 : 0;
+      continue;
+    }
+    auto achr = espm::Convert<espm::ACHR>(br.LookupById(refId).rec);
+    if (achr && achr->StartsDead()) {
+      ++dead;
+    }
+  }
+  return dead;
 }
 
 MpActor* WorldState::FindDefaultActor(int32_t stackId) const

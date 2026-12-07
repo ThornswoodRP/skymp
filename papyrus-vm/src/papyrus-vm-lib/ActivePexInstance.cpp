@@ -140,7 +140,10 @@ Object::PropInfo* ActivePexInstance::GetProperty(
 
 const std::string& ActivePexInstance::GetSourcePexName() const
 {
-  if (!sourcePex.fn()) {
+  // THORNSWOOD PATCH (Thornswood #8376). An instance whose script was never
+  // loaded (a parent script the storage does not have) has no loader at
+  // all, and calling it threw bad_function_call.
+  if (!sourcePex.fn || !sourcePex.fn()) {
     static const std::string kEmptyName = "";
     return kEmptyName;
   }

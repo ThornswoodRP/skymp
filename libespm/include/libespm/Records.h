@@ -13,6 +13,7 @@
 #include "FACT.h"
 #include "FLOR.h"
 #include "FLST.h"
+#include "GLOB.h"
 #include "GMST.h"
 #include "IDLE.h"
 #include "INGR.h"

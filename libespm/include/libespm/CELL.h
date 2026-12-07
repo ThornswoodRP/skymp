@@ -25,6 +25,14 @@ public:
   struct Data
   {
     uint16_t flags = 0;
+    // THORNSWOOD (Thornswood #8376). XLCN, the location the cell is in, or
+    // 0: what GetInCurrentLoc and GetIsEditorLocation read. Many
+    // wilderness cells have none.
+    uint32_t locationId = 0;
+    // XCLC, an exterior cell's grid position in its worldspace.
+    bool hasGrid = false;
+    int32_t gridX = 0;
+    int32_t gridY = 0;
   };
 
   Data GetData(CompressedFieldsCache& cache) const noexcept;
