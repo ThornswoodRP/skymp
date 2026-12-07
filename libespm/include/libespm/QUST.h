@@ -133,7 +133,9 @@ public:
       StoresText = 0x100,
       AllowReserved = 0x200,
       Protected = 0x400,
-      NoFillType = 0x800,
+      // THORNSWOOD (Thornswood #8375). Bit 11 is "Forced By Aliases" (an
+      // alias filled only by another alias's ALFI), not a missing fill type.
+      ForcedByAliases = 0x800,
       AllowDestroyed = 0x1000,
       Closest = 0x2000,
       UsesStoredText = 0x4000,
@@ -162,6 +164,18 @@ public:
     uint32_t aliasCreatedObject;
     uint32_t createAt;
     Level createLevel;
+    // THORNSWOOD (Thornswood #8375). An alias id can be 0, so each field
+    // that names one says whether the record has it. ALCA is the alias the
+    // object is created at (or in, when createIn) and a create flag.
+    bool hasForcedIntoAlias = false;
+    bool hasCreateAt = false;
+    int16_t createAtAlias = -1;
+    bool createIn = false;
+    bool hasExternalAlias = false;
+    bool hasReferenceAliasLocation = false;
+    bool hasNearAlias = false;
+    // The alias's own conditions (Match Conditions), in record order.
+    std::vector<CTDA> conditions;
     uint32_t externalAliasReference;
     uint32_t externalAlias;
     uint32_t referenceAliasLocation;
@@ -175,7 +189,6 @@ public:
     uint32_t nearAlias;
     uint32_t nearType;
     uint32_t aliasUniqueActor;
-    // skip vector<CTDA>
     uint32_t keywordsCount;
     std::vector<uint32_t> keywords;
     uint32_t containersCount;

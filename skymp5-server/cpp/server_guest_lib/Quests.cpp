@@ -1,6 +1,7 @@
 #include "Quests.h"
 
 #include "MpActor.h"
+#include "QuestAliasFills.h"
 #include "ScriptVariablesHolder.h"
 #include "WorldState.h"
 #include "libespm/ACHR.h"
@@ -15,6 +16,13 @@ namespace {
 // The player's own reference in Skyrim.esm. An alias forced to it is the
 // single player's, and on the server nobody is that one person.
 constexpr uint32_t kQuestsPlayerRefId = 0x14;
+
+// Why an alias filled from the event that starts its quest is empty
+// (Thornswood #8375).
+constexpr const char* kQuestsFromEventReason =
+  "is filled from the story manager event that starts the quest; a quest "
+  "started any other way leaves it empty, as in the game, and the server "
+  "sends no story manager events";
 }
 
 std::string FindMissingScript(VirtualMachine& vm, const std::string& name)
@@ -60,7 +68,12 @@ const char* AliasGameObject::GetStringID()
 
 bool AliasGameObject::IsOptional() const noexcept
 {
-  return (record.flags & espm::QUST::Alias::Optional) != 0;
+  return HasFlag(espm::QUST::Alias::Optional);
+}
+
+bool AliasGameObject::HasFlag(uint32_t flag) const noexcept
+{
+  return (record.flags & flag) != 0;
 }
 
 void AliasGameObject::ForceTo(uint32_t formId)
@@ -138,10 +151,33 @@ std::shared_ptr<AliasGameObject> QuestGameObject::GetAlias(
   return nullptr;
 }
 
-std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias)
+// THORNSWOOD (Thornswood #8375). An alias is filled the way its record
+// says, as the game fills it. The fill kinds, from xEdit's QUST definition
+// and measured on Skyrim.esm and its four masters (2272 quests, 7 Dec 2026):
+// - a reference alias: a specific reference (ALFR), a unique actor (ALUA),
+//   a reference of a location ref type in a location alias's location
+//   (ALFA + ALRT), another quest's alias (ALEQ + ALEA), an object created
+//   at or in another alias's reference (ALCO + ALCA), a reference linked to
+//   another alias's reference (ALNA), a reference from the event that
+//   starts the quest (ALFE), or any reference its conditions hold for;
+// - a location alias: a specific location (ALFL), the location of a
+//   reference alias's reference or its first parent with a keyword (ALFA +
+//   KNAM), another quest's alias, a location from the starting event, or
+//   any location its conditions hold for;
+// - "Forced By Aliases": filled only when another alias that fills forces
+//   its reference into it (ALFI);
+// - none of these and no conditions: nothing fills it but a script
+//   (ForceRefTo), and a required one stops the quest, as in the game.
+// A search (a location's reference, a linked reference, conditions) skips
+// what the alias may not take (MayTake) and takes the first match in form
+// id order, or the nearest to the person the quest starts for when the
+// alias says Closest.
+std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias,
+                                                 MpActor* startedBy)
 {
   const auto& r = alias.GetRecord();
   auto& br = quests.GetWorldState().GetEspm().GetBrowser();
+  auto& world = quests.GetAliasWorld();
 
   if (alias.IsLocationAlias()) {
     if (r.aliasForcedLocation) {
@@ -150,10 +186,43 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias)
       if (!lookup.rec || lookup.rec->GetType() != "LCTN") {
         return fmt::format("is forced to {:x}, which is not a location", id);
       }
-      alias.ForceTo(id);
+      Put(alias, id);
       return std::nullopt;
     }
-  } else if (r.aliasForcedReference) {
+    if (r.externalAliasReference) {
+      return FillExternal(alias);
+    }
+    if (r.hasReferenceAliasLocation) {
+      const auto refAliasId = static_cast<int32_t>(r.referenceAliasLocation);
+      auto refAlias = GetAlias(refAliasId);
+      const uint32_t ref = refAlias ? refAlias->GetFilledId() : 0;
+      if (!ref) {
+        return fmt::format(
+          "is the location of reference alias {}, which is empty", refAliasId);
+      }
+      const uint32_t keyword = r.keyword ? record.ToGlobalId(r.keyword) : 0;
+      const uint32_t location = world.LocationOrParentWithKeyword(
+        world.CurrentLocationOf(ref), keyword);
+      if (!location) {
+        return fmt::format("is the location of {:x} (reference alias {}){}, "
+                           "and it has none",
+                           ref, refAliasId,
+                           keyword ? fmt::format(" with keyword {:x}", keyword)
+                                   : std::string());
+      }
+      Put(alias, location);
+      return std::nullopt;
+    }
+    if (r.fromEvent) {
+      return kQuestsFromEventReason;
+    }
+    if (r.conditions.empty()) {
+      return "has no fill and no conditions, so only a script fills it";
+    }
+    return FillFirstMatch(alias, world.Locations(), startedBy, "no location");
+  }
+
+  if (r.aliasForcedReference) {
     const uint32_t id = record.ToGlobalId(r.aliasForcedReference);
     if (id == kQuestsPlayerRefId) {
       return "is forced to the player's own reference, and nobody is that "
@@ -165,9 +234,10 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias)
       return fmt::format("is forced to {:x}, which is not a placed reference",
                          id);
     }
-    alias.ForceTo(id);
+    Put(alias, id);
     return std::nullopt;
-  } else if (r.aliasUniqueActor) {
+  }
+  if (r.aliasUniqueActor) {
     const uint32_t baseId = record.ToGlobalId(r.aliasUniqueActor);
     const uint32_t refId = quests.FindUniqueActorReference(baseId);
     if (!refId) {
@@ -175,30 +245,220 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias)
                          "reference",
                          baseId);
     }
-    alias.ForceTo(refId);
+    Put(alias, refId);
     return std::nullopt;
   }
-
   if (r.aliasCreatedObject) {
-    return "is filled by creating an object, which the server can't do yet";
+    // Not filled here, and the reason is measured, not missing work: a
+    // created object is a form the server saves, and the quest that made
+    // it is not saved (Thornswood #8377), so every restart would create
+    // another; an object created in a container's inventory is also an
+    // item whose reference the server does not keep once it is in an
+    // inventory.
+    return fmt::format(
+      "is filled by creating {:x} {} alias {}'s reference, which waits on "
+      "the quest being kept across restarts (Thornswood #8377){}",
+      record.ToGlobalId(r.aliasCreatedObject), r.createIn ? "in" : "at",
+      r.createAtAlias,
+      r.createIn ? " and on an item keeping its reference in an inventory"
+                 : "");
   }
   if (r.externalAliasReference) {
-    return "is filled from another quest's alias, which the server can't do "
-           "yet";
+    return FillExternal(alias);
   }
-  if (r.referenceAliasLocation || r.locationAliasReference) {
-    return "is filled from another alias's location or reference, which the "
-           "server can't do yet";
+  if (r.hasReferenceAliasLocation) {
+    const auto locAliasId = static_cast<int32_t>(r.referenceAliasLocation);
+    auto locAlias = GetAlias(locAliasId);
+    const uint32_t location = locAlias ? locAlias->GetFilledId() : 0;
+    if (!location) {
+      return fmt::format(
+        "is a reference of location alias {}'s location, which is empty",
+        locAliasId);
+    }
+    const uint32_t refType =
+      r.aliasReferenceType ? record.ToGlobalId(r.aliasReferenceType) : 0;
+    return FillFirstMatch(
+      alias, world.RefsOfTypeIn(location, refType), startedBy,
+      fmt::format("no reference of location ref type {:x} in {:x}", refType,
+                  location));
   }
   if (r.fromEvent) {
-    return "is filled from the event that starts the quest, which the server "
-           "can't do yet";
+    return kQuestsFromEventReason;
   }
-  if (r.nearAlias) {
-    return "is filled by what is near another alias, which the server can't "
-           "do yet";
+  if (r.hasNearAlias) {
+    const auto nearAliasId = static_cast<int32_t>(r.nearAlias);
+    auto nearAlias = GetAlias(nearAliasId);
+    const uint32_t host = nearAlias ? nearAlias->GetFilledId() : 0;
+    if (!host) {
+      return fmt::format(
+        "is a reference linked to alias {}'s reference, which is empty",
+        nearAliasId);
+    }
+    return FillFirstMatch(alias, world.LinkedRefChildren(host), startedBy,
+                          fmt::format("no reference linked to {:x} (alias {})",
+                                      host, nearAliasId));
   }
-  return "is filled by its conditions, which the server can't do yet";
+  if (r.conditions.empty()) {
+    return "has no fill and no conditions, so only a script fills it";
+  }
+  if (alias.HasFlag(espm::QUST::Alias::InLoadedArea)) {
+    // The loaded area is the game's around its one player; on the server
+    // it is around the person the quest starts for.
+    if (!startedBy) {
+      return "is filled from the loaded area, which is around the person "
+             "the quest starts for, and it starts for nobody";
+    }
+    auto& worldState = quests.GetWorldState();
+    const auto& pos = startedBy->GetPos();
+    std::vector<uint32_t> nearby;
+    for (auto refr : worldState.GetNeighborsByPosition(
+           startedBy->GetCellOrWorld().ToFormId(worldState.espmFiles),
+           static_cast<int16_t>(pos.x / 4096),
+           static_cast<int16_t>(pos.y / 4096))) {
+      nearby.push_back(refr->GetFormId());
+    }
+    std::sort(nearby.begin(), nearby.end());
+    return FillFirstMatch(alias, nearby, startedBy,
+                          "no reference in the loaded area");
+  }
+  return FillFirstMatch(alias, world.PersistentRefs(), startedBy,
+                        "no persistent reference");
+}
+
+std::optional<std::string> QuestGameObject::FillExternal(
+  AliasGameObject& alias)
+{
+  const auto& r = alias.GetRecord();
+  const uint32_t otherId = record.ToGlobalId(r.externalAliasReference);
+  const auto otherAliasId = static_cast<int32_t>(r.externalAlias);
+  auto other = quests.Get(otherId);
+  if (!other) {
+    return fmt::format("is quest {:x}'s alias {}, and {:x} is not a quest",
+                       otherId, otherAliasId, otherId);
+  }
+  if (!other->IsRunning()) {
+    return fmt::format("is {}'s alias {}, and that quest is not running",
+                       other->GetStringID(), otherAliasId);
+  }
+  auto otherAlias = other->GetAlias(otherAliasId);
+  if (!otherAlias || !otherAlias->GetFilledId()) {
+    return fmt::format("is {}'s alias {}, which is empty",
+                       other->GetStringID(), otherAliasId);
+  }
+  Put(alias, otherAlias->GetFilledId());
+  return std::nullopt;
+}
+
+std::optional<std::string> QuestGameObject::FillFirstMatch(
+  AliasGameObject& alias, const std::vector<uint32_t>& candidates,
+  MpActor* startedBy, const std::string& whatWasSearched)
+{
+  const auto& conditionList = alias.GetRecord().conditions;
+  QuestAliasConditions conditions(quests.GetAliasWorld(), *this);
+  const bool closest = startedBy && alias.HasFlag(espm::QUST::Alias::Closest);
+  auto& worldState = quests.GetWorldState();
+
+  uint32_t found = 0;
+  float foundDistance = 0.f;
+  for (auto id : candidates) {
+    std::string whyUnknown;
+    auto holds =
+      conditions.Hold(conditionList, id, alias.IsLocationAlias(), &whyUnknown);
+    if (!holds) {
+      return whyUnknown;
+    }
+    if (!*holds || !MayTake(alias, id)) {
+      continue;
+    }
+    if (!closest) {
+      found = id;
+      break;
+    }
+    auto refr =
+      dynamic_cast<MpObjectReference*>(worldState.LookupFormById(id).get());
+    if (!refr || refr->GetCellOrWorld() != startedBy->GetCellOrWorld()) {
+      continue;
+    }
+    const float distance = (refr->GetPos() - startedBy->GetPos()).Length();
+    if (!found || distance < foundDistance) {
+      found = id;
+      foundDistance = distance;
+    }
+  }
+  if (!found) {
+    return fmt::format("found {} that its conditions hold for and it may "
+                       "take",
+                       whatWasSearched);
+  }
+  Put(alias, found);
+  return std::nullopt;
+}
+
+bool QuestGameObject::MayTake(AliasGameObject& alias, uint32_t id)
+{
+  using Flags = espm::QUST::Alias::AliasFlags;
+  if (!alias.HasFlag(Flags::AllowReuseInQuest)) {
+    for (auto& other : aliases) {
+      if (other.get() != &alias && other->GetFilledId() == id) {
+        return false;
+      }
+    }
+  }
+  if (auto reserver = quests.ReservedBy(id)) {
+    if (reserver->GetQuest() != this && !alias.HasFlag(Flags::AllowReserved)) {
+      return false;
+    }
+  }
+  if (alias.IsLocationAlias()) {
+    return true;
+  }
+
+  auto& worldState = quests.GetWorldState();
+  auto refr =
+    dynamic_cast<MpObjectReference*>(worldState.LookupFormById(id).get());
+  if (refr) {
+    if (refr->IsDeleted()) {
+      return false;
+    }
+    if (refr->IsDisabled() && !alias.HasFlag(Flags::AllowDisabled)) {
+      return false;
+    }
+    auto actor = refr->AsActor();
+    if (actor && actor->IsDead() && !alias.HasFlag(Flags::AllowDead)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Not a form the server loads (it skips a reference that starts
+  // disabled): the record says.
+  auto lookup = worldState.GetEspm().GetBrowser().LookupById(id);
+  if (!lookup.rec) {
+    return false;
+  }
+  constexpr uint32_t kInitiallyDisabled = 0x800;
+  constexpr uint32_t kStartsDead = 0x200;
+  if ((lookup.rec->GetFlags() & kInitiallyDisabled) &&
+      !alias.HasFlag(Flags::AllowDisabled)) {
+    return false;
+  }
+  if (lookup.rec->GetType() == "ACHR" &&
+      (lookup.rec->GetFlags() & kStartsDead) &&
+      !alias.HasFlag(Flags::AllowDead)) {
+    return false;
+  }
+  return true;
+}
+
+void QuestGameObject::Put(AliasGameObject& alias, uint32_t id)
+{
+  alias.ForceTo(id);
+  const auto& r = alias.GetRecord();
+  if (r.hasForcedIntoAlias) {
+    if (auto target = GetAlias(static_cast<int32_t>(r.forcedIntoAlias))) {
+      target->ForceTo(id);
+    }
+  }
 }
 
 std::vector<std::string> QuestGameObject::ScriptNames(
@@ -272,25 +532,57 @@ bool QuestGameObject::Start(MpActor* startedBy)
     return true;
   }
 
-  for (auto& alias : aliases) {
-    auto whyNot = Fill(*alias);
-    if (!whyNot) {
-      continue;
-    }
-    if (alias->IsOptional()) {
-      spdlog::debug("{}: optional {} is left empty, it {}", GetStringID(),
-                    alias->GetStringID(), *whyNot);
-      continue;
-    }
+  using Flags = espm::QUST::Alias::AliasFlags;
+  auto refuse = [&](AliasGameObject& alias, const std::string& whyNot) {
     spdlog::info("{} did not start: its required {} {}", GetStringID(),
-                 alias->GetStringID(), *whyNot);
+                 alias.GetStringID(), whyNot);
     for (auto& filled : aliases) {
       filled->Clear();
     }
     return false;
+  };
+
+  {
+    // A fill reads the references it may take, persistent ones from across
+    // the world among them, and loads them to read them. Loading one is not
+    // somebody arriving near it, so the chunks around it stay unloaded
+    // (Thornswood #8375: the start-game fills loaded most of the world).
+    WorldState::ChunkDiscoveryDeferral readOnly(quests.GetWorldState());
+    for (auto& alias : aliases) {
+      // An alias another alias forced its reference into (ALFI) is filled
+      // already; one "Forced By Aliases" is filled by nothing else.
+      if (alias->GetFilledId() ||
+          (!alias->IsLocationAlias() &&
+           alias->HasFlag(Flags::ForcedByAliases))) {
+        continue;
+      }
+      auto whyNot = Fill(*alias, startedBy);
+      if (!whyNot) {
+        continue;
+      }
+      if (alias->IsOptional()) {
+        spdlog::debug("{}: optional {} is left empty, it {}", GetStringID(),
+                      alias->GetStringID(), *whyNot);
+        continue;
+      }
+      return refuse(*alias, *whyNot);
+    }
+    for (auto& alias : aliases) {
+      if (!alias->GetFilledId() && !alias->IsOptional()) {
+        return refuse(*alias,
+                      "is filled only by another alias forcing its reference "
+                      "into it, and none did");
+      }
+    }
   }
 
   running = true;
+  for (auto& alias : aliases) {
+    if (alias->GetFilledId() &&
+        alias->HasFlag(Flags::ReservesLocationOrReference)) {
+      quests.Reserve(alias.get(), alias->GetFilledId());
+    }
+  }
 
   const bool firstStart = !scriptsAttached;
   if (firstStart) {
@@ -343,6 +635,7 @@ void QuestGameObject::Stop()
     return;
   }
   running = false;
+  quests.ReleaseReservations(this);
   for (auto& alias : aliases) {
     alias->Clear();
     alias->scripts.clear();
@@ -490,6 +783,38 @@ Quests::Quests(WorldState& worldState_)
 {
 }
 
+Quests::~Quests() = default;
+
+QuestAliasWorld& Quests::GetAliasWorld()
+{
+  if (!aliasWorld) {
+    aliasWorld = std::make_unique<QuestAliasWorld>(worldState);
+  }
+  return *aliasWorld;
+}
+
+AliasGameObject* Quests::ReservedBy(uint32_t id) const
+{
+  auto it = reservations.find(id);
+  return it == reservations.end() ? nullptr : it->second;
+}
+
+void Quests::Reserve(AliasGameObject* alias, uint32_t id)
+{
+  reservations.emplace(id, alias);
+}
+
+void Quests::ReleaseReservations(QuestGameObject* quest)
+{
+  for (auto it = reservations.begin(); it != reservations.end();) {
+    if (it->second->GetQuest() == quest) {
+      it = reservations.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
 std::shared_ptr<QuestGameObject> Quests::Get(uint32_t questFormId)
 {
   auto it = quests.find(questFormId);
@@ -524,6 +849,7 @@ void Quests::StartGameEnabledQuests()
   }
   std::sort(ids.begin(), ids.end());
 
+  const size_t npcsBefore = worldState.GetLoadedNpcIds().size();
   size_t startGameEnabled = 0, started = 0;
   for (auto id : ids) {
     auto quest = Get(id);
@@ -536,8 +862,9 @@ void Quests::StartGameEnabledQuests()
     }
   }
   spdlog::info("Quests: {} of the {} quests that start with the game "
-               "started on the server",
-               started, startGameEnabled);
+               "started on the server; their fills loaded {} NPCs",
+               started, startGameEnabled,
+               worldState.GetLoadedNpcIds().size() - npcsBefore);
 }
 
 std::vector<std::shared_ptr<AliasGameObject>> Quests::AliasesHolding(
