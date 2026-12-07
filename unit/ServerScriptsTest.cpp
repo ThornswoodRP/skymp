@@ -1,6 +1,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "GameClock.h"
 #include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
@@ -742,6 +743,39 @@ TEST_CASE("A quest stage's log entry can ask a global variable, which "
   // Not a global.
   REQUIRE_FALSE(server.World().GetGlobalVariables().Get(kDa08));
   REQUIRE_FALSE(server.World().GetGlobalVariables().Set(kDa08, 1.f));
+}
+
+// Thornswood #8449: the calendar globals are the server's game clock, the
+// same date, hour and days the clients' TimeService sets, and a script does
+// not move them.
+TEST_CASE("The calendar globals read the game clock", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(FragmentsReportingNames("QF_DA08_0004A37B", {}));
+  auto& globals = server.World().GetGlobalVariables();
+
+  auto before = GameClock::Now();
+  auto daysPassed = globals.Get(GameClock::kGameDaysPassed);
+  auto year = globals.Get(GameClock::kGameYear);
+  auto month = globals.Get(GameClock::kGameMonth);
+  auto day = globals.Get(GameClock::kGameDay);
+  auto hour = globals.Get(GameClock::kGameHour);
+  auto after = GameClock::Now();
+  REQUIRE(daysPassed);
+  REQUIRE(*daysPassed >= static_cast<float>(before.daysPassed) - 0.001f);
+  REQUIRE(*daysPassed <= static_cast<float>(after.daysPassed) + 0.001f);
+  REQUIRE(year == static_cast<float>(after.year));
+  REQUIRE(month == static_cast<float>(after.month));
+  REQUIRE(day == static_cast<float>(after.day));
+  REQUIRE(hour);
+  REQUIRE(*hour >= 0.f);
+  REQUIRE(*hour < 24.f);
+
+  REQUIRE_FALSE(globals.Set(GameClock::kGameHour, 3.f));
+  REQUIRE_FALSE(globals.Set(GameClock::kGameDaysPassed, 1.f));
+  auto stillDays = globals.Get(GameClock::kGameDaysPassed);
+  REQUIRE(stillDays);
+  REQUIRE(*stillDays > 340.f);
 }
 
 TEST_CASE("A quest stage's log entry that asks about the player asks about "

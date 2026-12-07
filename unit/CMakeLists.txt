@@ -74,6 +74,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The server's game clock, the clients' calendar (Thornswood #8449).
+  add_executable(game-clock-test "${CMAKE_SOURCE_DIR}/misc/tests/game_clock_test.cpp")
+  target_include_directories(game-clock-test PRIVATE "${CMAKE_SOURCE_DIR}/skymp5-server/cpp/server_guest_lib")
+  apply_default_settings(TARGETS game-clock-test)
+  add_test(NAME game_clock COMMAND game-clock-test)
+
   # Which plugins SkyrimPlatform preloads in SKSE's preload phase (Thornswood
   # #7524), on the real file system.
   add_executable(preload-list-test "${CMAKE_SOURCE_DIR}/misc/tests/preload_list_test.cpp")
