@@ -669,7 +669,12 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
   const uint32_t poisonBase = poisonRef.GetBaseId();
   auto& barrel = world.GetFormAt<MpObjectReference>(kBarrel);
   REQUIRE(world.GetItemHolder(poison) == kBarrel);
-  barrel.RemoveItems({ Inventory::Entry(poisonBase, 1) }, &person);
+  auto inBarrel = std::find_if(
+    barrel.GetInventory().entries.begin(),
+    barrel.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == poison; });
+  REQUIRE(inBarrel != barrel.GetInventory().entries.end());
+  barrel.RemoveItems({ Inventory::Entry(*inBarrel) }, &person);
   REQUIRE(world.GetItemHolder(poison) == person.GetFormId());
 
   // Dropped, the reference is back in the world where the person stands.
