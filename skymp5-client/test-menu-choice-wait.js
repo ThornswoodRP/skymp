@@ -22,10 +22,13 @@
 //   3. the pick logs in as the profile picked, once;
 //   4. a second pick after that is not taken;
 //   5. a pick that is not a profile id is not taken, and the wait goes on;
-//   6. without chooseAtMenu the settings' profileId logs in at once, as before.
+//   6. without chooseAtMenu the settings' profileId logs in at once, as before;
+//   7. a pick made before authNeeded is held and taken when it comes, once
+//      (Thornswood #8178), and a pick after a login is never a second login;
+//   8. only a profile id is held.
 //
-// AUTH=<file> runs it against another copy; against the code before the
-// change case 1 fails.
+// AUTH=<file> runs it against another copy; against the code before #7687
+// case 1 fails, and against the code before #8178 case 7 fails.
 'use strict';
 
 const fs = require('fs');
@@ -169,6 +172,28 @@ const b = rig({ 'skymp5-client': { gameData: { profileId: 7 } } });
 b.fire('authNeeded');
 yes('without chooseAtMenu the settings\' profileId logs in at once',
   b.attempts.length === 1 && b.attempts[0].authGameData.local.profileId === 7);
+
+// 7. Thornswood #8178: the pick comes before the client's authNeeded.
+const c = rig({ 'skymp5-client': { gameData: { chooseAtMenu: true, profileId: 7 } } });
+c.say('thornswood', 'select', 21);
+c.say('thornswood', 'select', 22);
+yes('a pick before authNeeded logs nobody in yet', c.attempts.length === 0 && c.threw === null);
+c.fire('authNeeded');
+yes('authNeeded takes the pick made before it, once, with nothing said again',
+  c.attempts.length === 1 && c.attempts[0].authGameData.local.profileId === 21);
+c.say('thornswood', 'select', 21);
+c.say('thornswood', 'select', 23);
+for (let s = 0; s < 60; s++) { clock += 1000; c.tick(); }
+yes('a pick after that is not a second login', c.attempts.length === 1 && c.threw === null);
+
+// 8. A pick that is not a profile id before authNeeded is not held.
+const d = rig({ 'skymp5-client': { gameData: { chooseAtMenu: true, profileId: 7 } } });
+d.say('thornswood', 'select', 'nobody');
+d.say('thornswood', 'select', 0);
+d.fire('authNeeded');
+yes('a held pick must be a profile id: the wait goes on', d.attempts.length === 0);
+d.say('thornswood', 'select', 31);
+yes('and the pick after the wait began is taken', d.attempts.length === 1 && d.attempts[0].authGameData.local.profileId === 31);
 
 Date.now = realNow;
 console.log(pass + ' passed, ' + fail + ' failed');
