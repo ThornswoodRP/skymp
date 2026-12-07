@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <simdjson.h>
@@ -278,6 +279,24 @@ public:
     wrong piece. Only an entry that names no stack goes on to the others.
   */
   std::vector<Entry> ResolveRemoval(const std::vector<Entry>& wanted) const;
+
+  /*
+    THORNSWOOD PATCH (Thornswood #8390). The stacks a game script's
+    RemoveItem takes: up to count of baseId (all of it for kAllOfIt), from
+    every stack GetItemCount counts. Plain stacks go first, then the other
+    stacks nobody wears (named, tempered, enchanted, poisoned, a soul), then
+    worn ones, each pass in the order the stacks sit, so a removal the plain
+    stacks cover leaves every named and worn piece where it is. With
+    keepNpcEquipment, stacks marked npcEquipment are left out, as
+    MpObjectReference::RemoveItems refuses to give them to anybody. Asking
+    for more than there is takes what there is. The answer is the stacks to
+    take, each with its own extra and the count to take from it, to hand to
+    RemoveItems; nothing here changes the inventory.
+  */
+  static constexpr uint64_t kAllOfIt = std::numeric_limits<uint64_t>::max();
+  std::vector<Entry> StacksForScriptRemoval(uint32_t baseId, uint64_t count,
+                                            bool keepNpcEquipment) const;
+
   bool HasItem(uint32_t baseId) const;
 
   // THORNSWOOD PATCH (Thornswood #8355). Each stack holds at most what
