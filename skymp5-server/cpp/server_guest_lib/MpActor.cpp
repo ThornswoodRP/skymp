@@ -122,6 +122,31 @@ struct MpActor::Impl
   uint64_t runtimeLifeIdentity = 0;
   bool hostedAuthorityReleased = false;
   uint64_t godModeRuntime = 0;
+
+  // THORNSWOOD PATCH (Thornswood #8391). See MpActor::StartValueOverTime.
+  // Keyed by an id no other actor's entry ever has, so a tick queued for an
+  // actor that was since replaced at the same form id finds nothing.
+  struct ValueOverTime
+  {
+    espm::ActorValue av = espm::ActorValue::None;
+    float perSecond = 0.f;
+    bool detrimental = false;
+    bool noDeathDispel = false;
+    uint32_t secondsLeft = 0;
+    std::optional<uint32_t> timerId;
+  };
+  std::map<uint64_t, ValueOverTime> valuesOverTime;
+
+  // THORNSWOOD PATCH (Thornswood #8408). See MpActor::StartHeldValueChange.
+  struct HeldValueChange
+  {
+    espm::ActorValue av = espm::ActorValue::None;
+    float maxDelta = 0.f;
+    float currentDelta = 0.f;
+    bool noDeathDispel = false;
+    std::optional<uint32_t> timerId;
+  };
+  std::map<uint64_t, HeldValueChange> heldValueChanges;
 };
 
 namespace {
@@ -1555,6 +1580,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   }
   ReleaseHostedActors();
   InvalidateRuntimeIdentity();
+  // THORNSWOOD PATCH (Thornswood #8391). Values over time belong to the
+  // state the new change form replaces; it carries none of its own.
+  EndValuesOverTime(false);
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -2181,6 +2209,10 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
     nextGeneration = saved.is_null() ? 1 : saved.get<int64_t>() + 1;
   }
 
+  // THORNSWOOD PATCH (Thornswood #8391). Death ends the values over time it
+  // dispels, as the game's does, before anything else of the death runs.
+  if (isDead && !IsDead())
+    EndValuesOverTime(true);
   if (isDead != IsDead()) InvalidateRuntimeIdentity(isDead);
   const auto runtimeIdentity = GetRuntimeIdentity();
   auto respawnMsg = GetDeathStateMsg(position, isDead, shouldTeleport);
@@ -2507,6 +2539,7 @@ void MpActor::BeforeDestroy()
 {
   ReleaseHostedActors();
   InvalidateRuntimeIdentity();
+  EndValuesOverTime(false); // Thornswood #8391: their timers go with it.
   for (auto& sink : pImpl->destroyEventSinks) {
     sink->BeforeDestroy(*this);
   }
@@ -2990,34 +3023,79 @@ float MpActor::GetNpcDamageMultiplier() const
 
 BaseActorValues MpActor::GetMaximumValues()
 {
-  return GetBaseValues();
+  /*
+    THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
+    (Fortify Health, Ravage Health) moves the value's maximum for its
+    duration. The maximum is never under 1, so a percentage of it is always
+    a number.
+  */
+  BaseActorValues values = GetBaseValues();
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    switch (held.av) {
+      case espm::ActorValue::Health:
+        values.health += held.maxDelta;
+        break;
+      case espm::ActorValue::Stamina:
+        values.stamina += held.maxDelta;
+        break;
+      case espm::ActorValue::Magicka:
+        values.magicka += held.maxDelta;
+        break;
+      default:
+        break;
+    }
+  }
+  values.health = std::max(values.health, 1.f);
+  values.stamina = std::max(values.stamina, 1.f);
+  values.magicka = std::max(values.magicka, 1.f);
+  return values;
 }
 
-void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
+bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 {
   if (!IsCreatedAsPlayer() && entry.npcEquipment.value_or(false))
     throw std::runtime_error("Inherited NPC equipment cannot be dropped");
   constexpr float kDeletionTimeSeconds = 2 * 60;
   constexpr size_t kDroppedItemsQueueMax = 10;
 
-  static std::atomic<bool> g_dropItemDisabledGlobally = false;
-  static std::atomic<int> g_numDrops = 0;
+  auto worldState = GetParent();
 
-  if (g_dropItemDisabledGlobally) {
-    return;
-  }
-
-  if (g_numDrops > 1'000'000) {
+  // THORNSWOOD (Thornswood #8348). The limit is the world's
+  // (WorldState::numDrops), not a static of this function shared by every
+  // world in the process, where a test could not reach it.
+  if (worldState->numDrops > WorldState::kMaxDrops) {
     spdlog::warn(
       "MpActor::DropItem - Too many item drops, server restart needed");
-    return;
+    return false;
   }
 
   constexpr uint32_t kGold001 = 0x0000000f;
   if (baseId == kGold001) {
     spdlog::warn("MpActor::DropItem {:x} - Attempt to drop Gold001 by actor",
                  GetFormId());
-    return;
+    return false;
+  }
+
+  // THORNSWOOD (Thornswood #8405, #8406). What can refuse the drop is asked
+  // before the gamemode is: that the dropper holds the entry, and that it is
+  // something PlaceAtMe can put on the ground, a record of the load order
+  // and not an explosion. A record that was not there used to be read
+  // through a null pointer below.
+  CheckCanGive({ entry });
+
+  espm::LookupResult lookupRes =
+    worldState->GetEspm().GetBrowser().LookupById(baseId);
+  if (!lookupRes.rec) {
+    spdlog::warn("MpActor::DropItem {:x} - {:#x} has no record in the load "
+                 "order, so there is nothing to put on the ground",
+                 GetFormId(), baseId);
+    return false;
+  }
+  if (lookupRes.rec->GetType() == "EXPL") {
+    spdlog::warn("MpActor::DropItem {:x} - {:#x} is an explosion, which "
+                 "can't be put on the ground",
+                 GetFormId(), baseId);
+    return false;
   }
 
   const int count = entry.count;
@@ -3029,14 +3107,13 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
     spdlog::info("MpActor::DropItem {:x} - blocked by MpApiDropItem "
                  "(baseId={:x}, count={})",
                  GetFormId(), baseId, count);
-    return;
+    return false;
   }
 
-  auto worldState = GetParent();
-
-  espm::LookupResult lookupRes =
-    worldState->GetEspm().GetBrowser().LookupById(baseId);
-  lookupRes.rec->GetId();
+  // The gamemode's handlers run in between and may change the pack, so it is
+  // read again before anything is placed: the entry leaves the pack after
+  // the placing, which must then not be refused.
+  CheckCanGive({ entry });
 
   std::string editorId =
     lookupRes.rec->GetEditorId(worldState->GetEspmCache());
@@ -3070,10 +3147,8 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
     }
     item->Enable();
     SendContainerChanged(*entry.reference, 0, GetFormId());
-    return;
+    return true;
   }
-
-  RemoveItems({ entry });
 
   PapyrusObjectReference papyrusObjectReference;
   auto baseForm = VarValue(std::make_shared<EspmGameObject>(lookupRes));
@@ -3099,13 +3174,19 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   MpObjectReference* placedObject =
     GetFormPtr<MpObjectReference>(placedObjectWrap);
 
+  // THORNSWOOD (Thornswood #8406). The entry leaves the pack only once it
+  // lies on the ground. It used to leave first, so a drop PlaceAtMe could
+  // not place was lost from both, and drops were then turned off for
+  // everybody until a restart. Now that drop alone is refused, and the pack
+  // keeps it.
   if (!placedObject) {
-    spdlog::error("MpActor::DropItem - placedObject was null, disabling "
-                  "DropItem for all players");
-    g_dropItemDisabledGlobally = true;
-    return;
+    spdlog::error("MpActor::DropItem {:x} - {} ({:#x}) could not be placed "
+                  "(PlaceAtMe says why above); the pack keeps it",
+                  GetFormId(), editorId, baseId);
+    return false;
   }
 
+  RemoveItems({ entry });
   placedObject->SetCount(count);
 
   // The placed reference carries the dropped entry's extra, so the pickup
@@ -3167,10 +3248,11 @@ void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   // drop saved before a restart stayed in the world for good. A deleted drop
   // leaves the queue above on this actor's next drop. Drops are counted here,
   // as each one takes a form id.
-  ++g_numDrops;
+  ++worldState->numDrops;
   placedObject->SetDeleteDatetime(
     worldState->GetTimerNow() +
     Viet::TimeUtils::To<std::chrono::milliseconds>(kDeletionTimeSeconds));
+  return true;
 }
 
 void MpActor::SetIsBlockActive(bool active)
@@ -3291,7 +3373,39 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       constexpr float kMagnitudeCoeff = 100.f;
       magnitude *= kMagnitudeCoeff;
     }
-    if (detrimental) {
+    /*
+      THORNSWOOD PATCH (Thornswood #8391). The game applies a Value Modifier
+      effect that has a duration, and no Recover flag, as its magnitude every
+      second for that duration: Lingering Damage Health takes its magnitude
+      each second, a food's Restore Health over time gives it each second.
+      This applied the magnitude once, at once, whatever the duration. A
+      reapplied effect (durationOverriden) is never one of these: only rate
+      and multiplier effects are kept in activeMagicEffects.
+    */
+    const bool recover = data.IsFlagSet(espm::MGEF::Flags::Recover);
+    const bool peak = type == espm::MGEF::EffectType::PeakValueMod;
+    const bool overTime = type == espm::MGEF::EffectType::ValueMod &&
+      !recover && effect.duration > 0 && !durationOverriden;
+    /*
+      THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
+      (Fortify Health, Ravage Health) moves the value's maximum, and the
+      value with it, for its duration; an effect with the Recover flag gives
+      back what it changed when it ends. Both landed here as a one-off
+      restore or damage of their magnitude, so Fortify Health healed and
+      Ravage Health hurt, and nothing came back at the end. With no duration
+      such an effect is over as soon as it starts and changes nothing.
+    */
+    const bool held = peak || recover;
+    if (held) {
+      if (effect.duration > 0 && !durationOverriden) {
+        const float delta = detrimental ? -magnitude : magnitude;
+        StartHeldValueChange(av, peak ? delta : 0.f, delta, effect.duration,
+                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+      }
+    } else if (overTime) {
+      StartValueOverTime(av, magnitude, detrimental, effect.duration,
+                         data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+    } else if (detrimental) {
       DamageActorValue(av, magnitude);
     } else {
       RestoreActorValuePatched(this, av, magnitude);
@@ -3428,6 +3542,213 @@ void MpActor::ReapplyMagicEffects()
     modFiles.begin(), modFiles.end(),
     [](std::string_view fileName) { return fileName == "SweetPie.esp"; });
   ApplyMagicEffects(activeEffects, hasSweetpie, true);
+}
+
+namespace {
+uint64_t NextValueOverTimeId() noexcept
+{
+  static uint64_t next = 0;
+  return ++next;
+}
+}
+
+void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
+                                 bool detrimental, uint32_t seconds,
+                                 bool noDeathDispel)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || seconds == 0) {
+    return;
+  }
+  const uint64_t id = NextValueOverTimeId();
+  Impl::ValueOverTime entry;
+  entry.av = av;
+  entry.perSecond = std::abs(perSecond);
+  entry.detrimental = detrimental;
+  entry.noDeathDispel = noDeathDispel;
+  entry.secondsLeft = seconds;
+
+  pImpl->valuesOverTime[id] = entry;
+  QueueValueOverTimeTick(id);
+}
+
+// One timer a second: each tick lands that second's magnitude and queues
+// the next, so the whole effect lands over its duration and no more.
+void MpActor::QueueValueOverTimeTick(uint64_t id)
+{
+  WorldState* worldState = GetParent();
+  auto it = pImpl->valuesOverTime.find(id);
+  if (!worldState || it == pImpl->valuesOverTime.end()) {
+    return;
+  }
+  uint32_t timerId = 0;
+  worldState->SetEffectTimer(std::chrono::seconds(1), &timerId)
+    .Then([worldState, formId = GetFormId(), id](Viet::Void) {
+      // A copy: the tick may end in the actor's removal (a death's events).
+      const std::shared_ptr<MpForm> form =
+        worldState->LookupFormByIdNoLoad(formId);
+      if (auto actor = form ? form->AsActor() : nullptr) {
+        actor->TickValueOverTime(id);
+      }
+    });
+  it->second.timerId = timerId;
+}
+
+void MpActor::TickValueOverTime(uint64_t id)
+{
+  auto it = pImpl->valuesOverTime.find(id);
+  if (it == pImpl->valuesOverTime.end()) {
+    return; // Ended, or queued for an actor this one replaced.
+  }
+  Impl::ValueOverTime entry = it->second;
+  pImpl->valuesOverTime.erase(it);
+  entry.timerId.reset();
+  --entry.secondsLeft;
+
+  // An effect kept through death (No Death Dispel) does not move a dead
+  // actor's values; it runs on and moves them again once it is alive.
+  const uint64_t life = GetRuntimeLifeIdentity();
+  if (!IsDead()) {
+    if (entry.detrimental) {
+      DamageActorValue(entry.av, entry.perSecond);
+    } else {
+      RestoreActorValue(entry.av, entry.perSecond);
+    }
+  }
+
+  // The second's damage may have killed the actor, and the death ended the
+  // effects it dispels; this one was out of the list while it landed, so it
+  // is put back only if death would have kept it. A death's events may also
+  // have given the actor a new life or a new change form, which end it.
+  if (entry.secondsLeft == 0 || GetRuntimeLifeIdentity() != life ||
+      (IsDead() && !entry.noDeathDispel)) {
+    return;
+  }
+  pImpl->valuesOverTime[id] = entry;
+  QueueValueOverTimeTick(id);
+}
+
+namespace {
+float GetPercentage(const ActorValues& values, espm::ActorValue av)
+{
+  switch (av) {
+    case espm::ActorValue::Health:
+      return values.healthPercentage;
+    case espm::ActorValue::Stamina:
+      return values.staminaPercentage;
+    case espm::ActorValue::Magicka:
+      return values.magickaPercentage;
+    default:
+      throw std::invalid_argument("Not health, stamina or magicka");
+  }
+}
+
+void SetPercentageOf(ActorValues& values, espm::ActorValue av, float value)
+{
+  value = std::min(value, 1.f);
+  switch (av) {
+    case espm::ActorValue::Health:
+      values.healthPercentage = value;
+      break;
+    case espm::ActorValue::Stamina:
+      values.staminaPercentage = value;
+      break;
+    case espm::ActorValue::Magicka:
+      values.magickaPercentage = value;
+      break;
+    default:
+      throw std::invalid_argument("Not health, stamina or magicka");
+  }
+}
+}
+
+void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                                   float currentDelta, uint32_t seconds,
+                                   bool noDeathDispel)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || seconds == 0 || IsDead()) {
+    return;
+  }
+  ActorValues values = GetChangeForm().actorValues;
+  const float current =
+    GetPercentage(values, av) * GetMaximumValues().GetValue(av);
+
+  const uint64_t id = NextValueOverTimeId();
+  Impl::HeldValueChange entry;
+  entry.av = av;
+  entry.maxDelta = maxDelta;
+  entry.currentDelta = currentDelta;
+  entry.noDeathDispel = noDeathDispel;
+  uint32_t timerId = 0;
+  worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
+    .Then([worldState, formId = GetFormId(), id](Viet::Void) {
+      // A copy: the end may end in the actor's removal (a death's events).
+      const std::shared_ptr<MpForm> form =
+        worldState->LookupFormByIdNoLoad(formId);
+      if (auto actor = form ? form->AsActor() : nullptr) {
+        actor->EndHeldValueChange(id);
+      }
+    });
+  entry.timerId = timerId;
+  pImpl->heldValueChanges[id] = entry;
+
+  // The value moves with its maximum: what it lacks of the maximum (its
+  // damage) is the same before and after.
+  SetPercentageOf(values, av,
+                  (current + currentDelta) / GetMaximumValues().GetValue(av));
+  NetSetPercentages(values, nullptr, std::vector<espm::ActorValue>{ av });
+}
+
+void MpActor::EndHeldValueChange(uint64_t id)
+{
+  auto it = pImpl->heldValueChanges.find(id);
+  if (it == pImpl->heldValueChanges.end()) {
+    return; // Ended, or queued for an actor this one replaced.
+  }
+  const Impl::HeldValueChange entry = it->second;
+  ActorValues values = GetChangeForm().actorValues;
+  const float current =
+    GetPercentage(values, entry.av) * GetMaximumValues().GetValue(entry.av);
+  pImpl->heldValueChanges.erase(it);
+  if (IsDead()) {
+    return; // Kept through death (No Death Dispel): only its maximum goes.
+  }
+  SetPercentageOf(values, entry.av,
+                  (current - entry.currentDelta) /
+                    GetMaximumValues().GetValue(entry.av));
+  NetSetPercentages(values, nullptr,
+                    std::vector<espm::ActorValue>{ entry.av });
+}
+
+void MpActor::EndValuesOverTime(bool death)
+{
+  WorldState* worldState = GetParent();
+  for (auto it = pImpl->valuesOverTime.begin();
+       it != pImpl->valuesOverTime.end();) {
+    if (death && it->second.noDeathDispel) {
+      ++it;
+      continue;
+    }
+    if (worldState && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    it = pImpl->valuesOverTime.erase(it);
+  }
+  // Thornswood #8408. A held change ends with them, giving nothing back: a
+  // dead actor's values are nothing, and a new change form or the actor's
+  // removal replaces them.
+  for (auto it = pImpl->heldValueChanges.begin();
+       it != pImpl->heldValueChanges.end();) {
+    if (death && it->second.noDeathDispel) {
+      ++it;
+      continue;
+    }
+    if (worldState && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    it = pImpl->heldValueChanges.erase(it);
+  }
 }
 
 std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedWeapon()

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 namespace espm {
 
@@ -99,5 +100,17 @@ struct CTDA
   }
 };
 static_assert(sizeof(CTDA) == 32);
+
+// A condition as a record holds it: the CTDA and, for the functions that
+// take one, the string parameters CIS1 and CIS2 that follow it (Thornswood
+// #4507 for an idle's, Thornswood #8376 for a quest log entry's:
+// GetVMQuestVariable names its variable in CIS2). The CTDA's own parameter
+// holds no meaning then.
+struct ConditionRecord
+{
+  CTDA ctda;
+  std::string firstStringParameter;
+  std::string secondStringParameter;
+};
 
 }

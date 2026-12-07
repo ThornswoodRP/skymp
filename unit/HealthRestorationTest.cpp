@@ -1,8 +1,9 @@
 #include "ActionListener.h"
 #include "OnEquipMessage.h"
+#include "TestFormIds.h"
+#include "TestUtils.hpp"
 #include "gamemode_events/EatItemEvent.h"
 #include <algorithm>
-#include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <chrono>
 
@@ -233,6 +234,10 @@ float EatIngredientAt(uint32_t ingredient, float health)
 {
   using namespace std::chrono_literals;
   PartOne& p = GetPartOne();
+  // Thornswood #8391: an effect with a duration lands over it, on the
+  // effect timers, so the test moves their clock through it.
+  auto time = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return time; });
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
   p.SetUserActor(0, 0xff000000);
@@ -250,10 +255,15 @@ float EatIngredientAt(uint32_t ingredient, float health)
   p.GetActionListener().OnEquip(rawMsgData, msg);
 
   REQUIRE(ac.GetInventory().GetItemCount(ingredient) == 0);
+  for (int second = 0; second < 120; ++second) {
+    time += 1s;
+    p.worldState.Tick();
+  }
   float after = ac.GetChangeForm().actorValues.healthPercentage;
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
+  p.worldState.SetTimerClock({});
   return after;
 }
 }
@@ -272,7 +282,174 @@ TEST_CASE("Eating an ingredient applies its first effect on the server",
 
   // Mushroom04 (Imp Stool): Damage Health, Lingering Damage Health,
   // Paralysis, Restore Health. Its first effect is detrimental and takes
-  // health away; before #8378 a health effect could only restore it.
+  // health away; before #8378 a health effect could only restore it. It
+  // has a duration, so since #8391 it takes it over that time (measured in
+  // this pull request's own build: nothing had gone at once).
   constexpr uint32_t kImpStool = 0x4da23;
   REQUIRE(EatIngredientAt(kImpStool, 0.5f) < 0.5f);
+}
+
+namespace {
+// Thornswood #8391: an actor on a clock the test moves, at half health.
+struct ValueOverTimeActor
+{
+  explicit ValueOverTimeActor(PartOne& p_)
+    : p(p_)
+  {
+    p.worldState.SetTimerClock([this] { return time; });
+    DoConnect(p, 0);
+    p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+    p.SetUserActor(0, 0xff000000);
+    actor = &p.worldState.GetFormAt<MpActor>(0xff000000);
+    actor->SetPercentages({ 0.5f, 1.f, 1.f });
+    maxHealth = actor->GetMaximumValues().health;
+  }
+
+  ~ValueOverTimeActor()
+  {
+    p.DestroyActor(0xff000000);
+    DoDisconnect(p, 0);
+    p.worldState.SetTimerClock({});
+  }
+
+  void Apply(uint32_t effectId, float magnitude, uint32_t duration)
+  {
+    std::vector<espm::Effects::Effect> effects(1);
+    effects[0].effectId = effectId;
+    effects[0].magnitude = magnitude;
+    effects[0].duration = duration;
+    actor->ApplyMagicEffects(effects);
+  }
+
+  void Wait(std::chrono::seconds seconds)
+  {
+    time += seconds;
+    p.worldState.Tick();
+  }
+
+  float Health() const
+  {
+    return actor->GetChangeForm().actorValues.healthPercentage;
+  }
+
+  PartOne& p;
+  std::chrono::system_clock::time_point time =
+    std::chrono::system_clock::now();
+  MpActor* actor = nullptr;
+  float maxHealth = 0.f;
+};
+}
+
+// Thornswood #8391. The game applies a Value Modifier effect with a
+// duration as its magnitude every second for that duration; the server
+// applied the magnitude once, at once, whatever the duration.
+TEST_CASE("A health effect with a duration lands its magnitude every second "
+          "of it",
+          "[Restoration]")
+{
+  using Catch::Matchers::WithinAbs;
+  using namespace std::chrono_literals;
+  ValueOverTimeActor t(GetPartOne());
+  REQUIRE(t.maxHealth > 0.f);
+
+  // Restore Health, 2 points a second for 3 seconds.
+  t.Apply(kRestoreHealth, 2.f, 3);
+  REQUIRE(t.Health() == 0.5f); // nothing lands at once
+  for (int second = 1; second <= 3; ++second) {
+    t.Wait(1s);
+    REQUIRE_THAT(t.Health(),
+                 WithinAbs(0.5f + 2.f * second / t.maxHealth, 1e-5));
+  }
+  const float restored = t.Health();
+  t.Wait(1s);
+  t.Wait(10s);
+  REQUIRE(t.Health() == restored); // and nothing after its duration
+
+  // Damage Health (detrimental) the same way, 1 point a second for 2.
+  t.Apply(kDamageHealth, 1.f, 2);
+  REQUIRE(t.Health() == restored);
+  t.Wait(1s);
+  REQUIRE_THAT(t.Health(), WithinAbs(restored - 1.f / t.maxHealth, 1e-5));
+  t.Wait(1s);
+  REQUIRE_THAT(t.Health(), WithinAbs(restored - 2.f / t.maxHealth, 1e-5));
+  t.Wait(1s);
+  REQUIRE_THAT(t.Health(), WithinAbs(restored - 2.f / t.maxHealth, 1e-5));
+
+  // Two at once each land in full.
+  const float before = t.Health();
+  t.Apply(kRestoreHealth, 1.f, 2);
+  t.Apply(kRestoreHealth, 3.f, 1);
+  t.Wait(1s);
+  REQUIRE_THAT(t.Health(), WithinAbs(before + 4.f / t.maxHealth, 1e-5));
+  t.Wait(1s);
+  REQUIRE_THAT(t.Health(), WithinAbs(before + 5.f / t.maxHealth, 1e-5));
+
+  // With no duration it still lands at once.
+  const float instant = t.Health();
+  t.Apply(kRestoreHealth, 2.f, 0);
+  REQUIRE_THAT(t.Health(), WithinAbs(instant + 2.f / t.maxHealth, 1e-5));
+}
+
+TEST_CASE("Death ends a health effect with a duration", "[Restoration]")
+{
+  using namespace std::chrono_literals;
+  ValueOverTimeActor t(GetPartOne());
+
+  // Enough damage a second to kill in the first, for 5 seconds.
+  t.Apply(kDamageHealth, t.maxHealth, 5);
+  t.Wait(1s);
+  REQUIRE(t.actor->IsDead());
+
+  // Back on its feet, nothing of the effect is left to land.
+  t.actor->Respawn(false);
+  REQUIRE_FALSE(t.actor->IsDead());
+  const float respawned = t.Health();
+  REQUIRE(respawned > 0.f);
+  for (int second = 0; second < 5; ++second) {
+    t.Wait(1s);
+  }
+  REQUIRE(t.Health() == respawned);
+  REQUIRE_FALSE(t.actor->IsDead());
+}
+
+// Thornswood #8408. A Peak Value Modifier effect (Fortify Health) moves the
+// maximum, and the value with it, for its duration and gives it back; the
+// server healed by its magnitude once and gave nothing back.
+TEST_CASE("Fortify Health raises maximum and health for its duration only",
+          "[Restoration]")
+{
+  using Catch::Matchers::WithinAbs;
+  using namespace std::chrono_literals;
+  ValueOverTimeActor t(GetPartOne());
+  const float base = t.maxHealth;
+  const float health = 0.5f * base;
+
+  // AlchFortifyHealth: Peak Value Modifier, Recover.
+  t.Apply(kFortifyHealth, 20.f, 3);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs((health + 20.f) / (base + 20.f), 1e-5));
+
+  t.Wait(2s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  t.Wait(1s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs(0.5f, 1e-5));
+
+  // With no duration it is over as soon as it starts.
+  t.Apply(kFortifyHealth, 20.f, 0);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  REQUIRE_THAT(t.Health(), WithinAbs(0.5f, 1e-5));
+
+  // Death ends it.
+  t.Apply(kFortifyHealth, 20.f, 30);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health,
+               WithinAbs(base + 20.f, 1e-3));
+  t.actor->Kill();
+  REQUIRE(t.actor->IsDead());
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
+  t.actor->Respawn(false);
+  t.Wait(30s);
+  REQUIRE_THAT(t.actor->GetMaximumValues().health, WithinAbs(base, 1e-3));
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "QuestConditions.h"
 #include "libespm/Loader.h"
 #include "libespm/QUST.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -112,9 +113,11 @@ public:
   void Reset();
 
   // Quest.SetCurrentStageID (SetStage): starts the quest if it is not
-  // running, marks the stage done, runs its fragment and completes or stops
-  // the quest as the stage's flags say. False when the stage is not the
-  // quest's or is done already and the quest does not repeat stages.
+  // running, marks the stage done, runs the fragment of each of its log
+  // entries whose conditions hold (Thornswood #8376, QuestConditions) and
+  // completes or stops the quest as the stage's and those entries' flags
+  // say. False when the stage is not the quest's or is done already and the
+  // quest does not repeat stages.
   bool SetStage(int32_t stage, MpActor* setBy);
 
   void CompleteQuest() noexcept { completed = true; }
@@ -128,6 +131,17 @@ public:
   }
 
   bool IsStartGameEnabled() const noexcept;
+
+  // A form id as the quest's plugin writes it, as the server knows it.
+  uint32_t ToGlobalId(uint32_t rawId) const noexcept
+  {
+    return record.ToGlobalId(rawId);
+  }
+
+  // The value of a variable a script on the quest declares (a property's
+  // is "::Name_var"), or nullopt when none of its scripts the server
+  // attached has one by that name (Thornswood #8376, GetVMQuestVariable).
+  std::optional<VarValue> GetScriptVariable(const std::string& name);
 
 protected:
   const std::vector<std::shared_ptr<ActivePexInstance>>&
@@ -216,6 +230,9 @@ public:
                  const char* eventName, const std::vector<VarValue>& args,
                  MpActor* eventActor);
 
+  // What the log entries' conditions are answered with (Thornswood #8376).
+  QuestConditions& GetConditions() noexcept { return conditions; }
+
   // RegisterForSingleUpdate and UnregisterForUpdate of a quest or an
   // alias: OnUpdate is sent to its scripts once the seconds have passed.
   void RegisterForSingleUpdate(const std::shared_ptr<IGameObject>& object,
@@ -233,6 +250,7 @@ private:
   WorldState& worldState;
   std::unique_ptr<QuestAliasWorld> aliasWorld;
   std::unordered_map<uint32_t, AliasGameObject*> reservations;
+  QuestConditions conditions;
   std::unordered_map<uint32_t, std::shared_ptr<QuestGameObject>> quests;
   std::unordered_map<uint32_t, std::vector<AliasGameObject*>> holders;
   std::optional<std::unordered_map<uint32_t, uint32_t>> uniqueActorRefs;
