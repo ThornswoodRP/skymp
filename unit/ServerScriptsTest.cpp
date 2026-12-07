@@ -913,7 +913,7 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
   using Kind = QuestConditions::Answer::Kind;
   auto& conditions = server.World().GetQuests().GetConditions();
   const auto answer = [&](std::vector<espm::ConditionRecord> list) {
-    return conditions.Evaluate(*quest, list, nullptr);
+    return conditions.Evaluate(*quest, list, {}, nullptr);
   };
 
   // GetStageDone(MQ205, 40) == 1, GetQuestRunning(MQ205) == 1,
@@ -968,4 +968,32 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
   auto noSuchVariable = variableIs0;
   noSuchVariable.secondStringParameter = "::nothing_var";
   REQUIRE(answer({ noSuchVariable }).kind == Kind::kUnknown);
+
+  // The same tester answers an alias's Match Conditions on a candidate.
+  // RadiantReservedMarker 0x2ceaa is in Riverwood by the exterior cell at
+  // its position; Riverwood (0x13163) is in Whiterun Hold (0x16772), in
+  // Tamriel (0x130ff). The editor location is the one given or a child of
+  // it.
+  constexpr uint32_t kMarker = 0x2ceaa;
+  constexpr uint32_t kInteriorGate = 0x1b1f3;
+  const auto answerOn = [&](uint32_t id, bool isLocation,
+                            std::vector<espm::ConditionRecord> list) {
+    return conditions.Evaluate(*quest, list, { id, isLocation }, nullptr).kind;
+  };
+  const auto editorLocationIs = [](uint32_t location) {
+    return LogCondition(565, 0x00, 1.f, location);
+  };
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x13163) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x16772) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x130ff) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kInteriorGate, false, { editorLocationIs(0x13163) }) ==
+          Kind::kFails);
+  // GetIsReference, and a function about a reference asked of a location.
+  REQUIRE(answerOn(kMarker, false,
+                   { LogCondition(136, 0x00, 1.f, kMarker) }) == Kind::kHolds);
+  REQUIRE(answerOn(0x13163, true, { LogCondition(136, 0x00, 1.f, kMarker) }) ==
+          Kind::kFails);
 }

@@ -842,9 +842,9 @@ TEST_CASE("Reads a quest alias's fill and conditions, and the locations of "
   auto ms14 = aliasesOf(0x25f3e);
   REQUIRE(ms14[5].aliasID == 8);
   REQUIRE(ms14[5].conditions.size() == 3);
-  REQUIRE(ms14[5].conditions[0].functionIndex == 565);
-  REQUIRE(ms14[5].conditions[1].functionIndex == 71);
-  REQUIRE(ms14[5].conditions[2].functionIndex == 72);
+  REQUIRE(ms14[5].conditions[0].ctda.functionIndex == 565);
+  REQUIRE(ms14[5].conditions[1].ctda.functionIndex == 71);
+  REQUIRE(ms14[5].conditions[2].ctda.functionIndex == 72);
 
   // CW's ExiledImperialMarker is location alias 9's reference of the
   // location ref type 0x1bdf1.

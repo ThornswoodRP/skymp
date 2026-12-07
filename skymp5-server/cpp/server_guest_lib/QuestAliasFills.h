@@ -1,5 +1,4 @@
 #pragma once
-#include "libespm/CTDA.h"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -16,7 +15,9 @@ class MpActor;
 // the way the game fills it: a location's references of a location ref type,
 // a reference's location, its linked references, its persistent references,
 // and a location's keywords and parents. Everything is read from the
-// plugins, once, the first time an alias needs it.
+// plugins, once, the first time an alias needs it. Quest conditions (an
+// alias's Match Conditions and a stage's log entries, QuestConditions) read
+// the same (Thornswood #8376).
 //
 // A reference's editor location is the location the game gives it in the
 // editor, measured on Skyrim.esm: its persistent location (REFR XLCN) when it
@@ -35,6 +36,15 @@ public:
   // the exterior cell at its position (loads the reference). Its editor
   // location when it is not a form the server has.
   uint32_t CurrentLocationOf(uint32_t refId);
+
+  // The cell the reference is in now (loads the reference): its interior
+  // cell, or the exterior cell at its position. The cell its plugin places
+  // it in when it is not a form the server has. 0 when none.
+  uint32_t CurrentCellOf(uint32_t refId);
+
+  // Whether location is ancestor or one of its child locations.
+  bool IsOrIsIn(uint32_t location, uint32_t ancestor);
+
   uint32_t ParentLocationOf(uint32_t locationId);
   bool LocationHasKeyword(uint32_t locationId, uint32_t keywordId);
 
@@ -90,6 +100,10 @@ private:
   const LocationData& Location(uint32_t locationId);
   void IndexRefs();
   void IndexCells();
+  // The exterior cell at a position in a worldspace, 0 when the plugins
+  // have none there.
+  uint32_t ExteriorCellAt(uint32_t worldId, float x, float y);
+  uint32_t LocationOfCell(uint32_t cellId);
 
   WorldState& worldState;
   std::unordered_map<uint32_t, LocationData> locations;
@@ -100,40 +114,7 @@ private:
   std::unordered_map<uint32_t, std::vector<uint32_t>> linkChildren;
   std::vector<uint32_t> persistentRefs;
   bool cellsIndexed = false;
-  // (worldspace, x, y) of an exterior cell to its location.
+  // (worldspace, x, y) of an exterior cell to the cell.
   std::map<std::tuple<uint32_t, int32_t, int32_t>, uint32_t> exteriorCells;
   std::vector<uint32_t> noRefs;
-};
-
-// THORNSWOOD (Thornswood #8375). An alias's Match Conditions, tested on a
-// reference or a location the way the game tests them: OR binds the
-// conditions it joins into one group and the groups are ANDed, as
-// ConditionsEvaluator does for the server's other conditions. Only functions
-// whose answer the server has are tested; a condition with any other
-// function, run on anything but its subject, a quest alias or a named
-// reference, or compared with a global, makes the test unknown, and the
-// reason names it.
-class QuestAliasConditions
-{
-public:
-  QuestAliasConditions(QuestAliasWorld& world, QuestGameObject& quest);
-
-  // True when the conditions hold for subject, false when they don't,
-  // nullopt with *whyUnknown when the server can't test them.
-  std::optional<bool> Hold(const std::vector<espm::CTDA>& conditions,
-                           uint32_t subject, bool subjectIsLocation,
-                           std::string* whyUnknown);
-
-  // The name of a condition function, "condition function N" for one not
-  // named here.
-  static std::string FunctionName(uint16_t functionIndex);
-
-private:
-  std::optional<float> Value(const espm::CTDA& condition, uint32_t subject,
-                             bool subjectIsLocation, std::string* whyUnknown);
-  uint32_t AliasFill(int32_t aliasId) const;
-  bool IsInFaction(uint32_t refId, uint32_t factionId);
-
-  QuestAliasWorld& world;
-  QuestGameObject& quest;
 };
