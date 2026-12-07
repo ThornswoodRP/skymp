@@ -25,7 +25,7 @@ static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::templateC
 static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::lastAnimation)>, "lastAnimation");
 static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::displayName)>, "displayName");
 static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::factions)>, "factions");
-static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::quests)>, "quests");
+static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::quest)>, "quest");
 static_assert(std::is_nothrow_move_assignable_v<decltype(MpChangeForm::dynamicFields)>, "dynamicFields");
 
 extern espm::Loader& GetEspmLoader();
