@@ -323,7 +323,10 @@ public:
   BaseActorValues GetBaseValues();
   BaseActorValues GetMaximumValues();
 
-  void DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
+  // false when it was refused, a throw when the engine refused it with an
+  // error. ActionListener answers the dropper (AnswerMove).
+  bool DropItem(const uint32_t baseId, const Inventory::Entry& entry);
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
   NiPoint3 GetViewDirection() const;
@@ -444,6 +447,27 @@ private:
   bool factionsLoaded = false;
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
+
+  // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
+  // stamina or magicka with a duration changes the value by its magnitude
+  // every second of that duration, as the game does, on the world's effect
+  // timers. EndValuesOverTime ends the running ones: at death all but those
+  // whose effect has the No Death Dispel flag, at a new change form all.
+  void StartValueOverTime(espm::ActorValue av, float perSecond,
+                          bool detrimental, uint32_t seconds,
+                          bool noDeathDispel);
+  void QueueValueOverTimeTick(uint64_t id);
+  void TickValueOverTime(uint64_t id);
+  void EndValuesOverTime(bool death);
+
+  // THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier or Recover
+  // effect on health, stamina or magicka: moves the maximum by maxDelta and
+  // the value by currentDelta for the duration, then gives them back.
+  // EndValuesOverTime ends these too, giving nothing back.
+  void StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                            float currentDelta, uint32_t seconds,
+                            bool noDeathDispel);
+  void EndHeldValueChange(uint64_t id);
 
   // Thornswood #1626. Fires onDying for a death a health write is about to
   // make. std::nullopt lets the death go ahead; a value is the health share

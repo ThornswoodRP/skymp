@@ -697,7 +697,7 @@ void MpObjectReference::SetOpen(bool open)
   }
 }
 
-void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -707,27 +707,29 @@ void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
     throw std::runtime_error(err.str());
   }
 
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  ac.CheckCanGive({ e }, this);
+
   // THORNSWOOD (Thornswood #8424). The game refuses to put away an item a
   // running quest keeps as a quest object. A put that the actor's other
   // items of its kind cover takes those (Inventory::ResolveReferences); one
   // that needs the quest object is refused, and the client, which moved it
-  // on its own screen first, is sent its inventory as the server holds it
-  // (PutItemEvent::OnFireBlocked).
+  // on its own screen first, is answered as for any move the engine
+  // refuses.
   if (!ac.GetInventory().References().empty() &&
       GetParent()->GetQuests().HasQuestObject(
         ac.GetInventory().ResolveReferences({ e }))) {
-    spdlog::info("MpObjectReference::PutItem {:x} - {:x} would put away a "
-                 "quest object, which is refused",
-                 GetFormId(), ac.GetFormId());
-    ac.SendInventoryUpdate();
-    return;
+    throw std::runtime_error(
+      fmt::format("MpObjectReference::PutItem {:x} - {:x} would put away a "
+                  "quest object, which is not put away",
+                  GetFormId(), ac.GetFormId()));
   }
 
   PutItemEvent putItemEvent(&ac, this, e);
-  putItemEvent.Fire(GetParent());
+  return putItemEvent.Fire(GetParent());
 }
 
-void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -753,8 +755,11 @@ void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
     }
   }
 
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  CheckCanGive({ e }, &ac);
+
   TakeItemEvent takeItemEvent(&ac, this, e);
-  takeItemEvent.Fire(GetParent());
+  return takeItemEvent.Fire(GetParent());
 }
 
 void MpObjectReference::NoteGainedItems(const std::vector<uint32_t>& before)
@@ -1407,15 +1412,16 @@ void MpObjectReference::RemoveItem(uint32_t baseId, uint32_t count,
   RemoveItems({ { baseId, count } }, target);
 }
 
-void MpObjectReference::RemoveItems(
-  const std::vector<Inventory::Entry>& wanted, MpObjectReference* target)
+void MpObjectReference::CheckCanGive(
+  const std::vector<Inventory::Entry>& wanted,
+  const MpObjectReference* target) const
 {
   // THORNSWOOD (Thornswood #8404). Who asks names an item by what it is; an
   // item with its own reference is taken for it when the plain stacks hold
-  // too few, and goes to the target as itself.
+  // too few (Inventory::ResolveReferences, which throws RemoveItems's words
+  // when this holds too few), and goes to the target as itself.
   const std::vector<Inventory::Entry> entries =
     GetInventory().ResolveReferences(wanted);
-  const auto heldBefore = GetInventory().References();
 
   // Keep inherited gear in the authoritative inventory for combat, but refuse
   // to turn it into somebody else's goods, even with an exact stack request.
@@ -1426,14 +1432,29 @@ void MpObjectReference::RemoveItems(
         throw std::runtime_error("Inherited NPC equipment cannot be transferred");
     }
   }
-  // Refused before the source gives anything up, so a target that can't
-  // take the entries leaves both as they were.
+  // THORNSWOOD (Thornswood #8405). Throws RemoveItems's own words when this
+  // holds too few, on a copy, so nothing changes.
+  Inventory(GetInventory()).RemoveItems(entries);
   if (target && !target->GetInventory().CanAddItems(entries)) {
     throw std::runtime_error(fmt::format(
       "MpObjectReference::RemoveItems - {:#x} can't take the entries from "
       "{:#x}: a stack would pass its limit",
       target->GetFormId(), GetFormId()));
   }
+}
+
+void MpObjectReference::RemoveItems(
+  const std::vector<Inventory::Entry>& wanted, MpObjectReference* target)
+{
+  // Refused before the source gives anything up, so a target that can't
+  // take the entries leaves both as they were.
+  CheckCanGive(wanted, target);
+  // Thornswood #8404: the stacks taken, items with their own reference
+  // among them as themselves.
+  const std::vector<Inventory::Entry> entries =
+    GetInventory().ResolveReferences(wanted);
+  const auto heldBefore = GetInventory().References();
+  const auto actor = AsActor();
 
   // THORNSWOOD (Thornswood #6717). The record loses, in the same edit, any
   // worn piece the pack no longer holds. See

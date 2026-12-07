@@ -82,8 +82,11 @@ public:
       };
 
       LogFlags logFlags;
-      // skip vector<CTDA>
-      const char* journalEntry;
+      // THORNSWOOD (Thornswood #8376). The entry's conditions. Setting the
+      // stage runs the fragment of every log entry whose conditions hold,
+      // in the record's order; an entry with none always holds.
+      std::vector<ConditionRecord> conditions;
+      const char* journalEntry = nullptr;
       // skip SCHR
     };
 

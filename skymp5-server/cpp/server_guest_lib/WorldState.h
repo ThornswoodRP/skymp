@@ -43,6 +43,7 @@ class IScriptStorage;
 class GameModeEvent;
 class Quests;
 class MagicEffectScripts;
+class GlobalVariables;
 
 class WorldState
 {
@@ -201,6 +202,15 @@ public:
   std::optional<uint32_t> GetItemHolder(uint32_t itemRefId) const;
   void ForgetItemHolder(uint32_t itemRefId);
 
+  // THORNSWOOD (Thornswood #8376). The game's global variables, which
+  // scripts and conditions share. Needs espm.
+  GlobalVariables& GetGlobalVariables();
+
+  // THORNSWOOD (Thornswood #8376). How many actors of this base are dead:
+  // the ones loaded, and the placed ones not loaded by their saved state, or
+  // with none by their record. The condition GetDeadCount.
+  uint32_t CountDeadActorsOfBase(uint32_t baseId);
+
   // The actor the policy gives a script's stack, without its warning.
   MpActor* FindDefaultActor(int32_t stackId) const;
 
@@ -309,6 +319,7 @@ public:
     }
 
     forms.erase(it);
+    ForgetAllFormsOf(formId);
   };
 
   espm::Loader& GetEspm() const;
@@ -428,6 +439,12 @@ public:
   // puts on (onEquipItemAttempt). Off by default.
   bool equipItemAttemptEnabled = false;
 
+  // THORNSWOOD (Thornswood #8348). MpActor::DropItem's limit, for this
+  // world: drops stop after kMaxDrops drops (each takes a form id) until the
+  // server restarts.
+  static constexpr int kMaxDrops = 1'000'000;
+  int numDrops = 0;
+
   // Races the server refuses to take over. The playable ten are deliberately
   // NOT in this default any more. They were, and since every human, elf, orc,
   // khajiit and argonian in the game is one of them, that single line was the
@@ -451,6 +468,11 @@ private:
   void RememberInventoryReceipt(MpObjectReference& ref);
   void ForgetInventoryReceipt(MpObjectReference& ref);
   void KeepUnreadableChangeForm(uint32_t formId, int32_t profileId);
+  // Drops GetAllForms' answer for the plugin that owns formId, so the next
+  // call lists that plugin again. Every change to the forms GetAllForms reads
+  // (forms, the deferred ChangeForms, the attach failures) calls it
+  // (Thornswood #8316).
+  void ForgetAllFormsOf(uint32_t formId);
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,
