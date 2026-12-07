@@ -366,10 +366,17 @@ Inventory Inventory::FromJson(const simdjson::dom::element& element)
 
 Inventory Inventory::FromJson(const nlohmann::json& j)
 {
-  JsonInputArchive ar(j);
-  Inventory res;
-  res.Serialize(ar);
-  return res;
+  // The archive names the key and the value it refused; this says it was an
+  // inventory that could not be read (Thornswood #5819).
+  try {
+    JsonInputArchive ar(j);
+    Inventory res;
+    res.Serialize(ar);
+    return res;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(
+      fmt::format("Inventory can't be read: {}", e.what()));
+  }
 }
 
 Inventory Inventory::FromGamemodeJson(const nlohmann::json& j)

@@ -64,7 +64,7 @@ public:
     // and an object as its values, so only an array is read as a list.
     if (!arr.is_array()) {
       throw std::runtime_error(
-        fmt::format("{} is {}, which is not a list", key, arr.dump()));
+        fmt::format("{} is {}, not a list", key, arr.dump()));
     }
     nlohmann::json childArchiveInput = nlohmann::json::object();
     for (auto& elementJson : arr) {
@@ -181,7 +181,8 @@ private:
                                   const std::string& wanted)
   {
     throw std::runtime_error(
-      fmt::format("{} is {}, which is not {}", key, value.dump(), wanted));
+      fmt::format("{} is {}, outside the range its field holds: {}", key,
+                  value.dump(), wanted));
   }
 
   template <Arithmetic T>

@@ -37,6 +37,12 @@ for(const entry of [{baseId:15,count:1e300},{baseId:1e300,count:1},
   {baseId:15,count:1,health:1e300}])
   assert.throws(()=>compare(human,before,'null',{entries:[entry]},1),/Inventory.*range/);
 assert.deepEqual(server.get(human,'inventory'),before,'invalid boundary values never mutate inventory');
+// Thornswood #5819: mp.set(id,'inventory',...) refuses a count its stack cannot hold, a count of 0
+// and an entry with no item, instead of writing the count wrapped (2**32 was written as 0).
+for(const entry of [{baseId:15,count:2**32},{baseId:15,count:2**32+4},{baseId:15,count:-1},
+  {baseId:15,count:2.5},{baseId:15,count:0},{baseId:0,count:1}])
+  assert.throws(()=>server.set(human,'inventory',{entries:[entry]}),/Inventory/,JSON.stringify(entry));
+assert.deepEqual(server.get(human,'inventory'),before,'a refused inventory write changes nothing');
 assert.equal(compare(human,{entries:[]},'null',after,1),false);
 assert.equal(compare(human,before,'null',after,1),true);
 const receipt=server.getInventoryReceipt(human);
