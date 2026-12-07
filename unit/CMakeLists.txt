@@ -74,6 +74,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The whole days sp.setCalendarDaysPassed gives the game's Calendar
+  # (Thornswood #4661).
+  add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
+  target_include_directories(calendar-days-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS calendar-days-test)
+  add_test(NAME calendar_days COMMAND calendar-days-test)
+
   # The server's game clock, the clients' calendar (Thornswood #8449).
   add_executable(game-clock-test "${CMAKE_SOURCE_DIR}/misc/tests/game_clock_test.cpp")
   target_include_directories(game-clock-test PRIVATE "${CMAKE_SOURCE_DIR}/skymp5-server/cpp/server_guest_lib")

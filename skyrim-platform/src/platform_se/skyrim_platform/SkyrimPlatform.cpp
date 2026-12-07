@@ -1,6 +1,7 @@
 #include "SkyrimPlatform.h"
 #include "BrowserApi.h"    // APIs for register in CommonExecutionListener
 #include "CallNativeApi.h" // CallNativeApi::NativeCallRequirements
+#include "CalendarApi.h"
 #include "CameraApi.h"
 #include "ConsoleApi.h" // CommonExecutionListener
 #include "ConstEnumApi.h"
@@ -358,6 +359,7 @@ private:
       auto engine = GetJsEngine();
       EncodingApi::Register(env, e);
       LoadGameApi::Register(env, e);
+      CalendarApi::Register(env, e);
       CameraApi::Register(env, e);
       MpClientPluginApi::Register(env, e);
       ObjectReferenceApi::Register(env, e);
