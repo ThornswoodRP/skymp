@@ -235,6 +235,14 @@ public:
   void RemoveItem(uint32_t baseId, uint32_t count, MpObjectReference* target);
   void RemoveItems(const std::vector<Inventory::Entry>& entries,
                    MpObjectReference* target = nullptr);
+  // THORNSWOOD (Thornswood #8405). Throws, as RemoveItems would and with its
+  // words, when this can't give the entries (to target, when there is one):
+  // it holds too few, they are an NPC's inherited gear, or the target can't
+  // take them. Changes nothing. RemoveItems asks it first, and so do the
+  // moves that ask the gamemode, so the gamemode hears only moves that then
+  // happen.
+  void CheckCanGive(const std::vector<Inventory::Entry>& entries,
+                    const MpObjectReference* target = nullptr) const;
   void RemoveAllItems(MpObjectReference* target = nullptr);
   void RelootContainer();
   void RegisterProfileId(int32_t profileId);
