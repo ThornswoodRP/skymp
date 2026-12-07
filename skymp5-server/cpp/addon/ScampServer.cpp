@@ -915,8 +915,11 @@ Napi::Value ScampServer::CompareAndSetActorPropertyAndSpells(const Napi::Callbac
     const auto replacementSpells = spells("replacementSpells");
     static const auto standard = PropertyBindingFactory().CreateStandardPropertyBindings();
     const auto found = gamemodeApiState.createdProperties.find(name);
-    if (name.front() == '_' || standard.count(name) || found == gamemodeApiState.createdProperties.end() || found->second.isVisibleByNeighbors)
-      throw std::runtime_error("Knowledge requires a registered custom property hidden from neighbors");
+    if (name.front() == '_' || standard.count(name) ||
+        found == gamemodeApiState.createdProperties.end() ||
+        found->second.isVisibleByNeighbors || found->second.isSession)
+      throw std::runtime_error("Knowledge requires a registered saved custom "
+                               "property hidden from neighbors");
     const bool visibleByOwner = found->second.isVisibleByOwner;
     auto& actor = partOne->worldState.GetFormAt<MpActor>(id);
     if (!actor.HasRuntimeIdentity(entryRuntime)) return Napi::Boolean::New(info.Env(), false);
@@ -1729,6 +1732,21 @@ Napi::Value ScampServer::MakeProperty(const Napi::CallbackInfo& info)
         NapiHelper::ExtractString(options.Get(optionName.data()),
                                   argName.data(), std::nullopt, kMinMaxSize);
       *ptr = static_cast<std::string>(v);
+    }
+
+    // THORNSWOOD PATCH (Thornswood #8157). options.isSession, left out for
+    // false: see MpObjectReference::SetSessionPropertyValueDump. It is a
+    // value for the owner's game, so it has to be one the owner sees; a
+    // hidden value for one session is the gamemode's to hold in memory.
+    auto isSession = options.Get("isSession");
+    if (!isSession.IsUndefined()) {
+      propertyInfo.isSession = static_cast<bool>(
+        NapiHelper::ExtractBoolean(isSession, "options.isSession"));
+    }
+    if (propertyInfo.isSession && !propertyInfo.isVisibleByOwner) {
+      throw std::runtime_error("Property '" + propertyName +
+                               "' is a session property, so its owner has to "
+                               "see it (options.isVisibleByOwner)");
     }
 
     gamemodeApiState.createdProperties[propertyName] = propertyInfo;

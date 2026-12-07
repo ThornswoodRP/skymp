@@ -9,6 +9,10 @@ struct PropertyInfo
   std::string updateNeighbor;
   bool isVisibleByNeighbors = false;
   bool isVisibleByOwner = false;
+  // THORNSWOOD PATCH (Thornswood #8157). Kept for the session of the person
+  // on the actor and never saved:
+  // MpObjectReference::SetSessionPropertyValueDump.
+  bool isSession = false;
 };
 
 struct EventSourceInfo
