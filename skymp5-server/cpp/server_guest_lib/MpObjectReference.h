@@ -144,8 +144,11 @@ public:
                 SetAngleMode setAngleMode = SetAngleMode::Other);
   void SetHarvested(bool harvested);
   void SetOpen(bool open);
-  void PutItem(MpActor& actor, const Inventory::Entry& entry);
-  void TakeItem(MpActor& actor, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Each says whether the item moved: false
+  // when the gamemode refused it, a throw when the engine did. The client's
+  // request is answered in ActionListener (AnswerMove).
+  bool PutItem(MpActor& actor, const Inventory::Entry& entry);
+  bool TakeItem(MpActor& actor, const Inventory::Entry& entry);
   void SetRelootTime(std::chrono::system_clock::duration newRelootTime);
   void SetChanceNoneOverride(uint8_t chanceNone);
   void SetCellOrWorld(const FormDesc& worldOrCell);

@@ -13,6 +13,7 @@
 #include "SetInventoryMessage.h"
 #include "TestFormIds.h"
 #include "gamemode_events/GameModeEvent.h"
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -193,4 +194,224 @@ TEST_CASE("A refused put or take sends the mover their pack as the server "
   REQUIRE(actor.GetInventory().GetItemCount(kIronDagger) == 2);
 
   Done(p, refuse);
+}
+
+// Thornswood #8348. The engine refuses some moves itself, before the gamemode
+// is asked or after it said yes. Each of those is answered the same way: the
+// mover gets their pack as the server has it. Before, each sent nothing, and
+// the item looked moved on the mover's screen.
+namespace {
+constexpr uint32_t kRefusingThief = 0xff000b20;
+constexpr uint32_t kRefusingMark = 0xff000b21;
+
+// Counts every gamemode event by name, refusing none.
+class EventsHeard : public PartOneListener
+{
+public:
+  void OnConnect(Networking::UserId) override {}
+  void OnDisconnect(Networking::UserId) override {}
+  void OnCustomPacket(Networking::UserId,
+                      const simdjson::dom::element&) override
+  {
+  }
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    if (listening) {
+      names.push_back(event.GetName());
+    }
+    return true;
+  }
+
+  bool listening = false;
+  std::vector<std::string> names;
+};
+
+nlohmann::json DropMessage(uint32_t baseId, uint32_t count)
+{
+  return { { "t", MsgType::DropItem },
+           { "baseId", baseId },
+           { "count", count } };
+}
+
+nlohmann::json MoveMessage(MsgType t, uint32_t target, uint32_t baseId,
+                           uint32_t count)
+{
+  return {
+    { "t", t }, { "baseId", baseId }, { "count", count }, { "target", target }
+  };
+}
+
+bool NotAsked(const EventsHeard& heard)
+{
+  return std::find(heard.names.begin(), heard.names.end(), "onDropItem") ==
+    heard.names.end();
+}
+
+// The one pack sent to the mover since the messages were last cleared.
+Inventory OnePackSentBack(PartOne& p)
+{
+  p.Tick(); // the inventory goes at the end of the tick
+  auto sent = SentInventories(p);
+  REQUIRE(sent.size() == 1);
+  return sent[0];
+}
+}
+
+TEST_CASE("The engine's own refusals of a drop send the dropper their pack",
+          "[RefusedMove][Thornswood8348]")
+{
+  PartOne& p = GetPartOne();
+  auto heard = std::make_shared<EventsHeard>();
+  p.AddListener(heard);
+  auto refuse = std::make_shared<Refuse>();
+  auto& actor = Mover(p, { 1, 2, 3 }, 0x3c);
+  actor.AddItem(kGold, 10);
+  actor.AddItem(kIronDagger, 1);
+  p.Tick();
+  heard->listening = true;
+
+  SECTION("gold")
+  {
+    p.Messages().clear();
+    DoMessage(p, 0, DropMessage(kGold, 3));
+    auto sent = OnePackSentBack(p);
+    REQUIRE(sent == actor.GetInventory());
+    REQUIRE(sent.GetItemCount(kGold) == 10);
+    REQUIRE(NotAsked(*heard)); // refused before the gamemode was asked
+  }
+
+  SECTION("past the number of drops a server makes before a restart")
+  {
+    const int was = p.worldState.numDrops;
+    p.worldState.numDrops = WorldState::kMaxDrops + 1;
+    p.Messages().clear();
+    DoMessage(p, 0, DropMessage(kIronDagger, 1));
+    p.worldState.numDrops = was;
+    auto sent = OnePackSentBack(p);
+    REQUIRE(sent.GetItemCount(kIronDagger) == 1);
+    REQUIRE(actor.GetInventory().GetItemCount(kIronDagger) == 1);
+    REQUIRE(NotAsked(*heard));
+  }
+
+  SECTION("after drops were turned off because one could not be placed")
+  {
+    p.worldState.dropItemDisabled = true;
+    p.Messages().clear();
+    DoMessage(p, 0, DropMessage(kIronDagger, 1));
+    p.worldState.dropItemDisabled = false;
+    auto sent = OnePackSentBack(p);
+    REQUIRE(sent.GetItemCount(kIronDagger) == 1);
+    REQUIRE(NotAsked(*heard));
+  }
+
+  SECTION("more than the dropper holds")
+  {
+    p.Messages().clear();
+    REQUIRE_THROWS(DoMessage(p, 0, DropMessage(kIronDagger, 5)));
+    auto sent = OnePackSentBack(p);
+    REQUIRE(sent.GetItemCount(kIronDagger) == 1);
+    REQUIRE(actor.GetInventory().GetItemCount(kIronDagger) == 1);
+  }
+
+  heard->listening = false;
+  Done(p, refuse);
+}
+
+TEST_CASE("The engine's own refusals of a put or take send the mover their "
+          "pack",
+          "[RefusedMove][Thornswood8348][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto refuse = std::make_shared<Refuse>();
+  auto& barrel = p.worldState.GetFormAt<MpObjectReference>(kBarrel);
+  auto& actor = Mover(p, { 21272.0000, -7816.0000, -3608.0000 }, 0x1a26f);
+  actor.AddItem(kIronDagger, 2);
+  p.Tick();
+  const uint32_t inBarrel = barrel.GetInventory().GetItemCount(kIronDagger);
+
+  // The mover has not opened the barrel: a put and a take are refused.
+  p.Messages().clear();
+  REQUIRE_THROWS_WITH(
+    DoMessage(p, 0, MoveMessage(MsgType::PutItem, kBarrel, kIronDagger, 2)),
+    Catch::Matchers::ContainsSubstring("doesn't occupy"));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
+
+  p.Messages().clear();
+  REQUIRE_THROWS_WITH(
+    DoMessage(p, 0, MoveMessage(MsgType::TakeItem, kBarrel, kIronDagger, 1)),
+    Catch::Matchers::ContainsSubstring("doesn't occupy"));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
+
+  // A put into something that is not there.
+  p.Messages().clear();
+  REQUIRE_THROWS(DoMessage(
+    p, 0, MoveMessage(MsgType::PutItem, 0xff0fff0f, kIronDagger, 2)));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
+
+  // Opened: a put of more than the mover holds, and a take of more than the
+  // barrel holds, are refused after the gamemode said yes.
+  barrel.Activate(actor);
+  p.Messages().clear();
+  REQUIRE_THROWS_WITH(
+    DoMessage(p, 0, MoveMessage(MsgType::PutItem, kBarrel, kIronDagger, 5)),
+    Catch::Matchers::ContainsSubstring("doesn't have enough"));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
+
+  p.Messages().clear();
+  REQUIRE_THROWS(DoMessage(
+    p, 0,
+    MoveMessage(MsgType::TakeItem, kBarrel, kIronDagger, inBarrel + 100)));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kIronDagger) == 2);
+  REQUIRE(barrel.GetInventory().GetItemCount(kIronDagger) == inBarrel);
+
+  Done(p, refuse);
+}
+
+TEST_CASE("A pickpocket's refused take sends the thief their pack",
+          "[RefusedMove][Thornswood8348][espm]")
+{
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(kRefusingThief, { 0, 0, 0 }, 0, 0x3c, 1);
+  p.SetUserActor(0, kRefusingThief);
+  p.CreateActor(kRefusingMark, { 100, 0, 0 }, 0, 0x3c, 2);
+  auto& thief = p.worldState.GetFormAt<MpActor>(kRefusingThief);
+  auto& mark = p.worldState.GetFormAt<MpActor>(kRefusingMark);
+  thief.RemoveAllItems();
+  thief.AddItem(kIronDagger, 1);
+  mark.SetInventory(Inventory().AddItems({ { kGold, 10 }, Worn(kSword) }));
+  Equipment eq;
+  eq.inv.AddItems({ Worn(kSword) });
+  eq.numChanges = 1;
+  mark.SetEquipment(eq);
+  thief.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
+                                 true);
+  mark.Activate(thief); // the steal window opens
+  p.Tick();
+
+  // A worn piece.
+  p.Messages().clear();
+  REQUIRE_THROWS_WITH(
+    DoMessage(p, 0, MoveMessage(MsgType::TakeItem, kRefusingMark, kSword, 1)),
+    Catch::Matchers::ContainsSubstring("wears them"));
+  {
+    auto sent = OnePackSentBack(p);
+    REQUIRE(sent == thief.GetInventory());
+    REQUIRE(sent.GetItemCount(kSword) == 0);
+    REQUIRE(sent.GetItemCount(kIronDagger) == 1);
+  }
+
+  // The thief stood up: no more takes.
+  thief.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
+                                 false);
+  p.Messages().clear();
+  REQUIRE_THROWS_WITH(
+    DoMessage(p, 0, MoveMessage(MsgType::TakeItem, kRefusingMark, kGold, 1)),
+    Catch::Matchers::ContainsSubstring("can no longer pickpocket"));
+  REQUIRE(OnePackSentBack(p).GetItemCount(kGold) == 0);
+  REQUIRE(mark.GetInventory().GetItemCount(kGold) == 10);
+
+  DoDisconnect(p, 0);
+  p.DestroyActor(kRefusingThief);
+  p.DestroyActor(kRefusingMark);
 }

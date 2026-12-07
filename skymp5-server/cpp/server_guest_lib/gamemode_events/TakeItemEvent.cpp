@@ -35,9 +35,3 @@ void TakeItemEvent::OnFireSuccess(WorldState*)
 {
   sourceRefr->RemoveItems({ entry }, actor);
 }
-
-// THORNSWOOD PATCH (Thornswood #4916). See PutItemEvent::OnFireBlocked.
-void TakeItemEvent::OnFireBlocked(WorldState*)
-{
-  actor->SendInventoryUpdate();
-}
