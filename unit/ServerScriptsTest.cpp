@@ -518,6 +518,12 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
 {
   using namespace server_scripts_test;
   Server server(std::make_shared<MemoryScriptStorage>());
+  // The world's NPCs, as the servers run with them: an alias's conditions
+  // on an actor (MS14's Innkeeper is in a faction) are answered by the
+  // actor the server has.
+  server.World().npcEnabled = true;
+  server.World().npcAllowEssential = true;
+  server.World().npcAllowCrimeFaction = true;
   auto& quests = server.World().GetQuests();
   quests.StartGameEnabledQuests();
 

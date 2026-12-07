@@ -856,9 +856,13 @@ TEST_CASE("Reads a quest alias's fill and conditions, and the locations of "
   REQUIRE(cw[10].referenceAliasLocation == 9);
   REQUIRE(cw[10].aliasReferenceType == 0x1bdf1);
 
+  // A placed reference is a REFR, or an ACHR for an actor; the REFR reader
+  // reads the fields both have (QuestAliasAsRefr).
   auto refData = [&](uint32_t refId) {
     auto lookup = br.LookupById(refId);
-    REQUIRE(lookup.rec->GetType() == "REFR");
+    REQUIRE(lookup.rec);
+    const auto type = lookup.rec->GetType();
+    REQUIRE((type == "REFR" || type == "ACHR"));
     return reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
   };
 
@@ -868,8 +872,8 @@ TEST_CASE("Reads a quest alias's fill and conditions, and the locations of "
   REQUIRE(marker.locationRefTypeIds == std::vector<uint32_t>{ 0x1bdf1 });
   REQUIRE(marker.linkedRefs.empty());
 
-  // CWFieldCOImperialRiftCamp's marker: a persistent location and two
-  // linked references.
+  // 0x38045, the actor CWObj's alias 5 takes in CWFieldCOImperialRiftCamp
+  // (an ACHR): a persistent location and two linked references.
   auto riftCamp = refData(0x38045);
   REQUIRE(riftCamp.persistentLocationId == 0x1926e);
   REQUIRE(riftCamp.locationRefTypeIds == std::vector<uint32_t>{ 0x205cc });
