@@ -354,6 +354,19 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
 {
   SavingSuspension loading(pImpl->formLoadingInProgress, true);
 
+  // THORNSWOOD (Thornswood #8377). A quest's state, which the quests take
+  // back when the world starts them (Quests::StartQuests).
+  if (changeForm.recType == MpChangeForm::QUST) {
+    if (!changeForm.quest) {
+      throw std::runtime_error("Quest ChangeForm " +
+                               changeForm.formDesc.ToString() +
+                               " has no quest state");
+    }
+    GetQuests().LoadSaved(changeForm.formDesc.ToFormId(espmFiles),
+                          *changeForm.quest);
+    return;
+  }
+
   std::unique_ptr<MpObjectReference> form;
 
   const auto baseId = changeForm.baseDesc.ToFormId(espmFiles);
@@ -558,6 +571,18 @@ bool WorldState::RequestPreparedSavesTogether(
   }
   InsertPreparedSaves(pImpl->pendingChanges, nodes);
   return true;
+}
+
+void WorldState::RequestQuestSave(MpChangeForm&& snapshot)
+{
+  if (snapshot.recType != MpChangeForm::QUST || !snapshot.quest) {
+    throw std::runtime_error("RequestQuestSave - " +
+                             snapshot.formDesc.ToString() +
+                             " is not a quest's state");
+  }
+  // No form owns it: the save batch's receipts and merchant transfers,
+  // which read the origin, are an actor's.
+  QueueChangeForm(pImpl->pendingChanges, std::move(snapshot), SaveOrigin());
 }
 
 const std::shared_ptr<MpForm>& WorldState::LookupFormById(

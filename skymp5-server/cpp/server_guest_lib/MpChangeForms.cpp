@@ -144,6 +144,25 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["factions"] = { { "entries", factionsJson } };
   }
 
+  // THORNSWOOD (Thornswood #8377). Quest.h.
+  if (changeForm.quest.has_value()) {
+    const auto& quest = *changeForm.quest;
+    auto aliases = nlohmann::json::array();
+    for (const auto& [aliasId, filledBy] : quest.aliasFills) {
+      aliases.push_back(
+        { { "id", aliasId }, { "formDesc", filledBy.ToString() } });
+    }
+    res["quest"] = {
+      { "running", quest.running },
+      { "completed", quest.completed },
+      { "currentStage", quest.currentStage },
+      { "stagesDone",
+        std::vector<int32_t>(quest.stagesDone.begin(),
+                             quest.stagesDone.end()) },
+      { "aliasFills", aliases }
+    };
+  }
+
   return res;
 }
 
@@ -195,6 +214,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer pickupExtra("pickupExtra");
   static const JsonPointer deleteDatetime("deleteDatetime");
   static const JsonPointer droppedBy("droppedBy");
+  static const JsonPointer quest("quest");
 
   MpChangeForm res;
   ReadEx(element, recType, &res.recType);
@@ -445,6 +465,38 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   if (element.at_pointer(droppedBy.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, droppedBy, &res.droppedBy);
+  }
+
+  if (element.at_pointer(quest.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    static const JsonPointer running("running");
+    static const JsonPointer completed("completed");
+    static const JsonPointer currentStage("currentStage");
+    static const JsonPointer stagesDone("stagesDone");
+    static const JsonPointer aliasFills("aliasFills");
+    static const JsonPointer id("id");
+
+    simdjson::dom::element jQuest;
+    ReadEx(element, quest, &jQuest);
+    QuestState state;
+    ReadEx(jQuest, running, &state.running);
+    ReadEx(jQuest, completed, &state.completed);
+    ReadEx(jQuest, currentStage, &state.currentStage);
+
+    std::vector<int32_t> stages;
+    ReadVector(jQuest, stagesDone, &stages);
+    state.stagesDone.insert(stages.begin(), stages.end());
+
+    std::vector<simdjson::dom::element> fills;
+    ReadVector(jQuest, aliasFills, &fills);
+    for (auto& jFill : fills) {
+      int32_t aliasId = 0;
+      ReadEx(jFill, id, &aliasId);
+      const char* filledBy = nullptr;
+      ReadEx(jFill, formDesc, &filledBy);
+      state.aliasFills[aliasId] = FormDesc::FromString(filledBy);
+    }
+    res.quest = std::move(state);
   }
 
   return res;

@@ -626,10 +626,12 @@ Napi::Value ScampServer::AttachSaveStorage(const Napi::CallbackInfo& info)
     auto saveStorage =
       Viet::SaveStorageFactory::Create<MpChangeForm, FormDesc>(db, logger);
     partOne->AttachSaveStorage(saveStorage);
-    // THORNSWOOD (Thornswood #8191). The world is loaded now, so the quests
-    // that start with the game start, with their scripts and aliases'.
+    // THORNSWOOD (Thornswood #8191, #8377). The world is loaded now, with
+    // the quests' saved states: the quests that were running resume and the
+    // quests that start with the game and have no saved state start, with
+    // their scripts and aliases'.
     if (partOne->worldState.HasEspm()) {
-      partOne->worldState.GetQuests().StartGameEnabledQuests();
+      partOne->worldState.GetQuests().StartQuests();
     }
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), (std::string)e.what());

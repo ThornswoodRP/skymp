@@ -1,43 +1,51 @@
 #pragma once
-#include <nlohmann/json.hpp>
-#include <simdjson.h>
-#include <string>
+#include "FormDesc.h"
+#include <cstdint>
+#include <map>
+#include <set>
+#include <tuple>
 
-struct Quest
+// THORNSWOOD (Thornswood #8377). What the server keeps of a quest between
+// restarts, saved as a change form of its own (MpChangeForm::QUST, keyed by
+// the quest's own descriptor) in the same save storage as the world's
+// references. Quests (Quests.h) writes it each time the quest's state
+// changes and reads it back when the server loads its world, so a quest a
+// script started is still running after a restart, at the stage it was at,
+// with the stages it had done and what was in its aliases.
+//
+// What fills an alias is kept as a descriptor ("1b1f3:Skyrim.esm"), as the
+// form's own key is, so a load order change does not move it.
+//
+// Not kept: the variables of the quest's and its aliases' scripts and their
+// update registrations, which the server keeps for no script object, a
+// reference's included. A quest's scripts start fresh after a restart and
+// get OnInit, as a reference's do.
+struct QuestState
 {
-  // Move to PapyrusQuest
+  bool running = false;
+  bool completed = false;
+  int32_t currentStage = 0;
+  std::set<int32_t> stagesDone;
+  // Alias id to what fills it. An empty alias is not listed.
+  std::map<int32_t, FormDesc> aliasFills;
 
-  // void StartQuest();
-  // void EndQuest();
-  // bool SetStage(uint32_t stageID) const;
-  // void SetActive(bool active);
-  // uint32_t GetStage() const;
-  // bool GetStageDone(uint32_t stageID) const;
-  // void CompleteQuest();
-  // void CompleteAllObjectives();
-  // bool IsObjectiveCompleted(uint32_t objective) const;
-  // void SetObjectiveCompleted(uint32_t objective, bool completed);
-  // bool IsObjectiveDisplayed(uint32_t objective) const;
-  // void SetObjectiveDisplayed(uint32_t objective, bool displayed);
-  // bool IsObjectiveFailed(uint32_t objective) const;
-  // void SetObjectiveFailed(uint32_t objective, bool failed);
-  // Quest GetQuest(std::string editorID); (Function)
-
-  std::string editorID;
-  uint32_t priority;
-
-  std::vector<uint32_t> unlockedStages;
-  std::vector<uint32_t> unlockedObjectives;
-  std::vector<uint32_t> failedObjectives;
-
-  uint32_t currentStageID;
-  uint32_t displayedObjective;
-  bool completed;
-
-  friend bool operator==(const Quest& r, const Quest& l)
+  auto ToTuple() const
   {
-    return r.editorID == l.editorID;
+    return std::tie(running, completed, currentStage, stagesDone, aliasFills);
   }
 
-  friend bool operator!=(const Quest& r, const Quest& l) { return !(r == l); }
+  friend bool operator==(const QuestState& l, const QuestState& r)
+  {
+    return l.ToTuple() == r.ToTuple();
+  }
+
+  friend bool operator!=(const QuestState& l, const QuestState& r)
+  {
+    return !(l == r);
+  }
+
+  friend bool operator<(const QuestState& l, const QuestState& r)
+  {
+    return l.ToTuple() < r.ToTuple();
+  }
 };

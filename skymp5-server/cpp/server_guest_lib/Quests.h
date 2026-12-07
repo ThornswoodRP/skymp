@@ -1,4 +1,5 @@
 #pragma once
+#include "Quest.h"
 #include "libespm/Loader.h"
 #include "libespm/QUST.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -37,8 +38,13 @@ std::string FindMissingScript(VirtualMachine& vm, const std::string& name);
 // What is not done yet is said where it happens: an alias filled in a way
 // the server can't fill (a created object, a location alias's reference, an
 // event or conditions) is left empty, and a quest whose required alias is
-// left empty does not start, as the game does it; the quest's state is not
-// saved, so a restart starts the game's start-up quests again.
+// left empty does not start, as the game does it.
+//
+// A quest's state (running, completed, its stage, the stages it has done and
+// what fills its aliases) is saved each time it changes and taken back when
+// the server starts its world (Quest.h, Thornswood #8377), so a restart
+// neither starts the start-up quests again nor stops the quests scripts
+// started.
 
 // A quest's alias: a ReferenceAlias or a LocationAlias. It holds the form id
 // of what fills it, or nothing, and its own scripts.
@@ -61,6 +67,7 @@ public:
   uint32_t GetFilledId() const noexcept { return filledId; }
 
   // ReferenceAlias.ForceRefTo, LocationAlias.ForceLocationTo and Clear.
+  // Saved with the quest's state.
   void ForceTo(uint32_t formId);
   void Clear();
 
@@ -73,6 +80,10 @@ protected:
 
 private:
   friend class QuestGameObject;
+
+  // What fills the alias, with the quests' list of holders kept, and nothing
+  // saved: the quest saves its state once its own change is whole.
+  void SetFilled(uint32_t formId);
 
   QuestGameObject* const quest;
   const espm::QUST::Alias record;
@@ -103,7 +114,19 @@ public:
   // Quest.Start. Fills the aliases and starts the quest's scripts; false,
   // and the reason in the log, when a required alias can't be filled.
   // startedBy is the person a script that asked for it ran for, or null.
+  // A quest that was running when the server last stopped is running
+  // already; its scripts are started by Resume.
   bool Start(MpActor* startedBy);
+
+  // Starts the scripts of a quest whose saved state says it was running
+  // when the server last stopped, with its aliases as they were saved. Its
+  // scripts and its aliases' are new objects, so they get OnInit; its start-
+  // up stage and the fragments of its done stages do not run again, as they
+  // ran before the restart. Does nothing for any other quest.
+  void Resume();
+
+  // The quest's state as it is saved (Quest.h).
+  QuestState GetState() const;
 
   // Quest.Stop and Quest.Reset.
   void Stop();
@@ -115,7 +138,7 @@ public:
   // quest's or is done already and the quest does not repeat stages.
   bool SetStage(int32_t stage, MpActor* setBy);
 
-  void CompleteQuest() noexcept { completed = true; }
+  void CompleteQuest();
 
   // The quest's alias with that id, filled or empty, or null.
   std::shared_ptr<AliasGameObject> GetAlias(int32_t aliasId) const;
@@ -133,6 +156,10 @@ protected:
   void AddScript(std::shared_ptr<ActivePexInstance> script) noexcept override;
 
 private:
+  // Takes back a saved state, before the quest's scripts are attached.
+  void ApplySaved(const QuestState& state);
+  void Save();
+
   // Why an alias can't be filled, or nullopt when it is.
   std::optional<std::string> Fill(AliasGameObject& alias);
   void AttachQuestScripts();
@@ -152,6 +179,8 @@ private:
   bool running = false;
   bool completed = false;
   bool scriptsAttached = false;
+  // Running by its saved state, with its scripts not attached yet.
+  bool resumePending = false;
   int32_t currentStage = 0;
   std::set<int32_t> stagesDone;
   std::vector<std::shared_ptr<ActivePexInstance>> scripts;
@@ -159,6 +188,7 @@ private:
   std::string stringId;
 
   friend class Quests;
+  friend class AliasGameObject;
 };
 
 class Quests
@@ -172,9 +202,18 @@ public:
   // is asked for; null when the id is not a quest's.
   std::shared_ptr<QuestGameObject> Get(uint32_t questFormId);
 
-  // Starts every quest whose record says it starts with the game. Done once,
-  // when the server has its world.
-  void StartGameEnabledQuests();
+  // Done once, when the server has loaded its world and the saved quest
+  // states with it: resumes every quest whose saved state says it was
+  // running, and starts every quest whose record says it starts with the
+  // game and that has no saved state.
+  void StartQuests();
+
+  // A quest's saved state, read from the save storage (WorldState::
+  // LoadChangeForm). Taken back when the quest is first asked for.
+  void LoadSaved(uint32_t questFormId, const QuestState& state);
+
+  // Queues the quest's state for the next save batch.
+  void Save(const QuestGameObject& quest);
 
   // The aliases that hold this reference or location now.
   std::vector<std::shared_ptr<AliasGameObject>> AliasesHolding(
@@ -204,5 +243,6 @@ private:
   std::unordered_map<uint32_t, std::vector<AliasGameObject*>> holders;
   std::optional<std::unordered_map<uint32_t, uint32_t>> uniqueActorRefs;
   std::unordered_map<IGameObject*, uint32_t> updateTimers;
-  bool gameEnabledStarted = false;
+  std::map<uint32_t, QuestState> savedStates;
+  bool questsStarted = false;
 };
