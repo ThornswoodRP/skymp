@@ -1991,10 +1991,10 @@ bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
     kPickpocketReach * kPickpocketReach;
 }
 
-uint32_t MpActor::GetUnwornCount(uint32_t baseId) const
+uint64_t MpActor::GetUnwornCount(uint32_t baseId) const
 {
-  const uint32_t carried = GetInventory().GetItemCount(baseId);
-  uint32_t worn = 0;
+  const uint64_t carried = GetInventory().GetItemCount(baseId);
+  uint64_t worn = 0;
   for (const auto& entry : GetEquipment().inv.entries) {
     if (entry.baseId == baseId && entry.GetWorn() != Inventory::Worn::None) {
       worn += entry.count;

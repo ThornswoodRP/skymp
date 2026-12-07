@@ -5,6 +5,7 @@
 // sneaking, opens nothing.
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
+#include <limits>
 
 #include "Messages.h"
 #include "TestFormIds.h"
@@ -123,6 +124,20 @@ TEST_CASE("A sneaking person's press opens another person's pack",
   REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGold, 1 }),
                       ContainsSubstring("doesn't occupy"));
 
+  Done(w);
+}
+
+TEST_CASE("The count a pickpocket can take does not wrap",
+          "[Thornswood6622][Thornswood8355][espm]")
+{
+  // Thornswood #8355. Two full stacks of gold that differ in their name:
+  // their sum passes 4294967295, and it was read wrapped.
+  auto w = TwoPeople();
+  constexpr auto kMost = std::numeric_limits<uint32_t>::max();
+  Inventory::Entry named(kGold, kMost);
+  named.name = "Old Coins";
+  w.mark.SetInventory(Inventory().AddItems({ { kGold, kMost }, named }));
+  REQUIRE(w.mark.GetUnwornCount(kGold) == 2ull * kMost);
   Done(w);
 }
 

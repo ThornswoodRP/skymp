@@ -12,6 +12,21 @@
 #include <TimeUtils.h>
 #include <algorithm>
 #include <cstring>
+#include <limits>
+
+namespace {
+// THORNSWOOD PATCH (Thornswood #8355). A count as a script reads it. The
+// pack's counts are 64-bit (Inventory::GetItemCount), and a Papyrus Int is
+// a signed 32-bit number, so a count the Int cannot hold is answered as the
+// most it holds: every "at least N" a script can write still reads true,
+// where a plain cast wrapped it to a negative or a small number.
+int32_t ScriptCount(uint64_t count)
+{
+  constexpr auto kMost =
+    static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
+  return static_cast<int32_t>(count > kMost ? kMost : count);
+}
+}
 
 VarValue PapyrusObjectReference::IsHarvested(
   VarValue self, const std::vector<VarValue>& arguments)
@@ -269,9 +284,19 @@ VarValue PapyrusObjectReference::RemoveItem(
       if (!entries.empty()) selfRefr->RemoveItems(entries, refrToAdd);
       continue;
     }
-    uint32_t maxCount = selfRefr->GetInventory().GetItemCount(itemId);
-    uint32_t realCount = count > maxCount ? maxCount : count;
-    selfRefr->RemoveItem(itemId, realCount, refrToAdd);
+    // Thornswood #8355: a negative count takes all, and all can be more than
+    // one entry holds, so it is asked for in entries of at most that much.
+    const uint64_t held = selfRefr->GetInventory().GetItemCount(itemId);
+    uint64_t left =
+      count < 0 ? held : std::min<uint64_t>(static_cast<uint64_t>(count), held);
+    std::vector<Inventory::Entry> entries;
+    do {
+      const auto part = static_cast<uint32_t>(std::min<uint64_t>(
+        left, std::numeric_limits<uint32_t>::max()));
+      entries.push_back({ itemId, part });
+      left -= part;
+    } while (left);
+    selfRefr->RemoveItems(entries, refrToAdd);
   }
 
   if (runSkympHacks) {
@@ -339,11 +364,11 @@ VarValue PapyrusObjectReference::GetItemCount(
       formIds.emplace_back(form.ToGlobalId(form.rec->GetId()));
     }
 
-    uint32_t count = 0;
+    uint64_t count = 0;
     for (auto& formId : formIds) {
       count += selfRefr->GetInventory().GetItemCount(formId);
     }
-    return VarValue(static_cast<int>(count));
+    return VarValue(ScriptCount(count));
   }
   return VarValue(0);
 }
@@ -886,8 +911,8 @@ VarValue PapyrusObjectReference::GetAllItemsCount(
   VarValue self, const std::vector<VarValue>& arguments)
 {
   if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
-    int total = static_cast<int>(selfRefr->GetInventory().GetTotalItemCount());
-    return VarValue(total);
+    return VarValue(
+      ScriptCount(selfRefr->GetInventory().GetTotalItemCount()));
   }
   return VarValue(0);
 }

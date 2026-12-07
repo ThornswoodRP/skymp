@@ -324,9 +324,9 @@ bool Inventory::HasItem(uint32_t baseId) const
   return false;
 }
 
-uint32_t Inventory::GetItemCount(uint32_t baseId) const
+uint64_t Inventory::GetItemCount(uint32_t baseId) const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     if (entry.baseId == baseId) {
       sum += entry.count;
@@ -335,9 +335,9 @@ uint32_t Inventory::GetItemCount(uint32_t baseId) const
   return sum;
 }
 
-uint32_t Inventory::GetTotalItemCount() const
+uint64_t Inventory::GetTotalItemCount() const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     sum += entry.count;
   }
