@@ -339,8 +339,50 @@ function handProblems(save) {
   return out;
 }
 
+// THE REFERENCES THORNSWOOD'S PLUGINS CHANGE (Thornswood #7515).
+//
+// The template is a new game of the base game, made with the five masters
+// alone (6 Dec 2026, above), and that game saved the state of thousands of
+// the masters' references: actors its AI moved, leveled actors it drew,
+// packs it filled, flags its start-up scripts set. Skyrim applies each such
+// change form over the plugins, so for the parts it names the base game's
+// state wins over Thornswood-Last.esp and Thornswood-Content.esp. Measured on
+// 7 Dec 2026 against the content build of recipe 78aec2f2: 1118 change forms
+// named a reference the plugins change and carried state the game applies
+// over it. 14 carried the form flags of an actor Thornswood-Last.esp turns
+// off (initially disabled), so the save turned it back on and every client
+// drew it until the client's world cleaner took it away (the flash
+// Build-LastPlugin.py was written to end); the others a position, a cell, a
+// drawn leveled actor, a pack, an encounter zone or a package for an actor it
+// turns off, and three where physics left a reference it turns off.
+//
+// misc/thornswood/plugin-refs.js keeps the list of those references
+// (thornswood-plugin-refs.txt.gz). A change form that only marks its
+// reference promoted (persistent, CHANGE_REFR_PROMOTED) or carries extra data
+// no plugin can hold (CHANGE_REFR_EXTRA_GAME_ONLY) says nothing a plugin says,
+// so it stays; one with any other change flag goes whole, and the reference
+// loads as the plugins leave it.
+const CHANGE_REFR_PROMOTED = 0x02000000;
+const CHANGE_REFR_EXTRA_GAME_ONLY = 0x80000000;
+const SAYS_NOTHING_A_PLUGIN_SAYS = (CHANGE_REFR_PROMOTED | CHANGE_REFR_EXTRA_GAME_ONLY) >>> 0;
+
+function refKey(save, f) {
+  if (f.formId === null) return null;
+  const top = f.formId >>> 24;
+  if (top >= save.plugins.length) return null;
+  return (f.formId & 0xffffff).toString(16) + ':' + save.plugins[top].toLowerCase();
+}
+
+// The REFR and ACHR change forms whose saved state the game would apply over
+// a reference in refs (a Set of "hex:plugin", plugin in lower case). The
+// player's own form is never one: LoadGame writes it.
+function overrides(save, refs) {
+  return save.forms.filter((f) => (f.type === TYPE_REFR || f.type === TYPE_ACHR) && f.formId !== PLAYER_REF &&
+    ((f.flags & ~SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) !== 0 && refs.has(refKey(save, f)));
+}
+
 module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, PLAYER_REF, read, locks, name, without, rewrite,
-  hands, bareHands, handProblems };
+  hands, bareHands, handProblems, overrides, refKey, SAYS_NOTHING_A_PLUGIN_SAYS };
 
 if (require.main === module) {
   const buf = fs.readFileSync(TEMPLATE);
@@ -350,18 +392,26 @@ if (require.main === module) {
     (found.length ? ': ' + found.map((f) => name(save, f)).join(', ') : ''));
   const held = handProblems(save);
   console.log(held.length ? 'the player is not bare: ' + held.join('; ') : 'the player\'s pack is empty, both graphs say nothing is in the right hand, and no hand slot is named');
-  const bad = found.length > 0 || held.length > 0;
+  const list = require('./plugin-refs.js').readList();
+  const over = overrides(save, list.refs);
+  console.log(over.length + ' change form(s) carry state over a reference Thornswood\'s plugins change' +
+    (over.length ? ': ' + over.slice(0, 20).map((f) => name(save, f) + ' (0x' + (f.flags >>> 0).toString(16) + ')').join(', ') +
+      (over.length > 20 ? ' and ' + (over.length - 20) + ' more' : '') : ''));
+  const drop = [...new Set([...found, ...over])];
+  const bad = drop.length > 0 || held.length > 0;
   if (process.argv.includes('--write')) {
     if (!bad) { console.log('nothing to write'); process.exit(0); }
     const replace = new Map();
     if (held.length) { const b = bareHands(save); replace.set(b.form, b.bytes); }
-    const out = rewrite(save, found, replace);
+    const out = rewrite(save, drop, replace);
     const again = read(out);
-    if (locks(again).length || handProblems(again).length || again.forms.length !== save.forms.length - found.length) {
+    if (locks(again).length || handProblems(again).length || overrides(again, list.refs).length ||
+        again.forms.length !== save.forms.length - drop.length) {
       throw new Error('the rewritten save does not read back as the template without them');
     }
     fs.writeFileSync(TEMPLATE, out);
-    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, the player\'s pack and graphs bare)');
+    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, nothing over a reference ' +
+      'Thornswood\'s plugins change, the player\'s pack and graphs bare)');
     process.exit(0);
   }
   process.exit(bad ? 1 : 0);
