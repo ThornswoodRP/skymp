@@ -810,8 +810,21 @@ TEST_CASE("Faceless player gets one CreateActor per object after activate and "
     }
   }
 
+  // Thornswood #6253. The flower was as the plugins place it when the person
+  // came, so it had no CreateActor; the harvest reached them as a property
+  // update, and the move sent it no second message of either kind.
   const int flowerIdx = static_cast<int>(ref.GetIdx());
-  REQUIRE(createsByIdx[flowerIdx] == 1);
+  REQUIRE(ref.IsHarvested());
+  REQUIRE(createsByIdx.count(flowerIdx) == 0);
+  size_t harvestUpdates = 0;
+  for (const auto& message : partOne.Messages()) {
+    if (message.userId == 0 && message.j["t"] == MsgType::UpdateProperty &&
+        message.j["idx"] == flowerIdx &&
+        message.j["propName"] == "isHarvested") {
+      ++harvestUpdates;
+    }
+  }
+  REQUIRE(harvestUpdates == 1);
   for (const auto& entry : createsByIdx) {
     REQUIRE(entry.second == 1);
   }
