@@ -403,8 +403,9 @@ TEST_CASE("GetAllForms lists forms made and leaves out forms destroyed after "
   const auto made = worldState.GenerateFormId();
   add(made);
   add(0xFE000802);
-  REQUIRE(sorted(worldState.GetAllForms(0xFF)) ==
-          std::vector<uint32_t>{ 0xFF000001, made });
+  REQUIRE_THAT(*worldState.GetAllForms(0xFF),
+               Catch::Matchers::UnorderedEquals(
+                 std::vector<uint32_t>{ 0xFF000001, made }));
   REQUIRE(sorted(worldState.GetAllForms(0x100)) ==
           std::vector<uint32_t>{ 0xFE000801, 0xFE000802 });
   // Another plugin's list is not changed by it
