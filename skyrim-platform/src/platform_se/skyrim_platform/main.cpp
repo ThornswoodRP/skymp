@@ -14,6 +14,7 @@
 #include "GameplayMenuUnpaused.h"
 #include "InteractionLoadCancel.h"
 #include "PickpocketPrompt.h"
+#include "SpeedMultHandler.h"
 #include "Hooks.h"
 #include "IPC.h"
 #include "InputConverter.h"
@@ -213,6 +214,10 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();
+  // After the C++ start-up list filled the actor value handler table, before
+  // any actor exists, so a SpeedMult change moves the actor at once
+  // (Thornswood #4663).
+  SpeedMultHandler::Install();
 
   // init custom events first
   // and the rest at DataLoaded, to be safe
