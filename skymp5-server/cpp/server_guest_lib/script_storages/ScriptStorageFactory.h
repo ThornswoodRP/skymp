@@ -5,6 +5,7 @@
 #include "DirectoryScriptStorage.h"
 
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <string>
 
 class ScriptStorageFactory
@@ -17,6 +18,9 @@ private:
                                         const std::string& dataDir);
 
   static void AddDirectory(
+    std::vector<std::shared_ptr<IScriptStorage>>& storages,
+    nlohmann::json& serverSettings);
+  static void AddFolders(
     std::vector<std::shared_ptr<IScriptStorage>>& storages,
     nlohmann::json& serverSettings);
   static void AddAssets(std::vector<std::shared_ptr<IScriptStorage>>& storages,

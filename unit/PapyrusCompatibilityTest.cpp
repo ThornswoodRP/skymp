@@ -8,7 +8,6 @@ PartOne& GetPartOne();
 TEST_CASE("Should be able to harvest a Nirnroot", "[Papyrus][espm]")
 {
   auto& partOne = GetPartOne();
-  partOne.worldState.disableVanillaScriptsInExterior = false;
 
   auto& nirnrootRef = partOne.worldState.GetFormAt<MpObjectReference>(0xa4de9);
 
@@ -23,8 +22,18 @@ TEST_CASE("Should be able to harvest a Nirnroot", "[Papyrus][espm]")
   {
     NirnrootIngr = 0x59b86
   };
+  // THORNSWOOD (Thornswood #5035). This nirnroot stands outdoors, in a
+  // worldspace, where the server used to drop every game script but Sweet*
+  // ones. Its own script is what hands the nirnroot over below.
+  auto worldId =
+    nirnrootRef.GetCellOrWorld().ToFormId(partOne.worldState.espmFiles);
+  auto world = partOne.worldState.GetEspm().GetBrowser().LookupById(worldId);
+  REQUIRE(world.rec);
+  REQUIRE(world.rec->GetType() == "WRLD");
+
   REQUIRE(actor.GetInventory().GetItemCount(NirnrootIngr) == 0);
   nirnrootRef.Activate(actor);
+  REQUIRE(nirnrootRef.HasScript("NirnrootACTIVATORScript"));
   REQUIRE(actor.GetInventory().GetItemCount(NirnrootIngr) == 1);
   nirnrootRef.Activate(actor);
   REQUIRE(actor.GetInventory().GetItemCount(NirnrootIngr) == 1);
@@ -35,7 +44,6 @@ TEST_CASE("Should be able to harvest a Nirnroot", "[Papyrus][espm]")
 TEST_CASE("Server crash in CallMethod", "[Papyrus][espm]")
 {
   auto& partOne = GetPartOne();
-  partOne.worldState.disableVanillaScriptsInExterior = false;
 
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(0xd8995);
   partOne.worldState.AddForm(
@@ -54,7 +62,6 @@ TEST_CASE("Server crash in CallMethod", "[Papyrus][espm]")
 TEST_CASE("Server crash in PropGet", "[Papyrus][espm]")
 {
   auto& partOne = GetPartOne();
-  partOne.worldState.disableVanillaScriptsInExterior = false;
 
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(0xabb6f);
   partOne.worldState.AddForm(
@@ -74,7 +81,6 @@ TEST_CASE("Server crash in PropGet", "[Papyrus][espm]")
 TEST_CASE("Activate auto load door in BrokenOarGrotto01", "[PartOne][espm]")
 {
   auto& partOne = GetPartOne();
-  partOne.worldState.disableVanillaScriptsInExterior = false;
 
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(87048);
 
@@ -97,7 +103,6 @@ TEST_CASE("Activate auto load door in BrokenOarGrotto01", "[PartOne][espm]")
 TEST_CASE("OnTriggerEnter crash in MovarthsLairExterior01", "[PartOne][espm]")
 {
   auto& partOne = GetPartOne();
-  partOne.worldState.disableVanillaScriptsInExterior = false;
 
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(464472);
 

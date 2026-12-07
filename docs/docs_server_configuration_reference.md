@@ -154,6 +154,22 @@ Relative/absolute paths work similar to esp/esm.
 }
 ```
 
+## scriptFolders
+
+Thornswood. Specify folders of compiled Papyrus scripts (`.pex`) that will be loaded by the server, read after `data/scripts` and before the archives.
+
+A script in an earlier folder wins over one of the same name in a later folder. Relative/absolute paths work similar to `archives`. A folder that is not there stops the server at start.
+
+```json5
+{
+  // ...
+  "scriptFolders": [
+    "C:/Thornswood-Server-Dev/game-scripts"
+  ]
+  // ...
+}
+```
+
 ## lang
 
 The language, the translation of which will be obtained from the string files located in Data/strings
