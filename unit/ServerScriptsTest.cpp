@@ -295,11 +295,11 @@ struct Server
     return res;
   }
 
-  MpActor& AddPerson(const MpObjectReference& near, uint32_t formId)
+  MpActor& AddPerson(const MpObjectReference& beside, uint32_t formId)
   {
     World().AddForm(std::make_unique<MpActor>(
-                      LocationalData{ near.GetPos(), NiPoint3(),
-                                      near.GetCellOrWorld() },
+                      LocationalData{ beside.GetPos(), NiPoint3(),
+                                      beside.GetCellOrWorld() },
                       FormCallbacks::DoNothing()),
                     formId);
     auto& actor = World().GetFormAt<MpActor>(formId);
