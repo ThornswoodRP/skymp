@@ -234,6 +234,10 @@ float EatIngredientAt(uint32_t ingredient, float health)
 {
   using namespace std::chrono_literals;
   PartOne& p = GetPartOne();
+  // Thornswood #8391: an effect with a duration lands over it, on the
+  // effect timers, so the test moves their clock through it.
+  auto time = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return time; });
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
   p.SetUserActor(0, 0xff000000);
@@ -251,10 +255,15 @@ float EatIngredientAt(uint32_t ingredient, float health)
   p.GetActionListener().OnEquip(rawMsgData, msg);
 
   REQUIRE(ac.GetInventory().GetItemCount(ingredient) == 0);
+  for (int second = 0; second < 120; ++second) {
+    time += 1s;
+    p.worldState.Tick();
+  }
   float after = ac.GetChangeForm().actorValues.healthPercentage;
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
+  p.worldState.SetTimerClock({});
   return after;
 }
 }
@@ -273,7 +282,9 @@ TEST_CASE("Eating an ingredient applies its first effect on the server",
 
   // Mushroom04 (Imp Stool): Damage Health, Lingering Damage Health,
   // Paralysis, Restore Health. Its first effect is detrimental and takes
-  // health away; before #8378 a health effect could only restore it.
+  // health away; before #8378 a health effect could only restore it. It
+  // has a duration, so since #8391 it takes it over that time (measured in
+  // this pull request's own build: nothing had gone at once).
   constexpr uint32_t kImpStool = 0x4da23;
   REQUIRE(EatIngredientAt(kImpStool, 0.5f) < 0.5f);
 }
