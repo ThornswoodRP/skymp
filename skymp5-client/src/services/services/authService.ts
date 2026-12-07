@@ -145,11 +145,22 @@ export class AuthService extends ClientListener {
     // 180 s later with no valid join pass. A game nobody picks a character in
     // stays at the menu, where Skyrim's own Quit closes it.
     if (settingsGameData?.chooseAtMenu) {
+      this.authNeededSeen = true;
+      // Thornswood #8178: a pick the page made before this wait began was
+      // held for it (onBrowserMessage), so it is taken now rather than lost.
+      if (this.menuChoiceHeld > 0) {
+        const chosen = this.menuChoiceHeld;
+        this.menuChoiceHeld = 0;
+        logTrace(this, `chooseAtMenu is set and the menu's choice came before it, profileId =`, chosen);
+        this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
+        return;
+      }
       logTrace(this, `chooseAtMenu is set, waiting for the menu's choice`);
       this.menuChoiceWaiting = true;
       this.setListenBrowserMessage(true, 'chooseAtMenu set in settings');
       return;
     }
+    this.authNeededSeen = true;
 
     const isOfflineMode = Number.isInteger(settingsGameData?.profileId);
     if (isOfflineMode) {
@@ -292,6 +303,25 @@ export class AuthService extends ClientListener {
   }
 
   private onBrowserMessage(e: BrowserMessageEvent) {
+    /*
+      THORNSWOOD PATCH (Thornswood #8178): the menu's choice that comes
+      before the wait for it. The page is up before the plugins run, and
+      authNeeded comes on the client's first tick, so a pick could arrive
+      before onAuthNeeded and was dropped here; Thornswood's front said it
+      again every two seconds until the world loaded to cover that, and each
+      repeat lowered the focus under whatever panel was open (#6713). The
+      first pick before the wait is held now, and onAuthNeeded takes it. Only
+      before authNeeded: after it, the wait below takes the pick, and a pick
+      after a login is the front's (relogAs), never a second login here.
+    */
+    if (!this.authNeededSeen && e.arguments[0] === 'thornswood' && e.arguments[1] === 'select') {
+      const chosen = Number(e.arguments[2]);
+      if (Number.isInteger(chosen) && chosen > 0 && this.menuChoiceHeld === 0) {
+        this.menuChoiceHeld = chosen;
+        logTrace(this, `Menu choice held until the client needs it, profileId =`, chosen);
+      }
+      return;
+    }
     if (!this.isListenBrowserMessage) {
       logTrace(this, `onBrowserMessage: isListenBrowserMessage was false, ignoring message`, JSON.stringify(e.arguments[0]));
       return;
@@ -809,6 +839,9 @@ export class AuthService extends ClientListener {
   // THORNSWOOD PATCH: see onAuthNeeded. True while the menu's choice is
   // awaited.
   private menuChoiceWaiting = false;
+  // Thornswood #8178: a pick made before authNeeded, taken when it comes.
+  private menuChoiceHeld = 0;
+  private authNeededSeen = false;
 
   private trigger = {
     authNeededFired: false,
