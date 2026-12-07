@@ -16,6 +16,7 @@
 #include "UpdatePropertyMessage.h"
 #include "WorldState.h"
 #include "gamemode_events/ActivateEvent.h"
+#include "gamemode_events/PickUpItemEvent.h"
 #include "gamemode_events/PutItemEvent.h"
 #include "gamemode_events/TakeItemEvent.h"
 #include "libespm/CompressedFieldsCache.h"
@@ -1746,6 +1747,9 @@ void MpObjectReference::GivePickupItemsToActivationSource(
     for (auto& entry : entries) {
       activationSource.AddItem(entry.baseId, entry.count);
     }
+    for (auto& entry : entries) {
+      SendPickUpItemEvent(activationSource, entry.baseId, entry.count);
+    }
   } else {
     auto refrRecord = espm::Convert<espm::REFR>(
       loader.GetBrowser().LookupById(GetFormId()).rec);
@@ -1766,7 +1770,21 @@ void MpObjectReference::GivePickupItemsToActivationSource(
     } else {
       activationSource.AddItem(resultItem, resultingCount);
     }
+    SendPickUpItemEvent(activationSource, resultItem, resultingCount);
   }
+}
+
+// THORNSWOOD (Thornswood #6272). The gamemode is told what a pickup gave and
+// to whom, once it is in the pack: onActivate, raised before, has no item or
+// count, so gold picked up off the ground never reached the gold and trade
+// log. Raised while this reference still exists: a 0xff item is deleted
+// after the give (ProcessActivateNormal), and droppedBy is read from it here.
+void MpObjectReference::SendPickUpItemEvent(
+  MpObjectReference& activationSource, uint32_t baseId, uint32_t count)
+{
+  PickUpItemEvent pickUpEvent(GetFormId(), activationSource.GetFormId(),
+                              baseId, count, GetDroppedBy());
+  pickUpEvent.Fire(GetParent());
 }
 
 void MpObjectReference::SetPickupExtra(
