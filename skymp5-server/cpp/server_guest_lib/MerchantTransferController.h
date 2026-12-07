@@ -1,6 +1,8 @@
 #pragma once
 #include "Inventory.h"
 #include "MpActor.h"
+#include "Quests.h"
+#include "WorldState.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -170,6 +172,12 @@ public:
         !ApplyDelta(offer.humanAfterDebit, Inventory{}, humanDebit, result.reason)) {
       return result;
     }
+    // Thornswood #8424: the game does not sell an item a running quest
+    // keeps as a quest object.
+    if (QuestObjectInDebit(human, offer.humanAfterDebit)) {
+      result.reason = "a quest object is not sold";
+      return result;
+    }
     offer.humanAfterCredit = offer.humanAfterDebit;
     offer.merchantAfter = offer.expectedMerchantInventory;
     if (!ApplyDelta(offer.humanAfterCredit, humanCredit, Inventory{}, result.reason) ||
@@ -228,6 +236,10 @@ public:
     offer->carried = Inventory::ReferencesGone(
       human.GetInventory(),
       Inventory::KeepReferences(human.GetInventory(), after));
+    if (worldState.GetQuests().HasQuestObject(offer->carried.entries)) {
+      result.reason = "a quest object is not sold";
+      return result;
+    }
 
     bool swapped = false;
     // Preserve the attempt when a notification throws after the native edit.
@@ -485,6 +497,20 @@ private:
   {
     return state == State::Pending || state == State::Quarantined || state == State::AwaitingSave ||
       state == State::Refused || state == State::Offline;
+  }
+
+  // Whether the debit, leaving the human afterDebit, takes an item a running
+  // quest keeps as a quest object (Thornswood #8424).
+  bool QuestObjectInDebit(const MpActor& human, const Inventory& afterDebit)
+  {
+    const auto& held = human.GetInventory();
+    if (held.References().empty()) {
+      return false;
+    }
+    return worldState.GetQuests().HasQuestObject(
+      Inventory::ReferencesGone(held,
+                                Inventory::KeepReferences(held, afterDebit))
+        .entries);
   }
 
   static bool EntriesAreSafe(const Inventory& inventory, std::string& reason)

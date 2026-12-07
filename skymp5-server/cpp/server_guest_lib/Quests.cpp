@@ -954,6 +954,27 @@ std::vector<std::shared_ptr<AliasGameObject>> Quests::AliasesHolding(
   return res;
 }
 
+bool Quests::IsQuestObject(uint32_t formId) const
+{
+  for (auto& alias : AliasesHolding(formId)) {
+    if (alias->GetQuest()->IsRunning() && !alias->IsLocationAlias() &&
+        alias->HasFlag(espm::QUST::Alias::QuestObject)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Quests::HasQuestObject(const std::vector<Inventory::Entry>& items) const
+{
+  for (auto& item : items) {
+    if (item.reference && item.count && IsQuestObject(*item.reference)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 uint32_t Quests::FindUniqueActorReference(uint32_t baseId)
 {
   if (!uniqueActorRefs) {

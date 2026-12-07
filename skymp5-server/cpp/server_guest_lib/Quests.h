@@ -1,4 +1,5 @@
 #pragma once
+#include "Inventory.h"
 #include "libespm/Loader.h"
 #include "libespm/QUST.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -199,6 +200,13 @@ public:
   // The aliases that hold this reference or location now.
   std::vector<std::shared_ptr<AliasGameObject>> AliasesHolding(
     uint32_t formId) const;
+
+  // THORNSWOOD (Thornswood #8424). Whether a running quest's alias with the
+  // Quest Object flag holds this reference: the game then refuses to drop
+  // it, sell it or put it in a container. A script still moves it.
+  bool IsQuestObject(uint32_t formId) const;
+  // Whether any item of these with its own reference is one.
+  bool HasQuestObject(const std::vector<Inventory::Entry>& items) const;
 
   // The placed actor of a unique actor base, or 0 (an alias's ALUA fill).
   uint32_t FindUniqueActorReference(uint32_t baseId);
