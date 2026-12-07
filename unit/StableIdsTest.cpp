@@ -342,3 +342,103 @@ TEST_CASE("Stable ids: a pack entry the gamemode keeps moves with its plugin",
     ContainsSubstring("merchant stock entry") &&
       ContainsSubstring("Sword.esp is not in the server's load order"));
 }
+
+// Thornswood #7318. Main's world named a character's beard
+// "827:McmRecorder.esp", and McmRecorder.esp has no head parts. The beard was
+// KhisartinBeards.esp's 0x827, saved on 5 October as the number 0xFE029827,
+// a place: light index 0x29, where KhisartinBeards.esp loaded then. From
+// 16 November the servers loaded KhisartinBeards.esp at 0x28 and
+// McmRecorder.esp at 0x29, and the move to MongoDB wrote the old number by
+// the plugin at its place. These are the plugins and places of that case.
+namespace {
+// Each name in `light` is light (KhisartinBeards.esp and the other two carry
+// the ESL flag in their headers), the rest full.
+espm::LoadOrder WithLight(std::vector<std::string> names,
+                          const std::set<std::string>& light)
+{
+  std::vector<espm::PluginSlot> slots;
+  uint16_t full = 0, lightIndex = 0;
+  for (auto& name : names) {
+    bool isLight = light.count(name) > 0;
+    slots.push_back({ isLight, isLight ? lightIndex++ : full++ });
+  }
+  return espm::LoadOrder(std::move(names), std::move(slots));
+}
+
+// The servers' order from 16 November, light plugins 0x00 to 0x2A, and the
+// same order after collection revision 13 took McmRecorder.esp out.
+espm::LoadOrder ServersOrder(bool withMcmRecorder)
+{
+  std::vector<std::string> names{ "Skyrim.esm" };
+  std::set<std::string> light;
+  for (int i = 0; i < 0x28; ++i) {
+    names.push_back("Light" + std::to_string(i) + ".esp");
+    light.insert(names.back());
+  }
+  for (const char* name :
+       { "KhisartinBeards.esp", "McmRecorder.esp", "MCMHelper.esp" }) {
+    if (!withMcmRecorder && std::string(name) == "McmRecorder.esp") {
+      continue;
+    }
+    names.push_back(name);
+    light.insert(name);
+  }
+  return WithLight(std::move(names), light);
+}
+
+MpChangeForm WithHeadParts(std::vector<uint32_t> headparts)
+{
+  MpChangeForm f;
+  f.recType = MpChangeForm::ACHR;
+  f.formDesc = FormDesc::FromString("14");
+  f.profileId = 42;
+  nlohmann::json appearance = { { "isFemale", false },
+                                { "raceId", 0x13746 },
+                                { "weight", 50 },
+                                { "skinColor", 0 },
+                                { "hairColor", 0 },
+                                { "headpartIds", headparts },
+                                { "headTextureSetId", 0 },
+                                { "options", nlohmann::json::array() },
+                                { "presets", nlohmann::json::array() },
+                                { "tints", nlohmann::json::array() },
+                                { "name", "Aemon" } };
+  f.appearanceDump = appearance.dump();
+  return f;
+}
+}
+
+TEST_CASE("Stable ids: a head part a character picks is saved under the "
+          "plugin that holds it",
+          "[StableIds]")
+{
+  const auto servers = ServersOrder(true);
+  const auto withoutMcm = ServersOrder(false);
+  REQUIRE(Id(servers, "827:KhisartinBeards.esp") == 0xFE028827);
+  REQUIRE(Id(servers, "827:McmRecorder.esp") == 0xFE029827);
+  REQUIRE(Id(withoutMcm, "827:MCMHelper.esp") == 0xFE029827);
+
+  // The beard picked now: the game, held to the servers' order, gives it
+  // 0xFE028827, and the save names it by its plugin.
+  auto stored = Stored(WithHeadParts({ Id(servers, "827:KhisartinBeards.esp"),
+                                       Id(servers, "e44:Skyrim.esm") }),
+                       StableIds(servers, {}));
+  REQUIRE_THAT(stored, ContainsSubstring("\"827:KhisartinBeards.esp\""));
+  REQUIRE_THAT(stored, !ContainsSubstring("McmRecorder.esp"));
+
+  // Revision 13 takes McmRecorder.esp out and MCMHelper.esp moves to 0x29.
+  // The saved beard is still KhisartinBeards.esp's.
+  auto loaded = Loaded(stored, StableIds(withoutMcm, { "McmRecorder.esp" }));
+  auto appearance = nlohmann::json::parse(loaded.appearanceDump);
+  REQUIRE(appearance["headpartIds"] ==
+          nlohmann::json({ Id(withoutMcm, "827:KhisartinBeards.esp"),
+                           Id(withoutMcm, "e44:Skyrim.esm") }));
+
+  // October's place left in a save as a number is never read as whatever
+  // sits at 0x29 now: the load stops and names it.
+  auto old = nlohmann::json::parse(stored);
+  old["appearanceDump"]["headpartIds"][0] = 0xFE029827;
+  REQUIRE_THROWS_WITH(Loaded(old.dump(), StableIds(servers, {})),
+                      ContainsSubstring("head part") &&
+                        ContainsSubstring("is the raw id"));
+}
