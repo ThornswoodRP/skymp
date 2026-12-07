@@ -43,6 +43,7 @@ class IScriptStorage;
 class GameModeEvent;
 class Quests;
 class MagicEffectScripts;
+class GlobalVariables;
 
 class WorldState
 {
@@ -190,6 +191,15 @@ public:
   // the magic effects on its actors. Need espm.
   Quests& GetQuests();
   MagicEffectScripts& GetMagicEffectScripts();
+
+  // THORNSWOOD (Thornswood #8376). The game's global variables, which
+  // scripts and conditions share. Needs espm.
+  GlobalVariables& GetGlobalVariables();
+
+  // THORNSWOOD (Thornswood #8376). How many actors of this base are dead:
+  // the ones loaded, and the placed ones not loaded by their saved state, or
+  // with none by their record. The condition GetDeadCount.
+  uint32_t CountDeadActorsOfBase(uint32_t baseId);
 
   // The actor the policy gives a script's stack, without its warning.
   MpActor* FindDefaultActor(int32_t stackId) const;

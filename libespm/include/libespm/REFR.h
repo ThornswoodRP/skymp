@@ -115,6 +115,9 @@ public:
     uint32_t linkedRefKeywordId = 0;
     uint32_t linkedRefId = 0;
     uint32_t ownerFaction = 0;
+    // THORNSWOOD (Thornswood #8376). XLCN, a persistent reference's own
+    // location, or 0: its editor location when it has one.
+    uint32_t persistentLocationId = 0;
 
     // FULL: in-game name of the map marker.
     lstring mapMarkerName = 0;

@@ -1,6 +1,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "Quests.h"
@@ -8,7 +9,10 @@
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
+#include "libespm/QUST.h"
+#include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -42,6 +46,11 @@ PexValue Str(const std::string& text)
   return { 2, text, 0 };
 }
 
+PexValue Int(int32_t value)
+{
+  return { 3, "", value };
+}
+
 struct PexInstruction
 {
   uint8_t op = 0;
@@ -50,6 +59,7 @@ struct PexInstruction
   std::vector<PexValue> varargs;
 };
 
+constexpr uint8_t kOpAssign = 0x0d;
 constexpr uint8_t kOpCallMethod = 0x17;
 constexpr uint8_t kOpCallStatic = 0x19;
 
@@ -70,6 +80,12 @@ PexInstruction CallStatic(const std::string& className,
            std::move(args) };
 }
 
+// variable = value
+PexInstruction Assign(const std::string& variable, PexValue value)
+{
+  return { kOpAssign, { Id(variable), std::move(value) }, false, {} };
+}
+
 // ThornswoodTestProbe.Hit(tag, value): what a script reports to the test.
 PexInstruction Report(const std::string& tag, PexValue value)
 {
@@ -86,8 +102,8 @@ struct PexFunction
 };
 
 // Writes a compiled script (.pex, big-endian, as the game's compiler does)
-// with one object, no properties and the functions given, all in the empty
-// state.
+// with one object, no properties, the variables given (each starting at its
+// type's empty value) and the functions given, all in the empty state.
 class PexBuilder
 {
 public:
@@ -103,6 +119,12 @@ public:
     return *this;
   }
 
+  PexBuilder& Variable(std::string variableName, std::string typeName)
+  {
+    variables.push_back({ std::move(variableName), std::move(typeName) });
+    return *this;
+  }
+
   std::vector<uint8_t> Build()
   {
     std::vector<uint8_t> object;
@@ -112,7 +134,13 @@ public:
     U16(body, Index(""));  // docstring
     U32(body, 0);          // user flags
     U16(body, Index(""));  // auto state
-    U16(body, 0);          // variables
+    U16(body, static_cast<uint16_t>(variables.size()));
+    for (auto& [variableName, typeName] : variables) {
+      U16(body, Index(variableName));
+      U16(body, Index(typeName));
+      U32(body, 0);       // user flags
+      body.push_back(0);  // no value: the type's empty value
+    }
     U16(body, 0);          // properties
     U16(body, 1);          // states
     U16(body, Index(""));  // the empty state
@@ -225,6 +253,7 @@ private:
 
   std::string name, parent;
   std::vector<PexFunction> functions;
+  std::vector<std::pair<std::string, std::string>> variables;
   std::vector<std::string> strings;
 };
 
@@ -562,4 +591,291 @@ TEST_CASE("A magic effect's own script starts and finishes with the effect",
   effectScripts.Finish(lasting[0]);
   REQUIRE(server.Reported("effect finish").size() == 2);
   REQUIRE(effectScripts.EffectsOn(drinker.GetFormId()).empty());
+}
+
+// THORNSWOOD (Thornswood #8376). Setting a quest stage runs the fragment of
+// every log entry whose conditions hold, in the record's order, as the game
+// does; the server ran the first entry's fragment only.
+namespace server_scripts_test {
+
+// A quest's fragment script whose named fragments report their own names.
+std::shared_ptr<MemoryScriptStorage> FragmentsReportingNames(
+  const std::string& scriptName, const std::vector<std::string>& fragments)
+{
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  PexBuilder pex(scriptName, "Quest");
+  for (auto& fragment : fragments) {
+    pex.Function({ fragment, {}, {}, { Report("fragment", Str(fragment)) } });
+  }
+  scripts->Put(scriptName, pex.Build());
+  return scripts;
+}
+
+std::vector<std::string> FragmentsRun(const Server& server)
+{
+  std::vector<std::string> res;
+  for (auto& value : server.Reported("fragment")) {
+    res.push_back(static_cast<const char*>(value));
+  }
+  return res;
+}
+
+// A condition as a plugin writes it, run on the subject.
+espm::ConditionRecord LogCondition(uint16_t function, uint8_t typeByte,
+                                float comparison, uint32_t firstParameter,
+                                uint32_t secondParameter = 0)
+{
+  espm::ConditionRecord condition{};
+  condition.ctda.operatorFlag = typeByte;
+  condition.ctda.comparisonValue = comparison;
+  condition.ctda.functionIndex = function;
+  std::memcpy(condition.ctda.functionData, &firstParameter, 4);
+  std::memcpy(condition.ctda.functionData + 4, &secondParameter, 4);
+  condition.ctda.runOnType = espm::CTDA::RunOnTypeFlags::Subject;
+  condition.ctda.unknown2 = -1;
+  return condition;
+}
+
+espm::ConditionRecord Ored(espm::ConditionRecord condition)
+{
+  condition.ctda.operatorFlag |= 0x01;
+  return condition;
+}
+
+}
+
+TEST_CASE("A quest stage runs the fragment of every log entry whose "
+          "conditions hold",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  // MQ205 stage 50: entry 0 has no conditions, entry 1 holds once stage 40
+  // is done and entry 2 once stage 45 is done.
+  constexpr uint32_t kMq205 = 0x2d516;
+  Server server(FragmentsReportingNames(
+    "QF_MQ205_0002D516",
+    { "Fragment_6", "Fragment_19", "Fragment_8", "Fragment_23",
+      "Fragment_22" }));
+  auto quest = server.World().GetQuests().Get(kMq205);
+  REQUIRE(quest);
+
+  using Names = std::vector<std::string>;
+  SECTION("Neither")
+  {
+    REQUIRE(quest->SetStage(50, nullptr));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_8" });
+  }
+  SECTION("Stage 40 was done")
+  {
+    REQUIRE(quest->SetStage(40, nullptr));
+    REQUIRE(quest->SetStage(50, nullptr));
+    REQUIRE(FragmentsRun(server) ==
+            Names{ "Fragment_6", "Fragment_8", "Fragment_23" });
+  }
+  SECTION("Stage 45 was done")
+  {
+    REQUIRE(quest->SetStage(45, nullptr));
+    REQUIRE(quest->SetStage(50, nullptr));
+    REQUIRE(FragmentsRun(server) ==
+            Names{ "Fragment_19", "Fragment_8", "Fragment_22" });
+  }
+  SECTION("Both were done")
+  {
+    REQUIRE(quest->SetStage(40, nullptr));
+    REQUIRE(quest->SetStage(45, nullptr));
+    REQUIRE(quest->SetStage(50, nullptr));
+    REQUIRE(FragmentsRun(server) ==
+            Names{ "Fragment_6", "Fragment_19", "Fragment_8", "Fragment_23",
+                   "Fragment_22" });
+  }
+}
+
+TEST_CASE("A quest stage's log entry can ask a global variable, which "
+          "scripts read and set",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  // DA08 stage 60: entry 0 holds when TRUEGlobal is 1, entry 1 when it is
+  // 0; either completes the quest. Stage 0 is its start-up stage.
+  constexpr uint32_t kDa08 = 0x4a37b;
+  constexpr uint32_t kTrueGlobal = 0x216a9;
+  Server server(FragmentsReportingNames(
+    "QF_DA08_0004A37B", { "Fragment_16", "Fragment_22", "Fragment_35" }));
+  auto quest = server.World().GetQuests().Get(kDa08);
+  REQUIRE(quest);
+
+  using Names = std::vector<std::string>;
+  SECTION("As the plugin sets it")
+  {
+    REQUIRE(server.World().GetGlobalVariables().Get(kTrueGlobal) == 1.f);
+    REQUIRE(quest->SetStage(60, nullptr));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_16", "Fragment_22" });
+    REQUIRE(quest->IsCompleted());
+  }
+  SECTION("Set by a script")
+  {
+    auto& vm = server.World().GetPapyrusVm();
+    std::vector<VarValue> formId{ VarValue(
+      static_cast<int32_t>(kTrueGlobal)) };
+    auto global = vm.CallStatic("Game", "GetFormEx", formId);
+    auto globalObject = static_cast<IGameObject*>(global);
+    REQUIRE(globalObject);
+    std::vector<VarValue> none;
+    REQUIRE(static_cast<double>(
+              vm.CallMethod(globalObject, "GetValue", none)) == 1.0);
+    std::vector<VarValue> zero{ VarValue(0.0) };
+    vm.CallMethod(globalObject, "SetValue", zero);
+    REQUIRE(static_cast<double>(
+              vm.CallMethod(globalObject, "GetValue", none)) == 0.0);
+    REQUIRE(server.World().GetGlobalVariables().Get(kTrueGlobal) == 0.f);
+
+    REQUIRE(quest->SetStage(60, nullptr));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_16", "Fragment_35" });
+    REQUIRE(quest->IsCompleted());
+  }
+  // Not a global.
+  REQUIRE_FALSE(server.World().GetGlobalVariables().Get(kDa08));
+  REQUIRE_FALSE(server.World().GetGlobalVariables().Set(kDa08, 1.f));
+}
+
+TEST_CASE("A quest stage's log entry that asks about the player asks about "
+          "the person whose script set the stage",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  // MQ204 stage 200: entry 0 has no conditions, entry 1 holds when the
+  // player carries the Elder Scroll.
+  constexpr uint32_t kMq204 = 0x2d515;
+  constexpr uint32_t kElderScroll = 0x2d513;
+  Server server(FragmentsReportingNames(
+    "QF_MQ204_0002D515", { "Fragment_17", "Fragment_63" }));
+  auto quest = server.World().GetQuests().Get(kMq204);
+  REQUIRE(quest);
+  auto& anchor = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+
+  using Names = std::vector<std::string>;
+  SECTION("Somebody carrying it")
+  {
+    auto& person = server.AddPerson(anchor, 0xff000000);
+    person.AddItem(kElderScroll, 1);
+    REQUIRE(quest->SetStage(200, &person));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_17", "Fragment_63" });
+  }
+  SECTION("Somebody without it")
+  {
+    auto& person = server.AddPerson(anchor, 0xff000000);
+    REQUIRE(quest->SetStage(200, &person));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_17" });
+  }
+  SECTION("No person set it")
+  {
+    // The server can't tell, so the entry is not run.
+    REQUIRE(quest->SetStage(200, nullptr));
+    REQUIRE(FragmentsRun(server) == Names{ "Fragment_17" });
+  }
+  REQUIRE(quest->IsCompleted());
+}
+
+TEST_CASE("The server answers every condition function the masters' quest "
+          "log entries use",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+  std::set<uint16_t> used, unanswered;
+  for (auto& lookup : br.GetDistinctRecordsByType("QUST")) {
+    auto quest = reinterpret_cast<const espm::QUST*>(lookup.rec);
+    for (auto& stage : quest->GetQuestStages(cache)) {
+      for (auto& entry : stage.logEntries) {
+        for (auto& condition : entry.conditions) {
+          used.insert(condition.ctda.functionIndex);
+          if (!QuestConditions::IsKnownFunction(
+                condition.ctda.functionIndex)) {
+            unanswered.insert(condition.ctda.functionIndex);
+          }
+        }
+      }
+    }
+  }
+  REQUIRE(used.size() == 18);
+  REQUIRE(unanswered.empty());
+}
+
+TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
+          "can't answer is unknown, and a quest script's variables are read",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kMq205 = 0x2d516;
+  constexpr uint32_t kTrueGlobal = 0x216a9;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "QF_MQ205_0002D516",
+    PexBuilder("QF_MQ205_0002D516", "Quest")
+      .Variable("::thornswood_var", "Int")
+      .Function({ "Fragment_6", {}, {}, { Assign("::thornswood_var", Int(2)) } })
+      .Build());
+  Server server(scripts);
+  auto quest = server.World().GetQuests().Get(kMq205);
+  REQUIRE(quest);
+  REQUIRE(quest->Start(nullptr));
+
+  using Kind = QuestConditions::Answer::Kind;
+  auto& conditions = server.World().GetQuests().GetConditions();
+  const auto answer = [&](std::vector<espm::ConditionRecord> list) {
+    return conditions.Evaluate(*quest, list, nullptr);
+  };
+
+  // GetStageDone(MQ205, 40) == 1, GetQuestRunning(MQ205) == 1,
+  // GetStage(MQ205) >= 50, GetDead == 1 on the subject.
+  const auto stage40Done = LogCondition(59, 0x00, 1.f, kMq205, 40);
+  const auto running = LogCondition(56, 0x00, 1.f, kMq205);
+  const auto atLeast50 = LogCondition(58, 0x60, 50.f, kMq205);
+  const auto dead = LogCondition(46, 0x00, 1.f, 0);
+
+  REQUIRE(answer({}).kind == Kind::kHolds);
+  REQUIRE(answer({ stage40Done }).kind == Kind::kFails);
+  REQUIRE(answer({ running }).kind == Kind::kHolds);
+  // (stage 40 done OR running)
+  REQUIRE(answer({ Ored(stage40Done), running }).kind == Kind::kHolds);
+  // (stage 40 done OR running) AND at least 50
+  REQUIRE(answer({ Ored(stage40Done), running, atLeast50 }).kind ==
+          Kind::kFails);
+  // stage 40 done AND (running OR at least 50)
+  REQUIRE(answer({ stage40Done, Ored(running), atLeast50 }).kind ==
+          Kind::kFails);
+  REQUIRE(answer({ running, Ored(stage40Done), running }).kind ==
+          Kind::kHolds);
+
+  // Nobody set the stage, so GetDead has no person to ask about.
+  auto unknown = answer({ dead });
+  REQUIRE(unknown.kind == Kind::kUnknown);
+  REQUIRE(unknown.why.find("no person") != std::string::npos);
+  REQUIRE(answer({ Ored(dead), running }).kind == Kind::kHolds);
+  REQUIRE(answer({ dead, stage40Done }).kind == Kind::kFails);
+  REQUIRE(answer({ dead, running }).kind == Kind::kUnknown);
+  // A function the server does not answer.
+  REQUIRE(answer({ LogCondition(1, 0x00, 0.f, 0) }).kind == Kind::kUnknown);
+
+  // Compared with a global (the Use Global flag): running == TRUEGlobal.
+  auto runningIsTrue = LogCondition(56, 0x04, 0.f, kMq205);
+  std::memcpy(&runningIsTrue.ctda.comparisonValue, &kTrueGlobal, 4);
+  REQUIRE(answer({ runningIsTrue }).kind == Kind::kHolds);
+  REQUIRE(server.World().GetGlobalVariables().Set(kTrueGlobal, 0.f));
+  REQUIRE(answer({ runningIsTrue }).kind == Kind::kFails);
+
+  // GetVMQuestVariable(MQ205, "::thornswood_var"): 0, then 2 once stage
+  // 40's fragment set it.
+  auto variableIs0 = LogCondition(629, 0x00, 0.f, kMq205);
+  variableIs0.secondStringParameter = "::thornswood_var";
+  auto variableIs2 = variableIs0;
+  variableIs2.ctda.comparisonValue = 2.f;
+  REQUIRE(answer({ variableIs0 }).kind == Kind::kHolds);
+  REQUIRE(answer({ variableIs2 }).kind == Kind::kFails);
+  REQUIRE(quest->SetStage(40, nullptr));
+  REQUIRE(answer({ variableIs0 }).kind == Kind::kFails);
+  REQUIRE(answer({ variableIs2 }).kind == Kind::kHolds);
+  auto noSuchVariable = variableIs0;
+  noSuchVariable.secondStringParameter = "::nothing_var";
+  REQUIRE(answer({ noSuchVariable }).kind == Kind::kUnknown);
 }

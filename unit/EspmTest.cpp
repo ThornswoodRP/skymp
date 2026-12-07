@@ -806,3 +806,74 @@ TEST_CASE("Reads a quest's stage fragments, its aliases' scripts and alias "
   }
   REQUIRE(found);
 }
+
+// THORNSWOOD (Thornswood #8376). A quest stage's log entries carry
+// conditions (CTDA, with CIS2 for GetVMQuestVariable's variable name), which
+// the server reads to pick the entries whose fragments run.
+TEST_CASE("Reads the conditions of a quest stage's log entries", "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  const auto stageOf = [&](uint32_t questId, int32_t index) {
+    auto lookup = br.LookupById(questId);
+    REQUIRE(lookup.rec);
+    REQUIRE(lookup.rec->GetType() == "QUST");
+    auto quest = reinterpret_cast<const espm::QUST*>(lookup.rec);
+    for (auto& stage : quest->GetQuestStages(cache)) {
+      if (stage.journalIndex && stage.journalIndex->index == index) {
+        return stage;
+      }
+    }
+    FAIL("no such stage");
+    return espm::QUST::QuestStage();
+  };
+
+  // MQ204 stage 200: the second entry asks whether the player carries the
+  // Elder Scroll (0x2d513).
+  auto mq204 = stageOf(0x2d515, 200);
+  REQUIRE(mq204.logEntries.size() == 2);
+  REQUIRE(mq204.logEntries[0].conditions.empty());
+  REQUIRE(mq204.logEntries[0].logFlags &
+          espm::QUST::QuestStage::QuestLogEntry::CompleteQuest);
+  REQUIRE(mq204.logEntries[1].conditions.size() == 1);
+  const auto& itemCount = mq204.logEntries[1].conditions[0].ctda;
+  REQUIRE(itemCount.functionIndex == 47); // GetItemCount
+  REQUIRE(itemCount.GetOperator() ==
+          espm::CTDA::Operator::GreaterThenOrEqualTo);
+  REQUIRE(itemCount.comparisonValue == 1.f);
+  REQUIRE(itemCount.GetDefaultData().firstParameter == 0x2d513);
+  REQUIRE(itemCount.runOnType == espm::CTDA::RunOnTypeFlags::Reference);
+  REQUIRE(itemCount.reference == 0x14);
+
+  // MQ101 stage 250: one entry for each faction path, by a variable of the
+  // quest's script.
+  auto mq101 = stageOf(0x3372b, 250);
+  REQUIRE(mq101.logEntries.size() == 3);
+  REQUIRE(mq101.logEntries[0].conditions.empty());
+  for (size_t i = 1; i <= 2; ++i) {
+    REQUIRE(mq101.logEntries[i].conditions.size() == 1);
+    const auto& condition = mq101.logEntries[i].conditions[0];
+    REQUIRE(condition.ctda.functionIndex == 629); // GetVMQuestVariable
+    REQUIRE(condition.ctda.GetDefaultData().firstParameter == 0x3372b);
+    REQUIRE(condition.ctda.comparisonValue == static_cast<float>(i));
+    REQUIRE(condition.secondStringParameter == "::FactionPath_var");
+  }
+
+  // Across the five masters, as measured for the issue.
+  size_t manyEntries = 0, conditioned = 0;
+  for (auto& lookup : br.GetDistinctRecordsByType("QUST")) {
+    auto quest = reinterpret_cast<const espm::QUST*>(lookup.rec);
+    for (auto& stage : quest->GetQuestStages(cache)) {
+      if (stage.logEntries.size() > 1) {
+        ++manyEntries;
+      }
+      if (std::any_of(stage.logEntries.begin(), stage.logEntries.end(),
+                      [](auto& entry) { return !entry.conditions.empty(); })) {
+        ++conditioned;
+      }
+    }
+  }
+  REQUIRE(manyEntries == 172);
+  REQUIRE(conditioned == 114);
+}
