@@ -2742,6 +2742,12 @@ void MpObjectReference::BeforeDestroy()
   MpForm::BeforeDestroy();
 
   RemoveFromGridAndUnsubscribeAll();
+
+  // THORNSWOOD (Thornswood #8379). The script machine was given this
+  // reference's object in InitScripts; it lets go of it with the reference.
+  if (pImpl->scriptState) {
+    GetParent()->GetPapyrusVm().RemoveObject(ToGameObject());
+  }
 }
 
 float MpObjectReference::GetTotalItemWeight() const

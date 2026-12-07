@@ -17,7 +17,10 @@
 class VirtualMachine;
 class StackData;
 
+// THORNSWOOD (Thornswood #8379). Always owned by a shared_ptr, so a running
+// function can hold its own script.
 class ActivePexInstance
+  : public std::enable_shared_from_this<ActivePexInstance>
 {
 public:
   using Local = std::pair<std::string, VarValue>;
@@ -100,6 +103,15 @@ private:
                                              VarValue* scriptToCastOwner);
 
   VarValue& ResetNoneVarAndReturn();
+
+  // THORNSWOOD (Thornswood #8379). What a running function keeps alive: this
+  // script and the object it runs on.
+  struct RunHold
+  {
+    std::shared_ptr<ActivePexInstance> instance;
+    std::shared_ptr<IGameObject> owner;
+  };
+  RunHold HoldWhileRunning();
 
   bool _IsValid = false;
 

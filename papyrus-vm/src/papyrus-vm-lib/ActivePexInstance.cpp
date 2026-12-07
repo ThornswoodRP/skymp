@@ -186,8 +186,13 @@ bool ActivePexInstance::EnsureCallResultIsSynchronous(
 
   Viet::Promise<VarValue> currentFnPr;
 
+  // THORNSWOOD (Thornswood #8379). The rest of this function runs when the
+  // latent call answers, so it keeps this script and its object alive until
+  // then, even if the object was removed from the machine meanwhile.
+  auto hold = HoldWhileRunning();
+
   auto ctxCopy = *ctx;
-  callResult.promise->Then([this, ctxCopy, currentFnPr](VarValue v) {
+  callResult.promise->Then([this, hold, ctxCopy, currentFnPr](VarValue v) {
     auto ctxCopy_ = ctxCopy;
     ctxCopy_.line++;
     auto res = ExecuteAll(ctxCopy_, v);
@@ -832,9 +837,23 @@ VarValue ActivePexInstance::StartFunction(const FunctionInfo& function,
     return VarValue::None();
   }
 
+  // THORNSWOOD (Thornswood #8379). A function that removes its own object
+  // (or whose object is removed by a native it calls) runs to its end on it.
+  auto hold = HoldWhileRunning();
+
   auto locals = MakeLocals(function, arguments);
   ExecutionContext ctx{ stackData, function.code.instructions, locals };
   return ExecuteAll(ctx);
+}
+
+ActivePexInstance::RunHold ActivePexInstance::HoldWhileRunning()
+{
+  RunHold hold;
+  hold.instance = weak_from_this().lock();
+  if (auto owner = static_cast<IGameObject*>(activeInstanceOwner)) {
+    hold.owner = owner->weak_from_this().lock();
+  }
+  return hold;
 }
 
 VarValue& ActivePexInstance::GetIndentifierValue(
