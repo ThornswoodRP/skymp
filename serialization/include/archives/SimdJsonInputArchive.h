@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <exception>
@@ -178,6 +179,16 @@ public:
         throw std::runtime_error(
           fmt::format("value {} doesn't fit into the requested type {}", tmp,
                       typeid(T).name()));
+      }
+      // THORNSWOOD PATCH (Thornswood #5819): a double past a float's range
+      // is refused as an integer past its type's is, not cast (which is
+      // undefined behaviour).
+      if constexpr (std::is_floating_point_v<T>) {
+        if (!(std::abs(tmp) <= std::numeric_limits<T>::max())) {
+          throw std::runtime_error(
+            fmt::format("value {} doesn't fit into the requested type {}", tmp,
+                        typeid(T).name()));
+        }
       }
       output = std::move(tmp);
     } catch (const std::exception& e) {

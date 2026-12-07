@@ -33,6 +33,14 @@ public:
   static Inventory FromJson(const simdjson::dom::element& element);
   static Inventory FromJson(const nlohmann::json& j);
 
+  // THORNSWOOD PATCH (Thornswood #5819). A pack the gamemode writes
+  // (mp.set(id, 'inventory', ...), mp.setInventoriesTogether): FromJson,
+  // which refuses a number its field cannot hold, and then every entry must
+  // name an item and hold at least one of it, so each count is a whole
+  // number from 1 to 4294967295. Throws std::runtime_error for anything
+  // else; the caller has written nothing yet, so nothing changes.
+  static Inventory FromGamemodeJson(const nlohmann::json& j);
+
   /*
     THORNSWOOD PATCH (Thornswood #1649). A made thing, kept as what it is.
 

@@ -682,48 +682,6 @@ uint32_t InventoryActorId(const Napi::Value& value)
   return static_cast<uint32_t>(number);
 }
 
-// Each entry's numbers fit the native fields they are read into, so none is
-// cut short or wrapped by Inventory::FromJson.
-void CheckInventoryNumbers(const nlohmann::json& json)
-{
-  if (!json.is_object() || !json.contains("entries") ||
-      !json.at("entries").is_array()) {
-    throw std::runtime_error("Invalid inventory snapshot");
-  }
-  for (const auto& entry : json["entries"]) {
-    if (!entry.is_object()) {
-      throw std::runtime_error("Inventory entries must be objects");
-    }
-    for (const auto* field : { "baseId", "count", "enchantmentId", "poisonId",
-                               "poisonCount", "soul" }) {
-      if (!entry.contains(field)) {
-        if (std::string_view(field) == "baseId" ||
-            std::string_view(field) == "count") {
-          throw std::runtime_error(
-            "Inventory entries require baseId and count");
-        }
-        continue;
-      }
-      const auto& number = entry[field];
-      const auto maximum =
-        std::string_view(field) == "soul" ? 255u : 0xffffffffu;
-      if (!number.is_number_integer() || number < 0 || number > maximum) {
-        throw std::runtime_error(
-          "Inventory integer is outside its native range");
-      }
-    }
-    for (const auto* field : { "health", "maxCharge", "chargePercent" }) {
-      if (entry.contains(field) &&
-          (!entry[field].is_number() ||
-           std::abs(entry[field].get<double>()) >
-             std::numeric_limits<float>::max())) {
-        throw std::runtime_error(
-          "Inventory number is outside its native float range");
-      }
-    }
-  }
-}
-
 Inventory InventorySnapshot(const Napi::Value& value)
 {
   const auto dump = NapiHelper::Stringify(value.Env(), value);
@@ -731,7 +689,7 @@ Inventory InventorySnapshot(const Napi::Value& value)
     throw std::runtime_error("Inventory snapshot exceeds 128 KiB");
   }
   const auto json = nlohmann::json::parse(dump);
-  CheckInventoryNumbers(json);
+  // FromJson refuses a number its field cannot hold (Thornswood #5819).
   auto inventory = Inventory::FromJson(json);
   if (inventory.ToJson() != json) {
     throw std::runtime_error(
@@ -765,9 +723,9 @@ Napi::Value ScampServer::CompareAndSetInventoryAndProperty(
 // mp.setInventoriesTogether(firstId, firstInventory, secondId,
 // secondInventory) (Thornswood #5814): two people's packs, a trade's or a
 // sale's, set together or neither (MpObjectReference::SetInventoriesTogether).
-// Each inventory is what mp.set(id, 'inventory', ...) takes, but an entry
-// must have a base id and a count of at least 1, and no number may be past
-// its native field: a count past 4294967295 is refused here, not wrapped.
+// Each inventory is what mp.set(id, 'inventory', ...) takes
+// (Inventory::FromGamemodeJson): an entry names an item and holds from 1 to
+// 4294967295 of it, and no number may be past its native field.
 // True when both are set and saved. False when neither is, because either
 // form cannot be saved now or was replaced while the inventories were read
 // (reading them can run the gamemode's own code). Throws, with neither set,
@@ -802,14 +760,7 @@ Napi::Value ScampServer::SetInventoriesTogether(const Napi::CallbackInfo& info)
       const auto value = info[i * 2 + 1];
       const auto json =
         nlohmann::json::parse(NapiHelper::Stringify(info.Env(), value));
-      CheckInventoryNumbers(json);
-      for (const auto& entry : json["entries"]) {
-        if (entry.at("baseId") == 0 || entry.at("count") == 0) {
-          throw std::runtime_error(
-            "setInventoriesTogether - an entry with no base id or no count");
-        }
-      }
-      inventories[i] = Inventory::FromJson(json);
+      inventories[i] = Inventory::FromGamemodeJson(json);
     }
     MpObjectReference* refs[2];
     for (int i = 0; i < 2; ++i) {

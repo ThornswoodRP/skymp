@@ -19,7 +19,9 @@ void InventoryBinding::Set(Napi::Env env, ScampServer& scampServer,
   if (newValue.IsObject()) {
     auto inventoryDump = NapiHelper::Stringify(env, newValue);
     nlohmann::json j = nlohmann::json::parse(inventoryDump);
-    auto inventory = Inventory::FromJson(j);
+    // Read whole before the pack is touched: a count the pack cannot hold
+    // throws here, and the pack is left as it was (Thornswood #5819).
+    auto inventory = Inventory::FromGamemodeJson(j);
     refr.SetInventory(inventory);
   } else {
     refr.SetInventory(Inventory());
