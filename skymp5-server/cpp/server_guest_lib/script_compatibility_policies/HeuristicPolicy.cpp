@@ -41,6 +41,14 @@ MpActor* HeuristicPolicy::GetDefaultActor(const char* className,
   return actor;
 }
 
+MpActor* HeuristicPolicy::FindDefaultActor(int32_t stackId) const
+{
+  if (stackId < 0 || static_cast<size_t>(stackId) >= stackInfo.size()) {
+    return nullptr;
+  }
+  return stackInfo[stackId].ac;
+}
+
 WorldState* HeuristicPolicy::GetWorldState() const
 {
   return worldState;
@@ -50,7 +58,8 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
                                              const char* eventName,
                                              const VarValue* arguments,
                                              size_t argumentsCount,
-                                             int32_t stackId)
+                                             int32_t stackId,
+                                             MpActor* eventActor)
 {
   MpActor* actor = nullptr;
 
@@ -59,7 +68,7 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
   } else if (!Utils::stricmp(eventName, "OnObjectEquipped") ||
              !Utils::stricmp(eventName, "OnInit") ||
              !Utils::stricmp(eventName, "OnUpdate")) {
-    actor = form->AsActor();
+    actor = form ? form->AsActor() : nullptr;
   } else if ((!Utils::stricmp(eventName, "OnTriggerEnter") ||
               !Utils::stricmp(eventName, "OnTriggerLeave") ||
               !Utils::stricmp(eventName, "OnTrigger")) &&
@@ -67,6 +76,13 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
     actor = GetFormPtr<MpActor>(arguments[0]);
   } else if (!Utils::stricmp(eventName, "OnHit") && argumentsCount >= 1) {
     actor = GetFormPtr<MpActor>(arguments[0]);
+  }
+
+  // THORNSWOOD (Thornswood #8192). An event whose own form and arguments
+  // name no actor happens for the person it was sent for: CritterSpawn's
+  // OnLoad asks Game.GetPlayer() for the person whose arrival loaded it.
+  if (!actor) {
+    actor = eventActor;
   }
 
   if (stackInfo.size() <= stackId) {

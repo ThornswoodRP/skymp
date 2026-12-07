@@ -19,9 +19,11 @@ public:
 
   void SetDefaultActor(int32_t stackId, MpActor* actor) override;
 
+  MpActor* FindDefaultActor(int32_t stackId) const override;
+
   void BeforeSendPapyrusEvent(MpForm* form, const char* eventName,
                               const VarValue* arguments, size_t argumentsCount,
-                              int32_t stackId) override;
+                              int32_t stackId, MpActor* eventActor) override;
 
 private:
   struct StackInfo

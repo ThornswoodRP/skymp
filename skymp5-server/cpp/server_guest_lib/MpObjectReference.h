@@ -307,7 +307,8 @@ public:
 
   void SendPapyrusEvent(const char* eventName,
                         const VarValue* arguments = nullptr,
-                        size_t argumentsCount = 0) override;
+                        size_t argumentsCount = 0,
+                        MpActor* eventActor = nullptr) override;
 
 protected:
   void Init(WorldState* parent, uint32_t formId, bool hasChangeForm) override;

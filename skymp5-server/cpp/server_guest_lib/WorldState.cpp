@@ -8,6 +8,8 @@
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
 #include "PendingSaveBatch.h"
+#include "MagicEffectScripts.h"
+#include "Quests.h"
 #include "libespm/GroupUtils.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -132,6 +134,8 @@ struct WorldState::Impl
   // new character (Thornswood #1269).
   std::map<uint32_t, int32_t> unreadableChangeForms;
   std::shared_ptr<IPapyrusCompatibilityPolicy> policy;
+  std::unique_ptr<Quests> quests;
+  std::unique_ptr<MagicEffectScripts> magicEffectScripts;
   std::unordered_map<uint32_t, MpChangeForm> changeFormsForDeferredLoad;
   bool chunkLoadingInProgress = false;
   bool formLoadingInProgress = false;
@@ -1254,7 +1258,7 @@ void WorldState::TickTimers(const std::chrono::system_clock::time_point&)
 
 void WorldState::SendPapyrusEvent(MpForm* form, const char* eventName,
                                   const VarValue* arguments,
-                                  size_t argumentsCount)
+                                  size_t argumentsCount, MpActor* eventActor)
 {
   std::vector<VarValue> args = { arguments, arguments + argumentsCount };
 
@@ -1284,10 +1288,75 @@ void WorldState::SendPapyrusEvent(MpForm* form, const char* eventName,
   VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
     pImpl->policy->BeforeSendPapyrusEvent(
       form, eventName, arguments, argumentsCount,
-      stackData.stackIdHolder.GetStackId());
+      stackData.stackIdHolder.GetStackId(), eventActor);
   };
   auto& vm = GetPapyrusVm();
-  return vm.SendEvent(form->ToGameObject(), eventName, args, onEnter);
+  vm.SendEvent(form->ToGameObject(), eventName, args, onEnter);
+
+  // THORNSWOOD (Thornswood #8191). In the game a reference's events reach
+  // the scripts of every quest alias that holds it, and an actor's the
+  // scripts of the magic effects on it, as well as its own. OnInit and
+  // OnUpdate are each script object's own and are not passed on.
+  if (!Utils::stricmp(eventName, "OnInit") ||
+      !Utils::stricmp(eventName, "OnUpdate")) {
+    return;
+  }
+  if (pImpl->quests) {
+    for (auto& alias : pImpl->quests->AliasesHolding(form->GetFormId())) {
+      SendScriptObjectEvent(alias, eventName, args, form, eventActor);
+    }
+  }
+  if (pImpl->magicEffectScripts) {
+    for (auto& effect :
+         pImpl->magicEffectScripts->EffectsOn(form->GetFormId())) {
+      SendScriptObjectEvent(effect, eventName, args, form, eventActor);
+    }
+  }
+}
+
+void WorldState::SendScriptObjectEvent(
+  const std::shared_ptr<IGameObject>& object, const char* eventName,
+  const std::vector<VarValue>& arguments, MpForm* form, MpActor* eventActor)
+{
+  VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
+    pImpl->policy->BeforeSendPapyrusEvent(
+      form, eventName, arguments.data(), arguments.size(),
+      stackData.stackIdHolder.GetStackId(), eventActor);
+  };
+  GetPapyrusVm().SendEvent(object, eventName, arguments, onEnter);
+}
+
+VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
+                                            const char* methodName,
+                                            std::vector<VarValue>& arguments,
+                                            MpActor* actor)
+{
+  auto& vm = GetPapyrusVm();
+  std::shared_ptr<StackData> stackData(new StackData{ StackIdHolder{ vm } });
+  pImpl->policy->SetDefaultActor(stackData->stackIdHolder.GetStackId(),
+                                 actor);
+  return vm.CallMethod(object, methodName, arguments, stackData);
+}
+
+Quests& WorldState::GetQuests()
+{
+  if (!pImpl->quests) {
+    pImpl->quests = std::make_unique<Quests>(*this);
+  }
+  return *pImpl->quests;
+}
+
+MagicEffectScripts& WorldState::GetMagicEffectScripts()
+{
+  if (!pImpl->magicEffectScripts) {
+    pImpl->magicEffectScripts = std::make_unique<MagicEffectScripts>(*this);
+  }
+  return *pImpl->magicEffectScripts;
+}
+
+MpActor* WorldState::FindDefaultActor(int32_t stackId) const
+{
+  return pImpl->policy->FindDefaultActor(stackId);
 }
 
 const std::set<MpObjectReference*>& WorldState::GetNeighborsByPosition(

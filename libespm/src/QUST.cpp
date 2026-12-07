@@ -1,5 +1,6 @@
 #include "libespm/QUST.h"
 #include "libespm/RecordHeaderAccess.h"
+#include "libespm/Utils.h"
 #include <cstring>
 #include <spdlog/spdlog.h>
 
@@ -19,6 +20,7 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
       } else if (!std::memcmp(type, "ALLS", 4)) {
         result.push_back(Alias());
         result.back().locationID = *reinterpret_cast<const uint32_t*>(data);
+        result.back().isLocationAlias = true;
       } else if (!std::memcmp(type, "ALID", 4)) {
         result.back().aliasName = data;
       } else if (!std::memcmp(type, "FNAM", 4) && result.size() != 0) {
@@ -158,6 +160,89 @@ std::vector<QUST::QuestStage> QUST::GetQuestStages(
       }
     },
     compressedFieldsCache);
+  return result;
+}
+
+namespace {
+std::string ReadLenString(const uint8_t*& p)
+{
+  const uint16_t length = *reinterpret_cast<const uint16_t*>(p);
+  p += 2;
+  std::string result(reinterpret_cast<const char*>(p), length);
+  p += length;
+  return result;
+}
+}
+
+// The layout after the scripts, as the game writes a quest's VMAD:
+//   int8 version, uint16 fragment count, lenstring fragment file,
+//   per fragment: uint16 stage, int16 unused, int32 log entry index,
+//     int8 unused, lenstring script, lenstring function,
+//   uint16 alias count,
+//   per alias: the object union (8 bytes, laid out by the object format),
+//     int16 version, int16 object format, uint16 script count, the scripts.
+// Measured on Skyrim.esm: all 974 quests with a VMAD read to their last byte.
+QUST::Fragments QUST::GetFragments(
+  CompressedFieldsCache& compressedFieldsCache) const noexcept
+{
+  Fragments result;
+
+  RecordHeaderAccess::IterateFields(
+    this,
+    [&](const char* type, uint32_t dataSize, const char* data) {
+      if (std::memcmp(type, "VMAD", 4) != 0) {
+        return;
+      }
+      const auto begin = reinterpret_cast<const uint8_t*>(data);
+      const auto end = begin + dataSize;
+      const uint16_t objFormat =
+        *reinterpret_cast<const uint16_t*>(begin + 2);
+      const uint16_t scriptCount =
+        *reinterpret_cast<const uint16_t*>(begin + 4);
+      std::vector<Script> scripts(scriptCount);
+      const uint8_t* p =
+        utils::FillScriptArray(begin + 6, scripts, objFormat);
+      if (p >= end) {
+        return;
+      }
+
+      p += 1; // version
+      const uint16_t fragmentCount = *reinterpret_cast<const uint16_t*>(p);
+      p += 2;
+      ReadLenString(p); // the fragment file
+      for (uint16_t i = 0; i < fragmentCount; ++i) {
+        StageFragment fragment;
+        fragment.stage = *reinterpret_cast<const uint16_t*>(p);
+        p += 4;
+        fragment.logIndex = *reinterpret_cast<const int32_t*>(p);
+        p += 5;
+        fragment.scriptName = ReadLenString(p);
+        fragment.fragmentName = ReadLenString(p);
+        result.stages.push_back(std::move(fragment));
+      }
+
+      const uint16_t aliasCount = *reinterpret_cast<const uint16_t*>(p);
+      p += 2;
+      for (uint16_t i = 0; i < aliasCount; ++i) {
+        AliasScripts alias;
+        alias.aliasId = objFormat == 1
+          ? *reinterpret_cast<const int16_t*>(p + 4)
+          : *reinterpret_cast<const int16_t*>(p + 2);
+        p += 8;
+        alias.scriptData.version = *reinterpret_cast<const int16_t*>(p);
+        alias.scriptData.objFormat =
+          *reinterpret_cast<const int16_t*>(p + 2);
+        const uint16_t aliasScriptCount =
+          *reinterpret_cast<const uint16_t*>(p + 4);
+        p += 6;
+        alias.scriptData.scripts.resize(aliasScriptCount);
+        p = utils::FillScriptArray(p, alias.scriptData.scripts,
+                                   alias.scriptData.objFormat);
+        result.aliases.push_back(std::move(alias));
+      }
+    },
+    compressedFieldsCache);
+
   return result;
 }
 

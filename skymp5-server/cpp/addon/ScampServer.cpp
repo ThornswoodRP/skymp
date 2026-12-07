@@ -12,6 +12,7 @@
 #include "NetworkingCombined.h"
 #include "PacketHistoryWrapper.h"
 #include "PapyrusUtils.h"
+#include "Quests.h"
 #include "ScampServerListener.h"
 #include "condition_functions/ConditionFunctionFactory.h"
 #include "formulas/DamageMultConditionalFormula.h"
@@ -625,6 +626,11 @@ Napi::Value ScampServer::AttachSaveStorage(const Napi::CallbackInfo& info)
     auto saveStorage =
       Viet::SaveStorageFactory::Create<MpChangeForm, FormDesc>(db, logger);
     partOne->AttachSaveStorage(saveStorage);
+    // THORNSWOOD (Thornswood #8191). The world is loaded now, so the quests
+    // that start with the game start, with their scripts and aliases'.
+    if (partOne->worldState.HasEspm()) {
+      partOne->worldState.GetQuests().StartGameEnabledQuests();
+    }
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), (std::string)e.what());
   }

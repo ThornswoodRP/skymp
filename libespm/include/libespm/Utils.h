@@ -27,8 +27,10 @@ std::wstring ReadWstring(const uint8_t* ptr);
 Property::Type GetElementType(Property::Type arrayType);
 const uint8_t* ReadPropertyValue(const uint8_t* p, Property* prop,
                                  uint16_t objFormat);
-void FillScriptArray(const uint8_t* p, std::vector<Script>& out,
-                     uint16_t objFormat);
+// Returns where the array ends: in a quest's VMAD the script fragments and
+// the aliases' scripts follow it (Thornswood #8191).
+const uint8_t* FillScriptArray(const uint8_t* p, std::vector<Script>& out,
+                               uint16_t objFormat);
 uint64_t MakeUInt64(uint32_t high, uint32_t low);
 std::vector<CONT::ContainerObject> GetContainerObjects(
   const RecordHeader* rec, CompressedFieldsCache& compressedFieldsCache);

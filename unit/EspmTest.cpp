@@ -2,6 +2,7 @@
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
 #include "libespm/Loader.h"
+#include "libespm/QUST.h"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <cctype>
@@ -754,4 +755,54 @@ TEST_CASE("IDLE parsing: the idle tree and a killmove's conditions",
   REQUIRE(frontSideData.conditions[1].firstStringParameter == "IsEquipping");
   REQUIRE(frontSideData.conditions[1].ctda.GetOperator() ==
           espm::CTDA::Operator::NotEqualTo);
+}
+
+// THORNSWOOD (Thornswood #8191). A quest's VMAD holds its stage fragments and
+// its aliases' scripts after its own scripts, and a property can name one of
+// a quest's aliases. Neither was read.
+TEST_CASE("Reads a quest's stage fragments, its aliases' scripts and alias "
+          "properties",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  auto gateStop = br.LookupById(0xd1984); // DialogueWhiterunGuardGateStop
+  REQUIRE(gateStop.rec->GetType() == "QUST");
+  auto quest = reinterpret_cast<const espm::QUST*>(gateStop.rec);
+  auto fragments = quest->GetFragments(cache);
+  REQUIRE(fragments.stages.size() == 1);
+  REQUIRE(fragments.stages[0].stage == 10);
+  REQUIRE(fragments.stages[0].logIndex == 0);
+  REQUIRE(fragments.stages[0].scriptName ==
+          "QF_DialogueWhiterunGuardGateS_000D1984");
+  REQUIRE(fragments.stages[0].fragmentName == "Fragment_2");
+  REQUIRE(fragments.aliases.size() == 1);
+  REQUIRE(fragments.aliases[0].aliasId == 6);
+  REQUIRE(fragments.aliases[0].scriptData.scripts.size() == 1);
+  REQUIRE(fragments.aliases[0].scriptData.scripts[0].scriptName ==
+          "defaultsetstagealiasscript");
+
+  auto aliases = quest->GetQuestAliases(cache);
+  REQUIRE(aliases.size() == 1);
+  REQUIRE(aliases[0].aliasID == 6);
+  REQUIRE_FALSE(aliases[0].isLocationAlias);
+
+  // DA06PreRitualSceneTrigger's Atub property is DA06's alias 0.
+  auto trigger = br.LookupById(0xeab2a);
+  espm::ScriptData scriptData;
+  trigger.rec->GetScriptData(&scriptData, cache);
+  REQUIRE(scriptData.scripts.size() == 1);
+  bool found = false;
+  for (auto& property : scriptData.scripts[0].properties) {
+    if (property.name == "Atub") {
+      found = true;
+      REQUIRE(property.value.formId == 0x3b681);
+      REQUIRE(property.value.aliasId == 0);
+    }
+    if (property.name == "DA06PreRitualScene") {
+      REQUIRE(property.value.aliasId == -1);
+    }
+  }
+  REQUIRE(found);
 }

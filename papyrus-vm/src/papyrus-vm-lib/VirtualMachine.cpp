@@ -292,6 +292,39 @@ VarValue VirtualMachine::CallMethod(
     }
   }
 
+  // THORNSWOOD (Thornswood #8191). A function a script inherits is in the
+  // script it extends, not in its own pex: ReferenceAlias's
+  // GetActorReference, Quest's GetStage and the like are Papyrus written
+  // in the game's own base scripts. The search above looked only at each
+  // attached script's own pex, so a call such as an alias script's
+  // GetActorReference() fell through to the natives and was "Method not
+  // found". The scripts each attached script extends are searched next,
+  // nearest first, for a function written in Papyrus. A function they
+  // declare native, or one the server implements natively for that very
+  // script (Actor.AddToFaction is Papyrus in the game's Actor.pex and the
+  // server's own native), is left to the natives below.
+  for (auto& activeScript : instances) {
+    for (auto parent = activeScript->GetParentInstance();
+         parent && parent->IsValid(); parent = parent->GetParentInstance()) {
+      auto natives =
+        nativeFunctions.find(CIString(parent->GetSourcePexName().data()));
+      if (natives != nativeFunctions.end()) {
+        auto native = natives->second.find(CIString(methodName));
+        if (native != natives->second.end() && native->second) {
+          break;
+        }
+      }
+      FunctionInfo functionInfo =
+        parent->GetFunctionByName(methodName, parent->GetActiveStateName());
+      if (!functionInfo.valid) {
+        functionInfo = parent->GetFunctionByName(methodName, "");
+      }
+      if (functionInfo.valid && !functionInfo.IsNative()) {
+        return parent->StartFunction(functionInfo, arguments, stackData);
+      }
+    }
+  }
+
   // natives have to be after non-natives (Bethesda overrides native functions
   // in some scripts)
   const char* nativeClass = selfObj->GetParentNativeScript();
