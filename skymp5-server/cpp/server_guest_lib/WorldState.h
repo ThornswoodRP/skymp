@@ -347,8 +347,6 @@ public:
   NpcSettingsEntry defaultSetting;
   bool enableConsoleCommandsForAll = false;
 
-  bool disableVanillaScriptsInExterior = true;
-
   // THORNSWOOD. The three gates below decide which of the world's NPCs the
   // server is willing to take ownership of, and all three used to be settled
   // in C++ with no way to reach them. That meant a rebuild to answer a

@@ -2321,28 +2321,6 @@ void MpObjectReference::InitScripts()
     }
   }
 
-  // A hardcoded hack to remove all scripts except SweetPie scripts from
-  // exterior objects
-  // TODO: make is a server setting with proper conditions or an API
-  if (GetParent() && GetParent()->disableVanillaScriptsInExterior &&
-      GetFormId() < 0x05000000) {
-    auto cellOrWorld = GetCellOrWorld().ToFormId(GetParent()->espmFiles);
-    auto lookupRes =
-      GetParent()->GetEspm().GetBrowser().LookupById(cellOrWorld);
-    if (lookupRes.rec && lookupRes.rec->GetType() == "WRLD") {
-      spdlog::info("Skipping non-Sweet scripts for exterior form {:x}",
-                   cellOrWorld);
-      scriptNames.erase(std::remove_if(scriptNames.begin(), scriptNames.end(),
-                                       [](const std::string& val) {
-                                         auto kPrefix = "Sweet";
-                                         bool startsWith = val.size() >= 5 &&
-                                           !memcmp(kPrefix, val.data(), 5);
-                                         return !startsWith;
-                                       }),
-                        scriptNames.end());
-    }
-  }
-
   // A hardcoded hack to remove unsupported scripts
   // TODO: make is a server setting with proper conditions or an API
   auto isScriptEraseNeeded = [](const std::string& val) {
@@ -2352,7 +2330,12 @@ void MpObjectReference::InitScripts()
       !Utils::stricmp(val.data(), "DA06PreRitualSceneTriggerScript") ||
       !Utils::stricmp(val.data(), "CritterSpawn");
 
-    spdlog::info("Skipping script {}", val);
+    // THORNSWOOD (Thornswood #5035). Said only for a script that is dropped:
+    // this used to say "Skipping script" for every script a reference
+    // carried, the ones it kept included.
+    if (isRemoveNeeded) {
+      spdlog::info("Skipping script {}", val);
+    }
 
     return isRemoveNeeded;
   };
