@@ -233,6 +233,24 @@ public:
   // including candidates refused by the existing NPC policy. No new actors
   // are placed and no neighbouring chunks are recursively discovered.
   NpcLoadBatch LoadNpcBatch(size_t cursor, size_t limit);
+
+  // Thornswood #8375. While one lives, a reference loaded to be looked at
+  // does not load the nine chunks around it, as LoadNpcBatch does not: a
+  // quest alias fill reads references that nobody is near. They keep their
+  // subscriptions to what is loaded already, and the chunks load when
+  // somebody comes near, as they do for any reference.
+  class ChunkDiscoveryDeferral
+  {
+  public:
+    explicit ChunkDiscoveryDeferral(WorldState& worldState);
+    ~ChunkDiscoveryDeferral();
+    ChunkDiscoveryDeferral(const ChunkDiscoveryDeferral&) = delete;
+    ChunkDiscoveryDeferral& operator=(const ChunkDiscoveryDeferral&) = delete;
+
+  private:
+    bool& inProgress;
+    const bool previous;
+  };
   size_t PrepareNpcLoad();
   void SetNpcPlacementExclusions(const std::vector<uint32_t>& ids);
   std::vector<uint32_t> GetLoadedNpcIds() const;
