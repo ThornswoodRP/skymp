@@ -196,6 +196,11 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     if (auto outgoing = serverState.ActorByUser(userId)) {
       outgoing->HandOffHostedActors();
       outgoing->InvalidateRuntimeIdentity();
+      // THORNSWOOD PATCH (Thornswood #8157). Their session on that actor
+      // ends here, and its session properties with it.
+      if (outgoing != &actor) {
+        outgoing->ForgetSessionProperties();
+      }
     }
 
     // Clear actor's hoster if any.
@@ -238,6 +243,10 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     actor.SetLastAnimEvent(std::nullopt);
 
   } else {
+    // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
+    if (auto outgoing = serverState.ActorByUser(userId)) {
+      outgoing->ForgetSessionProperties();
+    }
     serverState.actorsMap.Erase(userId);
   }
 }
@@ -477,6 +486,9 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
           // TODO: apply dependency inversion here: connection handling code
           // should not depend on animation system
           this_->animationSystem.ClearInfo(actor);
+          // THORNSWOOD PATCH (Thornswood #8157). After every OnDisconnect
+          // listener, so the gamemode's disconnect event still reads them.
+          actor->ForgetSessionProperties();
         }
         this_->serverState.Disconnect(userId);
         this_->serverState.disconnectingUserId = Networking::InvalidUserId;

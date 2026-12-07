@@ -194,6 +194,8 @@ public:
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
   // names this container. See SetBenchStockReader.
   std::set<uint32_t> benchStockReaders;
+  // THORNSWOOD PATCH (Thornswood #8157). See SetSessionPropertyValueDump.
+  DynamicFields sessionFields;
 };
 
 ChangeFormGuard::Mode MpObjectReference::SaveModeFor(bool isLocationSaveNeeded,
@@ -464,6 +466,14 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   // Property flags (isVisibleByOwner, isVisibleByNeighbor) are expected to be
   // checked by a caller (PartOne.cpp in this case)
   ChangeForm().dynamicFields.ForEachValueDump(
+    [&](const std::string& propName, const std::string& valueDump) {
+      CustomPropsEntry customPropsEntry;
+      customPropsEntry.propName = propName;
+      customPropsEntry.propValueJsonDump = valueDump;
+      message.customPropsJsonDumps.push_back(customPropsEntry);
+    });
+  // THORNSWOOD PATCH (Thornswood #8157). Session properties go the same way.
+  pImpl->sessionFields.ForEachValueDump(
     [&](const std::string& propName, const std::string& valueDump) {
       CustomPropsEntry customPropsEntry;
       customPropsEntry.propName = propName;
@@ -869,6 +879,38 @@ void MpObjectReference::SetPropertyValueDump(const std::string& propertyName,
       ac->GetActorToSendTo().SendToUser(msg, true);
     }
   }
+}
+
+void MpObjectReference::SetSessionPropertyValueDump(
+  const std::string& propertyName, const std::string& valueDump,
+  bool isVisibleByOwner, bool isVisibleByNeighbor)
+{
+  if (!AsActor()) {
+    throw std::runtime_error(
+      "A session property belongs to the person on an actor, and " +
+      propertyName + " was set on a form that is not one");
+  }
+  if (pImpl->sessionFields.GetValueDump(propertyName) == valueDump) {
+    return;
+  }
+  auto msg = CreatePropertyMessage_(this, propertyName.c_str(), valueDump);
+  pImpl->sessionFields.SetValueDump(propertyName, valueDump);
+  if (isVisibleByNeighbor) {
+    SendMessageToActorListeners(msg, true);
+  } else if (isVisibleByOwner) {
+    AsActor()->GetActorToSendTo().SendToUser(msg, true);
+  }
+}
+
+const std::string& MpObjectReference::GetSessionPropertyValueDump(
+  const std::string& propertyName) const
+{
+  return pImpl->sessionFields.GetValueDump(propertyName);
+}
+
+void MpObjectReference::ForgetSessionProperties()
+{
+  pImpl->sessionFields = DynamicFields();
 }
 
 void MpObjectReference::SetTeleportFlag(bool value)

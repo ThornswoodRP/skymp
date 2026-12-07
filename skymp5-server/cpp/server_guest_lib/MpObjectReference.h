@@ -161,6 +161,21 @@ public:
   void SetPropertyValueDump(const std::string& propertyName,
                             const std::string& valueDump,
                             bool isVisibleByOwner, bool isVisibleByNeighbor);
+  // THORNSWOOD PATCH (Thornswood #8157). A session property is a value for
+  // the game of the person on this actor, for as long as they are on it:
+  // sent like any other property (VisitProperties and the same messages),
+  // never part of the change form, so never saved, and forgotten by
+  // ForgetSessionProperties when their session on the actor ends (PartOne:
+  // a disconnect, or SetUserActor moving them to another actor or to none).
+  // The gamemode builds such values from what is live, such as pages other
+  // people share with you, so a saved copy would outlive the sharing.
+  void SetSessionPropertyValueDump(const std::string& propertyName,
+                                   const std::string& valueDump,
+                                   bool isVisibleByOwner,
+                                   bool isVisibleByNeighbor);
+  const std::string& GetSessionPropertyValueDump(
+    const std::string& propertyName) const;
+  void ForgetSessionProperties();
   void SetTeleportFlag(bool value);
   void SetPosAndAngleSilent(const NiPoint3& pos, const NiPoint3& rot);
   void SendPlacedTransform();

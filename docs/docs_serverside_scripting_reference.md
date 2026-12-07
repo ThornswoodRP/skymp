@@ -22,6 +22,14 @@ interface MakePropertyOptions {
   // Body of functions that would be invoked on client every update.
   updateOwner: string; // For the PlayerCharacter
   updateNeighbor: string; // For each synchronized Actor/ObjectReference
+
+  // Thornswood: leave out for false. If true, the value is kept for the
+  // session of the person on the actor only: it is sent to games like any
+  // other property, is never saved, and is forgotten when that person
+  // disconnects or setUserActor moves them off the actor. For values built
+  // from what is live, such as what other people share with them right now.
+  // Needs isVisibleByOwner, and can be set on actors only.
+  isSession?: boolean;
 }
 
 interface Mp {
