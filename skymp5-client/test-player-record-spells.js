@@ -200,6 +200,7 @@ const a = makeActor(0x7, [HEAL_RATE], [MOD_POWER]);
 M.learnSpells(a, [0xfb995]);
 M.noteServerSpells([0x12345]);
 a.addSpell(SERVER_POWER);
+yes('character A holds the blessing its list named', a.added.indexOf(BLESSING) !== -1);
 M.removeAllSpells(a);
 const b = a.spellIds();
 yes('the last character\'s blessing comes off at the next spawn', b.indexOf(0xfb995) === -1);
