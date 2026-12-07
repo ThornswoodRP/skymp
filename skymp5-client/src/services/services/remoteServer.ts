@@ -626,6 +626,8 @@ export class RemoteServer extends ClientListener {
       (form as Record<string, unknown>)[element.propName] = parsed;
     });
 
+    this.changed(form);
+
     if (msg.isMe) {
       const earlyMenuRequest = this.worldModel.playerCharacterFormIdx < 0 && this.raceMenuRequested;
       this.cancelOwnerSpawn();
@@ -1160,6 +1162,7 @@ export class RemoteServer extends ClientListener {
       form.numMovementChanges = 0;
     }
     form.numMovementChanges++;
+    this.changed(form);
   }
 
   private onUpdateAnimationMessage(event: ConnectionMessage<UpdateAnimationMessage>): void {
@@ -1175,6 +1178,7 @@ export class RemoteServer extends ClientListener {
     }
 
     form.animation = msg.data;
+    this.changed(form);
   }
 
   private onUpdateAppearanceMessage(event: ConnectionMessage<UpdateAppearanceMessage>): void {
@@ -1194,6 +1198,7 @@ export class RemoteServer extends ClientListener {
       form.numAppearanceChanges = 0;
     }
     form.numAppearanceChanges++;
+    this.changed(form);
 
     const newAppearance = msg.data;
 
@@ -1230,6 +1235,7 @@ export class RemoteServer extends ClientListener {
     }
 
     form.equipment = msg.data;
+    this.changed(form);
   }
 
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
@@ -1277,6 +1283,7 @@ export class RemoteServer extends ClientListener {
       form.placedTransform = { pos, rot, worldOrCell };
       // Keep the spawn target current even if the local reference is not ready.
       Object.assign(form.movement, form.placedTransform);
+      this.changed(form);
       return;
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
@@ -1284,6 +1291,19 @@ export class RemoteServer extends ClientListener {
     if (form && msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;
     }
+    if (form) {
+      this.changed(form);
+    }
+  }
+
+  /*
+    THORNSWOOD (Thornswood #6254). Every write to a form in the world model
+    ends here. FormView updates a form's view on the frame after this and
+    otherwise only for what moves without the server (FormView.wants), so a
+    write that does not come here is not drawn until something else does.
+  */
+  private changed(form: FormModel): void {
+    form.numChanges = (form.numChanges || 0) + 1;
   }
 
   private onDeathStateContainerMessage(event: ConnectionMessage<DeathStateContainerMessage>): void {

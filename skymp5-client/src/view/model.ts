@@ -20,6 +20,10 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   numHostedByOtherChanges?: number;
   numAppearanceChanges?: number;
   isMyClone?: boolean;
+  // THORNSWOOD (Thornswood #6254). One more each time the server says
+  // anything about this form (RemoteServer.changed). FormView looks at a
+  // form again when this moves, rather than every frame.
+  numChanges?: number;
 }
 
 export interface WorldModel {

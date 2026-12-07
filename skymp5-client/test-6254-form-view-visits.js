@@ -1,0 +1,467 @@
+// test-6254-form-view-visits.js
+//
+//     node skymp5-client/test-6254-form-view-visits.js
+//
+// Thornswood #6254. WorldView updated the view of every form it knew on
+// every frame (FormViewArray.updateAll -> FormView.update), changed or not.
+// For a settled NPC that is a dozen calls into the game a frame which find
+// nothing to do: the player's world or cell read again for each view, the
+// reference looked up and its base read twice to see that it is still the
+// same one, the open state asked of an actor (which has none) every 133 ms,
+// and so on. Alduinak RP measured about 60,000 calls a second in a busy
+// scene on the same upstream code, and about 3,000 once only changed forms
+// were updated.
+//
+// The fix: RemoteServer counts every write to a form (FormModel.numChanges),
+// and a view is updated only when that moved, when its last update left
+// something to finish, when it moves with this game rather than the server
+// (a person's face and name over the head, the crosshair, a gamemode
+// neighbour script, hosting), or when one of its own clocks is due
+// (FormView.wants). The player's world or cell is read once a frame.
+//
+// WHAT THIS RUNS. The real formViewArray.ts, formView.ts and
+// modelApplyUtils.ts with their TypeScript types taken off, over a stand-in
+// skyrimPlatform that counts every call into the game: every function of
+// Game, ObjectReference, Actor, NetImmerse, TESModPlatform and the text
+// functions, and every method of a reference, form, world or cell. A busy
+// scene at 30 frames a second: 150 NPCs, 40 doors, 20 dropped items and 10
+// people, settled for 2 s, then measured for 10 s with nothing changing.
+//
+// Run it against the code before the change with FORMVIEW=<that file> and
+// FORMVIEWARRAY=<that file>: the visit and call counts fail there and it
+// prints the numbers it measured.
+//
+// It also reads remoteServer.ts: every handler that writes to a form calls
+// this.changed(form), or the view would not see the write.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = __dirname;
+const FORMVIEW = process.env.FORMVIEW || path.join(ROOT, 'src', 'view', 'formView.ts');
+const FORMVIEWARRAY = process.env.FORMVIEWARRAY || path.join(ROOT, 'src', 'view', 'formViewArray.ts');
+const MODELAPPLY = path.join(ROOT, 'src', 'view', 'modelApplyUtils.ts');
+const REMOTESERVER = path.join(ROOT, 'src', 'services', 'services', 'remoteServer.ts');
+
+let pass = 0;
+let fail = 0;
+function yes(what, cond) {
+  if (cond) { pass++; console.log('PASS  ' + what); } else { fail++; console.log('FAIL  ' + what); }
+}
+
+function stripTypes(src) {
+  const mod = require('module');
+  if (typeof mod.stripTypeScriptTypes === 'function') {
+    const warn = process.emitWarning;
+    process.emitWarning = function () { };
+    try { return mod.stripTypeScriptTypes(src, { mode: 'transform' }); } finally { process.emitWarning = warn; }
+  }
+  let ts = null;
+  try { ts = require('typescript'); } catch (e) { ts = null; }
+  if (ts && typeof ts.transpileModule === 'function') {
+    return ts.transpileModule(src, {
+      compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.ESNext },
+    }).outputText;
+  }
+  throw new Error('needs Node 22.13 or newer, or the typescript package (yarn install here)');
+}
+
+function load(file, stubs) {
+  let js = stripTypes(fs.readFileSync(file, 'utf8').split('\r').join(''));
+  js = js.replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?/gm, function (m, names, from) {
+    const list = names.split(',').map(function (n) { return n.trim(); }).filter(Boolean)
+      .map(function (n) { return n.replace(/^type\s+/, '').replace(/\s+as\s+/, ': '); });
+    return 'const { ' + list.join(', ') + ' } = __stub(' + JSON.stringify(from) + ');';
+  });
+  const exported = [];
+  js = js.replace(/^export\s+(class|const|let|function)\s+(\w+)/gm, function (m, kind, name) {
+    exported.push(name);
+    return kind + ' ' + name;
+  });
+  js += '\nreturn { ' + exported.join(', ') + ' };';
+  return new Function('__stub', js)(function (from) { return stubs[from] || {}; });
+}
+
+const FT = { Activator: 24, Container: 28, Door: 29, Furniture: 40, NPC: 43, Misc: 32, Tree: 38, Flora: 39 };
+const WORLD = 0x3c;
+const NPC_BASE = 0x00013bbd;
+const PERSON_BASE = 0x00000007;
+const ITEM_BASE = 0x0000000f;
+const DOOR_BASE = 0x00031897;
+const FPS = 30;
+
+// --------------------------------------------------------------- the rig
+
+function rig() {
+  const w = {
+    calls: 0, byName: {}, now: 1000000, crosshair: 0, storage: { hosted: [] },
+    forms: {}, nextLocal: 0xff100000, once: [], visits: {}, moves: {}, outfits: {}, anims: {},
+    opens: {}, animsOff: {}, neighbour: 0, deleted: [],
+  };
+  function count(name) { w.calls++; w.byName[name] = (w.byName[name] || 0) + 1; }
+  // Every function of obj counts as one call into the game.
+  function game(prefix, obj) {
+    const out = {};
+    Object.keys(obj).forEach(function (k) {
+      const v = obj[k];
+      out[k] = typeof v === 'function' ? function () { count(prefix + k); return v.apply(out, arguments); } : v;
+    });
+    return out;
+  }
+  const worldSpace = game('World.', { getFormID: function () { return WORLD; } });
+  function base(id, type) {
+    return game('Form.', { getFormID: function () { return id; }, getType: function () { return type; }, setName: function () { } });
+  }
+  const bases = {};
+  [[NPC_BASE, FT.NPC], [PERSON_BASE, FT.NPC], [ITEM_BASE, FT.Misc], [DOOR_BASE, FT.Door]].forEach(function (b) {
+    bases[b[0]] = base(b[0], b[1]);
+    w.forms[b[0]] = bases[b[0]];
+  });
+  function reference(id, b) {
+    const state = { disabled: false, open: 0, harvested: false, loaded: true };
+    const r = game('Ref.', {
+      getFormID: function () { return id; },
+      getBaseObject: function () { return b; },
+      getWorldSpace: function () { return worldSpace; },
+      getParentCell: function () { return null; },
+      is3DLoaded: function () { return state.loaded; },
+      isDisabled: function () { return state.disabled; },
+      isDeleted: function () { return false; },
+      isHarvested: function () { return state.harvested; },
+      setHarvested: function (v) { state.harvested = v; },
+      enable: function () { state.disabled = false; return Promise.resolve(); },
+      disable: function () { state.disabled = true; return Promise.resolve(); },
+      disableNoWait: function () { state.disabled = true; },
+      delete: function () { w.deleted.push(id); delete w.forms[id]; },
+      getOpenState: function () { return state.open; },
+      setOpen: function (v) { w.opens[id] = (w.opens[id] || 0) + 1; state.open = v ? 1 : 3; },
+      setAngle: function () { }, setDisplayName: function () { }, setActorValue: function () { },
+      startDeferredKill: function () { }, getRace: function () { return null; },
+      clearKeepOffsetFromActor: function () { }, queueNiNodeUpdate: function () { },
+      getDistance: function () { return 100; }, hasLOS: function () { return true; },
+      getDisplayName: function () { return 'A'; }, setActorOwner: function () { },
+      placeAtMe: function (pb) { const nid = w.nextLocal++; return reference(nid, pb); },
+      getAnimationVariableBool: function () { return false; },
+      wornHasKeyword: function () { return false; },
+    });
+    r.actor = b && b.getType() === FT.NPC;
+    r.state = state;
+    w.forms[id] = r;
+    return r;
+  }
+  w.reference = reference;
+  const player = reference(0x14, bases[PERSON_BASE]);
+  const sp = {
+    once: function (ev, fn) { w.once.push(fn); return {}; },
+    printConsole: function () { },
+    storage: w.storage,
+    FormType: FT,
+    Game: game('Game.', {
+      getPlayer: function () { return player; },
+      getFormEx: function (id) { return w.forms[id] || null; },
+      getForm: function (id) { return w.forms[id] || null; },
+    }),
+    ObjectReference: game('ObjectReference.', { from: function (f) { return f || null; } }),
+    Actor: game('Actor.', { from: function (f) { return f && f.actor ? f : null; } }),
+    ActorBase: game('ActorBase.', { from: function (f) { return f || null; } }),
+    Keyword: game('Keyword.', { getKeyword: function () { return null; } }),
+    TESModPlatform: game('TESModPlatform.', { setWeaponDrawnMode: function () { }, moveRefrToPosition: function () { } }),
+    NetImmerse: game('NetImmerse.', {
+      getNodeWorldPositionX: function () { return 0; }, getNodeWorldPositionY: function () { return 0; },
+      getNodeWorldPositionZ: function () { return 0; },
+    }),
+    // wait() is the outfit check three seconds on (traceEquipmentDrawn), a log line only.
+    Utility: game('Utility.', { getINIInt: function () { return 1000; }, wait: function () { return new Promise(function () { }); } }),
+    worldPointToScreenPoint: function () { count('worldPointToScreenPoint'); return [[0.5, 0.5, 0.5]]; },
+    createText: function () { count('createText'); return 1; },
+    setTextPos: function () { count('setTextPos'); },
+    setTextSize: function () { count('setTextSize'); },
+    setTextString: function () { count('setTextString'); },
+    destroyText: function () { count('destroyText'); },
+  };
+  w.player = player;
+
+  function GamemodeUpdateService() { }
+  function WorldCleanerService() { }
+  const gamemode = {
+    setFormViewArray: function () { }, setI: function () { },
+    updateNeighbor: function (refr, model) { if (model.burn !== undefined) { w.neighbour++; } },
+    hasNeighborWork: function (model) { return model.burn !== undefined; },
+  };
+  const cleaner = { modWcProtection: function () { } };
+  const controller = {
+    lookupListener: function (k) { return k === GamemodeUpdateService ? gamemode : cleaner; },
+    emitter: { emit: function () { } },
+  };
+  const holder = {
+    getWorldOrCell: function () { return WORLD; },
+    getCrosshairRefId: function () { return w.crosshair; },
+    isInJumpState: function () { return false; },
+  };
+  w.localToRemote = {};
+  const common = {
+    skyrimPlatform: sp,
+    '../logging': { logTrace: function () { }, logError: function () { } },
+    '../sync/inventory': { applyInventory: function () { }, getInventory: function () { return { entries: [] }; } },
+  };
+  const ModelApplyUtils = load(MODELAPPLY, common).ModelApplyUtils;
+  const stubs = Object.assign({}, common, {
+    '../sync/animation': {
+      setDefaultAnimsDisabled: function (id, off) { w.animsOff[id] = off; },
+      applyAnimation: function (refr) { const id = refr.getFormID(); w.anims[id] = (w.anims[id] || 0) + 1; },
+    },
+    '../sync/equipment': {
+      isBadMenuShown: function () { return false; },
+      applyEquipment: function (ac) { const id = ac.getFormID(); w.outfits[id] = (w.outfits[id] || 0) + 1; return true; },
+      wornList: function () { return ''; },
+    },
+    '../sync/movementApply': {
+      applyMovement: function (refr) { const id = refr.getFormID(); w.moves[id] = (w.moves[id] || 0) + 1; },
+    },
+    '../sync/movementGet': { getMovement: function () { return { worldOrCell: WORLD }; } },
+    '../lib/errors': { RespawnNeededError: function RespawnNeededError() { } },
+    './spawnProcess': { SpawnProcess: function (app, pos, id, done) { done(); } },
+    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
+    '../extensions/objectReferenceEx': {
+      ObjectReferenceEx: {
+        // The real one: getWorldSpace, then getFormID, on the player.
+        getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },
+        getPos: function () { return [0, 0, 0]; },
+        dealWithRef: function (refr) { refr.getFormID(); },
+      },
+    },
+    './playerCharacterDataHolder': { PlayerCharacterDataHolder: holder },
+    './hostAttempts': { lastTryHost: {}, tryHost: function () { } },
+    './modelApplyUtils': { ModelApplyUtils: ModelApplyUtils },
+    './worldViewMisc': { localIdToRemoteId: function (id) { return w.localToRemote[id] || id; } },
+    '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
+    '../services/services/worldCleanerService': { WorldCleanerService: WorldCleanerService },
+    '../services/services/gamemodeUpdateService': { GamemodeUpdateService: GamemodeUpdateService },
+  });
+  const FormView = load(FORMVIEW, stubs).FormView;
+  // Count every update of every view.
+  const realUpdate = FormView.prototype.update;
+  FormView.prototype.update = function (model) {
+    w.visits[model.refrId] = (w.visits[model.refrId] || 0) + 1;
+    return realUpdate.call(this, model);
+  };
+  stubs['./formView'] = { FormView: FormView };
+  const FormViewArray = load(FORMVIEWARRAY, stubs).FormViewArray;
+  w.views = new FormViewArray();
+  w.world = { forms: [], playerCharacterFormIdx: -1, playerCharacterRefrId: 0 };
+
+  // A frame, as WorldView.updateWorld runs it.
+  w.frame = function () {
+    w.now += 1000 / FPS;
+    const realNow = Date.now;
+    Date.now = function () { return Math.round(w.now); };
+    try {
+      w.once.splice(0).forEach(function (fn) { fn(); });
+      w.views.resize(w.world.forms.length);
+      w.views.updateAll(w.world, false, false);
+    } finally {
+      Date.now = realNow;
+    }
+  };
+  w.frames = function (seconds) { for (let i = 0; i < Math.round(seconds * FPS); i++) { w.frame(); } };
+  // What RemoteServer does on a write (#6254): one more change.
+  w.changed = function (form) { form.numChanges = (form.numChanges || 0) + 1; };
+  w.localOf = function (i) { const v = w.views.getNthFormView(i); return v ? v.getLocalRefrId() : 0; };
+  return w;
+}
+
+function scene(w) {
+  const f = w.world.forms;
+  let remote = 0xff000100;
+  const add = function (form) { form.idx = f.length; form.numChanges = 1; f.push(form); return f.length - 1; };
+  const moving = function () {
+    return { worldOrCell: WORLD, pos: [0, 0, 0], rot: [0, 0, 0], isWeapDrawn: false };
+  };
+  const s = { npcs: [], doors: [], items: [], people: [] };
+  for (let i = 0; i < 150; i++) {
+    s.npcs.push(add({
+      refrId: remote++, baseId: NPC_BASE, movement: moving(), numMovementChanges: 1, isHostedByOther: true,
+      equipment: { numChanges: 1, inv: { entries: [] } }, animation: { animEventName: 'IdleStop', numChanges: 1 },
+    }));
+  }
+  for (let i = 0; i < 40; i++) {
+    const id = 0x00020000 + i;
+    w.reference(id, w.forms[DOOR_BASE]);
+    s.doors.push(add({ refrId: id, baseId: DOOR_BASE, isOpen: false }));
+  }
+  for (let i = 0; i < 20; i++) {
+    s.items.push(add({ refrId: remote++, baseId: ITEM_BASE, movement: moving(), numMovementChanges: 1 }));
+  }
+  for (let i = 0; i < 10; i++) {
+    s.people.push(add({
+      refrId: remote++, baseId: PERSON_BASE, movement: moving(), numMovementChanges: 1, isHostedByOther: true,
+      appearance: { name: 'Person ' + i }, numAppearanceChanges: 1, equipment: { numChanges: 1, inv: { entries: [] } },
+    }));
+  }
+  return s;
+}
+
+function sum(w, list) {
+  return list.reduce(function (a, i) { return a + (w.visits[w.world.forms[i].refrId] || 0); }, 0);
+}
+
+function run(what, fn) {
+  try { fn(); } catch (e) { fail++; console.log('FAIL  ' + what + ': ' + (e && e.stack || e)); }
+}
+
+// ------------------------------------------------------- the busy scene
+
+run('a busy scene with nothing changing', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const spawned = s.npcs.concat(s.items, s.people).every(function (i) { return w.localOf(i) >= 0xff100000; });
+  yes('every NPC, item and person in the scene is spawned and drawn', spawned);
+
+  w.calls = 0; w.byName = {}; w.visits = {};
+  w.frames(10);
+  const perSecond = Math.round(w.calls / 10);
+  const top = Object.keys(w.byName).sort(function (a, b) { return w.byName[b] - w.byName[a]; }).slice(0, 6)
+    .map(function (k) { return k + ' ' + Math.round(w.byName[k] / 10); }).join(', ');
+  console.log('      calls into the game a second, 220 forms at 30 frames a second: ' + perSecond + ' (' + top + ')');
+  const npcVisits = sum(w, s.npcs) / s.npcs.length / 10;
+  const itemVisits = sum(w, s.items) / s.items.length / 10;
+  const doorVisits = sum(w, s.doors) / s.doors.length / 10;
+  const peopleVisits = sum(w, s.people) / s.people.length / 10;
+  console.log('      updates a second for each view: NPC ' + npcVisits.toFixed(1) + ', item ' + itemVisits.toFixed(1) +
+    ', door ' + doorVisits.toFixed(1) + ', person ' + peopleVisits.toFixed(1));
+  yes('an unchanged NPC is updated at most twice a second (was 30, every frame): ' + npcVisits.toFixed(1), npcVisits <= 2);
+  yes('an unchanged dropped item is updated at most twice a second (it has no open state): ' + itemVisits.toFixed(1),
+    itemVisits <= 2);
+  yes('an unchanged door is updated at most 8 times a second, for its open state clock: ' + doorVisits.toFixed(1),
+    doorVisits <= 8);
+  yes('an unchanged person is updated at most twice a second: ' + peopleVisits.toFixed(1), peopleVisits <= 2);
+  const heads = Math.round((w.byName['NetImmerse.getNodeWorldPositionX'] || 0) / 10);
+  yes('and their face and name over the head still follow the camera every frame (head read ' + heads +
+    ' times a second for 10 people)', heads >= 10 * 29);
+  // The code before this change makes 107,466 here (FORMVIEW and
+  // FORMVIEWARRAY set to it). What is left is mostly the people's faces and
+  // names over the head, which follow the camera every frame, and the NPCs'
+  // and doors' own clocks.
+  yes('the scene makes under 15,000 calls into the game a second (was 107,466 here): ' + perSecond,
+    perSecond < 15000);
+  yes('no open state is set on an actor or an item (SetOpen does nothing on one)',
+    s.npcs.concat(s.people, s.items).every(function (i) { return !w.opens[w.localOf(i)]; }));
+  yes('the player\'s world or cell is not read once for every view (getWorldSpace ' +
+    Math.round((w.byName['Ref.getWorldSpace'] || 0) / 10) + ' a second)', (w.byName['Ref.getWorldSpace'] || 0) === 0);
+});
+
+// --------------------------------------------- what still reaches a view
+
+run('a change reaches its view on the next frame', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const i = s.npcs[7];
+  const form = w.world.forms[i];
+  const local = w.localOf(i);
+  const movesBefore = w.moves[local] || 0;
+  form.movement = { worldOrCell: WORLD, pos: [50, 0, 0], rot: [0, 0, 0], isWeapDrawn: false };
+  form.numMovementChanges++;
+  w.changed(form);
+  w.frame();
+  yes('a move the server sent is put on the NPC on the next frame', (w.moves[local] || 0) === movesBefore + 1);
+
+  const outfitsBefore = w.outfits[local] || 0;
+  form.equipment = { numChanges: 2, inv: { entries: [] } };
+  w.changed(form);
+  w.frame();
+  yes('a new outfit is put on on the next frame', (w.outfits[local] || 0) === outfitsBefore + 1);
+
+  const d = s.doors[3];
+  const door = w.world.forms[d];
+  w.frames(1);
+  const opensBefore = w.opens[door.refrId] || 0;
+  door.isOpen = true;
+  w.changed(door);
+  w.frames(0.2);
+  yes('a door the server opened is opened within 133 ms (its open state clock, as before)',
+    (w.opens[door.refrId] || 0) > opensBefore && w.forms[door.refrId].state.open === 1);
+});
+
+run('what moves with this game and not the server', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const i = s.npcs[11];
+  const local = w.localOf(i);
+  const refrId = w.world.forms[i].refrId;
+  w.crosshair = local;
+  w.visits = {};
+  w.frames(1);
+  yes('the NPC under the crosshair is updated every frame: ' + (w.visits[refrId] || 0), (w.visits[refrId] || 0) >= 29);
+  w.crosshair = 0;
+
+  const j = s.npcs[12];
+  const localJ = w.localOf(j);
+  w.frames(1);
+  w.storage.hosted = [w.world.forms[j].refrId];
+  w.localToRemote[localJ] = w.world.forms[j].refrId;
+  w.frame();
+  yes('when this game starts hosting an NPC its view hands it its own animations on the next frame',
+    w.animsOff[localJ] === false);
+  w.storage.hosted = [];
+  w.frame();
+  yes('and takes them back on the next frame when it stops', w.animsOff[localJ] === true);
+
+  const k = s.npcs[13];
+  w.world.forms[k].burn = { on: true };
+  w.changed(w.world.forms[k]);
+  w.frame();
+  w.neighbour = 0;
+  w.frames(1);
+  yes('a form a gamemode neighbour script reads runs it every frame: ' + w.neighbour, w.neighbour >= 29);
+});
+
+run('the clocks a view keeps', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  // The game switched an NPC off by itself; the server has it on.
+  const i = s.npcs[20];
+  const refr = w.forms[w.localOf(i)];
+  refr.state.disabled = true;
+  w.frames(0.8);
+  yes('an NPC the game switched off is switched on again within 666 ms, as before', refr.state.disabled === false);
+
+  // The game opened a door by itself; the server has it shut.
+  const door = w.world.forms[s.doors[5]];
+  w.forms[door.refrId].state.open = 1;
+  w.frames(0.2);
+  yes('a door the game opened by itself is shut again within 133 ms, as before', w.forms[door.refrId].state.open === 3);
+
+  // The game deleted an NPC's reference (cell cleanup).
+  const j = s.npcs[21];
+  const before = w.localOf(j);
+  delete w.forms[before];
+  w.frames(0.8);
+  const after = w.localOf(j);
+  yes('an NPC whose reference the game deleted is spawned again within 666 ms', after !== 0 && after !== before && !!w.forms[after]);
+});
+
+// ------------------------------------------------- every write is counted
+
+{
+  const src = fs.readFileSync(REMOTESERVER, 'utf8').split('\r').join('');
+  const methods = src.split(/\n  (?=private |public |protected )/);
+  const writers = methods.filter(function (m) {
+    return !/^private changed\(/.test(m) && /\bform\.\w+\s*=[^=]|\(form as Record<string, unknown>\)\[[^\]]+\]\s*=/.test(m);
+  });
+  const missing = writers.filter(function (m) { return m.indexOf('this.changed(form)') < 0; })
+    .map(function (m) { return (m.match(/^\w+\s+(\w+)/) || [])[1] || m.slice(0, 40); });
+  yes('remoteServer.ts: every handler that writes to a form counts the change (' + writers.length +
+    ' handlers' + (missing.length ? '; missing in ' + missing.join(', ') : '') + ')',
+    writers.length >= 6 && missing.length === 0);
+  yes('remoteServer.ts: changed() adds one to numChanges',
+    /private changed\(form: FormModel\): void \{\s*form\.numChanges = \(form\.numChanges \|\| 0\) \+ 1;/.test(src));
+}
+
+console.log('');
+console.log(pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);
