@@ -402,11 +402,17 @@ TEST_CASE("A drop that can't be put on the ground stays in the pack",
 
   SECTION("an explosion, which PlaceAtMe does not place")
   {
-    auto explosions =
-      p.GetEspm().GetBrowser().GetDistinctRecordsByType("EXPL");
-    REQUIRE(!explosions.empty());
-    const uint32_t explosion =
-      explosions[0].ToGlobalId(explosions[0].rec->GetId());
+    // The first explosion in Skyrim.esm. The browser lists records by type
+    // only for a few types, EXPL not among them, so the ids are read in turn.
+    uint32_t explosion = 0;
+    auto& br = p.GetEspm().GetBrowser();
+    for (uint32_t id = 1; id < 0x110000 && !explosion; ++id) {
+      auto rec = br.LookupById(id).rec;
+      if (rec && rec->GetType() == "EXPL") {
+        explosion = id;
+      }
+    }
+    REQUIRE(explosion != 0);
     actor.AddItem(explosion, 1);
     p.Tick();
     heard->listening = true;
