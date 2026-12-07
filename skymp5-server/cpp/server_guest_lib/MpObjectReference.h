@@ -124,6 +124,12 @@ public:
   bool IsActivationBlocked() const;
   bool GetTeleportFlag() const;
 
+  // THORNSWOOD PATCH (Thornswood #6253). A plugin's placed reference, not an
+  // actor, whose change form nothing has written since it was loaded: no
+  // saved change form, no edit since. Every client's own plugins place it
+  // just so, so a client is told nothing of it (PartOne's onSubscribe).
+  bool IsAsThePluginsPlaceIt() const;
+
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
   // anything else at once (SetPosMode says why).

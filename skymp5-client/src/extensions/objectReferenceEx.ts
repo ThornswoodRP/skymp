@@ -1,4 +1,4 @@
-import { Flora, Form, FormType, MotionType, ObjectReference } from "skyrimPlatform";
+import { Cell, Flora, Form, FormType, MotionType, ObjectReference, TreeObject } from "skyrimPlatform";
 import * as sp from "skyrimPlatform";
 import { NiPoint3 } from "../sync/movement";
 import { FormTypeEx } from "./formTypeEx";
@@ -75,6 +75,58 @@ export class ObjectReferenceEx {
       }
       ObjectReferenceEx.dealWithRef(refr, base);
     });
+  }
+
+  /*
+    THORNSWOOD PATCH (Thornswood #6253). THE PLACED REFERENCES THE SERVER
+    HOLDS, DEALT WITH AS THEIR CELL LOADS.
+
+    The server holds every plugin reference of these base types that is not
+    initially disabled (WorldState::AttachEspmRecord): furniture, activators,
+    containers, items, and flora and trees that give an ingredient. Upstream
+    it sent a CreateActor for each one that came near, changed or not, and
+    the message was what called dealWithRef here: 316 of them at Whiterun's
+    gate, up to 655 in Solitude. The server now sends only the ones that
+    differ from the plugins (MpObjectReference::IsAsThePluginsPlaceIt), so the
+    rest are dealt with here instead, from this machine's own plugins, which
+    are the server's (the load order check): the same references, the same
+    rules, without a message each.
+
+    Doors are left out: the server still sends every door, and FormView deals
+    with it. A disabled reference is left out as the server leaves out an
+    initially disabled one; one the server holds disabled is sent anyway. A
+    reference the server changed arrives as a CreateActor and is dealt with
+    again there, which changes nothing.
+  */
+  private static readonly placedTypes = [
+    FormType.Furniture, FormType.Activator, FormType.Container,
+    FormType.Flora, FormType.Tree,
+    FormType.Ammo, FormType.Armor, FormType.Book, FormType.Ingredient,
+    FormType.Light, FormType.Potion, FormType.ScrollItem, FormType.SoulGem,
+    FormType.Weapon, FormType.Misc, FormType.Key,
+  ];
+
+  static dealWithPlacedRefs(cell: Cell): void {
+    for (const type of ObjectReferenceEx.placedTypes) {
+      const n = cell.getNumRefs(type);
+      for (let i = 0; i < n; i++) {
+        const refr = cell.getNthRef(i, type);
+        if (!refr || refr.getFormID() >= 0xff000000 || refr.isDisabled()) {
+          continue;
+        }
+        const base = refr.getBaseObject();
+        if (!base) {
+          continue;
+        }
+        if (type === FormType.Flora && !Flora.from(base)?.getIngredient()) {
+          continue;
+        }
+        if (type === FormType.Tree && !TreeObject.from(base)?.getIngredient()) {
+          continue;
+        }
+        ObjectReferenceEx.dealWithRef(refr, base);
+      }
+    }
   }
 
   static dealWithRef(self: ObjectReference, base: Form): void {

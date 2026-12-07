@@ -329,8 +329,10 @@ TEST_CASE("Activate PurpleMountainFlower in Whiterun", "[PartOne][espm]")
   const auto refrId = 0x0100122a;
   const auto MountainFlower01Purple = 0x77e1e;
 
+  // Thornswood #6253. Nothing has changed the plant, so the person's own
+  // plugins already place it so and it is not sent; a press still reaches it.
   auto res = FindRefrMessage<CreateActorMessage>(partOne, refrId);
-  REQUIRE(res.filteredMessages.size() == 1);
+  REQUIRE(res.filteredMessages.size() == 0);
 
   partOne.Messages().clear();
 
@@ -509,8 +511,39 @@ TEST_CASE("Server creates and destroys an object for user correcly",
   partOne.CreateActor(0xff000ABC, { 16230, -8377, -4564 }, 180.f, 0x3c);
   partOne.SetUserActor(0, 0xff000ABC);
 
+  // Thornswood #6253. This is a tree nothing has changed: it is neither
+  // created nor destroyed for the person, whose own plugins place it.
   auto refId = 0x01000f69;
 
+  auto res = FindRefrMessage<CreateActorMessage>(partOne, refId);
+  REQUIRE(res.filteredMessages.size() == 0);
+
+  auto& ac = partOne.worldState.GetFormAt<MpActor>(0xff000ABC);
+  ac.SetPos({ 0, 0, 0 });
+
+  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(refId);
+
+  auto res2 = FindRefrMessageIdx<DestroyActorMessage>(partOne, ref.GetIdx());
+  REQUIRE(res2.filteredMessages.size() == 0);
+
+  DoDisconnect(partOne, 0);
+  partOne.DestroyActor(0xff000ABC);
+}
+
+TEST_CASE("Server creates and destroys a door for user correctly",
+          "[PartOne][espm]")
+{
+  auto& partOne = GetPartOne();
+  partOne.Messages().clear();
+
+  DoConnect(partOne, 0);
+  partOne.CreateActor(0xff000ABC, { 25217.0293, -7373.9536, -3317.6880 }, 0,
+                      0x1a26f);
+  partOne.SetUserActor(0, 0xff000ABC);
+
+  // DisplayCaseSmFlat01 is a door. The client makes a view of every door, so
+  // the server sends one changed or not (Thornswood #6253).
+  const auto refId = 0x72080;
   auto res = FindRefrMessage<CreateActorMessage>(partOne, refId);
   REQUIRE(res.filteredMessages.size() == 1);
 
@@ -518,7 +551,6 @@ TEST_CASE("Server creates and destroys an object for user correcly",
   ac.SetPos({ 0, 0, 0 });
 
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(refId);
-
   auto res2 = FindRefrMessageIdx<DestroyActorMessage>(partOne, ref.GetIdx());
   REQUIRE(res2.filteredMessages.size() == 1);
 
@@ -640,8 +672,9 @@ TEST_CASE("Activate torch", "[espm][PartOne]")
   const auto refrId = 0x671a8;
   const auto torchBaseId = 0x1d4ec;
 
+  // Thornswood #6253. An unchanged torch is not sent; the press still works.
   auto res = FindRefrMessage<CreateActorMessage>(partOne, refrId);
-  REQUIRE(res.filteredMessages.size() == 1);
+  REQUIRE(res.filteredMessages.size() == 0);
 
   partOne.Messages().clear();
 

@@ -1800,6 +1800,10 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         FormDesc::FromFormId(formId, GetParent()->espmFiles);
     },
     mode);
+  // THORNSWOOD PATCH (Thornswood #6253). Naming itself is not a change to
+  // the reference. A saved change form applied after this (WorldState::
+  // AddForm, LoadForm) is one, and marks it again.
+  ForgetIdentityEdit();
 
   auto refrId = GetFormId();
   if (parent->HasEspm() && IsEspmForm() && !AsActor()) {
@@ -1814,6 +1818,11 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         { refrId, info.delay });
     }
   }
+}
+
+bool MpObjectReference::IsAsThePluginsPlaceIt() const
+{
+  return IsEspmForm() && !AsActor() && !HasBeenEdited();
 }
 
 bool MpObjectReference::IsLocationSavingNeeded() const
