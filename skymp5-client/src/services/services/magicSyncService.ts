@@ -13,6 +13,10 @@ import { UpdateAnimVariablesMessageMsgData } from "../messages/updateAnimVariabl
 export class MagicSyncService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
+        // Older Platform runtimes do not expose the native concentration state.
+        this.getActiveConcentrationSpell = (sp as Sp & {
+            getActiveConcentrationSpell?: (actorId: number, source: number) => number;
+        }).getActiveConcentrationSpell;
         this.controller.on("update", () => this.onUpdate());
         this.controller.on("spellCast", (e) => this.onSpellCast(e));
 
@@ -207,9 +211,6 @@ export class MagicSyncService extends ClientListener {
     private sendUpdateAnimationVariablesRateMs = 500;
     private lastSpellCastEventMsg: SpellCastMsgData | null = null;
     private activeConcentrationCasts = new Map<number, SpellCastMsgData>();
-    // The published Platform typings also cover clients with the old runtime.
-    private getActiveConcentrationSpell = (this.sp as Sp & {
-        getActiveConcentrationSpell?: (actorId: number, source: number) => number;
-    }).getActiveConcentrationSpell;
+    private getActiveConcentrationSpell?: (actorId: number, source: number) => number;
     private lastSendUpdateAnimationVariables: number = 0;
 }
