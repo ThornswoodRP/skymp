@@ -36,6 +36,10 @@ check('the trace starts in the plugin\'s load, after SKSE is set up',
       load.indexOf('SKSE::Init(skse);') >= 0);
 check('  and sees every SKSE message before the handlers run',
       /RegisterListener\(\s*\[\]\(SKSE::MessagingInterface::Message\* a_msg\) \{\s*LoadTrace::Mark\(a_msg->type\);/.test(load));
+const furniture = code(body(src, 'void LoadTrace::MarkFurnitureProtection(bool installed)'));
+check('records whether furniture protection installed in the retained startup trace',
+      /LoadTrace::MarkFurnitureProtection\(InteractionLoadCancel::Install\(\)\);/.test(load) &&
+      /Say\("\[load\] furniture animation protection: \{\}",\s*installed \? "installed" : "unavailable"\);/.test(furniture));
 
 const look = code(body(src, 'bool ThreadAt(HANDLE thread, uint64_t& rip)'));
 const suspend = look.indexOf('SuspendThread(thread)');
