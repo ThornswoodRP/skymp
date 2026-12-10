@@ -1440,6 +1440,12 @@ TEST_CASE("Late NPC observers receive tier maximum health with the current healt
     const auto create = dynamic_cast<CreateActorMessage*>(sent.message.get());
     if (sent.userId != 1 || !create || create->idx != f.Npc().GetIdx()) continue;
     received = true;
+    REQUIRE(std::any_of(create->customPropsJsonDumps.begin(),
+                        create->customPropsJsonDumps.end(),
+                        [](const CustomPropsEntry& prop) {
+                          return prop.propName == "serverNpcHealth" &&
+                            prop.propValueJsonDump == "true";
+                        }));
     REQUIRE(create->props.health.has_value());
     REQUIRE(create->props.healthPercentage.has_value());
     REQUIRE_THAT(*create->props.health, Catch::Matchers::WithinAbs(baseline * 2.f, 0.001));

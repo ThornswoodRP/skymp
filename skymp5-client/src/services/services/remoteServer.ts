@@ -1250,6 +1250,15 @@ export class RemoteServer extends ClientListener {
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === "serverNpcHealth") {
+      const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
+      if (typeof msg.refrId === "number" && form &&
+          (form.refrId === msg.refrId || form.refrId === msg.refrId + 0x100000000)) {
+        form.serverNpcHealth = msgData === true;
+        this.changed(form);
+      }
+      return;
+    }
 
     if (this.skipFormViewCreation(msg)) {
       const refrId = msg.refrId;
@@ -1341,6 +1350,9 @@ export class RemoteServer extends ClientListener {
 
     if (msg.tChangeValues) {
       this.onChangeValuesMessage({ message: msg.tChangeValues });
+    } else if (form.serverNpcHealth && msgData) {
+      form.healthPercentage = 0;
+      this.changed(form);
     }
     once('update', () => this.onUpdatePropertyMessage({ message: msg.tIsDead }));
 
@@ -1414,9 +1426,23 @@ export class RemoteServer extends ClientListener {
 
   private onChangeValuesMessage(event: ConnectionMessage<ChangeValuesMessage>): void {
     const msg = event.message;
+    const id = this.getIdManager().getId(msg.idx);
+    const form = this.worldModel.forms[id];
+    if (form?.serverNpcHealth && typeof msg.data.health === "number") {
+      // Movement can be unordered. Reliable health stays on the model even
+      // if the NPC's view is waiting to spawn or a movement packet is late.
+      form.healthPercentage = msg.data.health;
+      this.changed(form);
+    }
 
+    if (form?.serverNpcHealth && msg.data.magicka === undefined &&
+        msg.data.stamina === undefined) {
+      return;
+    }
     once('update', () => {
-      const id = this.getIdManager().getId(msg.idx);
+      if (this.getIdManager().getId(msg.idx) !== id || this.worldModel.forms[id] !== form) {
+        return;
+      }
       const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
       const ac = Actor.from(refr);
       if (!ac) {
@@ -1424,7 +1450,7 @@ export class RemoteServer extends ClientListener {
       }
 
       const { health, stamina, magicka } = msg.data;
-      if (typeof health === "number") {
+      if (!form?.serverNpcHealth && typeof health === "number") {
         setActorValuePercentage(ac, 'health', health);
       }
       if (typeof stamina === "number") {

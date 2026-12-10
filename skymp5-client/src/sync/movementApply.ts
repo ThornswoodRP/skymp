@@ -12,7 +12,7 @@ import { SpApiInteractor } from "../services/spApiInteractor";
 
 const sqr = (x: number) => x * x;
 
-export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean): void => {
+export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean, applyHealth = true): void => {
   if (teleportIfNeed(refr, m)) {
     return;
   }
@@ -63,7 +63,9 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
   applyBlocking(ac, m);
   applySneaking(ac, m.isSneaking);
   applyWeapDrawn(ac, m.isWeapDrawn);
-  applyHealthPercentage(ac, m.healthPercentage);
+  if (applyHealth) {
+    applyHealthPercentage(ac, m.healthPercentage);
+  }
 
   SpApiInteractor.getControllerInstance().emitter.emit("applyDeathStateEvent", { actor: ac, isDead: m.isDead });
 };
