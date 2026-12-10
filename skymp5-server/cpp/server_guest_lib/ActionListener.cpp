@@ -1896,6 +1896,20 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     spellCastData.target = myActor->GetFormId();
   }
 
+  SpellCastMessage forwarded;
+  forwarded.data = msg.data;
+  forwarded.data.durationMult.reset();
+
+  // The sender has already been checked against this caster. A stop should
+  // still reach neighbours if the spell was unequipped or the caster died.
+  if (spellCastData.interruptCast) {
+    if (spellCastData.castingSource < 0 || spellCastData.castingSource > 3) {
+      return;
+    }
+    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
+    return;
+  }
+
   if (caster->IsDead()) {
     spdlog::info(fmt::format("{:x} actor is dead and can't spell cast. "
                              "requesting respawn in order to fix death state",
@@ -1908,8 +1922,7 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
 
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
-  // An interruption stops an old cast and applies no new spell effects.
-  if (!spellCastData.interruptCast && caster->HasAuthoritativeSpellList() &&
+  if (caster->HasAuthoritativeSpellList() &&
       !caster->IsSpellLearned(spellCastData.spell)) {
     spdlog::warn("ActionListener::OnSpellCast {:x} - spell {:x} is not active",
                  caster->GetFormId(), spellCastData.spell);
@@ -1927,15 +1940,7 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // client sent it, but with how long its effects hold decided here: the
   // onSpellCast listeners' answer, the game's own unless one agrees to more
   // (SpellCastEvent.h). The caster's own machine already gave its own
-  // effects what it asked for. An interrupt has no effects to hold.
-  SpellCastMessage forwarded;
-  forwarded.data = msg.data;
-  forwarded.data.durationMult.reset();
-
-  if (spellCastData.interruptCast) {
-    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
-    return;
-  }
+  // effects what it asked for.
 
   SpellCastEvent spellCastEvent(caster, spellCastData.spell,
                                 msg.data.durationMult.value_or(1.f));

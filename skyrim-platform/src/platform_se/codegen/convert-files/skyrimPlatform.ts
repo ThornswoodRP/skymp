@@ -315,6 +315,7 @@ export interface SpellCastEvent {
   target: ObjectReference | null
   spell: Spell
   isDualCasting: boolean
+  isConcentration: boolean
   castingSource: SpellType
   aimAngle: number
   aimHeading: number
@@ -1683,6 +1684,7 @@ export declare function setInventory(formId: number, inventory: Inventory): void
 // Thornswood #2848: durationMult, how many times their usual time the effects of this cast hold on this machine; left out, the game's own.
 export declare function castSpellImmediate(actorCasterFormId: number, castingSource: SpellType, formIdSpell: number, formIdTarget: number, aimAngle: number, aimHeading: number, animationVariables: ActorAnimationVariables, durationMult?: number): void;
 export declare function interruptCast(actorCasterFormId: number, castingSource: SpellType, animationVariables: ActorAnimationVariables): void;
+export declare function getActiveConcentrationSpell(actorCasterFormId: number, castingSource: SpellType): number;
 export declare function getAnimationVariablesFromActor(actorFormId: number): ActorAnimationVariables;
 export declare function applyAnimationVariablesToActor(actorFormId: number, animationVariables: ActorAnimationVariables): boolean;
 

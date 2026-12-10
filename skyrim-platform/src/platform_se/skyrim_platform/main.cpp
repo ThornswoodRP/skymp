@@ -12,6 +12,7 @@
 #include "FridaHooks.h"
 #include "GameAudioRoute.h"
 #include "GameplayMenuUnpaused.h"
+#include "MagicApi.h"
 #include "InteractionLoadCancel.h"
 #include "PickpocketPrompt.h"
 #include "SpeedMultHandler.h"
@@ -82,6 +83,7 @@ void UpdateDumpFunctions()
 void OnUpdate(IVM* vm, StackID stackId)
 {
   UpdateDumpFunctions();
+  MagicApi::CapturePlayerConcentration();
 
   g_nativeCallRequirements.stackId = stackId;
   g_nativeCallRequirements.vm = vm;

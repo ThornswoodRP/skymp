@@ -6,7 +6,16 @@
 
 #include "Magic/AnimationGraphMasterBehaviourDescriptor.h"
 
+#include <array>
+#include <atomic>
+
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
+
+namespace {
+constexpr auto kCastSourceCount =
+  static_cast<size_t>(RE::MagicSystem::CastingSource::kInstant) + 1;
+std::array<std::atomic<uint32_t>, kCastSourceCount> g_playerConcentration{};
+}
 
 namespace skymp::magic::details {
 
@@ -181,13 +190,10 @@ Napi::Value MagicApi::InterruptCast(const Napi::CallbackInfo& info)
         return;
       }
 
-      const bool isAnimationVariablesApplied =
+      const auto result =
         AnimationGraphMasterBehaviourDescriptor{ std::move(animVars) }
           .ApplyVariablesToActor(*pActor);
-
-      if (!isAnimationVariablesApplied) {
-        return;
-      }
+      (void)result;
 
       if (auto* caster = pActor->GetMagicCaster(castingSource)) {
         caster->FinishCast();
@@ -197,6 +203,32 @@ Napi::Value MagicApi::InterruptCast(const Napi::CallbackInfo& info)
     });
 
   return info.Env().Undefined();
+}
+
+Napi::Value MagicApi::GetActiveConcentrationSpell(const Napi::CallbackInfo& info)
+{
+  const auto actorId = NapiHelper::ExtractUInt32(info[0], "actorId");
+  const auto source = NapiHelper::ExtractUInt32(info[1], "castingSource");
+  const auto id = actorId == 0x14 && source < g_playerConcentration.size()
+    ? g_playerConcentration[source].load(std::memory_order_acquire)
+    : 0;
+  return Napi::Number::New(info.Env(), id);
+}
+
+void MagicApi::CapturePlayerConcentration()
+{
+  // Called by the game thread before SkyrimPlatform updates its JS worker.
+  auto* player = RE::PlayerCharacter::GetSingleton();
+  for (size_t source = 0; source < g_playerConcentration.size(); ++source) {
+    const auto caster = player
+      ? player->GetMagicCaster(static_cast<RE::MagicSystem::CastingSource>(source))
+      : nullptr;
+    const auto spell = caster ? caster->currentSpell : nullptr;
+    const bool running = spell && caster->state == RE::MagicCaster::State::kCasting &&
+      spell->GetCastingType() == RE::MagicSystem::CastingType::kConcentration;
+    g_playerConcentration[source].store(running ? spell->GetFormID() : 0,
+                                        std::memory_order_release);
+  }
 }
 
 Napi::Value MagicApi::GetAnimationVariablesFromActor(
@@ -261,6 +293,8 @@ void MagicApi::Register(Napi::Env env, Napi::Object& exports)
   exports.Set(
     "interruptCast",
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(InterruptCast)));
+  exports.Set("getActiveConcentrationSpell", Napi::Function::New(
+    env, NapiHelper::WrapCppExceptions(GetActiveConcentrationSpell)));
 
   exports.Set(
     "getAnimationVariablesFromActor",

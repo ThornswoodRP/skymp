@@ -1429,6 +1429,8 @@ EventResult EventHandler::ProcessEvent(
     AddObjProperty(&obj, "target", handleTarget, "ObjectReference");
     AddObjProperty(&obj, "spell", spell, "Spell");
     AddObjProperty(&obj, "isDualCasting", isDualCasting);
+    AddObjProperty(&obj, "isConcentration", spell->GetCastingType() ==
+        RE::MagicSystem::CastingType::kConcentration);
     AddObjProperty(&obj, "castingSource",
                    static_cast<uint32_t>(castingSource));
     AddObjProperty(&obj, "aimAngle", caster->GetAimAngle());
