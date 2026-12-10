@@ -24,6 +24,9 @@ namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.
 void Start();
 
+// Keep the furniture protection result with this session's startup trace.
+void MarkFurnitureProtection(bool installed);
+
 // Each SKSE message, as the game's main thread passes it to plugins. The
 // data load's message ends the trace.
 void Mark(uint32_t skseMessageType);

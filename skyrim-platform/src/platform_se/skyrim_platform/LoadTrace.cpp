@@ -632,6 +632,12 @@ void LoadTrace::Start()
                kSampleEvery.count());
 }
 
+void LoadTrace::MarkFurnitureProtection(bool installed)
+{
+  Say("[load] furniture animation protection: {}",
+      installed ? "installed" : "unavailable");
+}
+
 void LoadTrace::Mark(uint32_t skseMessageType)
 {
   if (!g_mainThread || g_dataLoaded) {
