@@ -11,13 +11,14 @@ function load(relative, stubs) {
   vm.runInNewContext(js, box, { filename: relative });
   return box.exports;
 }
-function fixture(type = 40, bench = false, locked = false) {
+function fixture(type = 40, bench = false, locked = false, openState = 0, isTeleportDoor = false, placed = false) {
   const calls = [], sent = [], handlers = {}, updates = [], waits = [];
   let blocked = false, seated = false;
   const base = { getFormID: () => 0x1000, getType: () => type };
   const player = { getFormID: () => 0x14, getFurnitureReference: () => seated ? ref : null };
   const ref = { getFormID: () => 0x2000, getBaseObject: () => base, isLocked: () => locked,
-    blockActivation(value) { blocked = value; }, getOpenState: () => 0, setMotionType() {},
+    blockActivation(value) { blocked = value; }, getOpenState: () => openState,
+    isDisabled: () => false, setMotionType() {},
     activate(actor, defaultOnly) { calls.push({ actor: actor.getFormID(), defaultOnly }); seated = true; } };
   const inventory = { entries: [] };
   const sp = {
@@ -51,13 +52,18 @@ function fixture(type = 40, bench = false, locked = false) {
   new Act(sp, controller);
   const remote = Object.create(Remote.prototype);
   Object.assign(remote, { sp, controller, ownerSpawnEpoch: 0 });
-  Ex.dealWithRef(ref, base);
+  if (placed) {
+    Ex.dealWithPlacedRefs({ getNumRefs: candidate => candidate === type ? 1 : 0,
+      getNthRef: () => ref });
+  } else {
+    Ex.dealWithRef(ref, base);
+  }
   return {
     calls, sent,
     press() {
       // blockActivation controls whether Skyrim executes this physical press.
       if (!blocked) ref.activate(player, false);
-      handlers.activate({ caster: player, target: ref });
+      handlers.activate({ caster: player, target: ref, isTeleportDoor });
     },
     answer() { remote.onOpenContainerMessage({ message: { target: 0x2000 } }); },
     async flush() {
@@ -88,5 +94,15 @@ function yes(name, condition) { if (condition) { pass++; console.log('PASS ' + n
   yes('an ordinary activator keeps its existing local default processing', !lever.blocked() && lever.calls.length === 1 && lever.calls[0].defaultOnly === false);
   const locked = fixture(28, false, true); locked.press();
   yes('a locked container stays local and is not announced to the server', !locked.blocked() && locked.calls.length === 1 && locked.sent.length === 0);
+  const door = fixture(29, false, false, 2, true, true); door.press();
+  yes('a newly loaded load door waits for the server before its view arrives',
+      door.blocked() && door.calls.length === 0);
+  yes('a load door still sends the press if Skyrim has begun its opening transition',
+      door.sent.length === 1 && door.sent[0].data.isSecondActivation === false);
+  const swing = fixture(29, false, false, 2); swing.press();
+  yes('an ordinary swinging door retains the transition guard', swing.sent.length === 0);
+  const lockedLoad = fixture(29, false, true, 2, true, true); lockedLoad.press();
+  yes('a locked load door still stays on Skyrim’s lockpick path',
+      !lockedLoad.blocked() && lockedLoad.calls.length === 1 && lockedLoad.sent.length === 0);
   console.log('\n' + pass + ' passed, ' + fail + ' failed'); process.exitCode = fail ? 1 : 0;
 })().catch(e => { console.error(e.stack); process.exitCode = 1; });

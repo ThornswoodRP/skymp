@@ -92,14 +92,14 @@ export class ObjectReferenceEx {
     are the server's (the load order check): the same references, the same
     rules, without a message each.
 
-    Doors are left out: the server still sends every door, and FormView deals
-    with it. A disabled reference is left out as the server leaves out an
-    initially disabled one; one the server holds disabled is sent anyway. A
-    reference the server changed arrives as a CreateActor and is dealt with
-    again there, which changes nothing.
+    Doors also wait for the server before they open. Prepare them on cell
+    load even when the server's FormView for one is still being built. A
+    disabled reference is left out as the server leaves out an initially
+    disabled one; one the server holds disabled is sent anyway. A reference
+    the server changed still arrives as a CreateActor and is dealt with again.
   */
   private static readonly placedTypes = [
-    FormType.Furniture, FormType.Activator, FormType.Container,
+    FormType.Furniture, FormType.Activator, FormType.Container, FormType.Door,
     FormType.Flora, FormType.Tree,
     FormType.Ammo, FormType.Armor, FormType.Book, FormType.Ingredient,
     FormType.Light, FormType.Potion, FormType.ScrollItem, FormType.SoulGem,

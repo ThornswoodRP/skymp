@@ -188,6 +188,7 @@ export interface ActivateEvent {
   target: ObjectReference
   caster: ObjectReference
   isCrimeToActivate: boolean
+  isTeleportDoor: boolean
 }
 
 export interface MoveAttachDetachEvent {

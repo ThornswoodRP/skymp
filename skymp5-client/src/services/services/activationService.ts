@@ -53,7 +53,7 @@ export class ActivationService extends ClientListener {
         logTrace(this, "The server answers presses on", bases.length, "bases first");
     }
 
-    private onActivate(e: ActivateEvent) {
+    private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
         const lastInvService = this.controller.lookupListener(LastInvService);
         lastInvService.lastInv = getInventory(this.sp.Game.getPlayer() as Actor);
 
@@ -92,7 +92,11 @@ export class ActivationService extends ClientListener {
             Closing,
         }
 
-        if (openState === OpenState.Opening || openState === OpenState.Closing) {
+        // A load door can be opening by the time this event reaches JS.
+        // Missing that press leaves the server outside and it moves us back.
+        // The lock check below still applies to load doors.
+        if (!e.isTeleportDoor &&
+            (openState === OpenState.Opening || openState === OpenState.Closing)) {
             logTrace(this, "Ignoring activation of door because it's already opening or closing");
             return;
         }
