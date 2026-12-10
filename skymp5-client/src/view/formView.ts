@@ -785,10 +785,12 @@ export class FormView {
 
     if (FormView.isDisplayingNicknames && this.refrId && model.appearance?.name) {
       const headPart = "NPC Head [Head]";
+      const fullSizeDistance = 200;
       const maxNicknameDrawDistance = 1000;
       const playerActor = Game.getPlayer()!;
+      const distance = playerActor.getDistance(refr);
       const isVisibleByPlayer = !model.movement?.isSneaking
-        && playerActor.getDistance(refr) <= maxNicknameDrawDistance
+        && distance <= maxNicknameDrawDistance
         && playerActor.hasLOS(refr)
         && !this.isSweetHidePerson(refr);
       if (isVisibleByPlayer) {
@@ -800,10 +802,16 @@ export class FormView {
         const resolution = getScreenResolution();
         const textXPos = Math.round(headScreenPos[0] * resolution.width);
         const textYPos = Math.round((1 - headScreenPos[1]) * resolution.height);
+        // Screen text has no perspective of its own. Keep it readable at
+        // the edge of the visible range and avoid a resize for tiny movements.
+        const progress = Math.max(0, distance - fullSizeDistance) /
+          (maxNicknameDrawDistance - fullSizeDistance);
+        const size = (50 - Math.round(15 * progress)) / 100;
 
         if (!this.textNameId && headScreenPos[2] > 0) {
           this.textNameId = createText(textXPos, textYPos, refr.getDisplayName(), [1, 1, 1, 0.8]);
-          setTextSize(this.textNameId, 0.5);
+          setTextSize(this.textNameId, size);
+          this.textNameSize = size;
           SpApiInteractor.getControllerInstance().emitter.emit("nicknameCreate", {
             remoteRefrId: this.getRemoteRefrId(),
             textId: this.textNameId
@@ -815,6 +823,10 @@ export class FormView {
           }
           if (this.textNameId) {
             setTextPos(this.textNameId, textXPos, textYPos);
+            if (this.textNameSize !== size) {
+              setTextSize(this.textNameId, size);
+              this.textNameSize = size;
+            }
           }
         }
       } else {
@@ -982,6 +994,7 @@ export class FormView {
   private state = {};
   private localImmortal = false;
   private textNameId: number | undefined = undefined;
+  private textNameSize = 0;
   // THORNSWOOD (Thornswood #6254). See wants().
   private settled = false;
   private seenChanges = -1;
