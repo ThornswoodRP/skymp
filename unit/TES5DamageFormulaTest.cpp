@@ -5,6 +5,7 @@
 #include "GetBaseActorValues.h"
 #include "HitData.h"
 #include "PacketParser.h"
+#include "SpellCastMessage.h"
 #include "formulas/TES5DamageFormula.h"
 #include "libespm/Loader.h"
 
@@ -42,8 +43,71 @@ Inventory::ExtraData WornNamed(const std::string& name, bool left = false)
 constexpr float kNordOneHandedMult = 1.1f;
 
 PartOne& GetPartOne();
+espm::Loader& GetEspmLoader();
 extern espm::Loader l;
 using namespace std::chrono_literals;
+
+TEST_CASE("Oakflesh reduces the damage of a punch while it is active",
+          "[TES5DamageFormula][espm]")
+{
+  PartOne p;
+  p.AttachEspm(&GetEspmLoader());
+  DoConnect(p, 0);
+  constexpr uint32_t actorId = 0xff000ABC;
+  constexpr uint32_t attackerId = 0xff000ABD;
+  constexpr uint32_t oakflesh = 0x5ad5c;
+  p.CreateActor(actorId, { 0, 0, 0 }, 0, 0x3c);
+  p.CreateActor(attackerId, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, actorId);
+  auto& actor = p.worldState.GetFormAt<MpActor>(actorId);
+  auto& attacker = p.worldState.GetFormAt<MpActor>(attackerId);
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
+  actor.AddSpell(oakflesh);
+
+  Equipment equipment;
+  equipment.rightSpell = oakflesh;
+  actor.SetEquipment(equipment);
+  TES5DamageFormula formula{};
+  HitData punch{};
+  punch.aggressor = attackerId;
+  punch.target = actorId;
+  punch.source = 0x1f4;
+  const float baseline = formula.CalculateDamage(attacker, actor, punch);
+  REQUIRE(baseline > 0.f);
+
+  RawMessageData raw{};
+  raw.userId = 0;
+  SpellCastMessage cast;
+  cast.data.caster = 0x14;
+  cast.data.spell = oakflesh;
+  cast.data.castingSource = 0; // Only the right hand holds the spell.
+  p.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 0.f);
+
+  cast.data.castingSource = 1;
+  actor.RemoveSpell(oakflesh);
+  p.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 0.f);
+
+  actor.AddSpell(oakflesh);
+  p.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 40.f);
+  CHECK(formula.CalculateDamage(attacker, actor, punch) < baseline);
+
+  now += 45s;
+  p.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 40.f);
+  now += 16s;
+  p.Tick();
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 40.f);
+  now += 45s;
+  p.Tick();
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 0.f);
+  CHECK(formula.CalculateDamage(attacker, actor, punch) == baseline);
+
+  p.worldState.SetTimerClock({});
+}
 
 TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")
 {

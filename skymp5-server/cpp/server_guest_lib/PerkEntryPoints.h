@@ -4,6 +4,10 @@
 #include <vector>
 
 class MpActor;
+namespace espm {
+struct ConditionRecord;
+struct LookupResult;
+}
 
 /*
   THORNSWOOD PATCH (Thornswood #8432). THE PERKS AN ACTOR HOLDS, ON A BLOW OR
@@ -94,5 +98,10 @@ float Apply(EntryPoint entryPoint, const MpActor& owner,
 
 // The perks the actor holds: global id and rank.
 std::vector<std::pair<uint32_t, uint8_t>> PerksOf(const MpActor& actor);
+
+// Conditions on a self-cast effect run on the caster.
+bool SelfEffectConditionsHold(
+  const MpActor& caster, const espm::LookupResult& spell,
+  const std::vector<espm::ConditionRecord>& conditions);
 
 }
