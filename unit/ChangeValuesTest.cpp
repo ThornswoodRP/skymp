@@ -79,7 +79,7 @@ TEST_CASE("An authorized Healing cast survives health reconciliation",
   {
     now += 4s;
     actor.SetPercentages({ 0.2f, 0.8f, 1.f });
-    actor.SetGamemodeValueAdds({ { espm::ActorValue::RestorationMod, -1000000.f } });
+    actor.SetGamemodeValueAdds({ { espm::ActorValue::RestorationMod, -999900.f } });
     cast.data.interruptCast = false;
     p.GetActionListener().OnSpellCast(raw, cast);
     now += 1s;

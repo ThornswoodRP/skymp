@@ -35,13 +35,18 @@ function player() {
   }
   const box = { exports: {}, require: dependencies };
   vm.runInNewContext(js, box, { filename: client });
-  new box.exports.MagicSyncService(sp, {
+  const service = new box.exports.MagicSyncService(sp, {
     on(name, fn) { events[name] = fn; },
     once(name, fn) { if (name === 'update') nextUpdate.push(fn); },
-    emitter: { emit(name, envelope) { if (name === 'sendMessage' && envelope.message.t === 1) sent.push(envelope); } }
+    emitter: {
+      on(name, fn) { events[name] = fn; },
+      emit(name, envelope) { if (name === 'sendMessage' && envelope.message.t === 1) sent.push(envelope); }
+    }
   });
   return {
     sent,
+    isCastingHealing: () => service.isCastingHealing(),
+    connect() { events.connectionAccepted(); },
     cast(source, id, concentration = true) {
       if (concentration) active.set(source, id);
       events.spellCast({ caster: actor, castingSource: source, spell: { getFormID: () => id }, isConcentration: concentration });
@@ -80,6 +85,17 @@ function player() {
   p.animate('mlh_equipped_event');
   p.update();
   assert.deepEqual(p.stops(), [[0, 102, 'reliable']], 'ordinary spells retain their existing animation stop');
+}
+
+{
+  const p = player();
+  p.cast(0, 0x12fcc);
+  assert.equal(p.isCastingHealing(), true);
+  p.connect();
+  assert.equal(p.isCastingHealing(), false, 'the previous connection cannot keep healing active');
+  p.end(0);
+  p.update();
+  assert.deepEqual(p.stops(), [], 'the new connection does not send or use a stale cast');
 }
 
 const server = text('skymp5-server/cpp/server_guest_lib/ActionListener.cpp').split('void ActionListener::OnSpellCast(')[1];

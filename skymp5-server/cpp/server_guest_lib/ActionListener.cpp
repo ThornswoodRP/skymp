@@ -1889,7 +1889,10 @@ bool IsRestorationRefused(const MpActor& caster)
 {
   const auto& adds = caster.GetGamemodeValueAdds();
   const auto strain = adds.find(espm::ActorValue::RestorationMod);
-  return strain != adds.end() && strain->second <= -1000000.f;
+  // College strain contributes -1,000,000 to the combined actor value.
+  // Fortify bonuses such as Font of Magic still contribute to that total.
+  constexpr float kRefusalCeiling = -990000.f;
+  return strain != adds.end() && strain->second <= kRefusalCeiling;
 }
 
 SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
