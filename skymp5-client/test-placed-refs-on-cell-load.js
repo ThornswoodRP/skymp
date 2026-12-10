@@ -83,7 +83,7 @@ function rig() {
   };
   w.add = function (name, id, type, opts) {
     opts = opts || {};
-    const b = base(0x1000 + w.refs.length, type, opts.ingredient === undefined ? null : opts.ingredient);
+    const b = base(opts.baseId || 0x1000 + w.refs.length, type, opts.ingredient === undefined ? null : opts.ingredient);
     const refr = {
       name: name, type: type,
       getFormID: function () { return id; },
@@ -141,6 +141,8 @@ run('a cell that finishes loading', function () {
   w.add('locked chest', 0x000ab004, T.Container, { locked: true });
   w.add('lever', 0x000ab005, T.Activator);
   w.add('door', 0x00017762, T.Door);
+  w.add('locked door', 0x00017763, T.Door, { locked: true });
+  w.add('scripted secret door', 0x00017764, T.Door, { baseId: 0x6f703 });
   w.add('bare bush', 0x000ab006, T.Flora);
   w.add('bare tree', 0x000ab007, T.Tree);
   w.add('disabled crate', 0x000ab008, T.Container, { disabled: true });
@@ -154,7 +156,9 @@ run('a cell that finishes loading', function () {
   }
   yes('a locked chest is dealt with and left to Skyrim until it opens, as before', w.blocked.get('locked chest') === false);
   yes('a lever is dealt with and left to Skyrim, as before', w.blocked.get('lever') === false);
-  yes('a door is left to its view (the server still sends every door)', !w.blocked.has('door'));
+  yes('a placed door is blocked before its server view arrives', w.blocked.get('door') === true);
+  yes('a locked door is left to Skyrim until it opens', w.blocked.get('locked door') === false);
+  yes('the scripted secret door keeps its local activation', w.blocked.get('scripted secret door') === false);
   yes('a bush with nothing to pick is left alone (the server does not hold it)', !w.blocked.has('bare bush'));
   yes('a tree with nothing to pick is left alone (the server does not hold it)', !w.blocked.has('bare tree'));
   yes('a disabled reference is left alone (the server does not hold an initially disabled one)', !w.blocked.has('disabled crate'));
