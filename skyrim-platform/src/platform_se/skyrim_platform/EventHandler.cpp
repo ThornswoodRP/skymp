@@ -115,17 +115,20 @@ EventResult EventHandler::ProcessEvent(
     return EventResult::kContinue;
   }
 
-  uint32_t objectActivatedId = event->objectActivated.get()
-    ? event->objectActivated.get()->GetFormID()
-    : 0;
+  auto* object = event->objectActivated.get();
+  const uint32_t objectActivatedId = object ? object->GetFormID() : 0;
+  const auto* base = object ? object->GetBaseObject() : nullptr;
+  const bool isTeleportDoor = base && base->GetFormType() == RE::FormType::Door &&
+    object->extraList.HasType(RE::ExtraDataType::kTeleport);
 
   uint32_t actionRefId =
     event->actionRef.get() ? event->actionRef.get()->GetFormID() : 0;
 
-  bool isCrimeToActivate = event->objectActivated.get()->IsCrimeToActivate();
+  const bool isCrimeToActivate = object && object->IsCrimeToActivate();
 
   SkyrimPlatform::GetSingleton()->AddUpdateTask(
-    [objectActivatedId, actionRefId, isCrimeToActivate](Napi::Env env) {
+    [objectActivatedId, actionRefId, isCrimeToActivate,
+     isTeleportDoor](Napi::Env env) {
       auto obj = Napi::Object::New(env);
 
       auto objectActivated =
@@ -143,6 +146,7 @@ EventResult EventHandler::ProcessEvent(
       AddObjProperty(&obj, "target", objectActivated, "ObjectReference");
       AddObjProperty(&obj, "caster", actionRef, "ObjectReference");
       AddObjProperty(&obj, "isCrimeToActivate", isCrimeToActivate);
+      AddObjProperty(&obj, "isTeleportDoor", isTeleportDoor);
 
       SendEvent("activate", obj);
     });
