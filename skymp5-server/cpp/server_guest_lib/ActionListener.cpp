@@ -1945,6 +1945,60 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
   return { std::isfinite(rate) ? rate : 0.f,
            spellData.spellItem->spellCost * skillCost * fortifyCost };
 }
+
+void ApplyOakflesh(MpActor& caster, const espm::LookupResult& lookup,
+                   float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    const auto* magic = espm::Convert<espm::MGEF>(
+      browser.LookupById(effectId).rec);
+    if (!magic) {
+      continue;
+    }
+    const auto magicData = magic->GetData(cache).data;
+    if (magicData.primaryAV != espm::ActorValue::DamageResist ||
+        magicData.effectType != espm::MGEF::EffectType::PeakValueMod ||
+        magicData.IsFlagSet(espm::MGEF::Flags::Detrimental) ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                  effect.conditions)) {
+      continue;
+    }
+    const float magnitude = PerkEntryPoints::Apply(
+      PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
+      { PerkEntryPoints::Subject::Actor(caster),
+        PerkEntryPoints::Subject::Effect(effectId),
+        PerkEntryPoints::Subject::Actor(caster) }, item->magnitude);
+    if (!std::isfinite(magnitude) || magnitude <= 0.f) {
+      continue;
+    }
+    const auto duration = static_cast<uint32_t>(std::clamp(
+      std::round(static_cast<double>(item->duration) * durationMult), 1.0,
+      static_cast<double>(std::numeric_limits<uint32_t>::max())));
+    espm::Effects::Effect armor{ effectId, magnitude, item->areaOfEffect,
+                                duration };
+    caster.ApplyMagicEffect(armor, false);
+  }
+}
 }
 
 void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
@@ -2055,6 +2109,14 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     equipped == spellCastData.spell && !IsRestorationRefused(*caster);
   const auto healing = canHeal ? GetSelfHealingRate(spell, *caster)
                               : SelfHealingRate{};
+  constexpr uint32_t kOakflesh = 0x5ad5c; // Skyrim.esm
+  const bool handCast = spellCastData.castingSource == SpellType::Left ||
+    spellCastData.castingSource == SpellType::Right;
+  if (handCast && spellCastData.spell == kOakflesh &&
+      equipped == kOakflesh && caster->IsSpellLearned(kOakflesh)) {
+    ApplyOakflesh(*caster, spell, spellCastEvent.GetDurationMult());
+  }
+
   const std::array<VarValue, 1> args{
     VarValue(std::make_shared<EspmGameObject>(spell))
   };
