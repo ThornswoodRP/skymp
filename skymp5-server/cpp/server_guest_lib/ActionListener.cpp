@@ -342,6 +342,7 @@ float ClampAppearanceWeight(float weight)
   }
   return std::clamp(weight, 0.f, 100.f);
 }
+
 }
 
 void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
@@ -355,7 +356,14 @@ void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
     return;
   }
 
-  const bool isAllowed = actor->IsRaceMenuOpen();
+  const bool menuOpen = actor->IsRaceMenuOpen();
+  const bool isAllowed = menuOpen &&
+    (!partOne.worldState.HasEspm() ||
+     partOne.worldState.IsLoadedRace(msg.data->raceId));
+  if (menuOpen && !isAllowed) {
+    spdlog::warn("Appearance for {:x} names an unavailable race {:x}",
+                 actor->GetFormId(), msg.data->raceId);
+  }
 
   if (isAllowed) {
     // Neighbours get the parsed and checked appearance, never the client's
