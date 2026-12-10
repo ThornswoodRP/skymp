@@ -332,6 +332,7 @@ public:
 
   espm::Loader& GetEspm() const;
   bool HasEspm() const;
+  bool IsLoadedRace(uint32_t raceId) const;
   espm::CompressedFieldsCache& GetEspmCache();
   IScriptStorage* GetScriptStorage() const;
   VirtualMachine& GetPapyrusVm();

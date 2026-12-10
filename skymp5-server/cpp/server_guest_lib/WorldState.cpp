@@ -14,6 +14,7 @@
 #include "libespm/ACHR.h"
 #include "libespm/Convert.h"
 #include "libespm/GroupUtils.h"
+#include "libespm/RACE.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
 #include "script_classes/PapyrusClassesFactory.h"
@@ -406,9 +407,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
         return;
       }
 
-      const auto rec = espm->GetBrowser().LookupById(appearance.raceId).rec;
-
-      if (!rec || rec->GetType().ToString() != "RACE") {
+      if (!IsLoadedRace(appearance.raceId)) {
         spdlog::warn("Skipping ChangeForm {:x}: bad raceId {:x} in "
                      "appearanceDump",
                      formId, appearance.raceId);
@@ -1702,6 +1701,12 @@ espm::Loader& WorldState::GetEspm() const
 bool WorldState::HasEspm() const
 {
   return !!espm;
+}
+
+bool WorldState::IsLoadedRace(uint32_t raceId) const
+{
+  return espm && espm::Convert<espm::RACE>(
+    espm->GetBrowser().LookupById(raceId).rec) != nullptr;
 }
 
 espm::CompressedFieldsCache& WorldState::GetEspmCache()

@@ -2130,13 +2130,17 @@ const Equipment& MpActor::GetEquipment() const
 uint32_t MpActor::GetRaceId() const
 {
   const auto appearance = GetAppearance();
+  auto* world = GetParent();
 
-  if (appearance) {
+  if (appearance && (!world || !world->HasEspm() ||
+                     world->IsLoadedRace(appearance->raceId))) {
     return appearance->raceId;
   }
 
+  // Use the same template race as an actor without an appearance if an older
+  // runtime admitted a missing race. Preserve the stored appearance itself.
   return EvaluateTemplate<espm::NPC_::UseTraits>(
-    GetParent(), GetBaseId(), GetTemplateChain(),
+    world, GetBaseId(), GetTemplateChain(),
     [](const auto& npcLookupResult, const auto& npcData) {
       return npcLookupResult.ToGlobalId(npcData.race);
     });

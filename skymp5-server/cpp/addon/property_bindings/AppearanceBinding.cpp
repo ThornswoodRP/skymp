@@ -19,13 +19,16 @@ Napi::Value AppearanceBinding::Get(Napi::Env env, ScampServer& scampServer,
 void AppearanceBinding::Set(Napi::Env env, ScampServer& scampServer,
                             uint32_t formId, Napi::Value newValue)
 {
-  // TODO: Validation
   auto& partOne = scampServer.GetPartOne();
   auto& actor = partOne->worldState.GetFormAt<MpActor>(formId);
   if (newValue.IsObject()) {
     auto appearanceDump = NapiHelper::Stringify(env, newValue);
     nlohmann::json j = nlohmann::json::parse(appearanceDump);
     auto appearance = Appearance::FromJson(j);
+    auto& world = partOne->worldState;
+    if (world.HasEspm() && !world.IsLoadedRace(appearance.raceId)) {
+      throw Napi::Error::New(env, "Appearance race is not in the loaded plugins");
+    }
     actor.SetAppearance(&appearance);
   } else {
     actor.SetAppearance(nullptr);
