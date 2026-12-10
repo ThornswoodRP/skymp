@@ -35,6 +35,68 @@ export const getScreenResolution = (): ScreenResolution => {
   return _screenResolution;
 }
 
+/*
+  THORNSWOOD (Thornswood #8486). WHAT THE GAME CHANGED THAT THE SERVER OWNS.
+
+  A view puts the server's state back over the game's own on three clocks
+  (FormView.openEveryMs, harvestedEveryMs, moveEveryMs): upstream added them
+  in 2020 as "attempts to fix the problem with displaying harvested/open
+  state" (skymp #15), and nobody ever measured what the game changes that
+  they put back. Until that is known they cannot be taken out at a cause.
+
+  So each clock, when it finds the game's state different from what this
+  view last set, leaves a note: what it was (open, enabled, harvested,
+  moved), the reference and its base, what the game had and what the server
+  has, the cell, whether it is under the crosshair and the nearest other
+  actor. Nothing is noted for the first time a state is set, or after the
+  server changed it. Every correction adds to the count in storage, and a
+  note is left once a view, reference and kind. The notes are kept in storage (the last
+  VIEW_CORRECTIONS_KEPT, each with its count n from the start of the game),
+  and the front plugin writes each new one to its log, which a session sends.
+
+  It only reads, and a read that throws is noted as such; it never throws
+  into the update.
+*/
+export const VIEW_CORRECTIONS_KEY = "viewStateCorrections";
+export const VIEW_CORRECTIONS_COUNT_KEY = "viewStateCorrectionCount";
+export const VIEW_CORRECTIONS_KEPT = 20;
+
+export function noteViewCorrection(what: string, refr: ObjectReference, remote: number, had: unknown, server: unknown,
+  extra?: Record<string, unknown>): void {
+  try {
+    const n = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
+    storage[VIEW_CORRECTIONS_COUNT_KEY] = n;
+    const note: Record<string, unknown> = { n, what, id: refr.getFormID().toString(16), remote: remote.toString(16) };
+    try {
+      note.base = (refr.getBaseObject()?.getFormID() || 0).toString(16);
+      note.cell = (refr.getParentCell()?.getFormID() || 0).toString(16);
+      note.loaded = refr.is3DLoaded();
+      note.crosshair = PlayerCharacterDataHolder.getCrosshairRefId() === refr.getFormID();
+      const near = Game.findClosestActor(refr.getPositionX(), refr.getPositionY(), refr.getPositionZ(), 300);
+      if (near && near.getFormID() !== refr.getFormID()) {
+        note.near = near.getFormID().toString(16);
+        note.nearBase = (near.getBaseObject()?.getFormID() || 0).toString(16);
+      }
+    } catch (e) {
+      note.readFailed = String(e);
+    }
+    note.had = had;
+    note.server = server;
+    if (extra) {
+      Object.assign(note, extra);
+    }
+    const kept = storage[VIEW_CORRECTIONS_KEY];
+    const list: string[] = Array.isArray(kept) ? (kept as string[]).slice() : [];
+    list.push(JSON.stringify(note));
+    while (list.length > VIEW_CORRECTIONS_KEPT) {
+      list.shift();
+    }
+    storage[VIEW_CORRECTIONS_KEY] = list;
+  } catch (e) {
+    // A note is a measurement; it never stops the view.
+  }
+}
+
 export class FormView {
   constructor(private remoteRefrId?: number) { }
 
@@ -545,16 +607,31 @@ export class FormView {
     if (this.kindOf !== this.refrId) {
       this.kindOf = this.refrId;
       const type = this.isActorView ? FormType.NPC : refr.getBaseObject()?.getType();
+      this.baseType = type || 0;
       this.opens = type === FormType.Door || type === FormType.Container ||
         type === FormType.Activator || type === FormType.Furniture;
     }
     if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
       this.lastHarvestedApply = now;
-      ModelApplyUtils.applyModelIsHarvested(refr, !!model.isHarvested);
+      const harvested = !!model.isHarvested;
+      // THORNSWOOD (Thornswood #8486). Whether the game changed it since this
+      // view set it (noteViewCorrection).
+      if (this.harvestedSet === harvested && this.harvestedSetOn === this.refrId) {
+        this.noteHarvested(refr, harvested);
+      }
+      ModelApplyUtils.applyModelIsHarvested(refr, harvested);
+      this.harvestedSet = harvested;
+      this.harvestedSetOn = this.refrId;
     }
     if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
       this.lastOpenApply = now;
-      ModelApplyUtils.applyModelIsOpen(refr, !!model.isOpen);
+      const open = !!model.isOpen;
+      if (this.openSet === open && this.openSetOn === this.refrId) {
+        this.noteOpen(refr, open);
+      }
+      ModelApplyUtils.applyModelIsOpen(refr, open);
+      this.openSet = open;
+      this.openSetOn = this.refrId;
     }
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
@@ -627,7 +704,13 @@ export class FormView {
         this.movState.lastNumChanges ||
         Date.now() - this.movState.lastApply > FormView.moveEveryMs
       ) {
+        // THORNSWOOD (Thornswood #8486). The 2 s clock, with no move from the
+        // server since the last one put on: how far the game took it.
+        const byClock = +(model.numMovementChanges as number) === this.movState.lastNumChanges;
         this.movState.lastApply = Date.now();
+        if (byClock && model.isHostedByOther && this.movState.everApplied) {
+          this.noteMoved(refr, model.movement.pos);
+        }
         if (model.isHostedByOther || !this.movState.everApplied) {
           const backup = model.movement.isWeapDrawn;
           if (forcedWeapDrawn === true || forcedWeapDrawn === false) {
@@ -837,6 +920,71 @@ export class FormView {
     }
   }
 
+  // THORNSWOOD (Thornswood #8486). The three notes, each only when the game's
+  // state is not what this view last set.
+  // Every correction counts in storage; the note itself is left once a view,
+  // reference and kind, so one fight the game keeps up does not crowd out the
+  // others in the kept list.
+  private note(what: string, refr: ObjectReference, had: unknown, server: unknown, extra?: Record<string, unknown>): void {
+    const key = what + ":" + this.refrId;
+    if (this.noted.has(key)) {
+      try {
+        storage[VIEW_CORRECTIONS_COUNT_KEY] = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
+      } catch (e) {
+        // A note is a measurement; it never stops the view.
+      }
+      return;
+    }
+    this.noted.add(key);
+    noteViewCorrection(what, refr, this.remoteRefrId || 0, had, server, extra);
+  }
+
+  private noteHarvested(refr: ObjectReference, harvested: boolean): void {
+    try {
+      const type = this.baseType;
+      if (type === FormType.Tree || type === FormType.Flora) {
+        if (refr.isHarvested() !== harvested) {
+          this.note("harvested", refr, !harvested, harvested);
+        }
+      } else if (refr.isDisabled() !== harvested) {
+        this.note("enabled", refr, harvested ? "enabled" : "disabled",
+          harvested ? "disabled (harvested)" : "enabled", { kind: this.isActorView ? "actor" : String(type) });
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
+  private noteOpen(refr: ObjectReference, open: boolean): void {
+    try {
+      if (this.baseType !== FormType.Door) {
+        return;
+      }
+      // 1 open, 2 opening, 3 closed, 4 closing (ObjectReference.GetOpenState).
+      const state = refr.getOpenState();
+      const wrong = open ? state === 3 || state === 4 : state === 1 || state === 2;
+      if (wrong) {
+        this.note("open", refr, state, open);
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
+  private noteMoved(refr: ObjectReference, server: number[]): void {
+    try {
+      const had = [refr.getPositionX(), refr.getPositionY(), refr.getPositionZ()];
+      const dist = Math.hypot(had[0] - server[0], had[1] - server[1], had[2] - server[2]);
+      // Under 8 units is the float and the ground settling, not a move.
+      if (dist >= 8) {
+        this.note("moved", refr, had.map(Math.round), server.map(Math.round),
+          { dist: Math.round(dist) });
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
   // Whether this game hosts the form (storage['hosted'], which RemoteServer
   // writes when the server hands hosting over or takes it back).
   private isHostedHere(): boolean {
@@ -1001,6 +1149,14 @@ export class FormView {
   private isActorView = false;
   private opens = false;
   private kindOf = 0;
+  private baseType = 0;
+  // THORNSWOOD (Thornswood #8486). What this view last set, and on which
+  // reference, for noteViewCorrection.
+  private harvestedSet: boolean | undefined = undefined;
+  private harvestedSetOn = 0;
+  private openSet: boolean | undefined = undefined;
+  private openSetOn = 0;
+  private noted = new Set<string>();
   private wasHostedHere = false;
   private static readonly openEveryMs = 133;
   private static readonly harvestedEveryMs = 666;
