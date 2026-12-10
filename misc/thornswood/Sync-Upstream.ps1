@@ -12,12 +12,13 @@
   main, which Thornswood does not build.
 
   Steps:
-    1. fetch upstream's main. If thornswood/engine-changes already holds it,
+    1. fetch upstream's main and read the compatibility declines from
+       Thornswood's upstream-not-taken record. If nothing new is eligible,
        say so and stop green;
-    2. merge it, with a merge commit, onto thornswood/engine-changes as
-       upstream-sync/next. A conflict stops red, naming each file and the
-       commands a person runs to resolve it;
-    3. stop red, with the same commands, if the merge brings in a change
+    2. merge onto thornswood/engine-changes as upstream-sync/next. Carry
+       declined commits as ancestry only, after merging their parents so
+       that eligible changes are not lost. A conflict stops red;
+    3. stop red if the merge brings in a change
        under .github/workflows: GitHub refuses that push from a workflow's
        own token, and only a person may change what the workflows run;
     4. force-push upstream-sync/next, start thornswood-pr-windows.yml on it
@@ -65,8 +66,8 @@ $byHand = @"
 To bring it in by hand, from a clone of ${Repo}:
   git fetch origin $Base
   git switch -c upstream-sync/by-hand origin/$Base
-  git pull --no-rebase --no-ff $Upstream $UpstreamBranch
-  (resolve each file git names, then git add them and git commit)
+  Review Thornswood's records/upstream-not-taken.json before merging.
+  Merge eligible changes, keep declines as ancestry only, and resolve each conflict.
   git push -u origin upstream-sync/by-hand
 and open its pull request into $Base, merged with a merge commit, never a squash.
 "@
@@ -83,18 +84,61 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host ("{0} already holds upstream's {1} at {2}: nothing to bring in" -f $Base, $UpstreamBranch, $up.Substring(0, 12))
     exit 0
 }
-$new = @(Invoke-Git log --format='%h %s' "$baseSha..$up")
-Write-Host ("upstream's {0} at {1} has {2} commit(s) {3} does not" -f $UpstreamBranch, $up.Substring(0, 12), $new.Count, $Base)
+$recordUrl = 'https://raw.githubusercontent.com/ThornswoodRP/Thornswood/main/records/upstream-not-taken.json'
+try {
+    $json = if ($NoPush -and $env:THORNSWOOD_UPSTREAM_DECLINE_FILE) {
+        Get-Content -Raw -LiteralPath $env:THORNSWOOD_UPSTREAM_DECLINE_FILE
+    } else {
+        (Invoke-WebRequest -Uri $recordUrl -MaximumRedirection 0).Content
+    }
+    $record = ConvertFrom-Json -InputObject $json -AsHashtable
+    if ($record.commits -isnot [array]) { throw 'expected a commits array' }
+    $declines = @{}
+    foreach ($entry in $record.commits) {
+        if ($entry.sha -isnot [string] -or $entry.sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'expected a full commit SHA in each entry'
+        }
+        $declines[$entry.sha] = $true
+    }
+} catch { Stop-Here ('cannot read the upstream decline record: ' + $_.Exception.Message) }
+
+$omitted = @()
+$new = @(foreach ($line in (Invoke-Git log --reverse --topo-order --format='%H %h %s' "$baseSha..$up")) {
+    $id, $subject = $line -split ' ', 2
+    if ($declines.ContainsKey($id)) {
+        Write-Host "declined upstream commit $subject"
+        $omitted += $id
+    } else {
+        $subject
+    }
+})
+if (-not $new.Count) {
+    Write-Host "all missing upstream commits are recorded as declined: nothing to bring in"
+    exit 0
+}
+Write-Host ("upstream's {0} at {1} has {2} eligible commit(s) {3} does not" -f $UpstreamBranch, $up.Substring(0, 12), $new.Count, $Base)
 
 # 2. The merge.
-Invoke-Git switch -q -C $Branch $baseSha | Out-Null
-$msg = "Bring in skyrim-multiplayer/skymp $UpstreamBranch at $($up.Substring(0, 12)) (Thornswood #5154)"
-& git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge -q --no-ff --no-edit -m $msg $up 2>&1 | ForEach-Object { Write-Host "  $_" }
-if ($LASTEXITCODE -ne 0) {
-    $clash = @(& git diff --name-only --diff-filter=U)
-    & git merge --abort 2>$null
-    Stop-Here ("upstream's $UpstreamBranch at $($up.Substring(0, 12)) does not merge into $Base by itself. These files clash:`n  " + ($clash -join "`n  ") + "`n$byHand")
+function Merge-Upstream([string]$commit, [string]$message, [switch]$AncestryOnly) {
+    $strategy = if ($AncestryOnly) { @('-s', 'ours') } else { @() }
+    & git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge -q --no-ff --no-edit @strategy -m $message $commit 2>&1 | ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -ne 0) {
+        $clash = @(& git diff --name-only --diff-filter=U)
+        & git merge --abort 2>$null
+        Stop-Here ("upstream commit $commit does not merge by itself. These files clash:`n  " + ($clash -join "`n  ") + "`n$byHand")
+    }
 }
+Invoke-Git switch -q -C $Branch $baseSha | Out-Null
+foreach ($id in $omitted) {
+    # Do not skip any eligible ancestors along with the declined change.
+    # Topological order puts any declined parents through this step first.
+    $ancestry = "$(Invoke-Git rev-list --parents -n 1 $id)" -split ' '
+    foreach ($parent in ($ancestry | Select-Object -Skip 1)) {
+        Merge-Upstream $parent "Bring in upstream changes before $($id.Substring(0, 12))"
+    }
+    Merge-Upstream $id "Record declined upstream commit $($id.Substring(0, 12)) without its changes" -AncestryOnly
+}
+Merge-Upstream $up "Bring in skyrim-multiplayer/skymp $UpstreamBranch at $($up.Substring(0, 12)) (Thornswood #5154)"
 
 # 3. A workflow change is a person's.
 $flows = @(Invoke-Git diff --name-only $baseSha HEAD -- .github/workflows) + @(Invoke-Git log --format= --name-only "$baseSha..HEAD" -- .github/workflows) |
