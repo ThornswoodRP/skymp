@@ -269,6 +269,14 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       AnimationVariableBool::kVariable_IsBlocking, msg.data.isBlocking);
     actor->SetAnimationVariableBool(
       AnimationVariableBool::kVariable_IsSneaking, msg.data.isSneaking);
+    // Use a sample that passed ordering and, for its own character, the
+    // teleport fence. Legacy packets can still update the other variables.
+    if (msg.data.moveSeq && (actor != myActor || msg.data.teleportSeq)) {
+      actor->SetAnimationVariableBool(
+        AnimationVariableBool::kVariable_IsSprinting,
+        msg.data.runMode == "Sprinting" && !actor->IsDead() &&
+          !actor->IsDisabled());
+    }
 
     if (actor->GetBlockCount() == 5) {
       actor->SetIsBlockActive(false);

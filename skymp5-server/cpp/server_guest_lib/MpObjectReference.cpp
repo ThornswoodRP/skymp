@@ -358,6 +358,8 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
     variable = AnimationVariableBool::kVariable_IsBlocking;
   } else if (!Utils::stricmp(name, "IsSneaking")) {
     variable = AnimationVariableBool::kVariable_IsSneaking;
+  } else if (!Utils::stricmp(name, "IsSprinting")) {
+    variable = AnimationVariableBool::kVariable_IsSprinting;
   }
 
   if (variable == AnimationVariableBool::kInvalidVariable) {

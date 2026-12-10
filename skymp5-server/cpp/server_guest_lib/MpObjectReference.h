@@ -77,6 +77,7 @@ enum class AnimationVariableBool
   kVariable__skymp_isWeapDrawn,
   kVariable_IsBlocking,
   kVariable_IsSneaking,
+  kVariable_IsSprinting,
   kNumVariables
 };
 

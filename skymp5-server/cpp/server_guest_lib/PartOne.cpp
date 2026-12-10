@@ -245,6 +245,8 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
   } else {
     // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      outgoing->SetAnimationVariableBool(
+        AnimationVariableBool::kVariable_IsSprinting, false);
       outgoing->ForgetSessionProperties();
     }
     serverState.actorsMap.Erase(userId);

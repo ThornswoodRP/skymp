@@ -277,6 +277,100 @@ TEST_CASE("GetAnimationVariableBool", "[Papyrus][ObjectReference][espm]")
             ac.ToVarValue(), { VarValue("bInJumpState") }) == VarValue(true));
 }
 
+TEST_CASE("IsSprinting follows accepted ordered movement",
+          "[Papyrus][ObjectReference][MovementValidation]")
+{
+  PartOne p;
+  AttachSkyrimFiles(p);
+  constexpr uint32_t kActorId = 0xff000000;
+  p.CreateActor(kActorId, { 0, 0, 0 }, 0, 0x3c);
+  auto& actor = p.worldState.GetFormAt<MpActor>(kActorId);
+  DoConnect(p, 0);
+  p.SetUserActor(0, kActorId);
+
+  auto isSprinting = [&](const char* name = "IsSprinting") {
+    return PapyrusObjectReference().GetAnimationVariableBool(
+             actor.ToVarValue(), { VarValue(name) }) == VarValue(true);
+  };
+  auto move = [&](const char* mode, std::optional<uint32_t> seq,
+                  std::optional<uint32_t> teleportSeq,
+                  NiPoint3 pos = { 1, 0, 0 }) {
+    auto j = jMovement;
+    j["idx"] = actor.GetIdx();
+    j["data"]["runMode"] = mode;
+    j["data"]["pos"] = { pos.x, pos.y, pos.z };
+    if (seq) {
+      j["data"]["moveSeq"] = *seq;
+    }
+    if (teleportSeq) {
+      j["data"]["teleportSeq"] = *teleportSeq;
+    }
+    DoMessage(p, 0, j);
+  };
+
+  CHECK_FALSE(isSprinting());
+  move("Running", 1, 0);
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 3, 0);
+  CHECK(isSprinting());
+  CHECK(isSprinting("issprinting"));
+  move("Standing", 2, 0);
+  move("Standing", 3, 0);
+  move("Standing", std::nullopt, 0);
+  CHECK(isSprinting());
+
+  move("Standing", 4, 0);
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 5, 0, { 9000, 0, 0 });
+  CHECK_FALSE(isSprinting());
+  REQUIRE_FALSE(p.Messages().empty());
+  REQUIRE(p.Messages().back().j["t"] == MsgType::Teleport2);
+  const auto corrected = p.Messages().back().j["teleportSeq"].get<uint32_t>();
+  move("Sprinting", 6, 0);
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 6, corrected);
+  CHECK(isSprinting());
+
+  p.Messages().clear();
+  actor.Teleport({ { 10, 0, 0 }, { 0, 0, 0 }, FormDesc::Tamriel() });
+  CHECK_FALSE(isSprinting());
+  REQUIRE_FALSE(p.Messages().empty());
+  REQUIRE(p.Messages().back().j["t"] == MsgType::Teleport);
+  const auto teleported = p.Messages().back().j["teleportSeq"].get<uint32_t>();
+  move("Sprinting", 7, corrected);
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 7, std::nullopt, { 10, 0, 0 });
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 8, teleported, { 10, 0, 0 });
+  CHECK(isSprinting());
+
+  actor.Disable();
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 9, teleported, { 10, 0, 0 });
+  CHECK_FALSE(isSprinting());
+  actor.Enable();
+  move("Sprinting", 10, teleported, { 10, 0, 0 });
+  CHECK(isSprinting());
+
+  DoDisconnect(p, 0);
+  CHECK_FALSE(isSprinting());
+  DoConnect(p, 0);
+  p.SetUserActor(0, kActorId);
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 1, 0, { 10, 0, 0 });
+  CHECK(isSprinting());
+  actor.Kill();
+  CHECK_FALSE(isSprinting());
+  move("Sprinting", 2, 0, { 10, 0, 0 });
+  CHECK_FALSE(isSprinting());
+  actor.Respawn(false);
+  move("Sprinting", 3, 0, { 10, 0, 0 });
+  CHECK(isSprinting());
+
+  p.SetUserActor(0, 0);
+  CHECK_FALSE(isSprinting());
+}
+
 TEST_CASE("BlockActivation", "[Papyrus][ObjectReference][espm]")
 {
   PartOne p;

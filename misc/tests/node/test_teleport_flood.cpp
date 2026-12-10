@@ -99,6 +99,7 @@ enum class AnimationVariableBool
   kVariable__skymp_isWeapDrawn,
   kVariable_IsBlocking,
   kVariable_IsSneaking,
+  kVariable_IsSprinting,
 };
 
 struct WorldState
@@ -152,6 +153,8 @@ public:
 
   bool GetTeleportFlag() const { return false; }
   void SetTeleportFlag(bool) {}
+  bool IsDead() const { return false; }
+  bool IsDisabled() const { return false; }
   void IncreaseBlockCount() {}
   void ResetBlockCount() {}
   uint32_t GetBlockCount() const { return 0; }

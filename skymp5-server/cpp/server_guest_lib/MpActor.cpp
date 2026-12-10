@@ -339,6 +339,8 @@ uint64_t MpActor::GetRuntimeLifeIdentity() const noexcept
 
 void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
 {
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
   pImpl->selfHealing = {};
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
@@ -1456,6 +1458,8 @@ void MpActor::Disable()
     return;
   }
 
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
   for (auto& sink : pImpl->disableEventSinks) {
     sink->BeforeDisable(*this);
   }
@@ -2941,6 +2945,8 @@ void MpActor::Teleport(const LocationalData& position)
 
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
   auto worldState = GetParent();
   if (!worldState || GetUserId() == Networking::InvalidUserId) {
     return std::nullopt;
