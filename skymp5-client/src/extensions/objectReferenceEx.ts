@@ -68,6 +68,10 @@ export class ObjectReferenceEx {
   static setServerFirstBases(baseIds: number[], referenceIds: number[] = []): void {
     ObjectReferenceEx.serverFirstBases = new Set(baseIds);
     ObjectReferenceEx.serverFirstReferences = new Set(referenceIds);
+    // The front must skip its extra native activation for the same controls.
+    if (sp.storage) {
+      sp.storage.thornswoodServerFirstReferences = ObjectReferenceEx.serverFirstReferences;
+    }
     ObjectReferenceEx.listedRefs.forEach((refrId) => {
       const refr = sp.ObjectReference.from(sp.Game.getFormEx(refrId));
       const base = refr ? refr.getBaseObject() : null;

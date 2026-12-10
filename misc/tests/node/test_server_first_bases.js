@@ -124,7 +124,7 @@ const Game = {
 const ObjectReference = { from: function (f) { return f && f.blockActivation ? f : null; } };
 const sp = {
   getWorkbenchType: function (baseId) { return BENCH_TYPE[baseId] || 0; },
-  Game: Game, ObjectReference: ObjectReference,
+  Game: Game, ObjectReference: ObjectReference, storage: {},
 };
 const FormTypeEx = { isItem: function (t) { return t === FormType.Misc; } };
 
@@ -263,6 +263,8 @@ Ex.dealWithRef(puzzleSibling, LEVER);
 Ex.dealWithRef(lockedPuzzle, LEVER);
 packet({ customPacketType: 'serverFirstBases', bases: [0x1000a], references: [lever.id, lockedPuzzle.id, 0xa012] });
 yes('the two levers sharing a base are admitted separately', lever.blocked === true && puzzleSibling.blocked === false);
+yes('the front uses the same exact reference list', sp.storage.thornswoodServerFirstReferences instanceof Set &&
+  sp.storage.thornswoodServerFirstReferences.has(lever.id) && !sp.storage.thornswoodServerFirstReferences.has(puzzleSibling.id));
 yes('the reference rule preserves the local locked behavior', lockedPuzzle.blocked === false);
 const streamedPuzzle = ref(0xa012, LEVER);
 Ex.dealWithRef(streamedPuzzle, LEVER);
@@ -271,6 +273,7 @@ packet({ customPacketType: 'serverFirstBases', bases: [], references: [0x1000000
 yes('a malformed reference list preserves both the base and reference rules', vein1.blocked && lever.blocked);
 packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
 yes('an older packet without references releases the exact references', !lever.blocked && !streamedPuzzle.blocked && vein1.blocked);
+yes('releasing references also clears the front’s rules', sp.storage.thornswoodServerFirstReferences?.size === 0);
 
 const netStorage = {};
 let connections = 0;
