@@ -11,6 +11,12 @@ import { SpellCastMsgData, SpellCastMessage } from "../messages/spellCastMessage
 import { UpdateAnimVariablesMessageMsgData } from "../messages/updateAnimVariablesMessage";
 
 export class MagicSyncService extends ClientListener {
+    // Healing, Skyrim.esm. Its owner reports health during the stream.
+    isCastingHealing(): boolean {
+        return this.activeConcentrationCasts.get(SpellType.Left)?.spell === 0x12fcc ||
+            this.activeConcentrationCasts.get(SpellType.Right)?.spell === 0x12fcc;
+    }
+
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         // Older Platform runtimes do not expose the native concentration state.
@@ -19,6 +25,7 @@ export class MagicSyncService extends ClientListener {
         }).getActiveConcentrationSpell;
         this.controller.on("update", () => this.onUpdate());
         this.controller.on("spellCast", (e) => this.onSpellCast(e));
+        this.controller.emitter.on("connectionAccepted", () => this.activeConcentrationCasts.clear());
 
         const self = this;
 

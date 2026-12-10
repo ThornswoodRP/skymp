@@ -151,6 +151,14 @@ public:
 
   bool ShouldSkipRestoration() const noexcept;
   void UpdateNextRestorationTime(std::chrono::seconds duration) noexcept;
+  void BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
+                        float magickaPerSecond,
+                        std::chrono::system_clock::time_point now);
+  void EndSelfHealing(size_t hand, uint32_t spell,
+                      std::chrono::system_clock::time_point now);
+  float ReconcileSelfHealing(float requested, float naturallyAllowed,
+                             std::optional<float> magicka,
+                             std::chrono::system_clock::time_point now);
 
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);

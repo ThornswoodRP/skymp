@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include "ActorCombatValues.h"
 #include "AnimationSystem.h"
 #include "ConditionsEvaluator.h"
 #include "ConsoleCommands.h"
@@ -12,6 +13,7 @@
 #include "MpObjectReference.h"
 #include "MsgType.h"
 #include "Overloaded.h"
+#include "PerkEntryPoints.h"
 #include "WorldState.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
@@ -20,7 +22,9 @@
 #include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
 #include "script_objects/EspmGameObject.h"
+#include "libespm/MGEF.h"
 #include "libespm/RACE.h"
+#include "libespm/SPEL.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1259,11 +1263,12 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
 
   auto process = [&](espm::ActorValue av, std::optional<float> inputVal,
                      float currentVal, std::optional<float>& outVal) {
-    if (!inputVal.has_value()) {
+    if (!inputVal || !std::isfinite(*inputVal)) {
       return;
     }
 
-    if (MathUtils::IsNearlyEqual(currentVal, *inputVal)) {
+    const bool unchanged = MathUtils::IsNearlyEqual(currentVal, *inputVal);
+    if (unchanged && av != espm::ActorValue::Health) {
       return;
     }
 
@@ -1271,8 +1276,14 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
 
     if (av == espm::ActorValue::Health) {
       newVal = CropHealthRegeneration(newVal, timeAfterRegeneration, actor);
+      newVal = actor->ReconcileSelfHealing(*inputVal, newVal, msg.data.magicka,
+                                          partOne.worldState.GetTimerNow());
     } else if (av == espm::ActorValue::Magicka) {
       newVal = CropMagickaRegeneration(newVal, timeAfterRegeneration, actor);
+    }
+
+    if (unchanged) {
+      return;
     }
 
     if (!MathUtils::IsNearlyEqual(newVal, *inputVal)) {
@@ -1865,6 +1876,77 @@ void ActionListener::OnUpdateAnimVariables(
   SendToNeighbours(actor->GetIdx(), rawMsgData);
 }
 
+namespace {
+constexpr uint32_t kHealingSpell = 0x12fcc; // Healing, Skyrim.esm
+
+struct SelfHealingRate
+{
+  float health = 0.f;
+  float magicka = 0.f;
+};
+
+bool IsRestorationRefused(const MpActor& caster)
+{
+  const auto& adds = caster.GetGamemodeValueAdds();
+  const auto strain = adds.find(espm::ActorValue::RestorationMod);
+  // College strain contributes -1,000,000 to the combined actor value.
+  // Fortify bonuses such as Font of Magic still contribute to that total.
+  constexpr float kRefusalCeiling = -990000.f;
+  return strain != adds.end() && strain->second <= kRefusalCeiling;
+}
+
+SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
+                                  const MpActor& caster)
+{
+  auto* world = caster.GetParent();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return {};
+  }
+  const auto spellData = spell->GetData(world->GetEspmCache());
+  if (!spellData.spellItem ||
+      spellData.spellItem->type != espm::SPEL::SpellType::Spell ||
+      spellData.spellItem->delivery != espm::SPEL::Delivery::Self ||
+      spellData.spellItem->castType != espm::SPEL::CastType::Concentration) {
+    return {};
+  }
+
+  float rate = 0.f;
+  for (const auto& effect : lookup.GetGlobalEffects(world->GetEspmCache())) {
+    const auto record = world->GetEspm().GetBrowser().LookupById(effect.effectId);
+    const auto* magic = espm::Convert<espm::MGEF>(record.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto data = magic->GetData(world->GetEspmCache()).data;
+    if (data.primaryAV != espm::ActorValue::Health ||
+        data.magicSkill != espm::ActorValue::Restoration ||
+        data.effectType != espm::MGEF::EffectType::ValueMod ||
+        data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+        data.IsFlagSet(espm::MGEF::Flags::Detrimental)) {
+      continue;
+    }
+    const float magnitude = PerkEntryPoints::Apply(
+      PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
+      { PerkEntryPoints::Subject::Actor(caster),
+        PerkEntryPoints::Subject::Effect(effect.effectId),
+        PerkEntryPoints::Subject::Actor(caster) }, effect.magnitude);
+    if (std::isfinite(magnitude) && magnitude > 0.f) {
+      rate += magnitude;
+    }
+  }
+  const auto school = espm::ActorValue::Restoration;
+  const auto fortify = espm::ActorValue::RestorationMod;
+  const float skill =
+    std::clamp(ActorCombatValues::Get(caster, school), 0.f, 400.f);
+  const float skillCost = 1.f - std::pow(skill / 400.f, 0.65f);
+  const float fortifyCost =
+    std::max(0.f, 1.f - ActorCombatValues::Get(caster, fortify) * 0.01f);
+  return { std::isfinite(rate) ? rate : 0.f,
+           spellData.spellItem->spellCost * skillCost * fortifyCost };
+}
+}
+
 void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
                                  const SpellCastMessage& msg)
 {
@@ -1907,12 +1989,18 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   SpellCastMessage forwarded;
   forwarded.data = msg.data;
   forwarded.data.durationMult.reset();
-
+  const bool ownHand = caster == myActor &&
+    (spellCastData.castingSource == SpellType::Left ||
+     spellCastData.castingSource == SpellType::Right);
   // The sender has already been checked against this caster. A stop should
   // still reach neighbours if the spell was unequipped or the caster died.
   if (spellCastData.interruptCast) {
     if (spellCastData.castingSource < 0 || spellCastData.castingSource > 3) {
       return;
+    }
+    if (ownHand) {
+      caster->EndSelfHealing(spellCastData.castingSource, spellCastData.spell,
+                             partOne.worldState.GetTimerNow());
     }
     SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
     return;
@@ -1957,13 +2045,33 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   forwarded.data.durationMult = spellCastEvent.GetDurationMult();
   SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
 
-  auto& browser = partOne.worldState.GetEspm().GetBrowser();
-
-  const std::array<VarValue, 1> args{ VarValue(
-    std::make_shared<EspmGameObject>(
-      browser.LookupById(spellCastData.spell))) };
-
+  const auto spell =
+    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
+  const auto equipped = spellCastData.castingSource == SpellType::Left
+    ? equipment.leftSpell
+    : equipment.rightSpell;
+  // The current cast began on the client before its strain price was updated.
+  const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
+    equipped == spellCastData.spell && !IsRestorationRefused(*caster);
+  const auto healing = canHeal ? GetSelfHealingRate(spell, *caster)
+                              : SelfHealingRate{};
+  const std::array<VarValue, 1> args{
+    VarValue(std::make_shared<EspmGameObject>(spell))
+  };
   caster->SendPapyrusEvent("OnSpellCast", args.data(), args.size());
+
+  if (ownHand) {
+    const auto now = partOne.worldState.GetTimerNow();
+    if (healing.health > 0.f &&
+        !IsRestorationRefused(*caster) &&
+        (healing.magicka == 0.f ||
+         caster->GetActorValues().magickaPercentage > 0.f)) {
+      caster->BeginSelfHealing(spellCastData.castingSource, spellCastData.spell,
+                              healing.health, healing.magicka, now);
+    } else {
+      caster->EndSelfHealing(spellCastData.castingSource, 0, now);
+    }
+  }
 
   const auto targetRef = std::dynamic_pointer_cast<MpObjectReference>(
     partOne.worldState.LookupFormById(spellCastData.target));

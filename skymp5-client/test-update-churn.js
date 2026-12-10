@@ -34,6 +34,7 @@ const ROOT = __dirname;
 const FORMVIEW = process.env.FORMVIEW || path.join(ROOT, 'src', 'view', 'formView.ts');
 const MAGICSYNC = process.env.MAGICSYNC ||
   path.join(ROOT, 'src', 'services', 'services', 'magicSyncService.ts');
+const SENDINPUTS = path.join(ROOT, 'src', 'services', 'services', 'sendInputsService.ts');
 
 let pass = 0;
 let fail = 0;
@@ -217,7 +218,7 @@ function elsewhere(remoteId) {
 // ------------------------------------------------------------ MagicSync
 
 function magicRig() {
-  const w = { once: [], sent: [], handlers: {}, now: 1000000 };
+  const w = { once: [], sent: [], handlers: {}, now: 1000000, nativeSpell: 0 };
   const player = {
     getFormID: function () { return 0x14; },
     getEquippedSpell: function (slot) { return slot === 0 ? { id: 0x12fd0 } : null; },
@@ -235,12 +236,18 @@ function magicRig() {
   const controller = {
     on: function (ev, fn) { (w.handlers[ev] = w.handlers[ev] || []).push(fn); },
     once: function (ev, fn) { w.once.push({ ev: ev, fn: fn }); },
-    emitter: { emit: function (ev, e) { if (ev === 'sendMessage') { w.sent.push(e.message); } } },
+    emitter: {
+      on: function () { },
+      emit: function (ev, e) {
+        if (ev === 'sendMessage') { w.sent.push(e.message); }
+        if (ev === 'sendMessageWithRefrId') { w.sent.push(e); }
+      },
+    },
   };
   const stubs = {
     skyrimPlatform: sp,
     './clientListener': { ClientListener: function ClientListener() { } },
-    '../../messages': { MsgType: { UpdateAnimVariables: 24, SpellCast: 23 } },
+    '../../messages': { MsgType: { UpdateAnimVariables: 24, SpellCast: 23, ChangeValues: 25 } },
     '../../view/worldViewMisc': {
       localIdToRemoteId: function (id) { return id; },
       remoteIdToLocalId: function (id) { return id; },
@@ -248,8 +255,29 @@ function magicRig() {
     '../../logging': { logTrace: function () { } },
   };
   const MagicSyncService = load(MAGICSYNC, stubs).MagicSyncService;
-  const spHooks = { hooks: { sendAnimationEvent: { add: function () { } } } };
-  new MagicSyncService(spHooks, controller);
+  const spHooks = {
+    hooks: { sendAnimationEvent: { add: function () { } } },
+    getActiveConcentrationSpell: function () { return w.nativeSpell; },
+  };
+  w.magic = new MagicSyncService(spHooks, controller);
+  w.cast = function (spell) {
+    w.nativeSpell = spell;
+    w.handlers.spellCast.forEach(function (handler) {
+      handler({ caster: player, spell: { getFormID: () => spell }, castingSource: 0, isConcentration: true });
+    });
+  };
+  const DeathService = function () { };
+  stubs['./deathService'] = { DeathService };
+  stubs['./magicSyncService'] = { MagicSyncService };
+  stubs['../../sync/actorvalues'] = { getActorValues: () => w.values };
+  controller.lookupListener = function (service) {
+    if (service === MagicSyncService) return w.magic;
+    if (service === DeathService) return { isBusy: () => false };
+    throw new Error('unexpected service');
+  };
+  const SendInputsService = load(SENDINPUTS, stubs).SendInputsService;
+  w.inputs = new SendInputsService(sp, controller);
+  w.handlers.update.pop(); // Drive the vitals sender separately from movement.
   w.frames = function (seconds, fps) {
     const realNow = Date.now;
     Date.now = function () { return w.now; };
@@ -281,6 +309,47 @@ function magicRig() {
   yes('each one names the person and carries the variables',
       vars.length > 0 && vars[0].data.actorRemoteId === 0x14 &&
       Array.isArray(vars[0].data.actorAnimationVariables.booleans));
+}
+
+{
+  const w = magicRig();
+  const realNow = Date.now;
+  Date.now = () => w.now;
+  try {
+    const owner = { isDead: false };
+    w.values = { health: 0.2, magicka: 0.8, stamina: 0.9 };
+    w.inputs.sendActorValuePercentage(undefined, owner);
+    w.cast(0x12fcc);
+    w.inputs.sendActorValuePercentage(undefined, owner);
+    w.now += 2000;
+    w.inputs.prevCastingDetectedTime = w.now;
+    w.values = { health: 0.4, magicka: 0.6, stamina: 0.7 };
+    w.inputs.sendActorValuePercentage(undefined, owner);
+    const active = w.sent.filter((entry) => entry.message?.t === 25).at(-1);
+    yes('a sustained Healing cast reports health and spent magicka reliably',
+      active.reliability === 'reliable' && active.message.data.health === 0.4 &&
+      active.message.data.magicka === 0.6 && active.message.data.stamina === undefined);
+
+    w.now += 200;
+    w.nativeSpell = 0;
+    w.magic.onUpdate();
+    w.values = { health: 0.42, magicka: 0.58, stamina: 0.7 };
+    w.inputs.sendActorValuePercentage(undefined, owner);
+    const final = w.sent.filter((entry) => entry.message?.t === 25).at(-1);
+    yes('letting go sends the final Healing sample after the reliable stop',
+      w.sent.indexOf(final) > w.sent.findIndex((entry) => entry.t === 23 && entry.data.interruptCast) &&
+      final.reliability === 'reliable' && final.message.data.health === 0.42);
+
+    w.cast(0x12fd0);
+    w.now += 2000;
+    w.inputs.prevCastingDetectedTime = w.now;
+    w.values = { health: 0.43, magicka: 0.50, stamina: 0.7 };
+    w.inputs.sendActorValuePercentage(undefined, owner);
+    yes('other concentration spells still defer ordinary vitals while casting',
+      w.sent.filter((entry) => entry.message?.t === 25).at(-1) === final);
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 console.log('');

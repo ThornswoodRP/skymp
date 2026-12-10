@@ -112,6 +112,19 @@ struct MpActor::Impl
   // this is a hot fix attempt to make permanent restoration potions work
   std::chrono::system_clock::time_point nextRestorationTime{};
 
+  struct SelfHealingCast
+  {
+    uint32_t spell = 0;
+    float healthPerSecond = 0.f;
+    float magickaPerSecond = 0.f;
+    float available = 0.f;
+    std::chrono::system_clock::time_point accounted{};
+    std::optional<std::chrono::system_clock::time_point> stopped;
+  };
+  std::array<SelfHealingCast, 2> selfHealing;
+  float selfHealingPaid = 0.f;
+  float selfHealingMagicka = 0.f;
+
   // THORNSWOOD. See NumberTeleportForOwnClient. 0: nothing outstanding.
   uint32_t newestTeleportSeq = 0;
   // THORNSWOOD (#6247). See TakeClientMove and NumberRelayedMove.
@@ -154,6 +167,8 @@ struct MpActor::Impl
 };
 
 namespace {
+constexpr auto kSelfHealingWindow = std::chrono::seconds(3);
+
 
 uint64_t NextRuntimeIdentity() noexcept
 {
@@ -206,6 +221,101 @@ bool MpActor::ShouldSkipRestoration() const noexcept
   return pImpl->nextRestorationTime > std::chrono::system_clock::now();
 }
 
+void MpActor::BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
+                              float magickaPerSecond,
+                              std::chrono::system_clock::time_point now)
+{
+  auto& cast = pImpl->selfHealing.at(hand);
+  if (cast.spell == spell && !cast.stopped) {
+    return; // One running cast per hand, including repeated engine events.
+  }
+  const auto keepsSession = [now](const auto& handCast) {
+    return handCast.spell &&
+      (!handCast.stopped || now - *handCast.stopped <= kSelfHealingWindow);
+  };
+  if (std::none_of(pImpl->selfHealing.begin(), pImpl->selfHealing.end(),
+                   keepsSession)) {
+    pImpl->selfHealing = {};
+    pImpl->selfHealingPaid = 0.f;
+    pImpl->selfHealingMagicka =
+      GetActorValues().magickaPercentage * GetMaximumValues().magicka;
+  }
+  cast = { spell, healthPerSecond, magickaPerSecond, 0.f, now, {} };
+}
+
+void MpActor::EndSelfHealing(size_t hand, uint32_t spell,
+                            std::chrono::system_clock::time_point now)
+{
+  auto& cast = pImpl->selfHealing.at(hand);
+  if (cast.spell && (!spell || cast.spell == spell) && !cast.stopped) {
+    cast.stopped = now;
+  }
+}
+
+float MpActor::ReconcileSelfHealing(float requested, float naturallyAllowed,
+                                   std::optional<float> magicka,
+                                   std::chrono::system_clock::time_point now)
+{
+  // The client sends vitals every two seconds while casting Healing. Bound
+  // unused healing and the time for a final sample after the cast ends.
+  for (auto& cast : pImpl->selfHealing) {
+    if (!cast.spell) {
+      continue;
+    }
+    if (cast.stopped && now - *cast.stopped > kSelfHealingWindow) {
+      cast = {};
+      continue;
+    }
+    const auto until = cast.stopped.value_or(now);
+    const auto elapsed = std::chrono::duration<float>(
+      until - std::max(cast.accounted, until - kSelfHealingWindow)).count();
+    if (elapsed > 0.f) {
+      cast.available = std::min(
+        cast.available + elapsed * cast.healthPerSecond,
+        kSelfHealingWindow.count() * cast.healthPerSecond);
+      cast.accounted = until;
+    }
+  }
+
+  const auto hasCredit = [](const auto& cast) { return cast.available > 0.f; };
+  if (std::none_of(pImpl->selfHealing.begin(), pImpl->selfHealing.end(),
+                   hasCredit)) {
+    return naturallyAllowed;
+  }
+  const auto maximum = GetMaximumValues();
+  if (magicka && std::isfinite(*magicka)) {
+    const float spent = (GetActorValues().magickaPercentage -
+                         std::clamp(*magicka, 0.f, 1.f)) * maximum.magicka;
+    if (spent > 0.f) {
+      pImpl->selfHealingPaid = std::min(pImpl->selfHealingPaid + spent,
+                                      pImpl->selfHealingMagicka);
+    }
+  }
+  if (!std::isfinite(requested) || requested <= naturallyAllowed) {
+    return naturallyAllowed;
+  }
+
+  float accepted = naturallyAllowed;
+  for (auto& cast : pImpl->selfHealing) {
+    if (!hasCredit(cast)) {
+      continue;
+    }
+    const float magickaPerHealth = cast.magickaPerSecond / cast.healthPerSecond;
+    const float affordable = magickaPerHealth > 0.f
+      ? pImpl->selfHealingPaid / magickaPerHealth
+      : cast.available;
+    const float used = std::clamp((requested - accepted) * maximum.health,
+                                 0.f, std::min(cast.available, affordable));
+    pImpl->selfHealingPaid = std::max(
+      0.f, pImpl->selfHealingPaid - used * magickaPerHealth);
+    pImpl->selfHealingMagicka = std::max(
+      0.f, pImpl->selfHealingMagicka - used * magickaPerHealth);
+    cast.available -= used;
+    accepted += used / maximum.health;
+  }
+  return std::clamp(accepted, 0.f, 1.f);
+}
+
 MpActor::MpActor(const LocationalData& locationalData_,
                  const FormCallbacks& callbacks_, uint32_t optBaseId)
   : MpObjectReference(locationalData_, callbacks_,
@@ -228,6 +338,9 @@ uint64_t MpActor::GetRuntimeLifeIdentity() const noexcept
 
 void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
 {
+  pImpl->selfHealing = {};
+  pImpl->selfHealingPaid = 0.f;
+  pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
   // A killing blow still belongs to this body. Revival, reload and ownership
   // changes revoke it; exhaustion revokes both tokens permanently.
@@ -1148,6 +1261,16 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
 
 void MpActor::SetEquipment(const Equipment& newEquipment)
 {
+  if (auto* world = GetParent()) {
+    const auto left = pImpl->selfHealing[0].spell;
+    const auto right = pImpl->selfHealing[1].spell;
+    if (left && left != newEquipment.leftSpell.value_or(0)) {
+      EndSelfHealing(0, left, world->GetTimerNow());
+    }
+    if (right && right != newEquipment.rightSpell.value_or(0)) {
+      EndSelfHealing(1, right, world->GetTimerNow());
+    }
+  }
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
 }
