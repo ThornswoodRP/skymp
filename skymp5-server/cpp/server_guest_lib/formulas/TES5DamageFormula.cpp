@@ -133,10 +133,8 @@ float ThornswoodPieceMultOf(const Inventory::Entry& entry)
     ThornswoodQualityMultOf(entry);
 }
 
-// Clothing carries no buff. BOD2 holds the armour type (0 light, 1 heavy,
-// 2 clothing) after the body part flags. The BODT read in ARMO.cpp keeps its
-// general flags in that slot rather than the type, so it is not asked; a
-// piece of clothing has no armour rating to raise in any case.
+// Clothing carries no buff. A piece of clothing has no armour rating to
+// raise. The current BOD2 format names the armour type explicitly.
 bool ThornswoodIsClothing(const espm::ARMO::Data& armorData)
 {
   return armorData.bod2.present && armorData.bod2.skill == 2;

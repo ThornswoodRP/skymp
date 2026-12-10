@@ -36,6 +36,7 @@ export class SendInputsService extends ClientListener {
         this.controller.on("equip", (e) => this.onEquip(e));
         this.controller.on("unequip", (e) => this.onUnequip(e));
         this.controller.on("loadGame", () => this.onLoadGame());
+        this.controller.emitter.on("flushPlayerEquipment", () => this.sendEquipment());
         // THORNSWOOD (Thornswood #6247). A new connection is sent every
         // actor's place once, changed or not.
         this.controller.emitter.on("connectionAccepted", () => {

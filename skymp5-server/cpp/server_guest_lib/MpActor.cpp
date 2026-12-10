@@ -1,4 +1,5 @@
 #include "MpActor.h"
+#include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
@@ -1275,10 +1276,14 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   if (auto* world = GetParent()) {
     const auto left = pImpl->selfHealing[0].spell;
     const auto right = pImpl->selfHealing[1].spell;
-    if (left && left != newEquipment.leftSpell.value_or(0)) {
+    const auto* robes = (left || right) && GetUserId() != Networking::InvalidUserId
+      ? world->GetSpellcastingRobes() : nullptr;
+    const bool lostRobe = robes &&
+      !SpellcastingRobes::HasWornRobe(newEquipment, *robes);
+    if (left && (lostRobe || left != newEquipment.leftSpell.value_or(0))) {
       EndSelfHealing(0, left, world->GetTimerNow());
     }
-    if (right && right != newEquipment.rightSpell.value_or(0)) {
+    if (right && (lostRobe || right != newEquipment.rightSpell.value_or(0))) {
       EndSelfHealing(1, right, world->GetTimerNow());
     }
   }

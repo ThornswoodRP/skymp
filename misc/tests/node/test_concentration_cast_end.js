@@ -13,7 +13,7 @@ const js = ts.transpileModule(text(client), {
 
 function player() {
   const active = new Map();
-  const sent = [], events = {}, nextUpdate = [];
+  const sent = [], castOrder = [], events = {}, nextUpdate = [];
   const actor = { getFormID: () => 0x14, getEquippedSpell: () => true };
   let leave;
   const sp = {
@@ -40,11 +40,17 @@ function player() {
     once(name, fn) { if (name === 'update') nextUpdate.push(fn); },
     emitter: {
       on(name, fn) { events[name] = fn; },
-      emit(name, envelope) { if (name === 'sendMessage' && envelope.message.t === 1) sent.push(envelope); }
+      emit(name, envelope) {
+        if (name === 'flushPlayerEquipment') castOrder.push('equipment');
+        if (name === 'sendMessage' && envelope.message.t === 1) {
+          sent.push(envelope);
+          if (!envelope.message.data.interruptCast) castOrder.push('cast');
+        }
+      }
     }
   });
   return {
-    sent,
+    sent, castOrder,
     isCastingHealing: () => service.isCastingHealing(),
     connect() { events.connectionAccepted(); },
     cast(source, id, concentration = true) {
@@ -62,6 +68,8 @@ function player() {
   const p = player();
   p.cast(0, 100);
   p.cast(1, 101);
+  assert.deepEqual(p.castOrder, ['equipment', 'cast', 'equipment', 'cast'],
+    'the pending outfit precedes each local cast');
   p.update();
   assert.deepEqual(p.stops(), []);
   p.end(0);

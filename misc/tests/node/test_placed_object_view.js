@@ -16,6 +16,31 @@ function method(file, name, env) {
   }).outputText;
   return new Function(...Object.keys(env), js + `\nreturn Subject.prototype.${name};`)(...Object.values(env));
 }
+
+const setRobes = method('services/services/remoteServer.ts', 'setSpellcastingRobes', {});
+const fullPlugins = ['Skyrim.esm', 'Extra.esp', 'FullRobes.esp'];
+const lightPlugins = ['Extra.esl', 'LightRobes.esp'];
+const robeCalls = [];
+const robeClient = { sp: {
+  Game: {
+    getModCount: () => fullPlugins.length,
+    getModName: (index) => fullPlugins[index],
+    getLightModCount: () => lightPlugins.length,
+    getLightModName: (index) => lightPlugins[index],
+  },
+  setSpellcastingRobes: (ids) => robeCalls.push(ids),
+} };
+setRobes.call(robeClient, [
+  [0x10cff1, 'Skyrim.esm'], [0x1b8f0, 'fullrobes.esp'],
+  [0x831, 'LIGHTROBES.ESP'], [0xfff, 'Missing.esl'], [0x1000, 'LightRobes.esp'],
+  [0x1000000, 'FullRobes.esp'], ['123', 'Skyrim.esm'], null,
+]);
+setRobes.call(robeClient, []);
+setRobes.call(robeClient);
+setRobes.call({ sp: {} }, [[0x10cff1, 'Skyrim.esm']]);
+assert.deepEqual(robeCalls, [[0x10cff1, 0x0201b8f0, 0xfe001831], [], undefined]);
+console.log('PASS: robe forms follow the client slots and the rule clears at disconnect');
+
 const receive = method('services/services/remoteServer.ts', 'onUpdatePropertyMessage', {});
 const moves = [];
 const apply = method('view/formView.ts', 'applyAll', {

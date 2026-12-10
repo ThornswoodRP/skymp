@@ -1,13 +1,18 @@
 #include "MagicApi.h"
-#include "CastDurations.h"
 #include "CallNativeApi.h"
+#include "CastDurations.h"
 #include "JsUtils.h"
 #include "SkyrimPlatform.h"
 
 #include "Magic/AnimationGraphMasterBehaviourDescriptor.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <mutex>
+#include <optional>
+#include <vector>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -285,6 +290,95 @@ Napi::Value MagicApi::ApplyAnimationVariablesToActor(
   return Napi::Boolean::New(info.Env(), isAnimationVariablesApplied);
 }
 
+namespace {
+
+std::mutex g_robeMutex;
+std::optional<std::vector<uint32_t>> g_spellcastingRobes;
+std::chrono::steady_clock::time_point g_lastRobeNotice;
+
+using CheckCast = bool(*)(RE::ActorMagicCaster*, RE::MagicItem*, bool, float*,
+                          RE::MagicSystem::CannotCastReason*, bool);
+CheckCast g_checkCast;
+
+bool CheckPlayerRobe(RE::ActorMagicCaster* caster, RE::MagicItem* spell,
+                     bool dualCast, float* alchemyStrength,
+                     RE::MagicSystem::CannotCastReason* reason,
+                     bool useBaseValueForCost)
+{
+  auto* player = RE::PlayerCharacter::GetSingleton();
+  using Source = RE::MagicSystem::CastingSource;
+  using Type = RE::MagicSystem::CastingType;
+  const auto source = caster->GetCastingSource();
+  if (player && caster->GetCasterAsActor() == player && spell &&
+      (source == Source::kLeftHand || source == Source::kRightHand) &&
+      spell->GetSpellType() == RE::MagicSystem::SpellType::kSpell &&
+      (spell->GetCastingType() == Type::kFireAndForget ||
+       spell->GetCastingType() == Type::kConcentration)) {
+    bool blocked = false;
+    bool notify = false;
+    {
+      std::lock_guard lock(g_robeMutex);
+      if (g_spellcastingRobes) {
+        const auto* body = player->GetWornArmor(
+          RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+        blocked = !body || !std::binary_search(
+          g_spellcastingRobes->begin(), g_spellcastingRobes->end(),
+          body->GetFormID());
+        const auto now = std::chrono::steady_clock::now();
+        if (blocked && now - g_lastRobeNotice >= std::chrono::seconds(2)) {
+          g_lastRobeNotice = now;
+          notify = true;
+        }
+      }
+    }
+    if (blocked) {
+      if (reason) {
+        *reason = RE::MagicSystem::CannotCastReason::kCustomReasonNoStart;
+      }
+      if (notify) {
+        RE::DebugNotification("Wear a robe to cast this spell.");
+      }
+      return false;
+    }
+  }
+  return g_checkCast(caster, spell, dualCast, alchemyStrength, reason,
+                     useBaseValueForCost);
+}
+
+Napi::Value SetSpellcastingRobes(const Napi::CallbackInfo& info)
+{
+  if (info.Length() && info[0].IsArray()) {
+    auto array = info[0].As<Napi::Array>();
+    std::vector<uint32_t> robes;
+    robes.reserve(array.Length());
+    for (uint32_t i = 0; i < array.Length(); ++i) {
+      robes.push_back(NapiHelper::ExtractUInt32(array.Get(i), "robe form"));
+    }
+    std::sort(robes.begin(), robes.end());
+    std::lock_guard lock(g_robeMutex);
+    g_spellcastingRobes = std::move(robes);
+  } else {
+    MagicApi::ClearSpellcastingRobes();
+  }
+  return info.Env().Undefined();
+}
+
+}
+
+void MagicApi::ClearSpellcastingRobes()
+{
+  std::lock_guard lock(g_robeMutex);
+  g_spellcastingRobes.reset();
+  g_lastRobeNotice = {};
+}
+
+void MagicApi::InstallSpellcastingRobeCheck()
+{
+  REL::Relocation<std::uintptr_t> table{ RE::VTABLE_ActorMagicCaster[0] };
+  g_checkCast = reinterpret_cast<CheckCast>(
+    table.write_vfunc(0x0A, CheckPlayerRobe));
+}
+
 void MagicApi::Register(Napi::Env env, Napi::Object& exports)
 {
   exports.Set("castSpellImmediate",
@@ -295,6 +389,8 @@ void MagicApi::Register(Napi::Env env, Napi::Object& exports)
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(InterruptCast)));
   exports.Set("getActiveConcentrationSpell", Napi::Function::New(
     env, NapiHelper::WrapCppExceptions(GetActiveConcentrationSpell)));
+  exports.Set("setSpellcastingRobes", Napi::Function::New(
+    env, NapiHelper::WrapCppExceptions(SetSpellcastingRobes)));
 
   exports.Set(
     "getAnimationVariablesFromActor",

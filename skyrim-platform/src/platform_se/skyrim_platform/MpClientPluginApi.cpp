@@ -1,5 +1,6 @@
 #include "MpClientPluginApi.h"
 #include "GameplayMenuUnpaused.h"
+#include "MagicApi.h"
 #include <chrono>
 #include <memory>
 
@@ -130,6 +131,7 @@ Napi::Value MpClientPluginApi::DestroyClient(const Napi::CallbackInfo& info)
   auto f = (DestroyClient)GetMpClientPlugin()->GetFunction("DestroyClient");
   f();
   GameplayMenuUnpaused::RequestClient(false);
+  MagicApi::ClearSpellcastingRobes();
   return info.Env().Undefined();
 }
 
@@ -152,6 +154,9 @@ Napi::Value MpClientPluginApi::Tick(const Napi::CallbackInfo& info)
   f(
     [](int32_t type, const char* rawContent, size_t length, const char* error,
        void* state) {
+      if (type >= 1 && type <= 4) {
+        MagicApi::ClearSpellcastingRobes();
+      }
       auto onPacket = reinterpret_cast<Napi::Function*>(state);
       auto env = onPacket->Env();
 
