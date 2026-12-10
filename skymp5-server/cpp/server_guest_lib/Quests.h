@@ -1,4 +1,5 @@
 #pragma once
+#include "Inventory.h"
 #include "QuestConditions.h"
 #include "libespm/Loader.h"
 #include "libespm/QUST.h"
@@ -153,6 +154,10 @@ private:
   // startedBy is the person the quest starts for, or null.
   std::optional<std::string> Fill(AliasGameObject& alias, MpActor* startedBy);
   std::optional<std::string> FillExternal(AliasGameObject& alias);
+  std::optional<std::string> FillCreated(AliasGameObject& alias);
+  // A start that fails takes back what it created (FillCreated): the game
+  // deletes the references a quest that did not start made.
+  void DeleteCreated();
   // Fills the alias with the first candidate (the nearest to startedBy when
   // the alias says Closest) its conditions hold for and it may take.
   std::optional<std::string> FillFirstMatch(
@@ -175,6 +180,8 @@ private:
   std::vector<espm::QUST::QuestStage> stages;
   espm::QUST::Fragments fragments;
   std::vector<std::shared_ptr<AliasGameObject>> aliases;
+  // The references this start has created so far (FillCreated).
+  std::vector<uint32_t> created;
 
   bool running = false;
   bool completed = false;
@@ -207,6 +214,13 @@ public:
   // The aliases that hold this reference or location now.
   std::vector<std::shared_ptr<AliasGameObject>> AliasesHolding(
     uint32_t formId) const;
+
+  // THORNSWOOD (Thornswood #8424). Whether a running quest's alias with the
+  // Quest Object flag holds this reference: the game then refuses to drop
+  // it, sell it or put it in a container. A script still moves it.
+  bool IsQuestObject(uint32_t formId) const;
+  // Whether any item of these with its own reference is one.
+  bool HasQuestObject(const std::vector<Inventory::Entry>& items) const;
 
   // The placed actor of a unique actor base, or 0 (an alias's ALUA fill).
   uint32_t FindUniqueActorReference(uint32_t baseId);

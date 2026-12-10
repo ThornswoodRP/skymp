@@ -1004,7 +1004,15 @@ void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
     Inventory::Entry entry =
       ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
 
-    return ac->DropItem(baseId, entry);
+    // THORNSWOOD (Thornswood #8404). A drop that takes an item with its own
+    // reference along with a plain stack puts each down as what it is: the
+    // item as its reference, the rest as before.
+    bool moved = true;
+    for (const auto& piece :
+         ac->GetInventory().ResolveReferences({ entry })) {
+      moved = ac->DropItem(baseId, piece) && moved;
+    }
+    return moved;
   });
 }
 

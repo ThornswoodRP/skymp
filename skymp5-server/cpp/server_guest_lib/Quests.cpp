@@ -1,10 +1,15 @@
 #include "Quests.h"
 
+#include "FormCallbacks.h"
 #include "MpActor.h"
 #include "QuestAliasFills.h"
 #include "ScriptVariablesHolder.h"
 #include "WorldState.h"
+#include "LeveledListUtils.h"
 #include "libespm/ACHR.h"
+#include "libespm/LVLI.h"
+#include "libespm/NPC_.h"
+#include "libespm/Utils.h"
 #include "libespm/Convert.h"
 #include "papyrus-vm/Utils.h"
 #include <algorithm>
@@ -249,19 +254,7 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias,
     return std::nullopt;
   }
   if (r.aliasCreatedObject) {
-    // Not filled here, and the reason is measured, not missing work: a
-    // created object is a form the server saves, and the quest that made
-    // it is not saved (Thornswood #8377), so every restart would create
-    // another; an object created in a container's inventory is also an
-    // item whose reference the server does not keep once it is in an
-    // inventory.
-    return fmt::format(
-      "is filled by creating {:x} {} alias {}'s reference, which waits on "
-      "the quest being kept across restarts (Thornswood #8377){}",
-      record.ToGlobalId(r.aliasCreatedObject), r.createIn ? "in" : "at",
-      r.createAtAlias,
-      r.createIn ? " and on an item keeping its reference in an inventory"
-                 : "");
+    return FillCreated(alias);
   }
   if (r.externalAliasReference) {
     return FillExternal(alias);
@@ -323,6 +316,133 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias,
   }
   return FillFirstMatch(alias, world.PersistentRefs(), startedBy,
                         "no persistent reference");
+}
+
+// THORNSWOOD (Thornswood #8375, #8404). An object created at another
+// alias's reference (placed where it stands) or in it (put in its
+// inventory as an item that is its own reference, Inventory::Entry::
+// reference, which keeps it through every take, drop and pick-up). A
+// leveled list is drawn once, as the game draws it. Made once: the quest's
+// state, the alias's fill with it, is saved (Thornswood #8377), so a
+// restart resumes the quest with this object rather than making another.
+std::optional<std::string> QuestGameObject::FillCreated(AliasGameObject& alias)
+{
+  const auto& r = alias.GetRecord();
+  auto& worldState = quests.GetWorldState();
+  auto& br = worldState.GetEspm().GetBrowser();
+  const char* how = r.createIn ? "in" : "at";
+
+  if (!r.hasCreateAt) {
+    return std::string("is created at no alias");
+  }
+  auto hostAlias = GetAlias(r.createAtAlias);
+  const uint32_t hostId = hostAlias ? hostAlias->GetFilledId() : 0;
+  if (!hostId) {
+    return fmt::format("is created {} alias {}'s reference, which is empty",
+                       how, r.createAtAlias);
+  }
+  auto host = std::dynamic_pointer_cast<MpObjectReference>(
+    worldState.LookupFormById(hostId));
+  if (!host || host->IsDeleted()) {
+    return fmt::format("is created {} {:x} (alias {}), which the server has "
+                       "no reference of",
+                       how, hostId, r.createAtAlias);
+  }
+
+  const uint32_t namedId = record.ToGlobalId(r.aliasCreatedObject);
+  uint32_t baseId = namedId;
+  {
+    const auto named = br.LookupById(namedId);
+    if (named.rec && named.rec->GetType() == espm::LVLI::kType) {
+      const auto drawn = LeveledListUtils::EvaluateListRecurse(
+        br, named, 1, LeveledListUtils::kPlayerCharacterLevel, nullptr);
+      if (drawn.empty()) {
+        return fmt::format(
+          "creates from leveled list {:x}, which gave nothing", namedId);
+      }
+      baseId = drawn.begin()->first;
+    }
+  }
+  const auto base = br.LookupById(baseId);
+  if (!base.rec) {
+    return fmt::format("creates {:x}, which is no record", baseId);
+  }
+  const auto type = base.rec->GetType();
+  const bool isItem = espm::utils::IsItem(type);
+  if (r.createIn && !isItem) {
+    return fmt::format("creates {:x} ({}) in {:x}, and only an item goes in "
+                       "an inventory",
+                       baseId, type.ToString(), hostId);
+  }
+
+  LocationalData where = { host->GetPos(), { 0, 0, 0 },
+                           host->GetCellOrWorld() };
+  std::unique_ptr<MpObjectReference> made;
+  if (type == espm::NPC_::kType) {
+    auto actor = new MpActor(where, host->GetCallbacks(), baseId);
+    made.reset(actor);
+    actor->SetSpawnPoint(where);
+  } else {
+    made.reset(new MpObjectReference(where, host->GetCallbacks(), baseId,
+                                     type.ToString()));
+  }
+  const uint32_t madeId = worldState.GenerateFormId();
+  worldState.AddForm(std::move(made), madeId);
+  auto& object = worldState.GetFormAt<MpObjectReference>(madeId);
+
+  Inventory::ExtraData own;
+  own.reference = madeId;
+  if (r.createIn) {
+    // Out of the world from the start: it is in the inventory.
+    object.Disable();
+    host->EnsureBaseContainerAdded(worldState.GetEspm());
+    host->AddItems({ Inventory::Entry(baseId, 1, own) });
+  } else {
+    if (isItem) {
+      object.SetPickupExtra(own);
+      worldState.SetItemHolder(madeId, 0);
+    }
+    object.ForceSubscriptionsUpdate();
+  }
+  spdlog::info("{}: {} created {:x} {} {:x} as {:x}", GetStringID(),
+               alias.GetStringID(), baseId, how, hostId, madeId);
+  created.push_back(madeId);
+  Put(alias, madeId);
+  return std::nullopt;
+}
+
+void QuestGameObject::DeleteCreated()
+{
+  auto& worldState = quests.GetWorldState();
+  for (auto madeId : created) {
+    auto made = std::dynamic_pointer_cast<MpObjectReference>(
+      worldState.LookupFormById(madeId));
+    if (!made || made->IsDeleted()) {
+      continue;
+    }
+    const uint32_t holderId = worldState.GetItemHolder(madeId).value_or(0);
+    auto holder = holderId
+      ? std::dynamic_pointer_cast<MpObjectReference>(
+          worldState.LookupFormById(holderId))
+      : nullptr;
+    if (holder) {
+      // Taken out of the inventory it was created in to nowhere, which
+      // deletes it (MpObjectReference::NoteLostItems).
+      for (auto& entry : holder->GetInventory().entries) {
+        if (entry.reference == madeId) {
+          holder->RemoveItems({ entry });
+          break;
+        }
+      }
+    }
+    if (!made->IsDeleted()) {
+      worldState.ForgetItemHolder(madeId);
+      made->Delete();
+    }
+    spdlog::info("{}: created {:x} is deleted, as the quest did not start",
+                 GetStringID(), madeId);
+  }
+  created.clear();
 }
 
 std::optional<std::string> QuestGameObject::FillExternal(
@@ -540,9 +660,11 @@ bool QuestGameObject::Start(MpActor* startedBy)
     for (auto& filled : aliases) {
       filled->Clear();
     }
+    DeleteCreated();
     return false;
   };
 
+  created.clear();
   {
     // A fill reads the references it may take, persistent ones from across
     // the world among them, and loads them to read them. Loading one is not
@@ -883,6 +1005,27 @@ std::vector<std::shared_ptr<AliasGameObject>> Quests::AliasesHolding(
     }
   }
   return res;
+}
+
+bool Quests::IsQuestObject(uint32_t formId) const
+{
+  for (auto& alias : AliasesHolding(formId)) {
+    if (alias->GetQuest()->IsRunning() && !alias->IsLocationAlias() &&
+        alias->HasFlag(espm::QUST::Alias::QuestObject)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Quests::HasQuestObject(const std::vector<Inventory::Entry>& items) const
+{
+  for (auto& item : items) {
+    if (item.reference && item.count && IsQuestObject(*item.reference)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 uint32_t Quests::FindUniqueActorReference(uint32_t baseId)

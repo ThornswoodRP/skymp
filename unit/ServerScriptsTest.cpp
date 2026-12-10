@@ -1,3 +1,4 @@
+#include "MerchantTransferController.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
@@ -527,13 +528,17 @@ TEST_CASE("The quests that start with the game start with the world, but "
   // forced to a gate.
   REQUIRE(server.World().GetQuests().Get(0xd1984)->IsRunning());
 
-  // DA06's DA06ShagrolHammerAlias is filled by creating an object.
-  auto da06 = server.World().GetQuests().Get(0x3b681);
-  REQUIRE(da06);
-  REQUIRE_FALSE(da06->Start(nullptr));
-  REQUIRE_FALSE(da06->IsRunning());
-  REQUIRE(da06->GetAlias(0)->GetFilledId() == 0);
-  REQUIRE_FALSE(da06->SetStage(10, nullptr));
+  // TG00's TG00PlayerAlias is forced to the player, whom the server has
+  // not (Thornswood #8191).
+  auto tg00 = server.World().GetQuests().Get(0x21556);
+  REQUIRE(tg00);
+  REQUIRE(tg00->IsStartGameEnabled());
+  REQUIRE_FALSE(tg00->Start(nullptr));
+  REQUIRE_FALSE(tg00->IsRunning());
+  for (auto& alias : tg00->GetAliases()) {
+    REQUIRE(alias->GetFilledId() == 0);
+  }
+  REQUIRE_FALSE(tg00->SetStage(10, nullptr));
 
   // Not a quest.
   REQUIRE_FALSE(server.World().GetQuests().Get(0x77d2f));
@@ -579,14 +584,129 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
   REQUIRE(ms14->IsRunning());
   REQUIRE(ms14->GetAlias(8)->GetFilledId() == 0x1aa62);
 
-  // MGR21's Book is created in another alias's reference, which waits on
-  // the quest being saved (Thornswood #8377): it does not start, and
-  // leaves nothing filled.
+  // MGR21's Book is created in alias 5's reference, MGHoldingChestRef,
+  // drawn from the leveled list MGR21BookList: an item that is its own
+  // reference (Thornswood #8404), out of the world, in the chest.
+  constexpr uint32_t kHoldingChest = 0xd762e;
   auto mgr21 = quests.Get(0xe0e04);
-  REQUIRE_FALSE(mgr21->IsRunning());
-  for (auto& alias : mgr21->GetAliases()) {
-    REQUIRE(alias->GetFilledId() == 0);
-  }
+  REQUIRE(mgr21->IsRunning());
+  REQUIRE(mgr21->GetAlias(5)->GetFilledId() == kHoldingChest);
+  const uint32_t book = mgr21->GetAlias(4)->GetFilledId();
+  REQUIRE(book >= 0xff000000);
+  auto& world = server.World();
+  auto& bookRef = world.GetFormAt<MpObjectReference>(book);
+  REQUIRE(bookRef.IsDisabled());
+  REQUIRE(bookRef.GetBaseType() == "BOOK");
+  auto& chest = world.GetFormAt<MpObjectReference>(kHoldingChest);
+  // Other start-game quests create their items in the same chest, so the
+  // book is one of the chest's references.
+  const auto holds = [](const MpObjectReference& holder, uint32_t ref) {
+    const auto refs = holder.GetInventory().References();
+    return std::find(refs.begin(), refs.end(), ref) != refs.end();
+  };
+  REQUIRE(holds(chest, book));
+  REQUIRE(world.GetItemHolder(book) == kHoldingChest);
+  REQUIRE(quests.AliasesHolding(book).size() == 1);
+  const uint32_t bookBase = bookRef.GetBaseId();
+
+  // Taken from the chest, it is in the person's pack as itself.
+  auto& person = server.AddPerson(chest, 0xff0ffff0);
+  auto inChest = std::find_if(
+    chest.GetInventory().entries.begin(), chest.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == book; });
+  REQUIRE(inChest != chest.GetInventory().entries.end());
+  chest.RemoveItems({ Inventory::Entry(*inChest) }, &person);
+  REQUIRE_FALSE(holds(chest, book));
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE(world.GetItemHolder(book) == person.GetFormId());
+
+  // The Book alias is a Quest Object (Thornswood #8424): it is not dropped.
+  REQUIRE(quests.IsQuestObject(book));
+  auto heldBook = std::find_if(
+    person.GetInventory().entries.begin(), person.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == book; });
+  REQUIRE(heldBook != person.GetInventory().entries.end());
+  REQUIRE_THROWS_AS(person.DropItem(bookBase, Inventory::Entry(*heldBook)),
+                    std::runtime_error);
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE(bookRef.IsDisabled());
+  REQUIRE(world.GetItemHolder(book) == person.GetFormId());
+
+  // Nor sold to a merchant. The merchant is made from Hulda's base record:
+  // an actor's default base 0x7 is a person, whom the server never runs.
+  auto hulda = world.LookupFormById(0x1a66e);
+  REQUIRE(hulda);
+  REQUIRE(hulda->AsActor());
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ chest.GetPos(), NiPoint3(),
+                                  chest.GetCellOrWorld() },
+                  FormCallbacks::DoNothing(), hulda->AsActor()->GetBaseId()),
+                0xff0ffff1);
+  auto& merchant = world.GetFormAt<MpActor>(0xff0ffff1);
+  merchant.SetServerControlled(true);
+  merchant.AddItem(0xf, 100);
+  Inventory soldBook;
+  soldBook.AddItem(bookBase, 1);
+  Inventory price;
+  price.AddItem(0xf, 5);
+  auto sale = world.GetMerchantTransfers().Begin(
+    person, merchant, soldBook, price,
+    person.GetInventory().WithoutReferences(),
+    person.GetInventoryReceiptDump(), 1);
+  REQUIRE_FALSE(sale.ok);
+  REQUIRE(sale.reason == "a quest object is not sold");
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+
+  // DarkBrotherhood's PoisonAlias (alias 48) is created in alias 49's
+  // DB03BarrellRef and is no quest object: it is dropped, picked up and
+  // used up as an item, as itself.
+  constexpr uint32_t kBarrel = 0x97f79;
+  auto brotherhood = quests.Get(0x1ea5c);
+  REQUIRE(brotherhood->IsRunning());
+  REQUIRE(brotherhood->GetAlias(49)->GetFilledId() == kBarrel);
+  const uint32_t poison = brotherhood->GetAlias(48)->GetFilledId();
+  REQUIRE(poison >= 0xff000000);
+  REQUIRE_FALSE(quests.IsQuestObject(poison));
+  auto& poisonRef = world.GetFormAt<MpObjectReference>(poison);
+  const uint32_t poisonBase = poisonRef.GetBaseId();
+  auto& barrel = world.GetFormAt<MpObjectReference>(kBarrel);
+  REQUIRE(world.GetItemHolder(poison) == kBarrel);
+  auto inBarrel = std::find_if(
+    barrel.GetInventory().entries.begin(),
+    barrel.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == poison; });
+  REQUIRE(inBarrel != barrel.GetInventory().entries.end());
+  barrel.RemoveItems({ Inventory::Entry(*inBarrel) }, &person);
+  REQUIRE(world.GetItemHolder(poison) == person.GetFormId());
+
+  // Dropped, the reference is back in the world where the person stands.
+  auto heldPoison = std::find_if(
+    person.GetInventory().entries.begin(), person.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == poison; });
+  REQUIRE(heldPoison != person.GetInventory().entries.end());
+  REQUIRE(person.DropItem(poisonBase, Inventory::Entry(*heldPoison)));
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE_FALSE(poisonRef.IsDisabled());
+  REQUIRE(world.GetItemHolder(poison) == 0);
+  REQUIRE(poisonRef.GetPickupExtra());
+  REQUIRE(poisonRef.GetPickupExtra()->reference == poison);
+
+  // Picked up, it leaves the world and is in the pack again.
+  poisonRef.Activate(person);
+  REQUIRE(poisonRef.IsDisabled());
+  REQUIRE_FALSE(poisonRef.IsDeleted());
+  REQUIRE(world.GetItemHolder(poison) == person.GetFormId());
+
+  // Used up (taken to nowhere), it is deleted, as the game deletes it.
+  person.RemoveItems({ Inventory::Entry(poisonBase, 1) });
+  REQUIRE(poisonRef.IsDeleted());
+  REQUIRE_FALSE(world.GetItemHolder(poison));
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
 }
 
 TEST_CASE("A magic effect's own script starts and finishes with the effect",

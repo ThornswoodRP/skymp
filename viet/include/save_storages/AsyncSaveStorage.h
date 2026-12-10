@@ -560,8 +560,16 @@ private:
       if (numChangeForms > 0 && pImpl->logger) {
         auto end = std::chrono::high_resolution_clock::now();
         std::chrono::duration<double, std::milli> elapsed = end - start;
-        pImpl->logger->trace("Saved {} ChangeForms in {} ms", numChangeForms,
-                             elapsed.count());
+        // A write that holds up the next one for a second or more is named
+        // as it happens; the 60 s summary below comes too late to tell which
+        // batch it was.
+        if (elapsed.count() >= 1000.0) {
+          pImpl->logger->info("Saved {} ChangeForms in {:.0f} ms",
+                              numChangeForms, elapsed.count());
+        } else {
+          pImpl->logger->trace("Saved {} ChangeForms in {} ms",
+                               numChangeForms, elapsed.count());
+        }
       }
       if (!tasks.empty()) {
         auto end = std::chrono::high_resolution_clock::now();

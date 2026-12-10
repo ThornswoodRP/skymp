@@ -54,12 +54,20 @@ const main = async () => {
   const cellOrWorldDesc = mp.get(crabActorId, "worldOrCellDesc");
   assert.strictEqual(cellOrWorldDesc, expectedCellOrWorldDesc);
 
-  // database flush
-  await new Promise((resolve) => setTimeout(resolve, 5000));
+  // The respawn is saved in a batch of its own after whatever batch is
+  // being written when it happens. At startup that is everything the world
+  // first loaded (1150 change forms, 2.2 s on the Windows runner, measured
+  // 7 Dec 2026, Thornswood #8375), so the test waits for the crab's own
+  // write instead of a fixed five seconds; ctest's timeout bounds it.
+  const changeFormPath = "world/changeForms/dc558_Skyrim.esm.json";
+  const readChangeForm = () => JSON.parse(fs.readFileSync(changeFormPath, "utf8"));
+  while (readChangeForm().worldOrCellDesc !== expectedCellOrWorldDesc) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 
   assert.deepEqual(mp.get(crabActorId, "pos"), expectedPos);
 
-  const changeForm = JSON.parse(fs.readFileSync("world/changeForms/dc558_Skyrim.esm.json", "utf8"));
+  const changeForm = readChangeForm();
 
   assert.strictEqual(changeForm.worldOrCellDesc, expectedCellOrWorldDesc);
   assert.deepEqual(changeForm.position, expectedPos);
