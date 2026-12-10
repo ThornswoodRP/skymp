@@ -24,6 +24,7 @@ void* (*g_console)() = nullptr;
 void (*g_commands)(void*) = nullptr;
 void (*g_originalHeapCall)(void*) = nullptr;
 std::atomic_bool g_installed{ false };
+std::atomic_bool g_consoleBlocked{ false };
 std::atomic<std::uint32_t> g_enabled{ 0 };
 std::atomic<std::uint32_t> g_inventoryLifetime{ 0 };
 std::atomic<std::uint32_t> g_inventoryReady{ 0 };
@@ -231,6 +232,10 @@ RE::UI_MESSAGE_RESULTS Show(RE::IMenu* menu, RE::UIMessage* message)
   }
   const char* raw = message->menu.c_str();
   const std::string_view name{ raw ? raw : "" };
+  if (GameplayMenuPolicy::BlocksConsole(g_consoleBlocked.load(), name)) {
+    // Refuse the show before the menu can process it or present a frame.
+    return RE::UI_MESSAGE_RESULTS::kIgnore;
+  }
   return GameplayMenuPolicy::Show(GameplayMenuPolicy::Unpauses(
       g_enabled.load(std::memory_order_acquire) != 0, name),
     [&] {
@@ -415,6 +420,15 @@ void GameplayMenuUnpaused::InventoryKey(const RE::ButtonEvent& button)
 void GameplayMenuUnpaused::RequestClient(bool requested)
 {
   g_world.Request(requested);
+}
+
+bool GameplayMenuUnpaused::BlockConsole()
+{
+  if (!Installed()) {
+    return false;
+  }
+  g_consoleBlocked.store(true);
+  return true;
 }
 void GameplayMenuUnpaused::WorldLoading()
 {
