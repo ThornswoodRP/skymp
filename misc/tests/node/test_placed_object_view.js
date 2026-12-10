@@ -25,6 +25,58 @@ const apply = method('view/formView.ts', 'applyAll', {
   Game: { getFormEx: (id) => id }, Cell: { from: () => null }, WorldSpace: { from: (id) => id },
   TESModPlatform: { moveRefrToPosition: (...args) => moves.push(args) },
 });
+
+// Reuse the real view and receipt path for an already-drawn server NPC.
+const npc = { isDead: () => false, is3DLoaded: () => false,
+  getBaseActorValue: (name) => npc[name] ?? 0.7,
+  setActorValue(name, value) { this[name] = value; } };
+const npcApply = method('view/formView.ts', 'applyAll', {
+  FormView: {}, Actor: { from: (ref) => ref }, storage: {},
+  PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 },
+  ModelApplyUtils: {}, setDefaultAnimsDisabled() {},
+  applyMovement(_ref, movement, _isClone, applyHealth) {
+    if (applyHealth !== false) { npc.health = movement.healthPercentage; }
+  },
+  setActorValuePercentage(ref, _key, value) { ref.health = value; },
+});
+const pending = [];
+const changeValues = method('services/services/remoteServer.ts', 'onChangeValuesMessage', {
+  once(_name, fn) { pending.push(fn); },
+  Actor: { from: (ref) => ref }, getObjectReference: () => npc,
+  setActorValuePercentage(ref, _key, value) { ref.health = value; },
+});
+const npcForm = { refrId: 0x100000100, serverNpcHealth: true, healthPercentage: 0.8,
+  movement: { healthPercentage: 0.8 }, isHostedByOther: true, numMovementChanges: 1 };
+const npcView = { removeNickname() {}, drawOverHead() {}, isHostedHere: () => false,
+  movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true };
+const receiver = { worldModel: { forms: [npcForm] }, getIdManager: () => ({ getId: () => 0 }),
+  getMyActorIndex: () => 1, changed() {}, skipFormViewCreation: () => true,
+  extractUpdatePropertyMessageData: (msg) => JSON.parse(msg.dataDump) };
+function drawNpc() {
+  npcView.lastHarvestedApply = npcView.lastOpenApply = Date.now();
+  npcApply.call(npcView, npc, npcForm);
+}
+drawNpc();
+assert.equal(npc.health, 0.8, 'a damaged NPC streams with the server health');
+assert.equal(npc.healRate, 0, 'a server-owned view has no independent health recovery');
+changeValues.call(receiver, { message: { idx: 12, data: { health: 0.5 } } });
+pending.splice(0).forEach((fn) => fn());
+drawNpc();
+npcForm.numMovementChanges++;
+drawNpc();
+assert.equal(npc.health, 0.5, 'an earlier movement snapshot cannot heal the NPC');
+changeValues.call(receiver, { message: { idx: 12, data: { health: 0.6 } } });
+pending.splice(0).forEach((fn) => fn());
+drawNpc();
+assert.equal(npc.health, 0.6, 'server-issued recovery continues to reach the view');
+receive.call(receiver, { message: {idx: 12, refrId: 0x101,
+  propName: 'serverNpcHealth', dataDump: 'false'} });
+assert.equal(npcForm.serverNpcHealth, true, 'old reference updates cannot retarget a reused slot');
+receive.call(receiver, { message: {idx: 12, refrId: 0x100,
+  propName: 'serverNpcHealth', dataDump: 'false'} });
+drawNpc();
+assert.equal(npc.healRate, 0.7, 'client hosting restores the character’s original recovery');
+console.log('PASS: NPC health follows the reliable update and ignores movement replays');
 // The real hosting check applyAll asks (#6254), over the same empty storage.
 const isHostedHere = method('view/formView.ts', 'isHostedHere', { storage: {}, localIdToRemoteId: (id) => id });
 const idx = 12;

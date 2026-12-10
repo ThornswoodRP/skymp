@@ -7,6 +7,7 @@ import { logTrace } from "../logging";
 import { RespawnNeededError } from "../lib/errors";
 import { FormModel } from "./model";
 import { applyMovement } from "../sync/movementApply";
+import { setActorValuePercentage } from "../sync/actorvalues";
 import { SpawnProcess } from "./spawnProcess";
 import { traceRespawnNeeded, traceSpawnChosen } from "./spawnTrace";
 import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
@@ -483,6 +484,7 @@ export class FormView {
     // it off next frame unless this view has taken it again by then, so the
     // plugin's copy never stands uncontrolled after the server lets it go.
     const adoptedId = this.adoptedRefrId;
+    const localHealRate = this.npcLocalHealRate;
     if (adoptedId) {
       this.adoptedRefrId = 0;
       SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService).modWcProtection(adoptedId, -1);
@@ -492,6 +494,9 @@ export class FormView {
         }
         const ac = Actor.from(Game.getFormEx(adoptedId));
         if (ac) {
+          if (localHealRate !== undefined) {
+            ac.setActorValue("healRate", localHealRate);
+          }
           TESModPlatform.setWeaponDrawnMode(ac, -1);
           ac.disableNoWait(false);
         }
@@ -499,6 +504,8 @@ export class FormView {
     }
 
     this.localImmortal = false;
+    this.appliedServerNpcHealth = undefined;
+    this.npcLocalHealRate = undefined;
     this.removeNickname();
   }
 
@@ -634,7 +641,8 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone);
+            applyMovement(refr, model.movement, !!model.isMyClone,
+              !model.serverNpcHealth);
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);
@@ -680,6 +688,27 @@ export class FormView {
     }
 
     const loaded3D = refr.is3DLoaded();
+    if (!model.serverNpcHealth && this.npcLocalHealRate !== undefined) {
+      const actor = Actor.from(refr);
+      if (actor) {
+        actor.setActorValue("healRate", this.npcLocalHealRate);
+        this.npcLocalHealRate = undefined;
+        this.appliedServerNpcHealth = undefined;
+      }
+    }
+    if (model.serverNpcHealth && typeof model.healthPercentage === "number" &&
+        model.healthPercentage !== this.appliedServerNpcHealth) {
+      const actor = Actor.from(refr);
+      if (actor && !actor.isDead()) {
+        if (this.npcLocalHealRate === undefined) {
+          // Skyrim's local regeneration would change only this copy.
+          this.npcLocalHealRate = actor.getBaseActorValue("healRate");
+          actor.setActorValue("healRate", 0);
+        }
+        setActorValuePercentage(actor, "health", model.healthPercentage);
+        this.appliedServerNpcHealth = model.healthPercentage;
+      }
+    }
     if (loaded3D) {
       if (model.animation) {
         applyAnimation(refr, model.animation, this.animState);
@@ -993,6 +1022,8 @@ export class FormView {
   private wasHostedByOther: boolean | undefined = undefined;
   private state = {};
   private localImmortal = false;
+  private appliedServerNpcHealth?: number;
+  private npcLocalHealRate?: number;
   private textNameId: number | undefined = undefined;
   private textNameSize = 0;
   // THORNSWOOD (Thornswood #6254). See wants().

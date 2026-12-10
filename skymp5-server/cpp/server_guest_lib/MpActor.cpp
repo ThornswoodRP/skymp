@@ -677,7 +677,18 @@ void MpActor::SetServerControlled(bool controlled)
     }
   }
   UpdateHoster(0);
-  if (controlled) ForceSubscriptionsUpdate();
+  if (changedOwnership) {
+    const auto message = CreatePropertyMessage_(
+      this, "serverNpcHealth", controlled ? "true" : "false");
+    SendServerStateToObservers(message, true);
+  }
+  if (controlled) {
+    ForceSubscriptionsUpdate();
+    if (changedOwnership) {
+      NetSendChangeValues(
+        GetActorValues(), std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+    }
+  }
   if (changedOwnership && IsDead()) {
     RespawnWithDelay();
   }
@@ -2345,6 +2356,9 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   const auto runtimeIdentity = GetRuntimeIdentity();
   auto respawnMsg = GetDeathStateMsg(position, isDead, shouldTeleport);
   if (IsServerControlled()) {
+    if (respawnMsg.tChangeValues) {
+      respawnMsg.tChangeValues->data.health = GetHealthRespawnPercentage();
+    }
     SendServerStateToObservers(respawnMsg, true);
   } else {
     if (respawnMsg.tTeleport) {

@@ -9,6 +9,8 @@ import { CreateActorMessageMainProps, CreateActorMessageAdditionalProps } from "
 export interface FormModel extends CreateActorMessageAdditionalProps, CreateActorMessageMainProps{
   idx?: number;
   movement?: Movement;
+  // Set by the server for NPCs whose health arrives on the reliable channel.
+  serverNpcHealth?: boolean;
   placedTransform?: Transform;
   numMovementChanges?: number;
   // THORNSWOOD (Thornswood #6247). The highest moveSeq the server numbered a

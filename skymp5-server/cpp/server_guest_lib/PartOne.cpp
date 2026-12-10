@@ -939,6 +939,11 @@ void PartOne::Init()
                      message.customPropsJsonDumps.end(), isFilteredOut),
       message.customPropsJsonDumps.end());
 
+    if (emitterAsActor && emitterAsActor->IsServerControlled()) {
+      // Use the extensible property list so the binary layout stays compatible.
+      message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
+    }
+
     const bool hasUser = emitterAsActor &&
       serverState.UserByActor(emitterAsActor) != Networking::InvalidUserId;
     auto hosterIterator = worldState.hosters.find(emitter->GetFormId());
