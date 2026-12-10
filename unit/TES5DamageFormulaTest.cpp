@@ -1,11 +1,13 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <chrono>
+#include <filesystem>
 
 #include "GetBaseActorValues.h"
 #include "HitData.h"
 #include "PacketParser.h"
 #include "SpellCastMessage.h"
+#include "SpellcastingRobes.h"
 #include "formulas/TES5DamageFormula.h"
 #include "libespm/Loader.h"
 
@@ -107,6 +109,97 @@ TEST_CASE("Oakflesh reduces the damage of a punch while it is active",
   CHECK(formula.CalculateDamage(attacker, actor, punch) == baseline);
 
   p.worldState.SetTimerClock({});
+}
+
+TEST_CASE("Only a worn body robe qualifies for ordinary hand spells",
+          "[SpellcastingRobes]")
+{
+  using Spell = espm::SPEL;
+  Spell::SPITData spell;
+  spell.castType = Spell::CastType::FireAndForget;
+  CHECK(SpellcastingRobes::IsHandSpell(&spell));
+  spell.castType = Spell::CastType::Concentration;
+  CHECK(SpellcastingRobes::IsHandSpell(&spell));
+  spell.type = Spell::SpellType::LesserPower;
+  CHECK_FALSE(SpellcastingRobes::IsHandSpell(&spell));
+  spell.type = Spell::SpellType::Spell;
+  spell.castType = Spell::CastType::ConstantEffect;
+  CHECK_FALSE(SpellcastingRobes::IsHandSpell(&spell));
+  CHECK_FALSE(SpellcastingRobes::IsHandSpell(nullptr));
+
+  constexpr auto body = 1u << 2;
+  CHECK(SpellcastingRobes::IsRobe("ClothesMonkRobesColorGrey", body, true));
+  CHECK(SpellcastingRobes::IsRobe("ClothesExecutionerRobes", body, true));
+  CHECK_FALSE(SpellcastingRobes::IsRobe("ClothesFarmClothes01", body, true));
+  CHECK_FALSE(SpellcastingRobes::IsRobe("EnchClothesRobesMageHoodNovice", 1u, true));
+  CHECK_FALSE(SpellcastingRobes::IsRobe("HeavyMageRobe", body, false));
+
+  constexpr uint32_t starterRobe = 0x10cff1;
+  constexpr uint32_t farmClothes = 0x1be1a;
+  const std::vector<uint32_t> robes{ starterRobe };
+  Equipment equipment;
+  equipment.inv.entries = {
+    { farmClothes, 1, kExtraWornTrue },
+    { starterRobe, 1, kExtraWornFalse },
+  };
+  CHECK_FALSE(SpellcastingRobes::HasWornRobe(equipment, robes));
+  equipment.inv.entries.back().SetWorn(Inventory::Worn::Right);
+  CHECK(SpellcastingRobes::HasWornRobe(equipment, robes));
+  equipment.inv.entries.back().count = 0;
+  CHECK_FALSE(SpellcastingRobes::HasWornRobe(equipment, robes));
+}
+
+TEST_CASE("Thornswood applies an ordinary spell only with a worn robe",
+          "[SpellcastingRobes][espm]")
+{
+  using std::filesystem::path;
+  auto files = GetEspmLoader().GetFileNames();
+  // The real Content plugin is an optional extra on a local build host.
+  // It identifies the Thornswood world. The two garments use Skyrim.esm.
+  const auto content = path(GetDataDir()) / "Thornswood-Content.esp";
+  if (!std::filesystem::is_regular_file(content)) {
+    SKIP("Thornswood-Content.esp is needed for the live-collection fixture");
+  }
+  std::vector<path> pluginFiles(files.begin(), files.end());
+  pluginFiles.emplace_back(content.filename());
+  espm::Loader loader(GetDataDir(), pluginFiles);
+  PartOne server;
+  server.AttachEspm(&loader);
+  const auto* robes = server.worldState.GetSpellcastingRobes();
+  REQUIRE(robes);
+  constexpr uint32_t robe = 0x10cff1;
+  constexpr uint32_t apron = 0x05b69f;
+  constexpr uint32_t hood = 0x10cea8;
+  CHECK(std::binary_search(robes->begin(), robes->end(), robe));
+  CHECK_FALSE(std::binary_search(robes->begin(), robes->end(), apron));
+  CHECK_FALSE(std::binary_search(robes->begin(), robes->end(), hood));
+
+  DoConnect(server, 0);
+  constexpr uint32_t actorId = 0xff000abc;
+  constexpr uint32_t oakflesh = 0x5ad5c;
+  server.CreateActor(actorId, { 0, 0, 0 }, 0, 0x3c);
+  server.SetUserActor(0, actorId);
+  auto& actor = server.worldState.GetFormAt<MpActor>(actorId);
+  actor.AddSpell(oakflesh);
+  Equipment equipment;
+  equipment.rightSpell = oakflesh;
+  equipment.inv.entries = {{ apron, 1, kExtraWornTrue },
+                           { robe, 1, kExtraWornFalse }};
+  actor.SetEquipment(equipment);
+  RawMessageData raw{};
+  raw.userId = 0;
+  SpellCastMessage cast;
+  cast.data.caster = 0x14;
+  cast.data.spell = oakflesh;
+  cast.data.castingSource = 1;
+  server.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 0.f);
+
+  equipment.inv.entries.front().SetWorn(Inventory::Worn::None);
+  equipment.inv.entries.back().SetWorn(Inventory::Worn::Right);
+  actor.SetEquipment(equipment);
+  server.GetActionListener().OnSpellCast(raw, cast);
+  CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 40.f);
 }
 
 TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")

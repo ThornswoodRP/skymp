@@ -126,6 +126,7 @@ public:
   std::string GetSavedInventoryReceipt(MpObjectReference& ref);
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;
+  const std::vector<uint32_t>* GetSpellcastingRobes() const;
 
   template <typename T>
   Viet::Promise<Viet::Void> SetTimer(T&& duration,

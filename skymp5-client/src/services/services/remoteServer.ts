@@ -640,6 +640,10 @@ export class RemoteServer extends ClientListener {
     if (msg.isMe) {
       const earlyMenuRequest = this.worldModel.playerCharacterFormIdx < 0 && this.raceMenuRequested;
       this.cancelOwnerSpawn();
+      const robeForms = (form as Record<string, unknown>)['spellcastingRobes'];
+      if (Array.isArray(robeForms)) {
+        this.setSpellcastingRobes(robeForms);
+      }
       this.raceMenuRequested = earlyMenuRequest;
       this.ownerSpawnTarget = msg.transform;
       this.ownerInventory = msg.props?.inventory ?? msg.equipment?.inv;
@@ -1463,6 +1467,7 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
@@ -1478,6 +1483,40 @@ export class RemoteServer extends ClientListener {
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
     delete storage['ownerInventorySettling'];
+  }
+
+  private setSpellcastingRobes(forms?: unknown[]): void {
+    const setRobes = (this.sp as Sp & {
+      setSpellcastingRobes?: (ids?: number[]) => void;
+    }).setSpellcastingRobes;
+    if (!setRobes || !forms) {
+      setRobes?.();
+      return;
+    }
+
+    // Use the client's slots so adding or reordering plugins doesn't change
+    // which robe forms match the authoritative server list.
+    const game = this.sp.Game;
+    const plugins = new Map<string, { base: number, maxLocalId: number }>();
+    for (let index = 0; index < game.getModCount(); ++index) {
+      plugins.set(game.getModName(index).toLowerCase(),
+        { base: index * 0x1000000, maxLocalId: 0xffffff });
+    }
+    for (let index = 0; index < game.getLightModCount(); ++index) {
+      plugins.set(game.getLightModName(index).toLowerCase(),
+        { base: 0xfe000000 + index * 0x1000, maxLocalId: 0xfff });
+    }
+
+    const formIds: number[] = [];
+    for (const form of forms) {
+      if (!Array.isArray(form) || form.length !== 2) continue;
+      const [id, file] = form;
+      const plugin = typeof file === 'string' ? plugins.get(file.toLowerCase()) : undefined;
+      if (plugin && Number.isInteger(id) && id > 0 && id <= plugin.maxLocalId) {
+        formIds.push(plugin.base + id);
+      }
+    }
+    setRobes(formIds);
   }
 
   private recordOwnerOutfit(stage: string): void {

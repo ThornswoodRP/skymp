@@ -2,6 +2,7 @@
 #include "EventHandler.h"
 #include "ItemNameStackHook.h"
 #include "MenuOpenKeyBlockHook.h"
+#include "MagicApi.h"
 #include <mutex>
 
 namespace hook::internal {
@@ -129,6 +130,7 @@ void Hooks::Install()
   HookVirtualMachineBind();
   // THORNSWOOD PATCH (Thornswood #1016)
   MenuOpenKeyBlockHook::Install();
+  MagicApi::InstallSpellcastingRobeCheck();
   // THORNSWOOD PATCH (Thornswood #7169)
   ItemNameStackHook::Install();
 

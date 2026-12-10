@@ -72,6 +72,11 @@ export class MagicSyncService extends ClientListener {
         const isInterruptCast = false;
 
         const msg: SpellCastMsgData = this.getSpellCastEventData(event, isInterruptCast);
+        if (event.caster.getFormID() === this.playerId) {
+            // The server checks the worn robe before it accepts the cast.
+            // Send pending gear changes on the same ordered channel first.
+            this.controller.emitter.emit("flushPlayerEquipment");
+        }
 
         this.controller.emitter.emit("sendMessage", {
             message: { t: MsgType.SpellCast, data: msg },

@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
 #include "AnimationSystem.h"
 #include "ConditionsEvaluator.h"
@@ -1831,6 +1832,12 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
                    aggressor->GetFormId(), hitData.source);
       return;
     }
+    if (aggressor == myActor &&
+        !SpellcastingRobes::CanCast(sourceInEspm, equipment,
+          partOne.worldState.GetSpellcastingRobes(),
+          equipment.leftSpell == hitData.source || equipment.rightSpell == hitData.source)) {
+      return;
+    }
     OnSpellHit(aggressor, targetRef, hitData);
     return;
   }
@@ -2086,6 +2093,13 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     return;
   }
 
+  const auto spell =
+    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
+  if (caster == myActor && !SpellcastingRobes::CanCast(
+        spell, equipment, partOne.worldState.GetSpellcastingRobes(), ownHand)) {
+    return;
+  }
+
   // THORNSWOOD PATCH (Thornswood #2848). Neighbours get the cast as the
   // client sent it, but with how long its effects hold decided here: the
   // onSpellCast listeners' answer, the game's own unless one agrees to more
@@ -2099,8 +2113,6 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   forwarded.data.durationMult = spellCastEvent.GetDurationMult();
   SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
 
-  const auto spell =
-    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
     : equipment.rightSpell;

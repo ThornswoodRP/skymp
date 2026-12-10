@@ -943,6 +943,17 @@ void PartOne::Init()
       // Use the extensible property list so the binary layout stays compatible.
       message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
     }
+    if (isMe) {
+      if (const auto* robes = worldState.GetSpellcastingRobes()) {
+        auto forms = nlohmann::json::array();
+        for (const auto id : *robes) {
+          const auto desc = FormDesc::FromFormId(id, worldState.espmFiles);
+          forms.push_back({ desc.shortFormId, desc.file });
+        }
+        message.customPropsJsonDumps.push_back(
+          { "spellcastingRobes", forms.dump() });
+      }
+    }
 
     const bool hasUser = emitterAsActor &&
       serverState.UserByActor(emitterAsActor) != Networking::InvalidUserId;
