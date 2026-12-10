@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GameplayMenuUnpaused.h"
 #include "NapiHelper.h"
 
 namespace DevApi {
@@ -79,6 +80,11 @@ inline void Register(Napi::Env env, Napi::Object& exports,
   exports.Set("setMenuOpenKeyBlocked",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(SetMenuOpenKeyBlocked)));
+  exports.Set("blockConsoleMenus",
+              Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+                return Napi::Boolean::New(info.Env(),
+                                          GameplayMenuUnpaused::BlockConsole());
+              }));
   exports.Set("setOverEncumberedIgnored",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(SetOverEncumberedIgnored)));
