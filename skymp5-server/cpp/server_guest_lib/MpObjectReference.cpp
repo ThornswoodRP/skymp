@@ -746,6 +746,126 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
   return takeItemEvent.Fire(GetParent());
 }
 
+void MpObjectReference::NoteGainedItems(const std::vector<uint32_t>& before)
+{
+  auto world = GetParent();
+  if (!world) {
+    return;
+  }
+  for (auto itemRefId : GetInventory().References()) {
+    if (std::find(before.begin(), before.end(), itemRefId) != before.end()) {
+      continue;
+    }
+    const auto previous = world->GetItemHolder(itemRefId);
+    if (previous == GetFormId()) {
+      continue; // handed over to this form already (NoteLostItems)
+    }
+    world->SetItemHolder(itemRefId, GetFormId());
+    SendContainerChanged(itemRefId, GetFormId(), previous.value_or(0));
+  }
+}
+
+void MpObjectReference::NoteLostItems(const std::vector<uint32_t>& before,
+                                      uint32_t handedTo)
+{
+  auto world = GetParent();
+  if (!world) {
+    return;
+  }
+  const auto now = GetInventory().References();
+  for (auto itemRefId : before) {
+    if (std::find(now.begin(), now.end(), itemRefId) != now.end() ||
+        world->GetItemHolder(itemRefId) != GetFormId()) {
+      continue;
+    }
+    if (handedTo) {
+      world->SetItemHolder(itemRefId, handedTo);
+      SendContainerChanged(itemRefId, handedTo, GetFormId());
+      continue;
+    }
+    // In no other inventory and not in the world: used up.
+    world->ForgetItemHolder(itemRefId);
+    auto item = std::dynamic_pointer_cast<MpObjectReference>(
+      world->LookupFormById(itemRefId));
+    spdlog::info("{:x} no longer holds item {:x}, which went nowhere else; "
+                 "it is deleted, as the game deletes a used-up item",
+                 GetFormId(), itemRefId);
+    if (item && !item->IsDeleted()) {
+      SendContainerChanged(itemRefId, 0, GetFormId());
+      item->Delete();
+    }
+  }
+}
+
+void MpObjectReference::SendContainerChanged(uint32_t itemRefId,
+                                             uint32_t newHolderId,
+                                             uint32_t oldHolderId)
+{
+  auto world = GetParent();
+  auto item = std::dynamic_pointer_cast<MpObjectReference>(
+    world->LookupFormById(itemRefId));
+  if (!item) {
+    return;
+  }
+  auto holder = [&](uint32_t id) {
+    if (id) {
+      if (auto form = std::dynamic_pointer_cast<MpObjectReference>(
+            world->LookupFormById(id))) {
+        return form->ToVarValue();
+      }
+    }
+    return VarValue(static_cast<IGameObject*>(nullptr));
+  };
+  VarValue args[2] = { holder(newHolderId), holder(oldHolderId) };
+  item->SendPapyrusEvent("OnContainerChanged", args, 2);
+}
+
+bool MpObjectReference::MoveOwnItem(WorldState& world, uint32_t itemRefId,
+                                    MpObjectReference* to)
+{
+  const auto holderId = world.GetItemHolder(itemRefId);
+  auto item = std::dynamic_pointer_cast<MpObjectReference>(
+    world.LookupFormById(itemRefId));
+  if (!holderId || !item || item->IsDeleted()) {
+    return false;
+  }
+  if (to && *holderId == to->GetFormId()) {
+    return true;
+  }
+  if (*holderId == 0) {
+    // In the world: picked up into to, or (to nowhere) taken out of it.
+    if (to) {
+      Inventory::ExtraData extra;
+      if (auto& pickupExtra = item->GetPickupExtra()) {
+        extra = *pickupExtra;
+      }
+      extra.reference = itemRefId;
+      to->AddItems({ Inventory::Entry(item->GetBaseId(), 1, extra) });
+    } else {
+      world.ForgetItemHolder(itemRefId);
+      item->Delete();
+    }
+    item->Disable();
+    return true;
+  }
+  auto from = std::dynamic_pointer_cast<MpObjectReference>(
+    world.LookupFormById(*holderId));
+  if (!from) {
+    return false;
+  }
+  const auto& entries = from->GetInventory().entries;
+  auto it = std::find_if(entries.begin(), entries.end(), [&](auto& entry) {
+    return entry.reference == itemRefId && entry.count;
+  });
+  if (it == entries.end()) {
+    return false;
+  }
+  Inventory::Entry entry = *it;
+  entry.count = 1;
+  from->RemoveItems({ entry }, to);
+  return true;
+}
+
 void MpObjectReference::SetRelootTime(
   std::chrono::system_clock::duration newRelootTime)
 {
@@ -970,6 +1090,7 @@ void MpObjectReference::SetInventory(const Inventory& inv)
   // MpActor::DropWornPiecesThePackLacks.
   auto actor = AsActor();
   bool recordChanged = false;
+  const auto heldBefore = GetInventory().References();
   EditChangeForm([&](MpChangeFormREFR& changeForm) {
     changeForm.baseContainerAdded = true;
     changeForm.inv = inv;
@@ -978,6 +1099,8 @@ void MpObjectReference::SetInventory(const Inventory& inv)
                                                           changeForm.inv);
     }
   });
+  NoteGainedItems(heldBefore);
+  NoteLostItems(heldBefore);
   SendInventoryUpdate();
   if (recordChanged) {
     actor->PublishEquipment();
@@ -1009,9 +1132,22 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
     Equipment equipment;
     bool recordChanged = false;
   };
-  Side sides[2] = { { first, firstInventory, first.ChangeForm().equipment },
-                    { second, secondInventory,
-                      second.ChangeForm().equipment } };
+  // Thornswood #8404: each pack keeps the items with their own reference it
+  // held while it still holds them, and an item one pack gave up and the
+  // other now holds keeps its reference there (a trade of it).
+  const Inventory firstOwn =
+    Inventory::KeepReferences(first.GetInventory(), firstInventory);
+  const Inventory secondOwn =
+    Inventory::KeepReferences(second.GetInventory(), secondInventory);
+  const Inventory firstBoth = Inventory::KeepReferences(
+    Inventory::ReferencesGone(second.GetInventory(), secondOwn), firstOwn);
+  const Inventory secondKept = Inventory::KeepReferences(
+    Inventory::ReferencesGone(first.GetInventory(), firstOwn), secondOwn);
+  const std::vector<uint32_t> heldBefore[2] = {
+    first.GetInventory().References(), second.GetInventory().References()
+  };
+  Side sides[2] = { { first, firstBoth, first.ChangeForm().equipment },
+                    { second, secondKept, second.ChangeForm().equipment } };
   std::vector<std::pair<MpObjectReference*, MpChangeForm>> snapshots;
   snapshots.reserve(2);
   for (auto& side : sides) {
@@ -1033,6 +1169,12 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
   for (auto& side : sides) {
     side.ref.CommitPreparedInventoryAndEquipment(std::move(side.inventory),
                                                  std::move(side.equipment));
+  }
+  for (int i = 0; i < 2; ++i) {
+    sides[i].ref.NoteGainedItems(heldBefore[i]);
+  }
+  for (int i = 0; i < 2; ++i) {
+    sides[i].ref.NoteLostItems(heldBefore[i]);
   }
 
   // Both packs are set and saved. Telling each owner is done for each on its
@@ -1059,6 +1201,11 @@ void MpObjectReference::ValidateTransactionInventory(const Inventory& inventory)
     if (entry.baseId == 0 || entry.count == 0) {
       throw std::runtime_error("Invalid transaction inventory entry");
     }
+    if (entry.reference) {
+      // Thornswood #8404: the server's own, see Inventory::KeepReferences.
+      throw std::runtime_error(
+        "Transaction inventory entry names an item's reference");
+    }
     total += entry.count;
     if (total > std::numeric_limits<uint32_t>::max()) {
       throw std::runtime_error("Transaction inventory count exceeds its limit");
@@ -1079,15 +1226,17 @@ const std::string& MpObjectReference::GetInventoryReceiptDump() const
 bool MpObjectReference::CompareAndSetInventory(
   const Inventory& expected, const std::string& expectedReceipt,
   const Inventory& replacement, uint64_t sequence,
-  const InventoryPropertyChange* property)
+  const InventoryPropertyChange* property, const Inventory& received,
+  uint32_t handedTo)
 {
   constexpr uint64_t maxSequence = 9007199254740991;
   auto actor = AsActor();
   if (!actor || actor->GetProfileId() <= 0) {
     throw std::runtime_error("Inventory transactions require a human profile");
   }
+  // Thornswood #8404: the gamemode is shown the pack without references.
   if (GetInventoryReceiptDump() != expectedReceipt ||
-      GetInventory().ToJson() != expected.ToJson()) {
+      GetInventory().WithoutReferences().ToJson() != expected.ToJson()) {
     return false;
   }
   auto identity = GetChangeForm().formDesc.ToString();
@@ -1146,7 +1295,11 @@ bool MpObjectReference::CompareAndSetInventory(
   // Stage all three fields before publishing them together. Save submission
   // and notification can still throw after this live commit; receipts decide
   // that outcome rather than a caller compensating or repeating the write.
-  Inventory nextInventory = replacement;
+  // received: items with their own reference that the other side of a
+  // trade gave up (Inventory::ReferencesGone), kept on the items it gave.
+  Inventory nextInventory = Inventory::KeepReferences(
+    received, Inventory::KeepReferences(GetInventory(), replacement));
+  const auto heldBefore = GetInventory().References();
   // THORNSWOOD (Thornswood #6717). Staged with the pack, so the record never
   // names a worn piece the committed pack lacks.
   Equipment nextEquipment = actor->GetEquipment();
@@ -1173,6 +1326,8 @@ bool MpObjectReference::CompareAndSetInventory(
     }
     changeForm.baseContainerAdded = true;
   });
+  NoteGainedItems(heldBefore);
+  NoteLostItems(heldBefore, handedTo);
   SendInventoryUpdate();
   if (recordChanged) {
     actor->PublishEquipment();
@@ -1183,10 +1338,12 @@ bool MpObjectReference::CompareAndSetInventory(
 void MpObjectReference::AddItem(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData)
 {
+  const auto heldBefore = GetInventory().References();
   EditChangeForm([&](MpChangeFormREFR& changeForm) {
     changeForm.inv.AddItems({ Inventory::Entry(baseId, count, extraData) });
     changeForm.baseContainerAdded = true;
   });
+  NoteGainedItems(heldBefore);
   SendInventoryUpdate();
 
   if (auto worldState = GetParent(); worldState->HasEspm()) {
@@ -1213,10 +1370,12 @@ void MpObjectReference::AddItem(uint32_t baseId, uint32_t count,
 void MpObjectReference::AddItems(const std::vector<Inventory::Entry>& entries)
 {
   if (entries.size() > 0) {
+    const auto heldBefore = GetInventory().References();
     EditChangeForm([&](MpChangeFormREFR& changeForm) {
       changeForm.inv.AddItems(entries);
       changeForm.baseContainerAdded = true;
     });
+    NoteGainedItems(heldBefore);
     SendInventoryUpdate();
   }
 
@@ -1238,9 +1397,16 @@ void MpObjectReference::RemoveItem(uint32_t baseId, uint32_t count,
 }
 
 void MpObjectReference::CheckCanGive(
-  const std::vector<Inventory::Entry>& entries,
+  const std::vector<Inventory::Entry>& wanted,
   const MpObjectReference* target) const
 {
+  // THORNSWOOD (Thornswood #8404). Who asks names an item by what it is; an
+  // item with its own reference is taken for it when the plain stacks hold
+  // too few (Inventory::ResolveReferences, which throws RemoveItems's words
+  // when this holds too few), and goes to the target as itself.
+  const std::vector<Inventory::Entry> entries =
+    GetInventory().ResolveReferences(wanted);
+
   // Keep inherited gear in the authoritative inventory for combat, but refuse
   // to turn it into somebody else's goods, even with an exact stack request.
   const auto actor = AsActor();
@@ -1262,11 +1428,16 @@ void MpObjectReference::CheckCanGive(
 }
 
 void MpObjectReference::RemoveItems(
-  const std::vector<Inventory::Entry>& entries, MpObjectReference* target)
+  const std::vector<Inventory::Entry>& wanted, MpObjectReference* target)
 {
   // Refused before the source gives anything up, so a target that can't
   // take the entries leaves both as they were.
-  CheckCanGive(entries, target);
+  CheckCanGive(wanted, target);
+  // Thornswood #8404: the stacks taken, items with their own reference
+  // among them as themselves.
+  const std::vector<Inventory::Entry> entries =
+    GetInventory().ResolveReferences(wanted);
+  const auto heldBefore = GetInventory().References();
   const auto actor = AsActor();
 
   // THORNSWOOD (Thornswood #6717). The record loses, in the same edit, any
@@ -1283,6 +1454,7 @@ void MpObjectReference::RemoveItems(
 
   if (target)
     target->AddItems(entries);
+  NoteLostItems(heldBefore);
 
   SendInventoryUpdate();
   if (recordChanged) {
@@ -2024,6 +2196,17 @@ void MpObjectReference::ProcessActivateNormal(
 
   bool pickable = espm::utils::Is<espm::TREE>(t) ||
     espm::utils::Is<espm::FLOR>(t) || espm::utils::IsItem(t);
+  // THORNSWOOD (Thornswood #8404). An item that is its own reference (a
+  // quest made it, or it was dropped as one) goes into the pack as itself,
+  // and the reference leaves the world until it is dropped again: it is not
+  // harvested, relooted or deleted as a placed item is.
+  const auto& ownExtra = GetPickupExtra();
+  if (pickable && ownExtra && ownExtra->reference == GetFormId()) {
+    GivePickupItemsToActivationSource(activationSource, base);
+    Disable();
+    return;
+  }
+
   if (pickable && !IsHarvested()) {
     GivePickupItemsToActivationSource(activationSource, base);
     SetHarvested(true);
@@ -2105,8 +2288,9 @@ void MpObjectReference::ProcessActivateNormal(
         this->occupant->RemoveEventSink(this->occupantDisableSink);
       }
       actorActivator->GetActorToSendTo().SendToUser(
-        CreatePropertyMessage_(this, "inventory",
-                               GetInventory().ToJson().dump()),
+        CreatePropertyMessage_(
+          this, "inventory",
+          GetInventory().WithoutReferences().ToJson().dump()),
         true);
       activationSource.SendOpenContainer(GetFormId());
 
@@ -2132,8 +2316,9 @@ void MpObjectReference::ProcessActivateNormal(
       }
       SetOpen(true);
       actorActivator->GetActorToSendTo().SendToUser(
-        CreatePropertyMessage_(this, "inventory",
-                               GetInventory().ToJson().dump()),
+        CreatePropertyMessage_(
+          this, "inventory",
+          GetInventory().WithoutReferences().ToJson().dump()),
         true);
       activationSource.SendOpenContainer(GetFormId());
 

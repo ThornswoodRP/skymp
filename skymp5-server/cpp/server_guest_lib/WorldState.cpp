@@ -139,6 +139,7 @@ struct WorldState::Impl
   std::map<uint32_t, int32_t> unreadableChangeForms;
   std::shared_ptr<IPapyrusCompatibilityPolicy> policy;
   std::unique_ptr<Quests> quests;
+  std::unordered_map<uint32_t, uint32_t> itemHolders; // Thornswood #8404
   std::unique_ptr<MagicEffectScripts> magicEffectScripts;
   std::unique_ptr<GlobalVariables> globalVariables;
   std::unordered_map<uint32_t, MpChangeForm> changeFormsForDeferredLoad;
@@ -371,6 +372,16 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
 
   const auto baseId = changeForm.baseDesc.ToFormId(espmFiles);
   const auto formId = changeForm.formDesc.ToFormId(espmFiles);
+
+  // Thornswood #8404: the items with their own reference this form holds.
+  for (auto itemRefId : changeForm.inv.References()) {
+    SetItemHolder(itemRefId, formId);
+  }
+  // And one lying in the world: picking it up gives it back as itself.
+  if (changeForm.pickupExtra && changeForm.pickupExtra->reference == formId &&
+      !changeForm.isDisabled && !changeForm.isDeleted) {
+    SetItemHolder(formId, 0);
+  }
 
   std::string baseType = "STAT";
   if (espm) {
@@ -1357,6 +1368,25 @@ Quests& WorldState::GetQuests()
     pImpl->quests = std::make_unique<Quests>(*this);
   }
   return *pImpl->quests;
+}
+
+void WorldState::SetItemHolder(uint32_t itemRefId, uint32_t holderId)
+{
+  pImpl->itemHolders[itemRefId] = holderId;
+}
+
+std::optional<uint32_t> WorldState::GetItemHolder(uint32_t itemRefId) const
+{
+  auto it = pImpl->itemHolders.find(itemRefId);
+  if (it == pImpl->itemHolders.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+void WorldState::ForgetItemHolder(uint32_t itemRefId)
+{
+  pImpl->itemHolders.erase(itemRefId);
 }
 
 MagicEffectScripts& WorldState::GetMagicEffectScripts()
