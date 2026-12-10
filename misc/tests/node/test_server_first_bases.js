@@ -257,6 +257,21 @@ handlers['on:activate']({
 yes('7. a press on a blocked chopping block is still sent to the server',
   sent.length === 1 && sent[0].t === 'Activate' && sent[0].data.target === 0xb3949);
 
+const puzzleSibling = ref(0xa010, LEVER);
+const lockedPuzzle = ref(0xa011, LEVER, true);
+Ex.dealWithRef(puzzleSibling, LEVER);
+Ex.dealWithRef(lockedPuzzle, LEVER);
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a], references: [lever.id, lockedPuzzle.id, 0xa012] });
+yes('the two levers sharing a base are admitted separately', lever.blocked === true && puzzleSibling.blocked === false);
+yes('the reference rule preserves the local locked behavior', lockedPuzzle.blocked === false);
+const streamedPuzzle = ref(0xa012, LEVER);
+Ex.dealWithRef(streamedPuzzle, LEVER);
+yes('a reference named before streaming still waits for the server', streamedPuzzle.blocked === true);
+packet({ customPacketType: 'serverFirstBases', bases: [], references: [0x100000000] });
+yes('a malformed reference list preserves both the base and reference rules', vein1.blocked && lever.blocked);
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
+yes('an older packet without references releases the exact references', !lever.blocked && !streamedPuzzle.blocked && vein1.blocked);
+
 const netStorage = {};
 let connections = 0;
 let pending;

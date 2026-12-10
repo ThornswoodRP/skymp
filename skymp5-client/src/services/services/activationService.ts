@@ -22,8 +22,10 @@ export class ActivationService extends ClientListener {
     /*
       THORNSWOOD PATCH (Thornswood #4598). The server names the bases whose
       presses it answers before Skyrim may act on them, as
-      { customPacketType: "serverFirstBases", bases: [runtime form ids] }.
-      Each list replaces the last. See ObjectReferenceEx.setServerFirstBases.
+      { customPacketType: "serverFirstBases", bases: [runtime form ids],
+        references?: [runtime placed form ids] }.
+      Each packet replaces both lists. A placed reference can share its
+      base with controls that still belong to the local game.
     */
     private onCustomPacketMessage(event: ConnectionMessage<CustomPacketMessage>) {
         let content: unknown;
@@ -44,13 +46,17 @@ export class ActivationService extends ClientListener {
         if (packet["customPacketType"] !== "serverFirstBases") {
             return;
         }
+        const isFormIds = (value: unknown): value is number[] => Array.isArray(value) &&
+          value.every((id) => Number.isInteger(id) && id > 0 && id <= 0xffffffff);
         const bases = packet["bases"];
-        if (!Array.isArray(bases) || !bases.every((b) => typeof b === "number" && Number.isInteger(b) && b > 0)) {
+        const references = packet["references"];
+        if (!isFormIds(bases) || (references !== undefined &&
+          (!isFormIds(references) || references.some((id) => id >= 0xff000000)))) {
             logError(this, "serverFirstBases expected a list of form ids");
             return;
         }
-        ObjectReferenceEx.setServerFirstBases(bases as number[]);
-        logTrace(this, "The server answers presses on", bases.length, "bases first");
+        ObjectReferenceEx.setServerFirstBases(bases, references);
+        logTrace(this, "The server answers presses on", bases.length, "bases and", references?.length || 0, "placed references first");
     }
 
     private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
