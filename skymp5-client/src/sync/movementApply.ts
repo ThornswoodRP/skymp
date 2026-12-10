@@ -12,6 +12,14 @@ import { SpApiInteractor } from "../services/spApiInteractor";
 
 const sqr = (x: number) => x * x;
 
+// Heading wraps at north. Both movement paths need the shortest turn.
+const headingDifference = (target: number, current: number): number => {
+  const difference = (target - current) % 360;
+  if (difference > 180) return difference - 360;
+  if (difference < -180) return difference + 360;
+  return difference;
+};
+
 export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean, applyHealth = true): void => {
   if (teleportIfNeed(refr, m)) {
     return;
@@ -71,7 +79,7 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
 };
 
 const keepOffsetFromActor = (ac: Actor, m: Movement) => {
-  let offsetAngle = m.rot[2] - ac.getAngleZ();
+  let offsetAngle = headingDifference(m.rot[2], ac.getAngleZ());
   if (Math.abs(offsetAngle) < 5) {
     offsetAngle = 0;
   }
@@ -179,7 +187,7 @@ const translateTo = (refr: ObjectReference, m: Movement) => {
 
   const speed = distance / time;
 
-  const angleDiff = Math.abs(m.rot[2] - refr.getAngleZ());
+  const angleDiff = Math.abs(headingDifference(m.rot[2], refr.getAngleZ()));
   if (
     m.runMode !== "Standing" ||
     m.isInJumpState ||
