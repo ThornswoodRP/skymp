@@ -55,6 +55,7 @@ export class ObjectReferenceEx {
     remembered: no other type is decided by the list.
   */
   private static serverFirstBases = new Set<number>();
+  private static serverFirstReferences = new Set<number>();
   private static listedRefs = new Set<number>();
 
   static resetServerFirstActivation(): void {
@@ -64,8 +65,13 @@ export class ObjectReferenceEx {
     ObjectReferenceEx.listedRefs.clear();
   }
 
-  static setServerFirstBases(baseIds: number[]): void {
+  static setServerFirstBases(baseIds: number[], referenceIds: number[] = []): void {
     ObjectReferenceEx.serverFirstBases = new Set(baseIds);
+    ObjectReferenceEx.serverFirstReferences = new Set(referenceIds);
+    // The front must skip its extra native activation for the same controls.
+    if (sp.storage) {
+      sp.storage.thornswoodServerFirstReferences = ObjectReferenceEx.serverFirstReferences;
+    }
     ObjectReferenceEx.listedRefs.forEach((refrId) => {
       const refr = sp.ObjectReference.from(sp.Game.getFormEx(refrId));
       const base = refr ? refr.getBaseObject() : null;
@@ -180,8 +186,9 @@ export class ObjectReferenceEx {
       vein. A locked reference still comes first, as above.
     */
     const listed = t === FormType.Furniture || t === FormType.Activator;
+    const referenceId = self.getFormID();
     if (listed) {
-      ObjectReferenceEx.listedRefs.add(self.getFormID());
+      ObjectReferenceEx.listedRefs.add(referenceId);
     }
     if (self.isLocked()) {
       self.blockActivation(false);
@@ -191,7 +198,8 @@ export class ObjectReferenceEx {
       || t === FormType.Flora
       || t === FormType.Tree
       || t === FormType.Furniture
-      || (listed && ObjectReferenceEx.serverFirstBases.has(base.getFormID()))
+      || (listed && (ObjectReferenceEx.serverFirstBases.has(base.getFormID()) ||
+        ObjectReferenceEx.serverFirstReferences.has(referenceId)))
       || (t === FormType.Door && self.getBaseObject()?.getFormID() !== caveGSecretDoor01)) {
       self.blockActivation(true);
     } else {
