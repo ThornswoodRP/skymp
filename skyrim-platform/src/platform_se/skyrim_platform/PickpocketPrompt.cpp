@@ -40,16 +40,19 @@ void* DestroyNpc(RE::TESNPC* npc, std::uint32_t flags)
 }
 
 // Called from GetActivateText once the game's own three pickpocket checks
-// have passed, with the actor the player looks at.
-bool IsPersonCharacter(RE::Actor* actor)
+// have passed, with the actor the player looks at. Whether the game's own
+// Pickpocket line is offered.
+//
+// Thornswood #8599 (Patrick): robbery is Rob, on Thornswood's panel when you
+// look at a person, and Skyrim's own Pickpocket line goes. So no actor
+// offers it: every one goes to +0x307, where a race that cannot be
+// pickpocketed goes, which writes no line while the player sneaks. The
+// person bases are still kept, so the line is one answer away from coming
+// back for people only.
+bool OffersPickpocketLine(RE::Actor* actor)
 {
-  const auto* base = actor ? actor->GetBaseObject() : nullptr;
-  if (!base) {
-    return false;
-  }
-  auto& b = Bases();
-  std::lock_guard l(b.m);
-  return b.bases.count(static_cast<const RE::TESNPC*>(base)) != 0;
+  (void)actor;
+  return false;
 }
 }
 
@@ -86,13 +89,13 @@ bool PickpocketPrompt::Install()
 
   g_trampoline.create(64);
   const auto stubBytes =
-    P::Stub(reinterpret_cast<std::uintptr_t>(&IsPersonCharacter), P::PickpocketText(window),
+    P::Stub(reinterpret_cast<std::uintptr_t>(&OffersPickpocketLine), P::PickpocketText(window),
             window + P::kNoLine, window + P::kWrite);
   auto* stub = g_trampoline.allocate(stubBytes.size());
   std::memcpy(stub, stubBytes.data(), stubBytes.size());
   const auto replacement = P::Replacement(window, reinterpret_cast<std::uintptr_t>(stub));
   REL::safe_write(window + P::kSite, replacement.data(), replacement.size());
   g_installed.store(true);
-  logger::info("pickpocket prompt: only a person's character offers Pickpocket");
+  logger::info("pickpocket prompt: no actor offers the game's Pickpocket line; robbery is Rob on Thornswood's panel");
   return true;
 }
