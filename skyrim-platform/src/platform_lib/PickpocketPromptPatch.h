@@ -45,6 +45,11 @@
   an appearance (PickpocketPrompt.cpp keeps those bases). Anybody else goes
   to +0x307, exactly as an actor of a race that cannot be pickpocketed does.
 
+  Since Thornswood #8599 (Patrick) the fourth check answers no for everyone:
+  robbery is Rob on Thornswood's panel when you look at a person, and
+  Skyrim's own line goes. The stub and its bytes are unchanged; only the
+  answer it is given is (PickpocketPrompt.cpp, OffersPickpocketLine).
+
   This header holds what the native install and its test both use: the
   window of game bytes the patch is sure of, where its branches go, and the
   bytes that replace the site.
