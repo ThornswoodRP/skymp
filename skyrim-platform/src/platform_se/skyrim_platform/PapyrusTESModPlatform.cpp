@@ -9,6 +9,9 @@
 
 #include <RE/B/BSPointerHandle.h>
 #include <RE/N/NiPoint3.h>
+#include <RE/P/PlayerCharacter.h>
+#include <RE/T/TESObjectCELL.h>
+#include <RE/T/TESWorldSpace.h>
 #include <REL/Relocation.h>
 
 #include <atomic>
@@ -130,6 +133,28 @@ private:
 // Set when TESModPlatform.pex or one it needs is missing: a call would crash
 // the game, so none is ever sent.
 std::atomic<bool> papyrusSourcesMissing = false;
+// Keep this on the native event path. The loading screen can stop Papyrus
+// updates, so its deferred positionPlayer events may never reach the log.
+class PlayerMoveTrace : public RE::BSTEventSink<RE::PositionPlayerEvent>
+{
+public:
+  static void Watch(RE::PlayerCharacter& player)
+  {
+    static PlayerMoveTrace trace;
+    player.AsPositionPlayerEventSource()->AddEventSink(&trace);
+  }
+
+  RE::BSEventNotifyControl ProcessEvent(
+    const RE::PositionPlayerEvent* event,
+    RE::BSTEventSource<RE::PositionPlayerEvent>*) override
+  {
+    if (event) {
+      const auto phase = event->type.underlying();
+      spdlog::info("Player cell transition: phase {}", static_cast<int>(phase));
+    }
+    return RE::BSEventNotifyControl::kContinue;
+  }
+};
 }
 
 int32_t TESModPlatform::Add(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
@@ -166,9 +191,20 @@ void TESModPlatform::MoveRefrToPosition(
     return;
   }
 
+  auto* player = RE::PlayerCharacter::GetSingleton();
+  const bool movingPlayer = player == refr;
+  if (movingPlayer) {
+    PlayerMoveTrace::Watch(*player);
+    spdlog::info("Player MoveTo: begin, cell {:08x}, world {:08x}",
+                 cell ? cell->GetFormID() : 0, world ? world->GetFormID() : 0);
+  }
+
   auto handle = Offsets::GetInvalidRefHandle();
   RE::NiPoint3 pos = { posX, posY, posZ }, rot = { rotX, rotY, rotZ };
   refr->MoveTo_Impl(handle, cell, world, pos, rot);
+  if (movingPlayer) {
+    spdlog::info("Player MoveTo: native call returned");
+  }
 }
 
 void TESModPlatform::BlockMoveRefrToPosition(bool blocked)
