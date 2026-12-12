@@ -44,6 +44,10 @@
 #include "UpdateAnimVariablesMessage.h"
 #include "UpdateEquipmentMessage.h"
 
+namespace {
+constexpr uint32_t kBoundArrow = 0x10b0a7; // Skyrim.esm
+}
+
 namespace FormIdCasts {
 uint32_t LongToNormal(uint64_t longFormId)
 {
@@ -522,6 +526,18 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   const bool tsInventoryCheck =
     !actor->GetParent() || actor->GetParent()->equipmentInventoryCheckEnabled;
 
+  const auto now = partOne.worldState.GetTimerNow();
+  // Bound gear is an effect, not a persistent pack entry. The active cast
+  // proves the exact form and hand before a held weapon can be reported.
+  equipmentInv.entries.erase(std::remove_if(equipmentInv.entries.begin(),
+    equipmentInv.entries.end(), [&](const auto& entry) {
+      if (actor->MatchesBoundWeapon(entry, now)) {
+        return true;
+      }
+      // The spell owns Skyrim's nonpersistent bound arrows, too.
+      return entry.baseId == kBoundArrow;
+    }), equipmentInv.entries.end());
+
   const auto& inventory = actor->GetInventory();
   std::unordered_set<uint32_t> unknownItemIds;
   for (auto& entry : equipmentInv.entries) {
@@ -704,6 +720,7 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   }
 
   if (isAllowed) {
+    actor->ReadBoundWeaponEquipment(msg.data.inv, now);
     // THORNSWOOD #6746. The change number is the record's own, like every
     // other change the server makes to an outfit (ReplaceEquipment,
     // EquipBestWeapon, DropWornPiecesThePackLacks): this one is the next.
@@ -1045,6 +1062,9 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
       ac->GetFormId(), msg.ammoId);
   }
 
+  if (msg.ammoId == kBoundArrow) {
+    return; // The active bound bow owns that arrow count on the caster.
+  }
   ac->RemoveItem(msg.ammoId, 1, nullptr);
 }
 
@@ -1852,7 +1872,10 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
 
   const bool isUnarmed = IsUnarmedAttack(hitData.source);
 
-  if (equipment.inv.HasItem(hitData.source) || isUnarmed) {
+  const bool boundWeapon = aggressor == myActor &&
+    aggressor->HasActiveBoundWeapon(hitData.source,
+                                    partOne.worldState.GetTimerNow());
+  if (equipment.inv.HasItem(hitData.source) || isUnarmed || boundWeapon) {
     OnWeaponHit(aggressor, targetRef, hitData, isUnarmed);
     return;
   }
@@ -1959,6 +1982,74 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
     std::max(0.f, 1.f - ActorCombatValues::Get(caster, fortify) * 0.01f);
   return { std::isfinite(rate) ? rate : 0.f,
            spellData.spellItem->spellCost * skillCost * fortifyCost };
+}
+
+void StartBoundWeapon(MpActor& caster, size_t hand,
+                      const espm::LookupResult& lookup, float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto magicLookup =
+      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto magicData = magic->GetData(cache);
+    if (magicData.data.effectType != espm::MGEF::EffectType::BoundWeapon ||
+        !magicData.associatedFormId ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                  effect.conditions)) {
+      continue;
+    }
+    const auto weaponId = magicLookup.ToGlobalId(magicData.associatedFormId);
+    const auto* weapon =
+      espm::Convert<espm::WEAP>(browser.LookupById(weaponId).rec);
+    if (!weapon) {
+      continue;
+    }
+    const auto* weaponData = weapon->GetData(cache).weapDNAM;
+    if (!weaponData) {
+      continue;
+    }
+    const auto duration = std::chrono::milliseconds(static_cast<int64_t>(
+      durationMult * static_cast<double>(item->duration) * 1000));
+    // Skyrim equips two-handed weapons and bows in the right hand.
+    if (weaponData->animType == espm::WEAP::AnimType::TwoHandSword ||
+        weaponData->animType == espm::WEAP::AnimType::TwoHandAxe ||
+        weaponData->animType == espm::WEAP::AnimType::Bow) {
+      hand = 1;
+    }
+    if (world.equipItemAttemptEnabled) {
+      const auto held = world.LookupFormByIdNoLoad(caster.GetFormId());
+      const auto identity = caster.GetRuntimeIdentity();
+      EquipItemAttemptEvent attempt(&caster, weaponId);
+      if (held.get() != &caster || !attempt.Fire(&world) ||
+          !caster.HasRuntimeIdentity(identity)) {
+        return;
+      }
+    }
+    caster.StartBoundWeapon(hand, weaponId, world.GetTimerNow() + duration);
+    return;
+  }
 }
 
 void ApplyOakflesh(MpActor& caster, const espm::LookupResult& lookup,
@@ -2124,6 +2215,11 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
     : equipment.rightSpell;
+  if (ownHand && equipped == spellCastData.spell &&
+      caster->IsSpellLearned(spellCastData.spell)) {
+    StartBoundWeapon(*caster, spellCastData.castingSource, spell,
+                     spellCastEvent.GetDurationMult());
+  }
   // The current cast began on the client before its strain price was updated.
   const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
     equipped == spellCastData.spell && !IsRestorationRefused(*caster);

@@ -30,12 +30,13 @@ function yes(what, cond) {
 }
 
 const SWORD = 0x12eb7, DAGGER = 0x139b5, LOX = 0x1a0f0, GOLD = 0xf;
-const NAMES = { [SWORD]: 'Iron Sword', [DAGGER]: 'Steel Dagger', [LOX]: 'Steel Sword', [GOLD]: 'Gold' };
+const BOUND_SWORD = 0x58f5f, BOUND_ARROW = 0x10b0a7;
+const NAMES = { [SWORD]: 'Iron Sword', [DAGGER]: 'Steel Dagger', [LOX]: 'Steel Sword', [GOLD]: 'Gold', [BOUND_SWORD]: 'Bound Sword', [BOUND_ARROW]: 'Bound Arrow' };
 const FormType = { Misc: 32, Potion: 46, Ingredient: 30, Weapon: 41 };
 
 // The game: the character's extra lists (0x14), each { baseId, count, name, health, worn }.
 function makeGame() {
-  const game = { lists: [], calls: [], renameWorks: true, wornState: null };
+  const game = { lists: [], calls: [], renameWorks: true, wornState: null, boundItems: [] };
   class Form {
     constructor(id) { this.id = id; }
     getFormID() { return this.id; }
@@ -55,6 +56,7 @@ function makeGame() {
     printConsole: () => {},
     storage: { basesResetExists: true, basesReset: new Set([7]) },
     getContainer: () => [],
+    getActiveBoundItems: (refrId) => refrId === 0x14 ? game.boundItems : [],
     getExtraContainerChanges: () => {
       const byBase = new Map();
       for (const l of game.lists) {
@@ -122,6 +124,40 @@ function makeGame() {
   game.pc = pc;
   game.apply = (entries) => game.inv.applyInventory(pc, { entries }, false, true);
   return game;
+}
+
+// Reconciliation of a player's pack must leave Skyrim's active summon alone.
+{
+  const g = makeGame();
+  const serverPack = [{ baseId: GOLD, count: 12 }];
+  g.boundItems = [BOUND_SWORD, BOUND_ARROW];
+  g.lists = [
+    { baseId: BOUND_SWORD, count: 1, worn: true },
+    { baseId: BOUND_ARROW, count: 39 },
+    { baseId: DAGGER, count: 1 },
+    { baseId: GOLD, count: 10 },
+  ];
+
+  g.apply(serverPack);
+  yes('the active bound weapon and its ammo survive the inventory pass',
+    g.lists.some(l => l.baseId === BOUND_SWORD && l.worn) &&
+    g.lists.some(l => l.baseId === BOUND_ARROW && l.count === 39) &&
+    !g.calls.some(c => c[0] === 'remove' && (c[1] === BOUND_SWORD || c[1] === BOUND_ARROW)));
+  yes('the same inventory pass still fixes ordinary pack differences',
+    !g.lists.some(l => l.baseId === DAGGER) &&
+    g.lists.filter(l => l.baseId === GOLD).reduce((sum, l) => sum + l.count, 0) === 12);
+  yes('an ordinary pack read leaves temporary spell items outside ownership',
+    g.inv.getInventory(g.pc).entries.every(l => l.baseId !== BOUND_SWORD && l.baseId !== BOUND_ARROW));
+
+  const all = g.inv.getInventory(g.pc, true).entries;
+  yes('the equipment report still sees the native weapon and arrows',
+    all.some(l => l.baseId === BOUND_SWORD && l.worn) &&
+    all.some(l => l.baseId === BOUND_ARROW && l.count === 39));
+
+  g.boundItems = [];
+  g.apply(serverPack);
+  yes('once the effects are gone the spell items are no longer exempt',
+    !g.lists.some(l => l.baseId === BOUND_SWORD || l.baseId === BOUND_ARROW));
 }
 
 // Names.

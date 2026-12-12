@@ -99,7 +99,7 @@ export const getEquipment = (ac: Actor, numChanges: number): Equipment => {
     inventory it managed to read, which is the starter kit, and hands it back
     every session.
   */
-  const inv = getInventory(ac);
+  const inv = getInventory(ac, true);
   const clean = {
     entries: (inv?.entries ?? []).filter(
       (e) => e && typeof e.count === 'number' && isFinite(e.count) && e.count > 0),

@@ -126,6 +126,14 @@ struct MpActor::Impl
   float selfHealingPaid = 0.f;
   float selfHealingMagicka = 0.f;
 
+  struct BoundWeapon
+  {
+    uint32_t formId = 0;
+    std::chrono::system_clock::time_point until{};
+    bool worn = false;
+  };
+  std::array<BoundWeapon, 2> boundWeapons;
+
   // THORNSWOOD. See NumberTeleportForOwnClient. 0: nothing outstanding.
   uint32_t newestTeleportSeq = 0;
   // THORNSWOOD (#6247). See TakeClientMove and NumberRelayedMove.
@@ -342,6 +350,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
                            false);
   pImpl->selfHealing = {};
+  pImpl->boundWeapons = {};
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -1271,6 +1280,57 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
   if (!wasPublished && ShouldPublishToOtherClients()) {
     ForceSubscriptionsUpdate();
   }
+}
+
+void MpActor::StartBoundWeapon(size_t hand, uint32_t formId,
+                               std::chrono::system_clock::time_point until)
+{
+  if (hand < pImpl->boundWeapons.size() && formId) {
+    pImpl->boundWeapons[hand] = { formId, until, false };
+  }
+}
+
+bool MpActor::MatchesBoundWeapon(
+  const Inventory::Entry& entry, std::chrono::system_clock::time_point now) const
+{
+  const auto worn = entry.GetWorn();
+  if (entry.count == 0 || worn == Inventory::Worn::None) {
+    return false;
+  }
+  const size_t hand = worn == Inventory::Worn::Left ? 0 : 1;
+  const auto& bound = pImpl->boundWeapons[hand];
+  return bound.formId == entry.baseId && now < bound.until;
+}
+
+void MpActor::ReadBoundWeaponEquipment(
+  const Inventory& equipment, std::chrono::system_clock::time_point now)
+{
+  for (size_t hand = 0; hand < pImpl->boundWeapons.size(); ++hand) {
+    auto& bound = pImpl->boundWeapons[hand];
+    if (!bound.formId || now >= bound.until) {
+      bound = {};
+      continue;
+    }
+    const auto worn = hand == 0 ? Inventory::Worn::Left : Inventory::Worn::Right;
+    const bool equipped = std::any_of(
+      equipment.entries.begin(), equipment.entries.end(), [&](const auto& entry) {
+        return entry.GetWorn() == worn && MatchesBoundWeapon(entry, now);
+      });
+    if (bound.worn && !equipped) {
+      bound = {}; // Skyrim dispels the summon on unequip.
+    } else {
+      bound.worn = equipped;
+    }
+  }
+}
+
+bool MpActor::HasActiveBoundWeapon(
+  uint32_t formId, std::chrono::system_clock::time_point now) const
+{
+  return std::any_of(pImpl->boundWeapons.begin(), pImpl->boundWeapons.end(),
+                     [&](const auto& bound) {
+    return bound.formId == formId && bound.worn && now < bound.until;
+  });
 }
 
 void MpActor::SetEquipment(const Equipment& newEquipment)
