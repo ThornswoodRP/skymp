@@ -1177,8 +1177,6 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     if (remoteAsActor) {
       // The new hoster counts its moves from 1.
       remoteAsActor->ForgetClientMoves();
-    }
-    if (remoteAsActor) {
       remoteAsActor->EquipBestWeapon();
     }
 
@@ -1187,27 +1185,40 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
       longFormId += 0x100000000;
     }
 
+    if (remoteAsActor) {
+      // The client needs the NPC's current values even if it has not been hit.
+      auto* part = &partOne;
+      const auto runtime = remoteAsActor->GetRuntimeIdentity();
+      const auto hosterId = me->GetFormId();
+      const auto userId = rawMsgData.userId;
+      partOne.worldState.SetTimer(std::chrono::seconds(1))
+        .Then([part, remoteId, runtime, hosterId, userId](Viet::Void) {
+          auto& world = part->worldState;
+          const auto hosted = world.hosters.find(remoteId);
+          if (hosted == world.hosters.end() || hosted->second != hosterId) {
+            return;
+          }
+          const auto form = world.LookupFormByIdNoLoad(remoteId);
+          auto* actor = form ? form->AsActor() : nullptr;
+          auto* owner = part->serverState.ActorByUser(userId);
+          if (!actor || !runtime || actor->GetRuntimeIdentity() != runtime ||
+              !owner || owner->GetFormId() != hosterId) {
+            return;
+          }
+
+          const auto& values = actor->GetActorValues();
+          ChangeValuesMessage message;
+          message.idx = actor->GetIdx();
+          message.data.health = values.healthPercentage;
+          message.data.magicka = values.magickaPercentage;
+          message.data.stamina = values.staminaPercentage;
+          owner->SendToUser(message, true);
+        });
+    }
+
     HostStartMessage message;
     message.target = longFormId;
     partOne.GetSendTarget().Send(rawMsgData.userId, message, true);
-
-    // Otherwise, health percentage would remain unsynced until someone hits
-    // npc
-    auto formId = remote.GetFormId();
-    partOne.worldState.SetTimer(std::chrono::seconds(1))
-      .Then([this, formId](Viet::Void) {
-        // Check if form is still here
-        auto& remote = partOne.worldState.GetFormAt<MpActor>(formId);
-
-        auto changeForm = remote.GetChangeForm();
-
-        ChangeValuesMessage msg;
-        msg.idx = remote.GetIdx();
-        msg.data.health = changeForm.actorValues.healthPercentage;
-        msg.data.magicka = changeForm.actorValues.magickaPercentage;
-        msg.data.stamina = changeForm.actorValues.staminaPercentage;
-        remote.GetActorToSendTo().SendToUser(msg, true);
-      });
 
     auto& prevHosterForm = partOne.worldState.LookupFormById(prevHoster);
     if (MpActor* prevHosterActor =
