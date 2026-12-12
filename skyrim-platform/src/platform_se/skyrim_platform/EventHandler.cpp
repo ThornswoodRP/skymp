@@ -1405,13 +1405,41 @@ EventResult EventHandler::ProcessEvent(
 
     const bool isCastValid = isLeftHand || isRightHand || isVoise || isInstant;
 
-    if (!isCastValid) {
+    // The native bound effect can equip the new weapon before this update
+    // runs, leaving no selected spell in the hand that just cast it.
+    std::optional<RE::MagicSystem::CastingSource> boundSource;
+    const bool isBoundWeapon = std::any_of(spell->effects.begin(), spell->effects.end(),
+      [](const auto* effect) {
+        return effect && effect->baseEffect &&
+          effect->baseEffect->GetArchetype() == RE::EffectSetting::Archetype::kBoundWeapon;
+      });
+    auto* target = isBoundWeapon ? caster->AsMagicTarget() : nullptr;
+    if (!isCastValid && target) {
+      if (auto* activeEffects = target->GetActiveEffectList()) {
+        for (auto* active : *activeEffects) {
+          if (!active || active->spell != spell || active->elapsedSeconds > 0.1f ||
+              active->flags.any(RE::ActiveEffect::Flag::kInactive,
+                                RE::ActiveEffect::Flag::kDispelled)) {
+            continue;
+          }
+          const auto* effect = active->GetBaseObject();
+          if (effect && effect->GetArchetype() ==
+                          RE::EffectSetting::Archetype::kBoundWeapon) {
+            boundSource = active->castingSource;
+            break;
+          }
+        }
+      }
+    }
+    if (!isCastValid && !boundSource) {
       return;
     }
 
     auto castingSource = RE::MagicSystem::CastingSource::kLeftHand;
 
-    if (isRightHand) {
+    if (boundSource) {
+      castingSource = *boundSource;
+    } else if (isRightHand) {
       castingSource = RE::MagicSystem::CastingSource::kRightHand;
     } else if (isVoise) {
       castingSource = RE::MagicSystem::CastingSource::kOther;
@@ -1437,6 +1465,7 @@ EventResult EventHandler::ProcessEvent(
         RE::MagicSystem::CastingType::kConcentration);
     AddObjProperty(&obj, "castingSource",
                    static_cast<uint32_t>(castingSource));
+    AddObjProperty(&obj, "isBoundWeapon", isBoundWeapon);
     AddObjProperty(&obj, "aimAngle", caster->GetAimAngle());
     AddObjProperty(&obj, "aimHeading", caster->GetAimHeading());
     AddObjProperty(&obj, "durationMult", durationMult);

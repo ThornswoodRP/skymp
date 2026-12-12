@@ -737,6 +737,49 @@ Napi::Value InventoryApi::CreateMadeEnchantment(const Napi::CallbackInfo& info)
     RE::TESForm::LookupByID<RE::EnchantmentItem>(request.formId) == enchantment);
 }
 
+// Bound gear is owned by Skyrim's active spell effect, so it is absent
+// from the server's persistent pack. Return only the forms of live effects.
+static Napi::Value GetActiveBoundItems(const Napi::CallbackInfo& info)
+{
+  const auto actorId = NapiHelper::ExtractUInt32(info[0], "actorId");
+  const auto env = info.Env();
+  auto ids = Napi::Array::New(env);
+  auto* actor = RE::TESForm::LookupByID<RE::Actor>(actorId);
+  auto* target = actor ? actor->AsMagicTarget() : nullptr;
+  auto* effects = target ? target->GetActiveEffectList() : nullptr;
+  if (!effects) {
+    return ids;
+  }
+
+  uint32_t i = 0;
+  for (auto* active : *effects) {
+    if (!active || active->flags.any(RE::ActiveEffect::Flag::kInactive,
+                                     RE::ActiveEffect::Flag::kDispelled)) {
+      continue;
+    }
+    const auto* effect = active->GetBaseObject();
+    if (!effect ||
+        effect->GetArchetype() != RE::EffectSetting::Archetype::kBoundWeapon ||
+        !effect->data.associatedForm ||
+        effect->data.associatedForm->GetFormType() != RE::FormType::Weapon) {
+      continue;
+    }
+    ids.Set(i++, Napi::Number::New(env, effect->data.associatedForm->GetFormID()));
+    const auto* weapon = effect->data.associatedForm->As<RE::TESObjectWEAP>();
+    if (weapon && weapon->IsBow()) {
+      // Bound arrows have this keyword in Skyrim.esm. The MGEF projectile
+      // points at the shot projectile (PROJ), not the inventory item (AMMO).
+      constexpr uint32_t kBoundArrowKeyword = 0x10d501;
+      auto* keyword = RE::TESForm::LookupByID<RE::BGSKeyword>(kBoundArrowKeyword);
+      const auto* ammo = actor->GetCurrentAmmo();
+      if (ammo && keyword && ammo->AsKeywordForm()->HasKeyword(keyword)) {
+        ids.Set(i++, Napi::Number::New(env, ammo->GetFormID()));
+      }
+    }
+  }
+  return ids;
+}
+
 void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
 {
   exports.Set("createMadePotion",
@@ -762,6 +805,9 @@ void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
         return Napi::Boolean::New(poll.Env(), complete());
       });
     })));
+  exports.Set("getActiveBoundItems",
+              Napi::Function::New(
+                env, NapiHelper::WrapCppExceptions(GetActiveBoundItems)));
   exports.Set("getExtraContainerChanges",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(GetExtraContainerChanges)));

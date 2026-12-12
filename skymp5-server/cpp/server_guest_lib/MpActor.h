@@ -160,6 +160,16 @@ public:
                              std::optional<float> magicka,
                              std::chrono::system_clock::time_point now);
 
+  void StartBoundWeapon(size_t hand, uint32_t formId,
+                        std::chrono::system_clock::time_point until);
+  [[nodiscard]] bool MatchesBoundWeapon(
+    const Inventory::Entry& entry,
+    std::chrono::system_clock::time_point now) const;
+  void ReadBoundWeaponEquipment(const Inventory& equipment,
+                               std::chrono::system_clock::time_point now);
+  [[nodiscard]] bool HasActiveBoundWeapon(
+    uint32_t formId, std::chrono::system_clock::time_point now) const;
+
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
   void SetEquipment(const Equipment& newEquipment);

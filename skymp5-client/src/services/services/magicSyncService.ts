@@ -73,9 +73,12 @@ export class MagicSyncService extends ClientListener {
 
         const msg: SpellCastMsgData = this.getSpellCastEventData(event, isInterruptCast);
         if (event.caster.getFormID() === this.playerId) {
-            // The server checks the worn robe before it accepts the cast.
-            // Send pending gear changes on the same ordered channel first.
-            this.controller.emitter.emit("flushPlayerEquipment");
+            // The server checks the worn robe before accepting a cast.
+            // Bound conjuration may already have replaced the spell in the
+            // hand, so send its cast before reporting the summoned weapon.
+            if (!(event as SpellCastEvent & { isBoundWeapon?: boolean }).isBoundWeapon) {
+                this.controller.emitter.emit("flushPlayerEquipment");
+            }
         }
 
         this.controller.emitter.emit("sendMessage", {

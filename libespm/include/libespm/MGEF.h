@@ -105,7 +105,8 @@ public:
 
   struct Data
   {
-    DATA data;
+    DATA data{};
+    uint32_t associatedFormId = 0;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

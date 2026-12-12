@@ -4,7 +4,9 @@
 #include <filesystem>
 
 #include "GetBaseActorValues.h"
+#include "HitMessage.h"
 #include "HitData.h"
+#include "UpdateEquipmentMessage.h"
 #include "PacketParser.h"
 #include "SpellCastMessage.h"
 #include "SpellcastingRobes.h"
@@ -108,6 +110,85 @@ TEST_CASE("Oakflesh reduces the damage of a punch while it is active",
   CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 0.f);
   CHECK(formula.CalculateDamage(attacker, actor, punch) == baseline);
 
+  p.worldState.SetTimerClock({});
+}
+
+TEST_CASE("A bound weapon works only while its cast and worn hand agree",
+          "[TES5DamageFormula][espm][8784]")
+{
+  PartOne p;
+  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.AttachEspm(&GetEspmLoader());
+  DoConnect(p, 0);
+  constexpr uint32_t casterId = 0xff000ABC;
+  constexpr uint32_t targetId = 0xff000ABD;
+  constexpr uint32_t spellId = 0x211eb;
+  constexpr uint32_t swordId = 0x58f5f;
+  p.CreateActor(casterId, { 0, 0, 0 }, 0, 0x3c);
+  p.CreateActor(targetId, { 0, 20, 0 }, 0, 0x3c);
+  p.SetUserActor(0, casterId);
+  auto& caster = p.worldState.GetFormAt<MpActor>(casterId);
+  auto& target = p.worldState.GetFormAt<MpActor>(targetId);
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
+  RawMessageData raw{};
+  raw.userId = 0;
+
+  Equipment selected;
+  selected.rightSpell = spellId;
+  caster.SetEquipment(selected);
+  SpellCastMessage cast;
+  cast.data.caster = 0x14;
+  cast.data.target = 0x14;
+  cast.data.spell = spellId;
+  cast.data.castingSource = 1;
+  auto report = [&](bool rightHand) {
+    UpdateEquipmentMessage message;
+    message.idx = caster.GetIdx();
+    message.data.inv.entries.emplace_back(
+      swordId, 1, WornNamed("", !rightHand));
+    p.GetActionListener().OnUpdateEquipment(raw, message);
+  };
+
+  p.GetActionListener().OnSpellCast(raw, cast);
+  report(true);
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
+
+  caster.AddSpell(spellId);
+  caster.SetEquipment(selected);
+  p.GetActionListener().OnSpellCast(raw, cast);
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
+  report(false);
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
+  report(true);
+  REQUIRE(caster.HasActiveBoundWeapon(swordId, now));
+  CHECK_FALSE(caster.GetInventory().HasItem(swordId));
+  CHECK_FALSE(caster.GetEquipment().inv.HasItem(swordId));
+
+  HitMessage hit;
+  hit.data.aggressor = 0x14;
+  hit.data.target = targetId;
+  hit.data.source = swordId;
+  const auto fullHealth = target.GetActorValues().healthPercentage;
+  caster.SetLastHitTime(targetId, std::chrono::steady_clock::now() - 10s);
+  p.GetActionListener().OnHit(raw, hit);
+  CHECK(target.GetActorValues().healthPercentage < fullHealth);
+
+  CHECK(caster.HasActiveBoundWeapon(swordId, now + 119s));
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now + 120s));
+  UpdateEquipmentMessage empty;
+  empty.idx = caster.GetIdx();
+  p.GetActionListener().OnUpdateEquipment(raw, empty);
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
+  report(true);
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
+
+  caster.SetEquipment(selected);
+  p.GetActionListener().OnSpellCast(raw, cast);
+  report(true);
+  REQUIRE(caster.HasActiveBoundWeapon(swordId, now));
+  caster.InvalidateRuntimeIdentity();
+  CHECK_FALSE(caster.HasActiveBoundWeapon(swordId, now));
   p.worldState.SetTimerClock({});
 }
 
