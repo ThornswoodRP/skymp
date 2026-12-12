@@ -42,6 +42,13 @@ VarValue PapyrusObjectReference::IsDisabled(
   return VarValue(selfRefr && selfRefr->IsDisabled());
 }
 
+VarValue PapyrusObjectReference::IsEnabled(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr && !selfRefr->IsDisabled() && !selfRefr->IsDeleted());
+}
+
 VarValue PapyrusObjectReference::IsDeleted(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -984,6 +991,7 @@ void PapyrusObjectReference::Register(
 {
   AddMethod(vm, "IsHarvested", &PapyrusObjectReference::IsHarvested);
   AddMethod(vm, "IsDisabled", &PapyrusObjectReference::IsDisabled);
+  AddMethod(vm, "IsEnabled", &PapyrusObjectReference::IsEnabled);
   AddMethod(vm, "IsDeleted", &PapyrusObjectReference::IsDeleted);
   AddMethod(vm, "GetScale", &PapyrusObjectReference::GetScale);
   AddMethod(vm, "SetScale", &PapyrusObjectReference::SetScale);

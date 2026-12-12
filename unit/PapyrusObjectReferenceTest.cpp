@@ -63,6 +63,20 @@ auto GetDummyMessageData()
 };
 }
 
+TEST_CASE("IsEnabled reports the reference's server state",
+          "[Papyrus][ObjectReference][8771]")
+{
+  PartOne p;
+  auto& ref = CreateMpObjectReference(p, 0xff000000);
+  PapyrusObjectReference papyrus;
+  CHECK(papyrus.IsEnabled(ref.ToVarValue(), {}) == VarValue(true));
+  ref.Disable();
+  CHECK(papyrus.IsEnabled(ref.ToVarValue(), {}) == VarValue(false));
+  ref.Enable();
+  CHECK(papyrus.IsEnabled(ref.ToVarValue(), {}) == VarValue(true));
+  CHECK(papyrus.IsEnabled(VarValue::None(), {}) == VarValue(false));
+}
+
 TEST_CASE("GetItemCount/AddItem", "[Papyrus][ObjectReference][espm]")
 {
   PartOne p;
