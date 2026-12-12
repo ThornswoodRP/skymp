@@ -117,6 +117,7 @@ TEST_CASE("A bound weapon works only while its cast and worn hand agree",
           "[TES5DamageFormula][espm][8784]")
 {
   PartOne p;
+  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
   p.AttachEspm(&GetEspmLoader());
   DoConnect(p, 0);
   constexpr uint32_t casterId = 0xff000ABC;
