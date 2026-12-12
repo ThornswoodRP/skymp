@@ -1710,7 +1710,16 @@ export class RemoteServer extends ClientListener {
         return;
       }
 
-      const spell = ac.getEquippedSpell(msg.data.castingSource);
+      // The server has already checked this spell. Equipment can change
+      // before the receiving client plays the cast.
+      const spellId = msg.data.spell;
+      if (!Number.isInteger(spellId) || spellId <= 0 || spellId >= 0xff000000 ||
+          !Number.isInteger(msg.data.castingSource) ||
+          msg.data.castingSource < SpellType.Left || msg.data.castingSource > SpellType.Instant) {
+        return;
+      }
+      const form = Game.getFormEx(spellId);
+      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form);
       if (spell) {
         // THORNSWOOD PATCH (Thornswood #2848): the server's answer for how
         // long this cast's effects hold, on the actors this machine runs. Its
