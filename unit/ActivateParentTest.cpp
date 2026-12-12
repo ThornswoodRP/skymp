@@ -83,3 +83,33 @@ TEST_CASE("trapwallwood (54b15) in BleakFalls should be activatable by "
   REQUIRE(listener->numActivates[trapWallWood.GetFormId()] == 1);
   REQUIRE(listener->numActivates[plate.GetFormId()] == 1);
 }
+
+TEST_CASE("Shroud Hearth's scripted marker receives its trigger activation",
+          "[ActivateParentTest][espm][8771]")
+{
+  PartOne& p = GetPartOne();
+  constexpr uint32_t trigger = 0x6f850;
+  constexpr uint32_t marker = 0x6f851;
+  constexpr uint32_t secondTrigger = 0x6f84f;
+  constexpr uint32_t unrelatedStaticMarker = 0x8c3f0; // Harmugstahl
+
+  auto listener = std::make_shared<MyListener>();
+  p.AddListener(listener);
+  auto& triggerRef = p.worldState.GetFormAt<MpObjectReference>(trigger);
+  auto& secondTriggerRef =
+    p.worldState.GetFormAt<MpObjectReference>(secondTrigger);
+  const auto& form = p.worldState.LookupFormById(marker);
+
+  REQUIRE(form);
+  REQUIRE(form->AsObjectReference());
+  CHECK(form->AsObjectReference()->GetBaseId() == 0x3b); // XMarker
+  CHECK_FALSE(p.worldState.LookupFormById(unrelatedStaticMarker));
+
+  REQUIRE_THROWS_WITH(form->AsObjectReference()->Activate(secondTriggerRef),
+                      "This static can be activated only by its authored parent");
+
+  triggerRef.Activate(triggerRef);
+  CHECK(listener->numActivates[marker] == 0);
+  p.Tick();
+  CHECK(listener->numActivates[marker] == 1);
+}

@@ -514,6 +514,10 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
             activationSource.GetFormId();
         });
       if (it == data.activationParents.end()) {
+        if (GetBaseType() == "STAT") {
+          throw std::runtime_error(
+            "This static can be activated only by its authored parent");
+        }
         if (data.isParentActivationOnly) {
           throw std::runtime_error(
             "Only activation parents can activate this object");

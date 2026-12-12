@@ -16,7 +16,9 @@
 #include "libespm/ARMO.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/RACE.h"
+#include "libespm/ScriptData.h"
 #include "SpellcastingRobes.h"
+#include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
 #include "script_classes/PapyrusClassesFactory.h"
@@ -709,8 +711,20 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   bool isTree = t == "TREE" &&
     reinterpret_cast<const espm::TREE*>(base.rec)->GetData(cache).resultItem;
 
+  bool activationMarker = false;
+  // Shroud Hearth's toggle lives on a placed XMarker. Only this supported
+  // script shape can opt a static into the same-cell activation graph.
+  if (t == "STAT" && baseId == 0x3b && !data.activationParents.empty()) {
+    espm::ScriptData scripts;
+    record->GetScriptData(&scripts, cache);
+    activationMarker = std::any_of(scripts.scripts.begin(), scripts.scripts.end(),
+      [](const espm::Script& script) {
+        const CIString name(script.scriptName.begin(), script.scriptName.end());
+        return name == CIString("defaultActivateToggleLinkedRefOnce");
+      });
+  }
   if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree) {
+      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());
