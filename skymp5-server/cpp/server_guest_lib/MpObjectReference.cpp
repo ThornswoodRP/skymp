@@ -374,7 +374,7 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
 
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
-  if (pImpl->primitive) {
+  if (pImpl->primitive && !IsDisabled()) {
     return Primitive::IsInside(point, pImpl->primitive->polygonProc);
   }
   return false;
@@ -644,7 +644,9 @@ void MpObjectReference::SetPos(const NiPoint3& newPos, SetPosMode setPosMode)
       const auto set = *primitivesWeAreInside;
 
       for (MpObjectReference* emitterRefr : set) {
-        emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        if (!emitterRefr->IsDisabled()) {
+          emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        }
       }
     }
   }

@@ -113,3 +113,21 @@ TEST_CASE("Shroud Hearth's scripted marker receives its trigger activation",
   p.Tick();
   CHECK(listener->numActivates[marker] == 1);
 }
+
+TEST_CASE("Shroud Hearth's second trigger only detects contact while enabled",
+          "[ActivateParentTest][espm][8792]")
+{
+  PartOne& p = GetPartOne();
+  auto& trigger = p.worldState.GetFormAt<MpObjectReference>(0x6f84f);
+  const auto center = trigger.GetPos();
+
+  REQUIRE(trigger.HasPrimitive());
+  REQUIRE(trigger.IsPointInsidePrimitive(center));
+
+  trigger.Disable();
+  CHECK(trigger.HasPrimitive());
+  CHECK_FALSE(trigger.IsPointInsidePrimitive(center));
+
+  trigger.Enable();
+  CHECK(trigger.IsPointInsidePrimitive(center));
+}
