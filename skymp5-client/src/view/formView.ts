@@ -1150,6 +1150,12 @@ export class FormView {
     return false;
   };
 
+  // THORNSWOOD (Thornswood #8993). Whether this is another person's
+  // character, drawn here with their appearance, and not an NPC.
+  isPersonCopy(): boolean {
+    return !!this.appearanceState.appearance;
+  }
+
   getLocalRefrId(): number {
     return this.refrId;
   }

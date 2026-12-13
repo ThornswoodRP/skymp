@@ -421,6 +421,22 @@ export interface PlayerBowShotEvent {
   isSunGazing: boolean
 }
 
+// Thornswood #8993. An arrow came to rest in the world: stuck in the ground
+// or in something that is not a body. Its position, and how it is turned in
+// degrees. The projectile is the game's own drawn arrow.
+export interface ArrowLandedEvent {
+  projectile: ObjectReference | undefined
+  shooter: Actor | undefined
+  ammo: Ammo
+  stuckIn: ObjectReference | undefined
+  x: number
+  y: number
+  z: number
+  angleX: number
+  angleY: number
+  angleZ: number
+}
+
 export interface FastTravelEnd {
   travelTimeGameHours: number
 }
@@ -771,6 +787,9 @@ export declare function once(eventName: 'sceneAction', callback: (event: SceneAc
 
 export declare function on(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
 export declare function once(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
+
+export declare function on(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle
+export declare function once(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle
 
 export declare function on(eventName: 'fastTravelEnd', callback: (event: FastTravelEnd) => void): EventHandle
 export declare function once(eventName: 'fastTravelEnd', callback: (event: FastTravelEnd) => void): EventHandle

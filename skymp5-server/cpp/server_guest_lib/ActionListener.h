@@ -52,6 +52,11 @@ public:
   virtual void OnPlayerBowShot(const RawMessageData& rawMsgData,
                                const PlayerBowShotMessage& msg);
 
+  // THORNSWOOD (Thornswood #8993). The shooter's game says where its arrow
+  // came to rest; the server puts it there for everybody.
+  virtual void OnArrowLanded(const RawMessageData& rawMsgData,
+                             const ArrowLandedMessage& msg);
+
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);
 

@@ -19,6 +19,7 @@ import { HostStopMessage } from "./hostStopMessage";
 import { OnEquipMessage } from "./onEquipMessage";
 import { OpenContainerMessage } from "./openContainerMessage";
 import { PlayerBowShotMessage } from "./playerBowShotMessage";
+import { ArrowLandedMessage } from "./arrowLandedMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
 import { KillMoveMessage } from "./killMoveMessage";
@@ -68,3 +69,4 @@ export type AnyMessage = ActivateMessage
     | DeathStateContainerMessage
     | TeleportMessage2
     | PlayerBowShotMessage
+    | ArrowLandedMessage

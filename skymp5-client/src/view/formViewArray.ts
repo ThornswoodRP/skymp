@@ -126,6 +126,15 @@ export class FormViewArray {
     return formView ? formView.getRemoteRefrId() : 0;
   }
 
+  // THORNSWOOD (Thornswood #8993). Whether the reference drawn here with
+  // this id is another person's character.
+  isPersonCopy(clientsideRefrId: number): boolean {
+    const formView = this.formViews.find((formView?: FormView) => {
+      return formView && formView.getLocalRefrId() === clientsideRefrId;
+    });
+    return formView ? formView.isPersonCopy() : false;
+  }
+
   getLocalRefrId(remoteRefrId: number): number {
     if (remoteRefrId < 0xff000000)
       throw new Error("This function is only for 0xff forms");

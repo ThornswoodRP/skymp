@@ -17,6 +17,7 @@ void EventManager::InitCustom()
   manager->EmplaceEvent("consoleMessage");
   manager->EmplaceEvent("ipcMessage");
   manager->EmplaceEvent("woodChopImpact");
+  manager->EmplaceEvent("arrowLanded");
   manager->EmplaceEvent("mainMenuOpened");
 
   // skse messages

@@ -1,4 +1,5 @@
 #include "MpActor.h"
+#include <cmath>
 #include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
 #include "MagicEffectScripts.h"
@@ -95,6 +96,8 @@ struct MpActor::Impl
   };
   uint32_t blockActiveCount = 0;
   std::vector<std::pair<uint32_t, MpObjectReference*>> droppedItemsQueue;
+  // THORNSWOOD (Thornswood #8993). Arrows shot and not yet landed, by ammo.
+  std::map<uint32_t, uint32_t> arrowsInFlight;
   std::optional<AnimationData> animationData;
   // THORNSWOOD PATCH (Thornswood #3159). See MpActor::BenchStock.
   std::optional<MpActor::BenchStock> benchStock;
@@ -3469,6 +3472,85 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
   // as each one takes a form id.
   ++worldState->numDrops;
   placedObject->SetDeleteDatetime(
+    worldState->GetTimerNow() +
+    Viet::TimeUtils::To<std::chrono::milliseconds>(kDeletionTimeSeconds));
+  return true;
+}
+
+void MpActor::NoteArrowShot(uint32_t ammoId)
+{
+  ++pImpl->arrowsInFlight[ammoId];
+}
+
+uint32_t MpActor::ArrowsInFlight(uint32_t ammoId) const
+{
+  auto it = pImpl->arrowsInFlight.find(ammoId);
+  return it == pImpl->arrowsInFlight.end() ? 0 : it->second;
+}
+
+bool MpActor::PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
+                               const NiPoint3& rot)
+{
+  // The same time a dropped item lies before it goes (DropItem).
+  constexpr float kDeletionTimeSeconds = 2 * 60;
+
+  auto it = pImpl->arrowsInFlight.find(ammoId);
+  if (it == pImpl->arrowsInFlight.end() || it->second == 0) {
+    spdlog::warn("MpActor::PlaceLandedArrow {:x} - no arrow of {:#x} is in "
+                 "the air, so none is put down",
+                 GetFormId(), ammoId);
+    return false;
+  }
+  if (--it->second == 0) {
+    pImpl->arrowsInFlight.erase(it);
+  }
+
+  for (float v : { pos.x, pos.y, pos.z, rot.x, rot.y, rot.z }) {
+    if (!std::isfinite(v)) {
+      spdlog::warn("MpActor::PlaceLandedArrow {:x} - the landing of {:#x} "
+                   "is not a place",
+                   GetFormId(), ammoId);
+      return false;
+    }
+  }
+
+  auto worldState = GetParent();
+  if (worldState->numDrops > WorldState::kMaxDrops) {
+    spdlog::warn(
+      "MpActor::PlaceLandedArrow - Too many item drops, server restart "
+      "needed");
+    return false;
+  }
+
+  espm::LookupResult lookupRes =
+    worldState->GetEspm().GetBrowser().LookupById(ammoId);
+  if (!lookupRes.rec || lookupRes.rec->GetType().ToString() != "AMMO") {
+    spdlog::warn("MpActor::PlaceLandedArrow {:x} - {:#x} is no ammo",
+                 GetFormId(), ammoId);
+    return false;
+  }
+
+  PapyrusObjectReference papyrusObjectReference;
+  auto baseForm = VarValue(std::make_shared<EspmGameObject>(lookupRes));
+  // Placed where the arrow lies, turned as it lies, in the shooter's cell or
+  // world (PlaceAtMe takes the shooter's), before anybody is told of it.
+  VarValue placedWrap = papyrusObjectReference.PlaceAtMeBeforeShown(
+    this->ToVarValue(),
+    { baseForm, VarValue(1), VarValue(false), VarValue(false) },
+    [&pos, &rot](MpObjectReference& placed) {
+      placed.SetPos(pos);
+      placed.SetAngle(rot);
+    });
+  MpObjectReference* placed = GetFormPtr<MpObjectReference>(placedWrap);
+  if (!placed) {
+    spdlog::error("MpActor::PlaceLandedArrow {:x} - {:#x} could not be "
+                  "placed (PlaceAtMe says why above)",
+                  GetFormId(), ammoId);
+    return false;
+  }
+  placed->SetCount(1);
+  ++worldState->numDrops;
+  placed->SetDeleteDatetime(
     worldState->GetTimerNow() +
     Viet::TimeUtils::To<std::chrono::milliseconds>(kDeletionTimeSeconds));
   return true;

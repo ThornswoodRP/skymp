@@ -173,6 +173,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnPlayerBowShot(rawMsgData, *message);
         break;
       }
+      case MsgType::ArrowLanded: {
+        auto message =
+          reinterpret_cast<ArrowLandedMessage*>(result->message.get());
+        actionListener.OnArrowLanded(rawMsgData, *message);
+        return;
+      }
       default: {
         spdlog::error("PacketParser.cpp doesn't implement MsgType {}",
                       static_cast<int64_t>(result->msgType));
