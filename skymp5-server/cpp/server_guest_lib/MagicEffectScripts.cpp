@@ -149,10 +149,10 @@ void MagicEffectScripts::Finish(
   }
   spdlog::info("{} finished", effect->GetStringID());
 
-  // The virtual machine keeps every object it was given (its RemoveObject
-  // does nothing), so the scripts go with the effect and only this small
-  // object stays behind.
-  effect->scripts.clear();
+  // THORNSWOOD (Thornswood #8379). The script machine lets go of the effect;
+  // it goes with its scripts once nothing holds it (a function of its
+  // scripts still running or waiting holds it until that function returns).
+  worldState.GetPapyrusVm().RemoveObject(effect);
 }
 
 std::vector<std::shared_ptr<ActiveMagicEffectGameObject>>

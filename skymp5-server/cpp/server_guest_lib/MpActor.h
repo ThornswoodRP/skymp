@@ -121,8 +121,9 @@ public:
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
   // How many of `baseId` this actor carries and does not wear: what a
-  // pickpocket can take. A worn piece stays on its wearer.
-  uint32_t GetUnwornCount(uint32_t baseId) const;
+  // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
+  // Inventory::GetItemCount is (Thornswood #8355).
+  uint64_t GetUnwornCount(uint32_t baseId) const;
 
   std::unique_ptr<const Appearance> GetAppearance() const;
   const std::string& GetAppearanceAsJson();
@@ -150,6 +151,24 @@ public:
 
   bool ShouldSkipRestoration() const noexcept;
   void UpdateNextRestorationTime(std::chrono::seconds duration) noexcept;
+  void BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
+                        float magickaPerSecond,
+                        std::chrono::system_clock::time_point now);
+  void EndSelfHealing(size_t hand, uint32_t spell,
+                      std::chrono::system_clock::time_point now);
+  float ReconcileSelfHealing(float requested, float naturallyAllowed,
+                             std::optional<float> magicka,
+                             std::chrono::system_clock::time_point now);
+
+  void StartBoundWeapon(size_t hand, uint32_t formId,
+                        std::chrono::system_clock::time_point until);
+  [[nodiscard]] bool MatchesBoundWeapon(
+    const Inventory::Entry& entry,
+    std::chrono::system_clock::time_point now) const;
+  void ReadBoundWeaponEquipment(const Inventory& equipment,
+                               std::chrono::system_clock::time_point now);
+  [[nodiscard]] bool HasActiveBoundWeapon(
+    uint32_t formId, std::chrono::system_clock::time_point now) const;
 
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
@@ -234,15 +253,20 @@ public:
     const std::optional<std::vector<espm::ActorValue>>& avFilter);
 
   std::chrono::steady_clock::time_point GetLastAttributesPercentagesUpdate();
+  // Thornswood #8647. A weapon hit is remembered with the hand that struck
+  // it (0 left, 1 right). With no hand given, the latest hit by either hand.
   std::chrono::steady_clock::time_point GetLastHitTime(
-    std::optional<uint32_t> targetId) const;
-  size_t CountRecentHits(std::chrono::duration<float> timeWindow) const;
+    std::optional<uint32_t> targetId,
+    std::optional<size_t> hand = std::nullopt) const;
+  size_t CountRecentHits(std::chrono::duration<float> timeWindow,
+                         std::optional<size_t> hand = std::nullopt) const;
 
   void SetLastAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point timePoint =
       std::chrono::steady_clock::now());
   void SetLastHitTime(uint32_t targetId,
-                      std::chrono::steady_clock::time_point timePoint);
+                      std::chrono::steady_clock::time_point timePoint,
+                      size_t hand = 1);
 
   std::chrono::duration<float> GetDurationOfAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point now);
@@ -322,7 +346,10 @@ public:
   BaseActorValues GetBaseValues();
   BaseActorValues GetMaximumValues();
 
-  void DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
+  // false when it was refused, a throw when the engine refused it with an
+  // error. ActionListener answers the dropper (AnswerMove).
+  bool DropItem(const uint32_t baseId, const Inventory::Entry& entry);
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
   NiPoint3 GetViewDirection() const;
@@ -338,6 +365,23 @@ public:
   void RemoveMagicEffect(const espm::ActorValue actorValue);
   void RemoveAllMagicEffects();
   void ReapplyMagicEffects();
+
+  /*
+    THORNSWOOD PATCH (Thornswood #8416). What the gamemode puts on the
+    actor's values, by value, on top of everything the server reads itself
+    (ActorCombatValues): Thornswood's skill tree, needs and injuries, the
+    same totals its client sets in the game. The valueAdds property writes
+    the whole of it at once. In memory only: the gamemode writes it again
+    for each character it puts in the world, and a new change form clears
+    it, as it ends the timed effects.
+  */
+  void SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds);
+  const std::map<espm::ActorValue, float>& GetGamemodeValueAdds() const;
+
+  // THORNSWOOD PATCH (Thornswood #8416). What the timed effects of eaten and
+  // drunk items hold on a value other than health, stamina and magicka
+  // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
+  float GetHeldValueDelta(espm::ActorValue av) const;
 
   bool GetConsoleCommandsAllowedFlag() const;
   void SetConsoleCommandsAllowedFlag(bool newValue);
@@ -443,6 +487,34 @@ private:
   bool factionsLoaded = false;
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
+
+  // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
+  // stamina or magicka with a duration changes the value by its magnitude
+  // every second of that duration, as the game does, on the world's effect
+  // timers. EndValuesOverTime ends the running ones: at death all but those
+  // whose effect has the No Death Dispel flag, at a new change form all.
+  void StartValueOverTime(espm::ActorValue av, float perSecond,
+                          bool detrimental, uint32_t seconds,
+                          bool noDeathDispel);
+  void QueueValueOverTimeTick(uint64_t id);
+  void TickValueOverTime(uint64_t id);
+  void EndValuesOverTime(bool death);
+
+  // THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier or Recover
+  // effect on health, stamina or magicka: moves the maximum by maxDelta and
+  // the value by currentDelta for the duration, then gives them back.
+  // EndValuesOverTime ends these too, giving nothing back.
+  //
+  // THORNSWOOD PATCH (Thornswood #8416). On any other value the change is
+  // held as it is for the duration, for the server's own reads of the value
+  // (ActorCombatValues), and nothing is sent: the server keeps no current
+  // value of it. effectId names the magic effect: a second one of the same
+  // effect on the same value takes the first one's place, as a second potion
+  // of the same kind does in the game.
+  void StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                            float currentDelta, uint32_t seconds,
+                            bool noDeathDispel, uint32_t effectId = 0);
+  void EndHeldValueChange(uint64_t id);
 
   // Thornswood #1626. Fires onDying for a death a health write is about to
   // make. std::nullopt lets the death go ahead; a value is the health share

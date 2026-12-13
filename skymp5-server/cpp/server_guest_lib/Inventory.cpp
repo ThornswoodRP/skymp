@@ -314,6 +314,39 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
   return taken;
 }
 
+std::vector<Inventory::Entry> Inventory::StacksForScriptRemoval(
+  uint32_t baseId, uint64_t count, bool keepNpcEquipment) const
+{
+  const Entry plain(baseId, 0);
+  auto pass = [&](const Entry& entry) {
+    if (entry.EqualExceptCount(plain)) {
+      return 0;
+    }
+    return entry.GetWorn() == Worn::None ? 1 : 2;
+  };
+
+  std::vector<Entry> taken;
+  for (int now = 0; now < 3 && count; ++now) {
+    for (const auto& held : entries) {
+      if (!count) {
+        break;
+      }
+      if (held.baseId != baseId || !held.count || pass(held) != now) {
+        continue;
+      }
+      if (keepNpcEquipment && held.npcEquipment.value_or(false)) {
+        continue;
+      }
+      Entry piece = held;
+      piece.count =
+        static_cast<uint32_t>(std::min<uint64_t>(count, held.count));
+      taken.push_back(piece);
+      count -= piece.count;
+    }
+  }
+  return taken;
+}
+
 bool Inventory::HasItem(uint32_t baseId) const
 {
   for (auto& entry : entries) {
@@ -324,9 +357,9 @@ bool Inventory::HasItem(uint32_t baseId) const
   return false;
 }
 
-uint32_t Inventory::GetItemCount(uint32_t baseId) const
+uint64_t Inventory::GetItemCount(uint32_t baseId) const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     if (entry.baseId == baseId) {
       sum += entry.count;
@@ -335,9 +368,9 @@ uint32_t Inventory::GetItemCount(uint32_t baseId) const
   return sum;
 }
 
-uint32_t Inventory::GetTotalItemCount() const
+uint64_t Inventory::GetTotalItemCount() const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     sum += entry.count;
   }

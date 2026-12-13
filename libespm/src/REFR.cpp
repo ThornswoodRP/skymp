@@ -33,9 +33,18 @@ REFR::Data REFR::GetData(
         [[likely]] if (dataSize == 8) {
           result.linkedRefKeywordId = *reinterpret_cast<const uint32_t*>(data);
           result.linkedRefId = *reinterpret_cast<const uint32_t*>(data + 4);
+          result.linkedRefs.emplace_back(result.linkedRefKeywordId,
+                                         result.linkedRefId);
         } else if (dataSize == 4) {
           result.linkedRefId = *reinterpret_cast<const uint32_t*>(data);
+          result.linkedRefs.emplace_back(0, result.linkedRefId);
         }
+      } else if (!std::memcmp(type, "XLCN", 4) && dataSize >= 4) {
+        result.persistentLocationId = *reinterpret_cast<const uint32_t*>(data);
+      } else if (!std::memcmp(type, "XLRT", 4)) {
+        result.locationRefTypeIds.assign(
+          reinterpret_cast<const uint32_t*>(data),
+          reinterpret_cast<const uint32_t*>(data) + dataSize / 4);
       } else if (!std::memcmp(type, "XOWN", 4)) {
         result.ownerFaction = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "FULL", 4)) {

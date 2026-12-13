@@ -183,7 +183,10 @@ void VirtualMachine::SendEvent(std::shared_ptr<IGameObject> self,
                                const std::vector<VarValue>& arguments,
                                OnEnter enter)
 {
-  for (auto& scriptInstance : self->ListActivePexInstances()) {
+  // THORNSWOOD (Thornswood #8379). A copy: an event may remove its own object
+  // or its scripts, which must not change the list being walked.
+  const auto instances = self->ListActivePexInstances();
+  for (auto& scriptInstance : instances) {
     auto name = scriptInstance->GetActiveStateName();
 
     // TODO: const&
@@ -463,9 +466,9 @@ std::shared_ptr<ActivePexInstance> VirtualMachine::CreateActivePexInstance(
   auto it = allLoadedScripts.find(
     CIString{ pexScriptName.begin(), pexScriptName.end() });
   if (it != allLoadedScripts.end()) {
-    ActivePexInstance scriptInstance(it->second, mapForFillProperties, this,
-                                     activeInstanceOwner, childrenName);
-    return std::make_shared<ActivePexInstance>(scriptInstance);
+    return std::make_shared<ActivePexInstance>(
+      it->second, mapForFillProperties, this, activeInstanceOwner,
+      childrenName);
   }
 
   static const std::shared_ptr<ActivePexInstance> notValidInstance =
@@ -494,6 +497,7 @@ bool VirtualMachine::IsNativeFunctionByNameExisted(
   return false;
 }
 
-void VirtualMachine::RemoveObject(std::shared_ptr<IGameObject> self)
+void VirtualMachine::RemoveObject(const std::shared_ptr<IGameObject>& self)
 {
+  gameObjectsHolder.erase(self);
 }

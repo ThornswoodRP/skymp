@@ -6,10 +6,23 @@
 
 namespace espm {
 
+namespace {
+std::string ReadZString(const char* data, uint32_t dataSize)
+{
+  return std::string(data, strnlen(data, dataSize));
+}
+}
+
 std::vector<QUST::Alias> QUST::GetQuestAliases(
   CompressedFieldsCache& compressedFieldsCache) const noexcept
 {
   std::vector<Alias> result;
+
+  // THORNSWOOD (Thornswood #8375). An alias runs from its ALST or ALLS to
+  // its ALED. Fields of the same name come before the first alias (the
+  // quest's own conditions, its stages' and its objectives' CTDA), so a
+  // field is the alias's only between the two.
+  bool inAlias = false;
 
   RecordHeaderAccess::IterateFields(
     this,
@@ -17,23 +30,52 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
       if (!std::memcmp(type, "ALST", 4)) {
         result.push_back(Alias());
         result.back().aliasID = *reinterpret_cast<const uint32_t*>(data);
+        inAlias = true;
       } else if (!std::memcmp(type, "ALLS", 4)) {
         result.push_back(Alias());
         result.back().locationID = *reinterpret_cast<const uint32_t*>(data);
         result.back().isLocationAlias = true;
+        inAlias = true;
+      } else if (!inAlias) {
+        return;
+      } else if (!std::memcmp(type, "ALED", 4)) {
+        inAlias = false;
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        if (dataSize >= sizeof(CTDA)) {
+          ConditionRecord condition;
+          std::memcpy(&condition.ctda, data, sizeof(CTDA));
+          result.back().conditions.push_back(std::move(condition));
+        }
+      } else if (!std::memcmp(type, "CIS1", 4)) {
+        if (!result.back().conditions.empty()) {
+          result.back().conditions.back().firstStringParameter =
+            ReadZString(data, dataSize);
+        }
+      } else if (!std::memcmp(type, "CIS2", 4)) {
+        if (!result.back().conditions.empty()) {
+          result.back().conditions.back().secondStringParameter =
+            ReadZString(data, dataSize);
+        }
       } else if (!std::memcmp(type, "ALID", 4)) {
         result.back().aliasName = data;
-      } else if (!std::memcmp(type, "FNAM", 4) && result.size() != 0) {
+      } else if (!std::memcmp(type, "FNAM", 4)) {
         result.back().flags =
           *reinterpret_cast<const Alias::AliasFlags*>(data);
       } else if (!std::memcmp(type, "ALFI", 4)) {
         result.back().forcedIntoAlias =
           *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasForcedIntoAlias =
+          *reinterpret_cast<const int32_t*>(data) >= 0;
       } else if (!std::memcmp(type, "ALCO", 4)) {
         result.back().aliasCreatedObject =
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALCA", 4)) {
+        // int16 alias, uint16 create: 0x0000 at the alias, 0x8000 in it.
         result.back().createAt = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasCreateAt = true;
+        result.back().createAtAlias = *reinterpret_cast<const int16_t*>(data);
+        result.back().createIn =
+          (*reinterpret_cast<const uint16_t*>(data + 2) & 0x8000) != 0;
       } else if (!std::memcmp(type, "ALCL", 4)) {
         result.back().createLevel =
           *reinterpret_cast<const Alias::Level*>(data);
@@ -42,9 +84,13 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALEA", 4)) {
         result.back().externalAlias = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasExternalAlias = true;
       } else if (!std::memcmp(type, "ALFA", 4)) {
+        // A reference alias's Location Alias Reference (with ALRT), or a
+        // location alias's Reference Alias Location (with KNAM).
         result.back().referenceAliasLocation =
           *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasReferenceAliasLocation = true;
       } else if (!std::memcmp(type, "KNAM", 4)) {
         result.back().keyword = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALRT", 4)) {
@@ -62,6 +108,7 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
           *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALNA", 4)) {
         result.back().nearAlias = *reinterpret_cast<const uint32_t*>(data);
+        result.back().hasNearAlias = true;
       } else if (!std::memcmp(type, "ALNT", 4)) {
         result.back().nearType = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "ALUA", 4)) {
@@ -70,7 +117,10 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
       } else if (!std::memcmp(type, "KSIZ", 4)) {
         result.back().keywordsCount = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "KWDA", 4)) {
-        result.back().keywords = GetKeywordIds(compressedFieldsCache);
+        // The alias's own KWDA: GetKeywordIds reads the record's first.
+        result.back().keywords.assign(reinterpret_cast<const uint32_t*>(data),
+                                      reinterpret_cast<const uint32_t*>(data) +
+                                        dataSize / 4);
       } else if (!std::memcmp(type, "COCT", 4)) {
         result.back().containersCount =
           *reinterpret_cast<const uint32_t*>(data);
@@ -139,10 +189,16 @@ std::vector<QUST::QuestObjective> QUST::GetQuestObjectives(
   return result;
 }
 
+// A log entry is QSDT, then its CTDA conditions (each with its CIS1/CIS2
+// string parameters), then CNAM, its text. CTDA also comes before the
+// stages (the quest's dialogue and event conditions), in an objective's
+// targets and in an alias, so a field belongs to a log entry only between
+// its QSDT and the next stage, objective or alias.
 std::vector<QUST::QuestStage> QUST::GetQuestStages(
   CompressedFieldsCache& compressedFieldsCache) const noexcept
 {
   std::vector<QuestStage> result;
+  QuestStage::QuestLogEntry* entry = nullptr;
 
   RecordHeaderAccess::IterateFields(
     this,
@@ -151,12 +207,37 @@ std::vector<QUST::QuestStage> QUST::GetQuestStages(
         result.push_back(QuestStage());
         result.back().journalIndex =
           reinterpret_cast<const QuestStage::JournalIndex*>(data);
-      } else if (!std::memcmp(type, "QSDT", 4)) {
+        entry = nullptr;
+      } else if (!std::memcmp(type, "QSDT", 4) && !result.empty()) {
         result.back().logEntries.push_back(QuestStage::QuestLogEntry());
-        result.back().logEntries.back().logFlags =
+        entry = &result.back().logEntries.back();
+        entry->logFlags =
           *reinterpret_cast<const QuestStage::QuestLogEntry::LogFlags*>(data);
+      } else if (!std::memcmp(type, "QOBJ", 4) ||
+                 !std::memcmp(type, "ANAM", 4) ||
+                 !std::memcmp(type, "ALST", 4) ||
+                 !std::memcmp(type, "ALLS", 4)) {
+        entry = nullptr;
+      } else if (!entry) {
+        return;
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        if (dataSize >= sizeof(CTDA)) {
+          ConditionRecord condition;
+          std::memcpy(&condition.ctda, data, sizeof(CTDA));
+          entry->conditions.push_back(std::move(condition));
+        }
+      } else if (!std::memcmp(type, "CIS1", 4)) {
+        if (!entry->conditions.empty()) {
+          entry->conditions.back().firstStringParameter =
+            ReadZString(data, dataSize);
+        }
+      } else if (!std::memcmp(type, "CIS2", 4)) {
+        if (!entry->conditions.empty()) {
+          entry->conditions.back().secondStringParameter =
+            ReadZString(data, dataSize);
+        }
       } else if (!std::memcmp(type, "CNAM", 4)) {
-        result.back().logEntries.back().journalEntry = data;
+        entry->journalEntry = data;
       }
     },
     compressedFieldsCache);

@@ -13,6 +13,10 @@ RACE::Data RACE::GetData(
     this,
     [&](const char* type, uint32_t size, const char* data) {
       if (!std::memcmp(type, "DATA", 4)) {
+        for (size_t i = 0; i < result.skillBoosts.size(); ++i) {
+          std::memcpy(&result.skillBoosts[i].actorValue, data + i * 2, 1);
+          std::memcpy(&result.skillBoosts[i].boost, data + i * 2 + 1, 1);
+        }
         result.flags = *reinterpret_cast<const uint32_t*>(data + 32);
         result.startingHealth = *reinterpret_cast<const float*>(data + 36);
         result.startingMagicka = *reinterpret_cast<const float*>(data + 40);

@@ -10,6 +10,8 @@ const unfocusEventString = `window.dispatchEvent(new CustomEvent('skymp5-client:
 const focusEventString = `window.dispatchEvent(new CustomEvent('skymp5-client:browserFocused', {}))`;
 
 export class BrowserService extends ClientListener {
+  private readonly chooseAtMenu: boolean;
+
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
 
@@ -19,7 +21,8 @@ export class BrowserService extends ClientListener {
     // the game's own menu picture back on screen until thornswood-front.js
     // showed the page again.
     const settingsGameData = this.sp.settings["skymp5-client"]?.["gameData"] as any;
-    if (!settingsGameData?.chooseAtMenu) {
+    this.chooseAtMenu = !!settingsGameData?.chooseAtMenu;
+    if (!this.chooseAtMenu) {
       this.sp.browser.setVisible(false);
     }
 
@@ -41,7 +44,7 @@ export class BrowserService extends ClientListener {
     if (this.choiceHeld()) {
       return;
     }
-    if (e.isDown([DxScanCode.F2])) {
+    if (!this.frontOwnsMap() && e.isDown([DxScanCode.F2])) {
       this.sp.browser.setVisible(!this.sp.browser.isVisible());
     }
     if (this.badMenusOpen.size === 0 && e.isDown([DxScanCode.F6])) {
@@ -87,16 +90,20 @@ export class BrowserService extends ClientListener {
       return;
     }
     if (this.isBadMenu(e.name)) {
-      this.sp.browser.setVisible(false);
       this.badMenusOpen.add(e.name);
-    } else if (e.name === Menu.HUD) {
+      // THORNSWOOD PATCH (#8597): the front owns browser visibility on the
+      // map so it can show the calendar. The map still blocks browser keys.
+      if (!this.chooseAtMenu || e.name !== Menu.Map) {
+        this.sp.browser.setVisible(false);
+      }
+    } else if (e.name === Menu.HUD && !this.frontOwnsMap()) {
       this.sp.browser.setVisible(true);
     }
   }
 
   private onMenuClose(e: MenuCloseEvent) {
     if (this.badMenusOpen.delete(e.name)) {
-      if (this.badMenusOpen.size === 0) {
+      if (this.badMenusOpen.size === 0 && (!this.chooseAtMenu || e.name !== Menu.Map)) {
         this.sp.browser.setVisible(true);
         // THORNSWOOD PATCH (#4616): hiding the page took its focus with it
         // (NirnLab drops the real focus on a hide), and the choice is chosen
@@ -110,7 +117,7 @@ export class BrowserService extends ClientListener {
 
     // THORNSWOOD PATCH (#4616): the HUD closes on the way back to the main
     // menu, where the character choice is coming back up.
-    if (e.name === Menu.HUD && !this.choiceHeld()) {
+    if (e.name === Menu.HUD && !this.choiceHeld() && !this.frontOwnsMap()) {
       this.sp.browser.setVisible(false);
     }
   }
@@ -122,6 +129,10 @@ export class BrowserService extends ClientListener {
   // globalThis, the way __thornswoodLoadRefused and __thornswoodInWorld go.
   private choiceHeld(): boolean {
     return (globalThis as any).__thornswoodChoiceHeld === true;
+  }
+
+  private frontOwnsMap(): boolean {
+    return this.chooseAtMenu && this.badMenusOpen.has(Menu.Map);
   }
 
   private isBadMenu(menu: string) {

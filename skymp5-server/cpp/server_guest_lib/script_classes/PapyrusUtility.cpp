@@ -1,5 +1,6 @@
 #include "PapyrusUtility.h"
 
+#include "GameClock.h"
 #include "WorldState.h"
 #include <TimeUtils.h>
 #include <chrono>
@@ -66,16 +67,13 @@ VarValue PapyrusUtility::IsInMenuMode(VarValue self,
   return VarValue(false);
 }
 
-const auto startDay =
-  std::chrono::floor<std::chrono::years>(std::chrono::system_clock::now());
-/*! This will return days from the start of the year. In original game it
- * returns number of passed game days */
+// THORNSWOOD (Thornswood #8449): the game days passed on the server's game
+// clock, the clients' GameDaysPassed (GameClock.h says why it is not counted
+// from when the server started).
 VarValue PapyrusUtility::GetCurrentGameTime(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue(std::chrono::duration<double, std::ratio<86400, 1>>(
-                    std::chrono::system_clock::now() - startDay)
-                    .count());
+  return VarValue(GameClock::Now().daysPassed);
 }
 
 //! Using placeholder until we need it to return something real

@@ -5,9 +5,12 @@
 // sneaking, opens nothing.
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
+#include <limits>
 
 #include "Messages.h"
 #include "TestFormIds.h"
+#include "gamemode_events/GameModeEvent.h"
+#include <algorithm>
 
 PartOne& GetPartOne();
 
@@ -66,6 +69,55 @@ void Sneak(MpActor& actor, bool sneaking)
   actor.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
                                  sneaking);
 }
+
+class RobberyListener : public FakeListener
+{
+public:
+  explicit RobberyListener(const People& w)
+    : people(w)
+  {}
+
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    const std::string name = event.GetName();
+    if (name == "onTakeItem") {
+      return permit;
+    }
+    if (name == "onRobberyCompleted") {
+      arguments.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
+      takenWhenNotified = people.thief.GetInventory().GetItemCount(kGold);
+      leftWhenNotified = people.mark.GetInventory().GetItemCount(kGold);
+    }
+    return true;
+  }
+
+  const People& people;
+  bool permit = false;
+  uint32_t takenWhenNotified = 0;
+  uint32_t leftWhenNotified = 0;
+  std::vector<nlohmann::json> arguments;
+};
+
+struct ObservedRobbery
+{
+  ObservedRobbery()
+    : people(TwoPeople())
+    , receipt(std::make_shared<RobberyListener>(people))
+  {
+    people.p.AddListener(receipt);
+  }
+
+  ~ObservedRobbery()
+  {
+    auto& listeners = people.p.worldState.listeners;
+    listeners.erase(std::remove(listeners.begin(), listeners.end(), receipt),
+                    listeners.end());
+    Done(people);
+  }
+
+  People people;
+  std::shared_ptr<RobberyListener> receipt;
+};
 }
 
 TEST_CASE("Pickpocketing needs two people, a sneak and reach",
@@ -126,6 +178,20 @@ TEST_CASE("A sneaking person's press opens another person's pack",
   Done(w);
 }
 
+TEST_CASE("The count a pickpocket can take does not wrap",
+          "[Thornswood6622][Thornswood8355][espm]")
+{
+  // Thornswood #8355. Two full stacks of gold that differ in their name:
+  // their sum passes 4294967295, and it was read wrapped.
+  auto w = TwoPeople();
+  constexpr auto kMost = std::numeric_limits<uint32_t>::max();
+  Inventory::Entry named(kGold, kMost);
+  named.name = "Old Coins";
+  w.mark.SetInventory(Inventory().AddItems({ { kGold, kMost }, named }));
+  REQUIRE(w.mark.GetUnwornCount(kGold) == 2ull * kMost);
+  Done(w);
+}
+
 TEST_CASE("A pickpocket takes nothing the mark wears",
           "[Thornswood6622][espm]")
 {
@@ -146,6 +212,33 @@ TEST_CASE("A pickpocket takes nothing the mark wears",
   REQUIRE(w.thief.GetInventory().GetItemCount(kSword) == 0);
 
   Done(w);
+}
+
+TEST_CASE("A robbery notice follows a completed take only",
+          "[Thornswood6622][espm]")
+{
+  ObservedRobbery observed;
+  auto& w = observed.people;
+  auto& receipt = *observed.receipt;
+  Sneak(w.thief, true);
+  w.mark.Activate(w.thief);
+  REQUIRE(OpenedFor(w.p, kMark));
+
+  w.mark.TakeItem(w.thief, { kGold, 3 });
+  CHECK(receipt.arguments.empty());
+  CHECK(w.mark.GetInventory().GetItemCount(kGold) == 10);
+
+  receipt.permit = true;
+  REQUIRE_THROWS(w.mark.TakeItem(w.thief, { kGold, 11 }));
+  CHECK(receipt.arguments.empty());
+
+  w.mark.TakeItem(w.thief, { kGold, 3 });
+  REQUIRE(receipt.arguments.size() == 1);
+  CHECK(receipt.arguments.front() ==
+        nlohmann::json::array({ kMark, kThief, kGold, 3 }));
+  CHECK(receipt.takenWhenNotified == 3);
+  CHECK(receipt.leftWhenNotified == 7);
+
 }
 
 TEST_CASE("A pickpocket who stands up or walks off takes nothing more",

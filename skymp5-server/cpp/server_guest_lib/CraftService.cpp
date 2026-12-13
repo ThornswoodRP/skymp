@@ -121,18 +121,25 @@ std::optional<std::vector<CraftEvent::StockDraw>> PlanInputs(
   // left over after them.
   std::map<uint32_t, uint64_t> needed;
   // Thornswood #4608: the stacks this craft names, and the ones the crafts
-  // still being worked name, each with its count.
-  std::vector<Inventory::Entry> stacks;
-  std::vector<Inventory::Entry> heldStacks;
-  auto addStack = [](std::vector<Inventory::Entry>& to,
+  // still being worked name, each with its count. The count is summed in 64
+  // bits beside the stack, since several entries can name one stack and
+  // their sum can pass what Entry::count holds (Thornswood #8355).
+  struct NamedStack
+  {
+    Inventory::Entry stack;
+    uint64_t count = 0;
+  };
+  std::vector<NamedStack> stacks;
+  std::vector<NamedStack> heldStacks;
+  auto addStack = [](std::vector<NamedStack>& to,
                      const Inventory::Entry& entry) {
-    for (auto& stack : to) {
-      if (stack.EqualExceptCount(entry)) {
-        stack.count += entry.count;
+    for (auto& named : to) {
+      if (named.stack.EqualExceptCount(entry)) {
+        named.count += entry.count;
         return;
       }
     }
-    to.push_back(entry);
+    to.push_back({ entry, entry.count });
   };
   for (const auto& entry : entries) {
     if (entry.name) {
@@ -155,27 +162,27 @@ std::optional<std::vector<CraftEvent::StockDraw>> PlanInputs(
   // Each named stack is the pack's, after what the crafts being worked take
   // off it, and what both take is held back from a plain input's named pass.
   std::map<uint32_t, uint64_t> namedTaken;
-  for (const auto& stack : heldStacks) {
+  for (const auto& [stack, count] : heldStacks) {
     namedTaken[stack.baseId] +=
-      std::min<uint64_t>(stack.count, StackCount(me.GetInventory(), stack));
+      std::min<uint64_t>(count, StackCount(me.GetInventory(), stack));
   }
-  for (const auto& stack : stacks) {
+  for (const auto& [stack, count] : stacks) {
     const uint64_t has = StackCount(me.GetInventory(), stack);
     uint64_t held = 0;
     for (const auto& other : heldStacks) {
-      if (other.EqualExceptCount(stack)) {
+      if (other.stack.EqualExceptCount(stack)) {
         held += other.count;
       }
     }
-    if (has < held + stack.count) {
+    if (has < held + count) {
       spdlog::warn("CraftService - actor {:#x} holds {} of {:#x} named \"{}\" "
                    "with {} held back for crafts being worked, but the craft "
                    "names {}, so it is refused without asking the gamemode",
                    me.GetFormId(), has, stack.baseId, *stack.name, held,
-                   stack.count);
+                   count);
       return std::nullopt;
     }
-    namedTaken[stack.baseId] += stack.count;
+    namedTaken[stack.baseId] += count;
   }
 
   const auto containers = me.GetOpenBenchStock(workbenchId);

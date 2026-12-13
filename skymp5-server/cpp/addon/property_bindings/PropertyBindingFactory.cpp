@@ -33,6 +33,7 @@
 #include "SpellCastDurationMultBinding.h"
 #include "TemplateChainBinding.h"
 #include "TypeBinding.h"
+#include "ValueAddsBinding.h"
 #include "WorldOrCellDescBinding.h"
 
 std::map<std::string, std::shared_ptr<PropertyBinding>>
@@ -75,6 +76,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["templateChain"] = std::make_shared<TemplateChainBinding>();
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();
   result["respawnPercentages"] = std::make_shared<RespawnPercentagesBinding>();
+  result["valueAdds"] = std::make_shared<ValueAddsBinding>();
   return result;
 }
 

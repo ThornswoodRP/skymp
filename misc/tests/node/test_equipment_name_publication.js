@@ -22,7 +22,8 @@ service.onUpdateEquipmentMessage({message:{idx:123,data:repaired}});
 assert.equal(service.worldModel.forms[0].equipment,repaired,'the real receiver updates names even at the same counter');
 const viewSource=fs.readFileSync(path.join(root,'view/formView.ts'),'utf8');
 const start=viewSource.indexOf('    if (model.equipment) {');
-const end=viewSource.indexOf('    if (FormView.isDisplayingNicknames',start);
+// The equipment branch ends where applyAll draws over the head (drawOverHead, #6254).
+const end=viewSource.indexOf('    this.drawOverHead(refr, model);',start);
 assert(start>=0&&end>start);
 const apply=new Function('model','refr','Actor','isBadMenuShown','Date','applyEquipment',viewSource.slice(start,end));
 const view={eqState:{lastNumChanges:8,lastEqMoment:0},spawnMoment:1};

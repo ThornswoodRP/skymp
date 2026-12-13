@@ -77,6 +77,7 @@ enum class AnimationVariableBool
   kVariable__skymp_isWeapDrawn,
   kVariable_IsBlocking,
   kVariable_IsSneaking,
+  kVariable_IsSprinting,
   kNumVariables
 };
 
@@ -124,6 +125,12 @@ public:
   bool IsActivationBlocked() const;
   bool GetTeleportFlag() const;
 
+  // THORNSWOOD PATCH (Thornswood #6253). A plugin's placed reference, not an
+  // actor, whose change form nothing has written since it was loaded: no
+  // saved change form, no edit since. Every client's own plugins place it
+  // just so, so a client is told nothing of it (PartOne's onSubscribe).
+  bool IsAsThePluginsPlaceIt() const;
+
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
   // anything else at once (SetPosMode says why).
@@ -144,8 +151,11 @@ public:
                 SetAngleMode setAngleMode = SetAngleMode::Other);
   void SetHarvested(bool harvested);
   void SetOpen(bool open);
-  void PutItem(MpActor& actor, const Inventory::Entry& entry);
-  void TakeItem(MpActor& actor, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Each says whether the item moved: false
+  // when the gamemode refused it, a throw when the engine did. The client's
+  // request is answered in ActionListener (AnswerMove).
+  bool PutItem(MpActor& actor, const Inventory::Entry& entry);
+  bool TakeItem(MpActor& actor, const Inventory::Entry& entry);
   void SetRelootTime(std::chrono::system_clock::duration newRelootTime);
   void SetChanceNoneOverride(uint8_t chanceNone);
   void SetCellOrWorld(const FormDesc& worldOrCell);
@@ -232,6 +242,14 @@ public:
   void RemoveItem(uint32_t baseId, uint32_t count, MpObjectReference* target);
   void RemoveItems(const std::vector<Inventory::Entry>& entries,
                    MpObjectReference* target = nullptr);
+  // THORNSWOOD (Thornswood #8405). Throws, as RemoveItems would and with its
+  // words, when this can't give the entries (to target, when there is one):
+  // it holds too few, they are an NPC's inherited gear, or the target can't
+  // take them. Changes nothing. RemoveItems asks it first, and so do the
+  // moves that ask the gamemode, so the gamemode hears only moves that then
+  // happen.
+  void CheckCanGive(const std::vector<Inventory::Entry>& entries,
+                    const MpObjectReference* target = nullptr) const;
   void RemoveAllItems(MpObjectReference* target = nullptr);
   void RelootContainer();
   void RegisterProfileId(int32_t profileId);

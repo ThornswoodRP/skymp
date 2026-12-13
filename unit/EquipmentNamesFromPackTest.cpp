@@ -194,7 +194,8 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   reportWorn("Iron Dagger (Masterwork) (120%)", kTypedNameEnchantment);
   REQUIRE(ac.GetEquipment().inv.entries.size() == 1);
   REQUIRE(ac.GetEquipment().inv.entries[0].name == std::nullopt);
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 4.0f);
+  // Thornswood #8432: times a Nord person's One-Handed 20, 1 + 20 / 200.
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == Catch::Approx(4.4f));
 
   // A real masterwork dagger at 85%, reported at 120%: masterwork, no more.
   ac.SetInventory(
@@ -202,7 +203,8 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   reportWorn("Iron Dagger (Masterwork) (120%)", std::nullopt);
   REQUIRE(ac.GetEquipment().inv.entries[0].name ==
           "Iron Dagger (Masterwork) (85%)");
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == Catch::Approx(4.4f));
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(4.4f * 1.1f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

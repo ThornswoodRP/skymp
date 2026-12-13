@@ -4,8 +4,7 @@
 
 namespace espm {
 
-ENCH::Data ENCH::GetData(
-  CompressedFieldsCache& compressedFieldsCache) const noexcept
+ENCH::Data ENCH::GetData(CompressedFieldsCache& compressedFieldsCache) const
 {
   Data result;
   result.effects = Effects(this).GetData(compressedFieldsCache).effects;

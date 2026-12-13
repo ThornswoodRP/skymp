@@ -3,8 +3,11 @@
 #include "FormCallbacks.h"
 #include "MpActor.h"
 #include "MpForm.h"
+#include "MpChangeForms.h"
 #include "MsgType.h"
 #include "PartOne.h"
+#include "libespm/LoadOrder.h"
+#include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <nlohmann/json.hpp>
 
@@ -360,4 +363,77 @@ TEST_CASE("A form whose Init fails leaves no index and no lookup entry "
   auto& next = worldState.GetFormAt<MpActor>(0xff000003);
   REQUIRE(static_cast<int>(next.GetIdx()) == failedIdx);
   REQUIRE(worldState.LookupFormByIdx(failedIdx) == &next);
+}
+
+TEST_CASE("GetAllForms lists forms made and leaves out forms destroyed after "
+          "its first call",
+          "[WorldState][GetAllForms]")
+{
+  // Thornswood #8316: the first answer for a plugin was kept for the whole
+  // run, so a form made later was never listed and a destroyed one stayed.
+  using espm::PluginSlot;
+  WorldState worldState;
+  worldState.espmFiles = espm::LoadOrder(
+    { "Skyrim.esm", "Beards.esp" },
+    { PluginSlot{ false, 0 }, PluginSlot{ true, 0 } });
+  const auto add = [&](uint32_t id) {
+    worldState.AddForm(std::make_unique<MpObjectReference>(
+                         LocationalData(), FormCallbacks::DoNothing(),
+                         0x00000d62, "STAT"),
+                       id);
+  };
+  const auto sorted = [](const std::shared_ptr<std::vector<uint32_t>>& ids) {
+    REQUIRE(ids);
+    auto res = *ids;
+    std::sort(res.begin(), res.end());
+    return res;
+  };
+
+  add(0xFF000001);
+  add(0xFE000801);
+  add(0x00000d62);
+  const auto createdFirst = worldState.GetAllForms(0xFF);
+  const auto beardsFirst = worldState.GetAllForms(0x100);
+  const auto skyrimFirst = worldState.GetAllForms(0);
+  REQUIRE(sorted(createdFirst) == std::vector<uint32_t>{ 0xFF000001 });
+  REQUIRE(sorted(beardsFirst) == std::vector<uint32_t>{ 0xFE000801 });
+  REQUIRE(sorted(skyrimFirst) == std::vector<uint32_t>{ 0x00000d62 });
+
+  // A form made after the first call is in the second
+  const auto made = worldState.GenerateFormId();
+  add(made);
+  add(0xFE000802);
+  REQUIRE_THAT(*worldState.GetAllForms(0xFF),
+               Catch::Matchers::UnorderedEquals(
+                 std::vector<uint32_t>{ 0xFF000001, made }));
+  REQUIRE(sorted(worldState.GetAllForms(0x100)) ==
+          std::vector<uint32_t>{ 0xFE000801, 0xFE000802 });
+  // Another plugin's list is not changed by it
+  REQUIRE(worldState.GetAllForms(0) == skyrimFirst);
+
+  // A saved ChangeForm waiting for its record is listed once it arrives
+  MpChangeForm deferred;
+  deferred.recType = MpChangeForm::REFR;
+  deferred.formDesc = FormDesc(0x00000d63, "Skyrim.esm");
+  deferred.baseDesc = FormDesc(0x00000d62, "Skyrim.esm");
+  worldState.LoadChangeForm(deferred, FormCallbacks::DoNothing());
+  REQUIRE(sorted(worldState.GetAllForms(0)) ==
+          std::vector<uint32_t>{ 0x00000d62, 0x00000d63 });
+
+  // A destroyed form is gone from the next call
+  worldState.DestroyForm(0xFF000001);
+  worldState.DestroyForm(0xFE000801);
+  REQUIRE(sorted(worldState.GetAllForms(0xFF)) ==
+          std::vector<uint32_t>{ made });
+  REQUIRE(sorted(worldState.GetAllForms(0x100)) ==
+          std::vector<uint32_t>{ 0xFE000802 });
+
+  // A list already handed out is never edited afterwards: the addon gives
+  // the gamemode a view of it, not a copy
+  REQUIRE(sorted(createdFirst) == std::vector<uint32_t>{ 0xFF000001 });
+  REQUIRE(sorted(beardsFirst) == std::vector<uint32_t>{ 0xFE000801 });
+
+  // Nothing changed since the last call: the same list comes back
+  const auto again = worldState.GetAllForms(0xFF);
+  REQUIRE(worldState.GetAllForms(0xFF) == again);
 }

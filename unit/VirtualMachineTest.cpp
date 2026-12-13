@@ -246,3 +246,85 @@ TEST_CASE("Test nested latent calls", "[VirtualMachine]")
 
   REQUIRE(result == VarValue(6));
 }
+
+// THORNSWOOD (Thornswood #8379). RemoveObject did nothing, so the machine
+// kept every object it was given for the life of the server.
+TEST_CASE("RemoveObject lets the machine free the object",
+          "[VirtualMachine][RemoveObject]")
+{
+  auto vm = CreateVirtualMachine();
+
+  auto object = std::make_shared<TestObject>();
+  std::weak_ptr<TestObject> watch = object;
+  vm->AddObject(
+    object,
+    { { "OpcodesTest",
+        std::make_shared<MyScriptVariablesHolder>("OpcodesTest") } });
+  REQUIRE(object->scripts.size() == 1);
+
+  vm->RemoveObject(object);
+  object.reset();
+  REQUIRE(watch.expired());
+}
+
+TEST_CASE("An object never removed stays in the machine",
+          "[VirtualMachine][RemoveObject]")
+{
+  auto vm = CreateVirtualMachine();
+
+  auto object = std::make_shared<TestObject>();
+  std::weak_ptr<TestObject> watch = object;
+  vm->AddObject(
+    object,
+    { { "OpcodesTest",
+        std::make_shared<MyScriptVariablesHolder>("OpcodesTest") } });
+  object.reset();
+  REQUIRE_FALSE(watch.expired());
+}
+
+TEST_CASE("A removed object waiting on a latent call stays until it answers",
+          "[VirtualMachine][RemoveObject]")
+{
+  auto vm = CreateVirtualMachine();
+
+  // OpcodesTest's OnEndState calls Print, made latent here.
+  Viet::Promise<VarValue> pending;
+  int prints = 0;
+  vm->RegisterFunction("", "Print", FunctionType::GlobalFunction,
+                       [&](VarValue, std::vector<VarValue>) {
+                         ++prints;
+                         return VarValue(pending);
+                       });
+
+  auto object = std::make_shared<TestObject>();
+  std::weak_ptr<TestObject> watch = object;
+  vm->AddObject(
+    object,
+    { { "OpcodesTest",
+        std::make_shared<MyScriptVariablesHolder>("OpcodesTest") } });
+  vm->SendEvent(object, "OnEndState", {});
+  REQUIRE(prints == 1);
+
+  vm->RemoveObject(object);
+  object.reset();
+  REQUIRE_FALSE(watch.expired());
+
+  pending.Resolve(VarValue::None());
+  REQUIRE(watch.expired());
+}
+
+TEST_CASE("A value naming a freed object reads as None",
+          "[VirtualMachine][RemoveObject]")
+{
+  auto object = std::make_shared<TestObject>();
+  VarValue value(static_cast<IGameObject*>(object.get()));
+  VarValue copy;
+  copy = value;
+  REQUIRE(static_cast<IGameObject*>(copy) == object.get());
+
+  object.reset();
+  REQUIRE(static_cast<IGameObject*>(value) == nullptr);
+  REQUIRE(static_cast<IGameObject*>(copy) == nullptr);
+  REQUIRE(copy == VarValue::None());
+  REQUIRE_FALSE(static_cast<bool>(copy));
+}

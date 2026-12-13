@@ -36,6 +36,12 @@ Read-only examination of the running executable confirms:
   Its hook preserves RSI/R11 and replays the displaced comparison.
 - Map local update, ID 53112, adds background bit 5 at `+95`. Its hook retains
   the native store at `+9D`. The cursor-bit write at `+53` is untouched.
+- Map clouds, ID 53148, update the cloud scene at `+10E` and immediately
+  flip the same renderer buffer that the unpaused main update advances.
+  In a live session with zero pauses and no native time freeze, our wrapper
+  cancels the extra map flip. The original scene update runs in either case.
+  The independent guard checks the call, its target and the buffer address to
+  avoid changing the map if another mod already owns that call site.
 - Stats input, ID 52518 `+46`, normally rejects worker-thread UI mode. The
   policy bypasses that one gate only in a live world whose UI is now owned by
   the main thread; offline it replays the original AL test and branch.

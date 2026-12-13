@@ -12,6 +12,12 @@ CELL::Data CELL::GetData(CompressedFieldsCache& cache) const noexcept
       if (!std::memcmp(type, "DATA", 4)) {
         // TODO: support size == 1, docs says it is possible in vanila skyrim
         result.flags = *reinterpret_cast<const uint16_t*>(data);
+      } else if (!std::memcmp(type, "XLCN", 4) && size >= 4) {
+        result.locationId = *reinterpret_cast<const uint32_t*>(data);
+      } else if (!std::memcmp(type, "XCLC", 4) && size >= 8) {
+        result.hasGrid = true;
+        result.gridX = *reinterpret_cast<const int32_t*>(data);
+        result.gridY = *reinterpret_cast<const int32_t*>(data + 4);
       }
     },
     cache);

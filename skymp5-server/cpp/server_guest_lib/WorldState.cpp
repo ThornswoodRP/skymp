@@ -8,9 +8,17 @@
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
 #include "PendingSaveBatch.h"
+#include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "Quests.h"
+#include "libespm/ACHR.h"
+#include "libespm/Convert.h"
+#include "libespm/ARMO.h"
 #include "libespm/GroupUtils.h"
+#include "libespm/RACE.h"
+#include "libespm/ScriptData.h"
+#include "SpellcastingRobes.h"
+#include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
 #include "script_classes/PapyrusClassesFactory.h"
@@ -90,6 +98,7 @@ struct RelootTimeForTypesEntry
 
 struct WorldState::Impl
 {
+  std::optional<std::vector<uint32_t>> spellcastingRobes;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -136,6 +145,7 @@ struct WorldState::Impl
   std::shared_ptr<IPapyrusCompatibilityPolicy> policy;
   std::unique_ptr<Quests> quests;
   std::unique_ptr<MagicEffectScripts> magicEffectScripts;
+  std::unique_ptr<GlobalVariables> globalVariables;
   std::unordered_map<uint32_t, MpChangeForm> changeFormsForDeferredLoad;
   bool chunkLoadingInProgress = false;
   bool formLoadingInProgress = false;
@@ -150,6 +160,10 @@ struct WorldState::Impl
     allFormsByModIndexCache;
   std::vector<uint32_t> attachEspmRecordFailures;
   std::optional<std::vector<uint32_t>> placedActorIds;
+  // THORNSWOOD (Thornswood #8376). Placed actors by base, for
+  // CountDeadActorsOfBase.
+  std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>
+    placedActorsByBase;
   std::unordered_set<uint32_t> npcPlacementExclusions;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
@@ -187,6 +201,7 @@ void WorldState::Clear()
     pImpl->merchantTransfers = std::make_shared<MerchantTransferController>(*this);
   }
   forms.clear();
+  pImpl->allFormsByModIndexCache.clear();
   grids.clear();
   formIdxManager.reset();
 }
@@ -209,6 +224,49 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
   pImpl->placedActorIds.reset();
+  pImpl->placedActorsByBase.reset();
+  pImpl->spellcastingRobes.reset();
+}
+
+const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
+{
+  // This is a Thornswood gameplay rule. Other SkyMP worlds keep their rules.
+  if (!HasEspmFile("Thornswood-Content.esp")) {
+    return nullptr;
+  }
+  if (pImpl->spellcastingRobes) {
+    return &*pImpl->spellcastingRobes;
+  }
+  auto& browser = GetEspm().GetBrowser();
+  auto& cache = browser.GetCache();
+  std::vector<uint32_t> robes;
+  for (const auto& lookup : browser.GetDistinctRecordsByType("ARMO")) {
+    if (!lookup.rec || lookup.rec->GetType() != espm::ARMO::kType) {
+      continue;
+    }
+    const auto* armor = static_cast<const espm::ARMO*>(lookup.rec);
+    const auto id = lookup.ToGlobalId(armor->GetId());
+    const auto* editorId = armor->GetEditorId(cache);
+    if (id == 0 || !editorId || !*editorId) {
+      continue;
+    }
+    try {
+      const auto data = armor->GetData(cache);
+      const auto slots = data.bod2.present ? data.bod2.bodyPartFlags
+                                           : data.bodt.bodyPartFlags;
+      const bool clothing = data.bod2.present
+        ? data.bod2.skill == 2
+        : data.bodt.present && data.bodt.skill == 2;
+      if (SpellcastingRobes::IsRobe(editorId, slots, clothing)) {
+        robes.push_back(id);
+      }
+    } catch (const std::runtime_error&) {
+      // A record without usable armor data cannot be a wearable robe.
+    }
+  }
+  std::sort(robes.begin(), robes.end());
+  pImpl->spellcastingRobes = std::move(robes);
+  return &*pImpl->spellcastingRobes;
 }
 
 void WorldState::AttachSaveStorage(
@@ -296,11 +354,13 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
   }
 
   auto it = forms.insert({ formId, std::move(ownedForm) }).first;
+  ForgetAllFormsOf(formId);
 
   if (optionalChangeFormToApply) {
     auto refr = it->second->AsObjectReference();
     if (!refr) {
       forms.erase(it); // Rollback changes due to exception
+      ForgetAllFormsOf(formId);
       throw std::runtime_error(
         "Unable to apply ChangeForm, cast to ObjectReference failed");
     }
@@ -407,9 +467,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
         return;
       }
 
-      const auto rec = espm->GetBrowser().LookupById(appearance.raceId).rec;
-
-      if (!rec || rec->GetType().ToString() != "RACE") {
+      if (!IsLoadedRace(appearance.raceId)) {
         spdlog::warn("Skipping ChangeForm {:x}: bad raceId {:x} in "
                      "appearanceDump",
                      formId, appearance.raceId);
@@ -431,6 +489,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
       }
     } else {
       pImpl->changeFormsForDeferredLoad[formId] = changeForm;
+      ForgetAllFormsOf(formId);
     }
     return;
   }
@@ -677,8 +736,20 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   bool isTree = t == "TREE" &&
     reinterpret_cast<const espm::TREE*>(base.rec)->GetData(cache).resultItem;
 
+  bool activationMarker = false;
+  // Shroud Hearth's toggle lives on a placed XMarker. Only this supported
+  // script shape can opt a static into the same-cell activation graph.
+  if (t == "STAT" && baseId == 0x3b && !data.activationParents.empty()) {
+    espm::ScriptData scripts;
+    record->GetScriptData(&scripts, cache);
+    activationMarker = std::any_of(scripts.scripts.begin(), scripts.scripts.end(),
+      [](const espm::Script& script) {
+        const CIString name(script.scriptName.begin(), script.scriptName.end());
+        return name == CIString("defaultActivateToggleLinkedRefOnce");
+      });
+  }
   if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree) {
+      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());
@@ -976,6 +1047,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
 
   if (!attached) {
     pImpl->attachEspmRecordFailures.push_back(formId);
+    ForgetAllFormsOf(formId);
   }
 
   if (attached) {
@@ -1379,6 +1451,64 @@ MagicEffectScripts& WorldState::GetMagicEffectScripts()
   return *pImpl->magicEffectScripts;
 }
 
+GlobalVariables& WorldState::GetGlobalVariables()
+{
+  if (!pImpl->globalVariables) {
+    pImpl->globalVariables = std::make_unique<GlobalVariables>(*this);
+  }
+  return *pImpl->globalVariables;
+}
+
+uint32_t WorldState::CountDeadActorsOfBase(uint32_t baseId)
+{
+  uint32_t dead = 0;
+  for (auto& [formId, form] : forms) {
+    auto actor = dynamic_cast<MpActor*>(form.get());
+    if (actor && actor->GetBaseId() == baseId && actor->IsDead()) {
+      ++dead;
+    }
+  }
+  if (!espm) {
+    return dead;
+  }
+
+  auto& br = espm->GetBrowser();
+  if (!pImpl->placedActorsByBase) {
+    pImpl->placedActorsByBase.emplace();
+    for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
+      auto achr = espm::Convert<espm::ACHR>(lookup.rec);
+      if (!achr) {
+        continue;
+      }
+      const auto base = lookup.ToGlobalId(achr->GetData(GetEspmCache()).baseId);
+      (*pImpl->placedActorsByBase)[base].push_back(
+        lookup.ToGlobalId(achr->GetId()));
+    }
+  }
+
+  // A placed actor that is not loaded is as its saved state says, and with
+  // none, as its record says.
+  auto it = pImpl->placedActorsByBase->find(baseId);
+  if (it == pImpl->placedActorsByBase->end()) {
+    return dead;
+  }
+  for (auto refId : it->second) {
+    if (forms.count(refId)) {
+      continue;
+    }
+    auto saved = pImpl->changeFormsForDeferredLoad.find(refId);
+    if (saved != pImpl->changeFormsForDeferredLoad.end()) {
+      dead += saved->second.isDead ? 1 : 0;
+      continue;
+    }
+    auto achr = espm::Convert<espm::ACHR>(br.LookupById(refId).rec);
+    if (achr && achr->StartsDead()) {
+      ++dead;
+    }
+  }
+  return dead;
+}
+
 MpActor* WorldState::FindDefaultActor(int32_t stackId) const
 {
   return pImpl->policy->FindDefaultActor(stackId);
@@ -1431,6 +1561,19 @@ const std::set<MpObjectReference*>& WorldState::GetLoadedNeighborsByPosition(
     [](decltype(state)& value) { *value.first = value.second; }, state);
   pImpl->chunkLoadingInProgress = true;
   return GetNeighborsByPosition(cellOrWorld, cellX, cellY);
+}
+
+WorldState::ChunkDiscoveryDeferral::ChunkDiscoveryDeferral(
+  WorldState& worldState)
+  : inProgress(worldState.pImpl->chunkLoadingInProgress)
+  , previous(worldState.pImpl->chunkLoadingInProgress)
+{
+  inProgress = true;
+}
+
+WorldState::ChunkDiscoveryDeferral::~ChunkDiscoveryDeferral()
+{
+  inProgress = previous;
 }
 
 size_t WorldState::PrepareNpcLoad()
@@ -1542,15 +1685,32 @@ WorldState::NpcLoadBatch WorldState::LoadNpcBatch(size_t cursor, size_t limit)
   return result;
 }
 
+namespace {
+// GetAllForms' modIndex is a form id's top byte: a full plugin's index, 0x00
+// to 0xFD, or 0xFF for the forms the server made. Thornswood #1715: a light
+// plugin has no top byte of its own, every light form has 0xFE there, so a
+// light plugin is 0x100 + its light index, the index SKSE's Game.GetModName
+// takes for it (CallNativeApi.cpp, kLightModOffset).
+constexpr uint32_t kLightModOffset = 0x100;
+
+uint32_t AllFormsModIndexOf(uint32_t formId)
+{
+  const auto topByte = formId >> 24;
+  if (topByte == espm::PluginSlot::kLightTopByte) {
+    return kLightModOffset + ((formId >> 12) & 0xFFF);
+  }
+  return topByte;
+}
+}
+
+void WorldState::ForgetAllFormsOf(uint32_t formId)
+{
+  pImpl->allFormsByModIndexCache.erase(AllFormsModIndexOf(formId));
+}
+
 std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
   uint32_t modIndex)
 {
-  // modIndex is a form id's top byte: a full plugin's index, 0x00 to 0xFD,
-  // or 0xFF for the forms the server made. Thornswood #1715: a light plugin
-  // has no top byte of its own, every light form has 0xFE there, so a light
-  // plugin is 0x100 + its light index, the index SKSE's Game.GetModName
-  // takes for it (CallNativeApi.cpp, kLightModOffset).
-  constexpr uint32_t kLightModOffset = 0x100;
   const bool light = modIndex >= kLightModOffset &&
     modIndex < kLightModOffset + espm::PluginSlot::kMaxLightPlugins;
   if (!light &&
@@ -1559,13 +1719,12 @@ std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
     return nullptr;
   }
   const auto inMod = [&](uint32_t formId) {
-    if (light) {
-      return (formId >> 24) == espm::PluginSlot::kLightTopByte &&
-        ((formId >> 12) & 0xFFF) == modIndex - kLightModOffset;
-    }
-    return (formId >> 24) == modIndex;
+    return AllFormsModIndexOf(formId) == modIndex;
   };
 
+  // The answer is kept until a form of this plugin is added or removed
+  // (ForgetAllFormsOf). A caller keeps the list it was given: a later change
+  // makes a new list and never edits one handed out.
   auto& resCache = pImpl->allFormsByModIndexCache[modIndex];
 
   if (!resCache) {
@@ -1626,6 +1785,12 @@ espm::Loader& WorldState::GetEspm() const
 bool WorldState::HasEspm() const
 {
   return !!espm;
+}
+
+bool WorldState::IsLoadedRace(uint32_t raceId) const
+{
+  return espm && espm::Convert<espm::RACE>(
+    espm->GetBrowser().LookupById(raceId).rec) != nullptr;
 }
 
 espm::CompressedFieldsCache& WorldState::GetEspmCache()

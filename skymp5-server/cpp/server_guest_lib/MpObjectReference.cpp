@@ -358,6 +358,8 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
     variable = AnimationVariableBool::kVariable_IsBlocking;
   } else if (!Utils::stricmp(name, "IsSneaking")) {
     variable = AnimationVariableBool::kVariable_IsSneaking;
+  } else if (!Utils::stricmp(name, "IsSprinting")) {
+    variable = AnimationVariableBool::kVariable_IsSprinting;
   }
 
   if (variable == AnimationVariableBool::kInvalidVariable) {
@@ -372,7 +374,7 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
 
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
-  if (pImpl->primitive) {
+  if (pImpl->primitive && !IsDisabled()) {
     return Primitive::IsInside(point, pImpl->primitive->polygonProc);
   }
   return false;
@@ -512,6 +514,10 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
             activationSource.GetFormId();
         });
       if (it == data.activationParents.end()) {
+        if (GetBaseType() == "STAT") {
+          throw std::runtime_error(
+            "This static can be activated only by its authored parent");
+        }
         if (data.isParentActivationOnly) {
           throw std::runtime_error(
             "Only activation parents can activate this object");
@@ -638,7 +644,9 @@ void MpObjectReference::SetPos(const NiPoint3& newPos, SetPosMode setPosMode)
       const auto set = *primitivesWeAreInside;
 
       for (MpObjectReference* emitterRefr : set) {
-        emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        if (!emitterRefr->IsDisabled()) {
+          emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        }
       }
     }
   }
@@ -696,7 +704,7 @@ void MpObjectReference::SetOpen(bool open)
   }
 }
 
-void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -706,11 +714,14 @@ void MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
     throw std::runtime_error(err.str());
   }
 
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  ac.CheckCanGive({ e }, this);
+
   PutItemEvent putItemEvent(&ac, this, e);
-  putItemEvent.Fire(GetParent());
+  return putItemEvent.Fire(GetParent());
 }
 
-void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
+bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
   if (this->occupant != &ac) {
@@ -736,8 +747,11 @@ void MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
     }
   }
 
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  CheckCanGive({ e }, &ac);
+
   TakeItemEvent takeItemEvent(&ac, this, e);
-  takeItemEvent.Fire(GetParent());
+  return takeItemEvent.Fire(GetParent());
 }
 
 void MpObjectReference::SetRelootTime(
@@ -1231,8 +1245,9 @@ void MpObjectReference::RemoveItem(uint32_t baseId, uint32_t count,
   RemoveItems({ { baseId, count } }, target);
 }
 
-void MpObjectReference::RemoveItems(
-  const std::vector<Inventory::Entry>& entries, MpObjectReference* target)
+void MpObjectReference::CheckCanGive(
+  const std::vector<Inventory::Entry>& entries,
+  const MpObjectReference* target) const
 {
   // Keep inherited gear in the authoritative inventory for combat, but refuse
   // to turn it into somebody else's goods, even with an exact stack request.
@@ -1243,14 +1258,24 @@ void MpObjectReference::RemoveItems(
         throw std::runtime_error("Inherited NPC equipment cannot be transferred");
     }
   }
-  // Refused before the source gives anything up, so a target that can't
-  // take the entries leaves both as they were.
+  // THORNSWOOD (Thornswood #8405). Throws RemoveItems's own words when this
+  // holds too few, on a copy, so nothing changes.
+  Inventory(GetInventory()).RemoveItems(entries);
   if (target && !target->GetInventory().CanAddItems(entries)) {
     throw std::runtime_error(fmt::format(
       "MpObjectReference::RemoveItems - {:#x} can't take the entries from "
       "{:#x}: a stack would pass its limit",
       target->GetFormId(), GetFormId()));
   }
+}
+
+void MpObjectReference::RemoveItems(
+  const std::vector<Inventory::Entry>& entries, MpObjectReference* target)
+{
+  // Refused before the source gives anything up, so a target that can't
+  // take the entries leaves both as they were.
+  CheckCanGive(entries, target);
+  const auto actor = AsActor();
 
   // THORNSWOOD (Thornswood #6717). The record loses, in the same edit, any
   // worn piece the pack no longer holds. See
@@ -1783,6 +1808,10 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         FormDesc::FromFormId(formId, GetParent()->espmFiles);
     },
     mode);
+  // THORNSWOOD PATCH (Thornswood #6253). Naming itself is not a change to
+  // the reference. A saved change form applied after this (WorldState::
+  // AddForm, LoadForm) is one, and marks it again.
+  ForgetIdentityEdit();
 
   auto refrId = GetFormId();
   if (parent->HasEspm() && IsEspmForm() && !AsActor()) {
@@ -1797,6 +1826,11 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         { refrId, info.delay });
     }
   }
+}
+
+bool MpObjectReference::IsAsThePluginsPlaceIt() const
+{
+  return IsEspmForm() && !AsActor() && !HasBeenEdited();
 }
 
 bool MpObjectReference::IsLocationSavingNeeded() const
@@ -2742,6 +2776,12 @@ void MpObjectReference::BeforeDestroy()
   MpForm::BeforeDestroy();
 
   RemoveFromGridAndUnsubscribeAll();
+
+  // THORNSWOOD (Thornswood #8379). The script machine was given this
+  // reference's object in InitScripts; it lets go of it with the reference.
+  if (pImpl->scriptState) {
+    GetParent()->GetPapyrusVm().RemoveObject(ToGameObject());
+  }
 }
 
 float MpObjectReference::GetTotalItemWeight() const

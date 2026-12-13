@@ -19,5 +19,6 @@ constexpr uint32_t kWheat = 0x4b0ba;              // 3eb15 3eaf3 73f2c 10de5f
 
 // Magic effects
 constexpr uint32_t kRestoreHealth = 0x3eb15;
+constexpr uint32_t kDamageHealth = 0x3eb42; // AlchDamageHealth
 constexpr uint32_t kFortifyHealth = 0x3eaf3;
 constexpr uint32_t kResistMagic = 0x39e51;

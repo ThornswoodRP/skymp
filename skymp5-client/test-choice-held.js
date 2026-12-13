@@ -14,7 +14,8 @@
 //   3. leaves its focus and its visibility alone on Escape, F6 and F2;
 //   4. hides it for the console, as before, and shows it with the mouse on it
 //      again when the console closes.
-// And once the choice is not held, every one of them is as before.
+// Outside the choice these events work as before. The tests for #8597 also
+// cover the separate visibility and focus responsibilities on the native map.
 //
 // WHAT THIS RUNS. The real browserService.ts, its TypeScript types taken off,
 // over a stand-in sp.browser and controller that record every call.
@@ -89,10 +90,10 @@ const stubs = {
 const BrowserService = load(BROWSER, stubs).BrowserService;
 
 
-function rig() {
+function rig(chooseAtMenu = true) {
   const w = { calls: [], shown: true, focused: true, handlers: {}, keys: [] };
   const sp = {
-    settings: { 'skymp5-client': { gameData: { chooseAtMenu: true, profileId: 7 } } },
+    settings: { 'skymp5-client': { gameData: { chooseAtMenu, profileId: 7 } } },
     browser: {
       setVisible: function (v) { w.calls.push('visible ' + v); w.shown = v; },
       isVisible: function () { return w.shown; },
@@ -165,6 +166,62 @@ delete globalThis.__thornswoodChoiceHeld;
 const c = rig();
 c.open('Main Menu');
 yes('unsaid: the main menu hides the page, as before', c.shown === false);
+
+// #8597: the Thornswood front draws the calendar over the native map.
+const map = rig();
+map.focused = false;
+map.open('MapMenu');
+yes('Thornswood: opening the map leaves browser visibility with the front', map.calls.length === 0);
+map.key(KEY.F6);
+map.key(KEY.Enter);
+yes('Thornswood: the map still keeps F6 and Enter from taking focus', map.focused === false);
+map.key(KEY.F2);
+yes('Thornswood: the browser toggle leaves the open map alone', map.calls.length === 0);
+map.open('HUD Menu');
+map.close('HUD Menu');
+yes('Thornswood: a HUD menu transition leaves map visibility with the front', map.calls.length === 0);
+map.open('Fader Menu');
+map.close('Fader Menu');
+map.open('Loading Menu');
+map.close('Loading Menu');
+yes('Thornswood: a native fade or load leaves map visibility with the front', map.calls.length === 0);
+map.close('MapMenu');
+yes('Thornswood: closing the map leaves browser visibility with the front', map.calls.length === 0);
+map.key(KEY.F6);
+yes('Thornswood: F6 can take browser focus again after the map closes', map.focused === true);
+
+const overlapping = rig();
+overlapping.open('MapMenu');
+overlapping.clear();
+overlapping.open('InventoryMenu');
+yes('Thornswood: the inventory can still hide the browser over the open map',
+  overlapping.calls.join(',') === 'visible false');
+overlapping.clear();
+overlapping.close('MapMenu');
+yes('Thornswood: closing the map does not show the browser over the inventory', overlapping.calls.length === 0);
+overlapping.close('InventoryMenu');
+yes('Thornswood: closing the last blocking menu restores the browser normally',
+  overlapping.calls.join(',') === 'visible true');
+
+const mapRemains = rig();
+mapRemains.open('InventoryMenu');
+mapRemains.open('MapMenu');
+mapRemains.clear();
+mapRemains.close('InventoryMenu');
+mapRemains.close('MapMenu');
+yes('Thornswood: after an overlapping menu closes the front handles the remaining map and its close',
+  mapRemains.calls.length === 0);
+
+const genericMap = rig(false);
+genericMap.clear();
+genericMap.focused = false;
+genericMap.open('MapMenu');
+genericMap.key(KEY.F6);
+genericMap.key(KEY.Enter);
+yes('other clients: the map still keeps F6 and Enter from taking focus', genericMap.focused === false);
+genericMap.close('MapMenu');
+yes('other clients: the map still hides and restores the browser',
+  genericMap.calls.join(',') === 'visible false,visible true');
 
 console.log('');
 console.log(pass + ' passed, ' + fail + ' failed');
