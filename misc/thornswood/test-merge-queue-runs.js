@@ -22,6 +22,8 @@
 //   - the push build (build), which writes the library cache, signs and
 //     keeps the engine Thornswood records, able to run in the queue;
 //   - client-view-tests, which no rule requires, run in the queue too;
+//   - build-pr allowed longer than 135 minutes, which the queue's own wait
+//     for a check (150, in Thornswood's record) must stay above;
 //   - build-pr in the queue without its first step asking whether the queue
 //     still holds the group (Thornswood #8906), or keeping its artifact;
 //   - the Release note check not reading the pull request the queue's branch
@@ -93,6 +95,8 @@ yes('    and stops only on git\'s "no such ref" (2), not on a failed read',
   /\$code -eq 2\)[^\n]*exit 1/.test(String(first.run || '')) && /so the build goes on"\s*\n\s*exit 0/.test(String(first.run || '')));
 const keep = steps.find(s => isObj(s) && s.name === 'Keep the build Thornswood records');
 yes('  build-pr keeps no artifact from the queue', !!keep && offQueue(keep.if));
+yes('  build-pr may run no longer than 135 minutes, which the queue waits beyond (Thornswood\'s record, 150)',
+  isObj(jobs['build-pr']) && Number(jobs['build-pr']['timeout-minutes']) > 0 && Number(jobs['build-pr']['timeout-minutes']) <= 135);
 const perms = (isObj(jobs['build-pr']) && jobs['build-pr'].permissions) || {};
 yes('  build-pr in the queue reads packages and writes none', perms.packages === 'read');
 
