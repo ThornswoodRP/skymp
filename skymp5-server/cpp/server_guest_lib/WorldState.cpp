@@ -18,6 +18,7 @@
 #include "libespm/RACE.h"
 #include "libespm/ScriptData.h"
 #include "SpellcastingRobes.h"
+#include "WorldGround.h"
 #include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -98,6 +99,7 @@ struct RelootTimeForTypesEntry
 
 struct WorldState::Impl
 {
+  WorldGround ground;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
@@ -1870,6 +1872,22 @@ espm::CompressedFieldsCache& WorldState::GetEspmCache()
     throw std::runtime_error("No espm cache found");
   }
   return *espmCache;
+}
+
+std::optional<float> WorldState::LowestGround(uint32_t cellOrWorld,
+                                              const NiPoint3& pos)
+{
+  if (!espm) {
+    return std::nullopt;
+  }
+  return pImpl->ground.Lowest(espm->GetBrowser(), cellOrWorld, pos);
+}
+
+void WorldState::ReadWorldGround()
+{
+  if (espm) {
+    pImpl->ground.Read(espm->GetBrowser());
+  }
 }
 
 IScriptStorage* WorldState::GetScriptStorage() const

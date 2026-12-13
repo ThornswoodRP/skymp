@@ -546,6 +546,9 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       ScriptStorageFactory::Create(serverSettings));
 
     partOne->AttachEspm(espm);
+    // THORNSWOOD (Thornswood #8935). The movement check reads the bottom of
+    // the world; read here, before any connection, not on the server loop.
+    partOne->worldState.ReadWorldGround();
     partOne->animationSystem.Init(&partOne->worldState);
 
     if (conditionsEvaluatorSettings.is_object()) {
