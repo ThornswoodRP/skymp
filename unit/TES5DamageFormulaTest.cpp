@@ -511,10 +511,11 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
           Catch::Approx(3.8992f));
 
-  // Below 120% is a plain piece, and a piece carried at 120% gives nothing.
+  // From 100% to 119% is a plain piece, and a piece carried at 120% gives
+  // nothing.
   Equipment worse;
   worse.inv.entries.push_back(
-    Inventory::Entry(77382, 1, WornNamed("Iron Gauntlets (85%)")));
+    Inventory::Entry(77382, 1, WornNamed("Iron Gauntlets (119%)")));
   worse.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
   {
     Inventory::ExtraData carried;
@@ -524,6 +525,66 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   ac.SetEquipment(worse);
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult ==
           Catch::Approx(3.904f));
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+TEST_CASE("THORNSWOOD: a worn piece loses up to a quarter as it wears below "
+          "100%",
+          "[TES5DamageFormula]")
+{
+  // Thornswood #8611, Patrick's answer C on 13 December 2026.
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+
+  HitData hitData;
+  hitData.target = 0x14;
+  hitData.aggressor = 0x14;
+  hitData.source = 0x0001397E; // iron dagger 4 damage
+
+  TES5DamageFormula formula{};
+  auto with = [&](std::vector<Inventory::Entry> entries) {
+    Equipment eq;
+    eq.inv.entries = std::move(entries);
+    ac.SetEquipment(eq);
+    return formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult;
+  };
+  auto dagger = [&](const char* name) {
+    return with({ Inventory::Entry(0x1397E, 1, WornNamed(name)) });
+  };
+
+  REQUIRE(dagger("Iron Dagger (100%)") == Catch::Approx(4.0f));
+  REQUIRE(dagger("Iron Dagger (99%)") == Catch::Approx(3.99f));
+  REQUIRE(dagger("Iron Dagger (85%)") == Catch::Approx(3.85f));
+  REQUIRE(dagger("Iron Dagger (50%)") == Catch::Approx(3.5f));
+  REQUIRE(dagger("Iron Dagger (0%)") == Catch::Approx(3.0f));
+  // With its quality: 4 * 1.1 * 0.875 = 3.85
+  REQUIRE(dagger("Iron Dagger (Masterwork) (50%)") == Catch::Approx(3.85f));
+  // Two of the same dagger, one in each hand: the hit counts as the weaker.
+  REQUIRE(
+    with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (120%)")),
+           Inventory::Entry(0x1397E, 1,
+                            WornNamed("Iron Dagger (0%)", true)) }) ==
+    Catch::Approx(3.0f));
+
+  // Armour: 77382 = 0x12e46 Iron Gauntlets and 77387 = 0x12e4b Iron Boots,
+  // rating 10 each, against the same dagger.
+  auto gauntlets = [&](const char* name) {
+    Equipment eq;
+    eq.inv.entries.push_back(Inventory::Entry(77382, 1, WornNamed(name)));
+    eq.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
+    ac.SetEquipment(eq);
+    hitData.source = 0x0001397E;
+    return formula.CalculateDamage(ac, ac, hitData) / kNordOneHandedMult;
+  };
+  // 10 * 0.875 + 10 = 18.75 -> 4 * 0.01 * (100 - 18.75 * .12) = 3.91
+  REQUIRE(gauntlets("Iron Gauntlets (50%)") == Catch::Approx(3.91f));
+  // 10 * 0.75 + 10 = 17.5 -> 4 * 0.01 * (100 - 17.5 * .12) = 3.916
+  REQUIRE(gauntlets("Iron Gauntlets (0%)") == Catch::Approx(3.916f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -562,9 +623,10 @@ TEST_CASE("THORNSWOOD: a crude or masterwork weapon does a tenth less or more "
   REQUIRE(with({ Inventory::Entry(
             0x1397E, 1, WornNamed("Iron Dagger (Masterwork) (120%)")) }) ==
           Catch::Approx(4.62f));
+  // Crude, and worn to 85%: 4 * 0.9 * (1 - 0.25 * 0.15) = 3.465
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
                                   WornNamed("Iron Dagger (Crude) (85%)")) }) ==
-          Catch::Approx(3.6f));
+          Catch::Approx(3.465f));
   // A Master Weaver's mark in front changes nothing.
   REQUIRE(
     with({ Inventory::Entry(
