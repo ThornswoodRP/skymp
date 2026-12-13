@@ -1032,3 +1032,72 @@ TEST_CASE("LateMerchantCallbackDoesNotUseDestroyedWorld", "[merchant-lifetime-re
   REQUIRE_NOTHROW(storage->Tick());
   REQUIRE_FALSE(static_cast<bool>(storage->completion));
 }
+
+// THORNSWOOD (Thornswood #8404). An item that is its own reference (a quest
+// made it) is sold and bought as an item; its reference goes with it.
+TEST_CASE("An item with its own reference keeps it through a merchant trade",
+          "[merchant-transfer][espm]")
+{
+  PartOne server;
+  AttachSkyrimFiles(server);
+  auto storage = std::make_shared<MerchantFileStorage>();
+  server.AttachSaveStorage(storage);
+  auto& world = server.worldState;
+  auto& human = AddCustomer(server, 0xff000abc);
+  auto& merchant = AddMerchant(server, 0xff000def);
+
+  constexpr uint32_t kItemRef = 0xff000a01;
+  world.AddForm(std::make_unique<MpObjectReference>(
+                  LocationalData{ human.GetPos(), { 0, 0, 0 },
+                                  human.GetCellOrWorld() },
+                  server.CreateFormCallbacks(), kGoods, "WEAP"),
+                kItemRef);
+  auto& item = world.GetFormAt<MpObjectReference>(kItemRef);
+  item.Disable();
+  Inventory::ExtraData own;
+  own.reference = kItemRef;
+  human.AddItems({ Inventory::Entry(kGoods, 1, own) });
+  REQUIRE(world.GetItemHolder(kItemRef) == human.GetFormId());
+
+  // The human sells it; the gamemode names it by what it is.
+  auto& transfers = world.GetMerchantTransfers();
+  auto sale = transfers.Begin(human, merchant, Goods(1), Purse(5),
+                              human.GetInventory().WithoutReferences(),
+                              human.GetInventoryReceiptDump(), 1);
+  REQUIRE(sale.ok);
+  REQUIRE(transfers.CommitHumanDebit(human, sale.offerId).ok);
+  // Handed to the merchant, not used up.
+  REQUIRE(human.GetInventory().References().empty());
+  REQUIRE(world.GetItemHolder(kItemRef) == merchant.GetFormId());
+  REQUIRE_FALSE(item.IsDeleted());
+  CompleteSave(server, *storage);
+  REQUIRE(transfers.ReleaseQuarantine(human, merchant, sale.offerId).ok);
+  CompleteSave(server, *storage);
+  REQUIRE(transfers.Find(sale.offerId)->state ==
+          MerchantTransferController::State::Durable);
+  REQUIRE(merchant.GetInventory().GetItemCount(kGoods) == 2);
+  REQUIRE(merchant.GetInventory().References() ==
+          std::vector<uint32_t>{ kItemRef });
+  REQUIRE(world.GetItemHolder(kItemRef) == merchant.GetFormId());
+  REQUIRE(human.GetInventory().GetItemCount(kGold) == 45);
+
+  // Bought back with the merchant's other one: the plain one goes first,
+  // then the item with its reference.
+  auto purchase = transfers.Begin(human, merchant, Purse(10), Goods(2),
+                                  human.GetInventory().WithoutReferences(),
+                                  human.GetInventoryReceiptDump(), 3);
+  REQUIRE(purchase.ok);
+  REQUIRE(transfers.CommitHumanDebit(human, purchase.offerId).ok);
+  CompleteSave(server, *storage);
+  REQUIRE(transfers.ReleaseQuarantine(human, merchant, purchase.offerId).ok);
+  CompleteSave(server, *storage);
+  REQUIRE(transfers.Find(purchase.offerId)->state ==
+          MerchantTransferController::State::Durable);
+  REQUIRE(merchant.GetInventory().GetItemCount(kGoods) == 0);
+  REQUIRE(human.GetInventory().GetItemCount(kGoods) == 2);
+  REQUIRE(human.GetInventory().References() ==
+          std::vector<uint32_t>{ kItemRef });
+  REQUIRE(world.GetItemHolder(kItemRef) == human.GetFormId());
+  REQUIRE_FALSE(item.IsDeleted());
+  REQUIRE(item.IsDisabled());
+}
