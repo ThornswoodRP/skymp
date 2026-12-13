@@ -1,6 +1,8 @@
 #pragma once
 #include "Inventory.h"
 #include "MpActor.h"
+#include "Quests.h"
+#include "WorldState.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -55,6 +57,9 @@ public:
     Inventory humanAfterCredit;
     Inventory expectedMerchantInventory;
     Inventory merchantAfter;
+    // Thornswood #8404: the items with their own reference the debit took
+    // from the human, kept on those items in the merchant's pack.
+    Inventory carried;
     std::string expectedHumanReceipt;
     std::string submittedReceipt;
     std::string finalReceipt;
@@ -159,10 +164,18 @@ public:
     }.dump();
     offer.expectedMerchantInventory = merchant.GetInventory();
     offer.humanAfterDebit = expectedHumanInventory;
-    if (human.GetInventory().ToJson() != expectedHumanInventory.ToJson() ||
+    // Thornswood #8404: the gamemode is shown the pack without references.
+    if (human.GetInventory().WithoutReferences().ToJson() !=
+          expectedHumanInventory.ToJson() ||
         human.GetInventoryReceiptDump() != expectedHumanReceipt ||
         !EntriesAreSafe(offer.expectedMerchantInventory, result.reason) ||
         !ApplyDelta(offer.humanAfterDebit, Inventory{}, humanDebit, result.reason)) {
+      return result;
+    }
+    // Thornswood #8424: the game does not sell an item a running quest
+    // keeps as a quest object.
+    if (QuestObjectInDebit(human, offer.humanAfterDebit)) {
+      result.reason = "a quest object is not sold";
       return result;
     }
     offer.humanAfterCredit = offer.humanAfterDebit;
@@ -217,6 +230,17 @@ public:
       return result;
     }
 
+    // Thornswood #8404: an item with its own reference that the debit takes
+    // goes to the merchant with its reference (handed over now, held in the
+    // merchant's pack once the transfer completes).
+    offer->carried = Inventory::ReferencesGone(
+      human.GetInventory(),
+      Inventory::KeepReferences(human.GetInventory(), after));
+    if (worldState.GetQuests().HasQuestObject(offer->carried.entries)) {
+      result.reason = "a quest object is not sold";
+      return result;
+    }
+
     bool swapped = false;
     // Preserve the attempt when a notification throws after the native edit.
     offer->submittedReceipt = offer->preparedDebitReceipt;
@@ -225,7 +249,9 @@ public:
       swapped = human.CompareAndSetInventory(offer->expectedHumanInventory,
                                               offer->expectedHumanReceipt,
                                               after,
-                                              offer->expectedHumanSequence);
+                                              offer->expectedHumanSequence,
+                                              nullptr, Inventory(),
+                                              offer->merchantFormId);
     } catch (const std::exception& error) {
       offer->state = State::Refused;
       result.reason = error.what();
@@ -309,6 +335,11 @@ public:
                     result.reason)) {
       return result;
     }
+    // Thornswood #8404: the items the human gave keep their references in
+    // the merchant's pack, and the items the merchant gives keep theirs in
+    // the human's.
+    merchantNext = Inventory::KeepReferences(offer->carried, merchantNext);
+    const Inventory sold = Inventory::ReferencesGone(merchantBefore, merchantNext);
     if (!FitsSnapshot(merchantNext, result.reason)) {
       return result;
     }
@@ -323,7 +354,8 @@ public:
       try {
         credited = human.CompareAndSetInventory(offer->humanAfterDebit,
                                                  offer->submittedReceipt,
-                                                 humanNext, creditSequence);
+                                                 humanNext, creditSequence,
+                                                 nullptr, sold);
       } catch (const std::exception& error) {
         offer->state = State::Refused;
         result.reason = error.what();
@@ -372,9 +404,10 @@ private:
         if (!form) continue;
         if (form->formDesc == offer.humanDesc && form->profileId == offer.humanProfileId &&
             form->dynamicFields.GetValueDump(MpObjectReference::kInventoryReceiptProperty) == offer.finalReceipt &&
-            form->inv.ToJson() == offer.humanAfterCredit.ToJson()) humanSaved = true;
+            form->inv.WithoutReferences().ToJson() == offer.humanAfterCredit.ToJson()) humanSaved = true;
         if (form->formDesc == offer.merchantDesc && form->profileId <= 0 &&
-            form->inv.ToJson() == offer.merchantAfter.ToJson()) {
+            form->inv.WithoutReferences().ToJson() ==
+              offer.merchantAfter.WithoutReferences().ToJson()) {
           merchantSaved = true;
           merchantProfileId = form->profileId;
         }
@@ -466,6 +499,20 @@ private:
       state == State::Refused || state == State::Offline;
   }
 
+  // Whether the debit, leaving the human afterDebit, takes an item a running
+  // quest keeps as a quest object (Thornswood #8424).
+  bool QuestObjectInDebit(const MpActor& human, const Inventory& afterDebit)
+  {
+    const auto& held = human.GetInventory();
+    if (held.References().empty()) {
+      return false;
+    }
+    return worldState.GetQuests().HasQuestObject(
+      Inventory::ReferencesGone(held,
+                                Inventory::KeepReferences(held, afterDebit))
+        .entries);
+  }
+
   static bool EntriesAreSafe(const Inventory& inventory, std::string& reason)
   {
     for (const auto& entry : inventory.entries) {
@@ -510,6 +557,18 @@ private:
         reason = "invalid transfer entry";
         return false;
       }
+    }
+    // Thornswood #8404: a spent entry names an item by what it is, so it
+    // takes the stacks that match it exactly first, then the items that
+    // differ from it only in their own reference.
+    std::vector<Inventory::Entry> resolved;
+    try {
+      resolved = inventory.ResolveReferences(remove.entries);
+    } catch (const std::exception&) {
+      reason = "not enough items for the transfer";
+      return false;
+    }
+    for (const auto& spent : resolved) {
       uint32_t left = spent.count;
       for (auto& have : inventory.entries) {
         if (have.count == 0 || !have.EqualExceptCount(spent)) {
