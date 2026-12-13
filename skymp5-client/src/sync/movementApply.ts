@@ -62,7 +62,8 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
     ac.setHeadTracking(false);
   }
 
-  // ac.stopCombat();
+  // THORNSWOOD (Thornswood #8574): no stopCombat here. A person's character
+  // never starts Skyrim's combat at all (PersonCombat in skyrim-platform).
   ac.blockActivation(true);
 
   keepOffsetFromActor(ac, m);

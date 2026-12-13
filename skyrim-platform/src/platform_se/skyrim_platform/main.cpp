@@ -16,6 +16,8 @@
 #include "InteractionLoadCancel.h"
 #include "DrawGroupTrace.h"
 #include "FurnitureLoadClear.h"
+#include "PersonBases.h"
+#include "PersonCombat.h"
 #include "PickpocketPrompt.h"
 #include "SpeedMultHandler.h"
 #include "Hooks.h"
@@ -224,9 +226,15 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before anything is drawn: names what fills the game's 512 draw groups
   // when a pass reaches half of them (Thornswood #8967). Measures only.
   DrawGroupTrace::Install();
+  // Before any form is made or destroyed, so the engine can tell a person's
+  // character from an NPC (Thornswood #8331, #8574).
+  PersonBases::Install();
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();
+  // Before any actor's AI runs, so a person's character never starts
+  // Skyrim's combat (Thornswood #8574).
+  PersonCombat::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).
