@@ -2,8 +2,6 @@
 #include "PickpocketPromptPatch.h"
 
 #include <atomic>
-#include <mutex>
-#include <unordered_set>
 
 // Thornswood #8331. Why, and what the bytes are:
 // platform_lib/PickpocketPromptPatch.h.
@@ -11,33 +9,6 @@ namespace {
 namespace P = PickpocketPromptPatch;
 SKSE::Trampoline g_trampoline("Pickpocket prompt");
 std::atomic_bool g_installed{ false };
-
-// The bases CreateNpc made for people. Never freed: the game destroys forms
-// as it quits, after statics may be gone, and the destructor below runs then.
-struct PersonBases
-{
-  std::mutex m;
-  std::unordered_set<const RE::TESNPC*> bases;
-};
-PersonBases& Bases()
-{
-  static auto* bases = new PersonBases;
-  return *bases;
-}
-
-// The person's base goes with the form, so a later form at the same address
-// is never taken for it. TESNPC's slot 0 is its scalar deleting destructor.
-using Destroy = void* (*)(RE::TESNPC* npc, std::uint32_t flags);
-Destroy g_destroy = nullptr;
-void* DestroyNpc(RE::TESNPC* npc, std::uint32_t flags)
-{
-  {
-    auto& b = Bases();
-    std::lock_guard l(b.m);
-    b.bases.erase(npc);
-  }
-  return g_destroy(npc, flags);
-}
 
 // Called from GetActivateText once the game's own three pickpocket checks
 // have passed, with the actor the player looks at. Whether the game's own
@@ -47,23 +18,13 @@ void* DestroyNpc(RE::TESNPC* npc, std::uint32_t flags)
 // look at a person, and Skyrim's own Pickpocket line goes. So no actor
 // offers it: every one goes to +0x307, where a race that cannot be
 // pickpocketed goes, which writes no line while the player sneaks. The
-// person bases are still kept, so the line is one answer away from coming
-// back for people only.
+// line is one answer away from coming back for people only:
+// PersonBases::IsPersonsCharacter(actor).
 bool OffersPickpocketLine(RE::Actor* actor)
 {
   (void)actor;
   return false;
 }
-}
-
-void PickpocketPrompt::AddPersonBase(RE::TESNPC* npc)
-{
-  if (!npc) {
-    return;
-  }
-  auto& b = Bases();
-  std::lock_guard l(b.m);
-  b.bases.insert(npc);
 }
 
 bool PickpocketPrompt::Install()
@@ -83,9 +44,6 @@ bool PickpocketPrompt::Install()
     logger::error("pickpocket prompt: the window does not ask the sneak check it was read with; no patch installed");
     return false;
   }
-
-  REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_TESNPC[0] };
-  g_destroy = reinterpret_cast<Destroy>(vtbl.write_vfunc(0x0, DestroyNpc));
 
   g_trampoline.create(64);
   const auto stubBytes =
