@@ -111,7 +111,7 @@ int Child(const std::string& mode, const fs::path& out, const fs::path& self)
   CreateThread(nullptr, 0, Answerer, nullptr, 0, nullptr);
 
   if (!ProcessEndHook::Install(&OnEnd)) {
-    Append("not installed");
+    Append(std::string("not installed: ") + ProcessEndHook::Why());
     return 50;
   }
   Append("installed");
@@ -226,7 +226,7 @@ int main(int argc, char* argv[])
     Check(r.finished, "exit: the child ended");
     Check(r.code == 3,
           "exit: with the code it gave ExitProcess (" +
-            std::to_string(r.code) + ")");
+            std::to_string(r.code) + "; the child wrote: " + r.out + ")");
     Check(r.out == Expect("ExitProcess"),
           "exit: the goodbye ran once, at ExitProcess, while another thread "
           "still answered");

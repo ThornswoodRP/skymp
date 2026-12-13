@@ -34,4 +34,7 @@ bool Install(void (*onEnd)(const char* how));
 
 // Whether onEnd ran. For the log and the test.
 bool Ran();
+
+// Why the last Install returned false, for the log and the test.
+const char* Why();
 }

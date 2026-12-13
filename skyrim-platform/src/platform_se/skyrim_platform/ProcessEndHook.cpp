@@ -16,6 +16,7 @@ TRtlDllShutdownInProgress g_shutdownInProgress = nullptr;
 void (*g_onEnd)(const char*) = nullptr;
 std::atomic_bool g_ran{ false };
 std::atomic_bool g_installed{ false };
+const char* g_why = "";
 
 bool IsThisProcess(HANDLE process)
 {
@@ -62,6 +63,7 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
   const HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
   const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
   if (!kernel32 || !ntdll) {
+    g_why = "kernel32.dll or ntdll.dll is not loaded";
     return false;
   }
   auto exitProcess =
@@ -71,6 +73,8 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
   g_shutdownInProgress = reinterpret_cast<TRtlDllShutdownInProgress>(
     GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
   if (!exitProcess || !terminateProcess || !g_shutdownInProgress) {
+    g_why = "ExitProcess, TerminateProcess or RtlDllShutdownInProgress is "
+            "not exported";
     return false;
   }
 
@@ -81,12 +85,14 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
   g_terminateProcess = terminateProcess;
   if (!Mhook_SetHook(reinterpret_cast<PVOID*>(&g_exitProcess),
                      reinterpret_cast<PVOID>(HookedExitProcess))) {
+    g_why = "mhook could not hook ExitProcess";
     g_exitProcess = nullptr;
     g_terminateProcess = nullptr;
     return false;
   }
   if (!Mhook_SetHook(reinterpret_cast<PVOID*>(&g_terminateProcess),
                      reinterpret_cast<PVOID>(HookedTerminateProcess))) {
+    g_why = "mhook could not hook TerminateProcess";
     Mhook_Unhook(reinterpret_cast<PVOID*>(&g_exitProcess));
     g_exitProcess = nullptr;
     g_terminateProcess = nullptr;
@@ -94,6 +100,11 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
   }
   g_installed = true;
   return true;
+}
+
+const char* ProcessEndHook::Why()
+{
+  return g_why;
 }
 
 bool ProcessEndHook::Ran()

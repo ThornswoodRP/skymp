@@ -650,8 +650,9 @@ public:
                    "the process ends (ExitProcess, TerminateProcess)");
     } else {
       spdlog::error("game end: could not hook ExitProcess and "
-                    "TerminateProcess, so quitting from Skyrim leaves the "
-                    "server to time the game out");
+                    "TerminateProcess ({}), so quitting from Skyrim leaves "
+                    "the server to time the game out",
+                    ProcessEndHook::Why());
     }
 
     inputConverter = std::make_shared<InputConverter>();
