@@ -3,7 +3,9 @@
 #include "libespm/EXPL.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/Loader.h"
+#include "libespm/ObjectBounds.h"
 #include "libespm/REFR.h"
+#include "libespm/espm.h"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <cctype>
@@ -29,6 +31,13 @@ extern espm::Loader& GetEspmLoader();
 // eight files to one (cmake/thornswood_unity_build.cmake).
 namespace DestructionRecordsTest {
 namespace {
+
+constexpr uint32_t kOilPool = 0x862cc;          // TrapOilPool01
+constexpr uint32_t kFallingLamp = 0x90efc;      // TrapFallingOilLamp01
+constexpr uint32_t kTrapGasWeapon = 0x109e7b;   // FLST TrapGasWeapon
+constexpr uint32_t kTrapGasOnHit = 0x82e17;     // FLST TrapGasOnHit
+constexpr uint32_t kLampEnchantment = 0xea53d;  // TrapFallingOilLampEnch01
+constexpr uint32_t kMagicDamageFire = 0x1cead;  // KYWD MagicDamageFire
 
 std::string Lower(std::string s)
 {
@@ -161,6 +170,20 @@ std::string DescribeDestruction(const espm::LookupResult& lookup)
   return ss.str();
 }
 
+std::string DescribeBounds(const espm::LookupResult& lookup)
+{
+  const auto bounds = espm::GetObjectBounds(
+    lookup.rec, GetEspmLoader().GetBrowser().GetCache());
+  if (!bounds) {
+    return " bounds none";
+  }
+  std::stringstream ss;
+  ss << " bounds " << bounds->pos1[0] << "," << bounds->pos1[1] << ","
+     << bounds->pos1[2] << " to " << bounds->pos2[0] << "," << bounds->pos2[1]
+     << "," << bounds->pos2[2];
+  return ss.str();
+}
+
 bool HasScript(const espm::LookupResult& lookup, const char* name)
 {
   espm::ScriptData scriptData;
@@ -180,26 +203,63 @@ TEST_CASE("Destruction: oil pools carry the stages TrapOilPool burns by",
           "[espm][Destruction]")
 {
   auto& br = GetEspmLoader().GetBrowser();
-  size_t pools = 0;
-  for (const char* type : { "ACTI", "MSTT", "LIGH", "FURN", "CONT" }) {
-  for (const auto& lookup : br.GetDistinctRecordsByType(type)) {
-    if (!HasScript(lookup, "TrapOilPool")) {
-      continue;
-    }
-    ++pools;
+  // TrapOilPool01 and TrapFallingOilLamp01, as the Bleak Falls Barrow
+  // references measured them (the case below prints them).
+  for (uint32_t baseId : { kOilPool, kFallingLamp }) {
+    const auto lookup = br.LookupById(baseId);
+    REQUIRE(lookup.rec);
+    REQUIRE(lookup.rec->GetType() == "ACTI");
     const auto data = espm::GetDestructionData(lookup.rec, br.GetCache());
-    std::cout << "THORNSWOOD-8582 pool base "
-              << Describe(lookup.ToGlobalId(lookup.rec->GetId()))
-              << DescribeScripts(lookup) << DescribeDestruction(lookup)
-              << std::endl;
+    std::cout << "THORNSWOOD-8582 base " << Describe(baseId)
+              << DescribeBounds(lookup) << DescribeScripts(lookup)
+              << DescribeDestruction(lookup) << std::endl;
     REQUIRE(data.present);
     REQUIRE(data.health > 0);
-    // TrapOilPool's OnDestructionStageChanged places its explosion at stage
-    // 2 and puts the pool out at stage 3.
-    REQUIRE(data.stages.size() >= 3);
   }
+  // TrapOilPool's OnDestructionStageChanged places its explosion at stage
+  // 2 and puts the pool out at stage 3.
+  CHECK(espm::GetDestructionData(br.LookupById(kOilPool).rec, br.GetCache())
+          .stages.size() >= 3);
+  CHECK(HasScript(br.LookupById(kOilPool), "TrapOilPool"));
+}
+
+TEST_CASE("Destruction: what sets an oil pool alight", "[espm][Destruction]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  auto& cache = br.GetCache();
+  // TrapExplosiveGas's lists (TrapGasWeapon, TrapGasOnHit) and the falling
+  // lamp's explosion enchantment, whose effects the pool's
+  // OnMagicEffectApply weighs by its fire keyword (MagicDamageFire).
+  for (uint32_t listId : { kTrapGasWeapon, kTrapGasOnHit }) {
+    const auto list = br.LookupById(listId);
+    const auto flst = espm::Convert<espm::FLST>(list.rec);
+    REQUIRE(flst);
+    std::stringstream ss;
+    ss << "THORNSWOOD-8582 list " << Describe(listId) << " [";
+    for (uint32_t id : flst->GetData(cache).formIds) {
+      ss << " " << Describe(list.ToGlobalId(id)) << ";";
+    }
+    ss << " ]";
+    std::cout << ss.str() << std::endl;
   }
-  REQUIRE(pools > 0);
+  const auto enchantment = br.LookupById(kLampEnchantment);
+  REQUIRE(enchantment.rec);
+  bool fire = false;
+  for (const auto& effect : enchantment.GetGlobalEffects(cache)) {
+    const auto magicEffect = br.LookupById(effect.effectId);
+    std::stringstream ss;
+    ss << "THORNSWOOD-8582 enchantment " << Describe(kLampEnchantment)
+       << " effect " << Describe(effect.effectId) << " magnitude "
+       << effect.magnitude << " keywords";
+    if (magicEffect.rec) {
+      for (uint32_t keyword : magicEffect.GetGlobalKeywordIds(cache)) {
+        ss << " " << Describe(keyword);
+        fire = fire || keyword == kMagicDamageFire;
+      }
+    }
+    std::cout << ss.str() << std::endl;
+  }
+  CHECK(fire);
 }
 
 TEST_CASE("Destruction: the Bleak Falls Barrow traps as the server reads them",
@@ -263,8 +323,25 @@ TEST_CASE("Destruction: the Bleak Falls Barrow traps as the server reads them",
         ss << " at " << placed.data.loc->pos[0] << ","
            << placed.data.loc->pos[1] << "," << placed.data.loc->pos[2];
       }
+      if (placed.data.loc) {
+        ss << " rot " << placed.data.loc->rotRadians[0] << ","
+           << placed.data.loc->rotRadians[1] << ","
+           << placed.data.loc->rotRadians[2] << " scale "
+           << placed.data.scale;
+      }
       if (placed.data.linkedRefId) {
-        ss << " linked " << Describe(placed.ref.ToGlobalId(placed.data.linkedRefId));
+        const uint32_t linkedId =
+          placed.ref.ToGlobalId(placed.data.linkedRefId);
+        ss << " linked " << Describe(linkedId);
+        const auto linked = br.LookupById(linkedId);
+        if (linked.rec && linked.rec->GetType() == "REFR") {
+          const auto linkedData =
+            reinterpret_cast<const espm::REFR*>(linked.rec)->GetData(cache);
+          ss << " (base "
+             << Describe(linked.ToGlobalId(linkedData.baseId))
+             << " flags 0x" << std::hex << linked.rec->GetFlags()
+             << std::dec << ")";
+        }
       }
       for (const auto& [keyword, linked] : placed.data.linkedRefs) {
         ss << " linked[" << Describe(placed.ref.ToGlobalId(keyword)) << "] "

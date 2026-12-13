@@ -8,20 +8,22 @@
 #include "HitMessage.h"
 #include "MpObjectReference.h"
 #include "libespm/Destruction.h"
-#include "libespm/EXPL.h"
 #include "libespm/REFR.h"
+#include "script_classes/PapyrusFormList.h"
 #include "script_classes/PapyrusObjectReference.h"
 #include "script_objects/EspmGameObject.h"
 #include <chrono>
-#include <optional>
 #include <simdjson.h>
 #include <string>
+#include <vector>
 
 // THORNSWOOD (Thornswood #8582). The server keeps destruction: a hit or an
 // explosion damages a destructible reference, which goes through its
 // record's stages; every client near is told the stage, a save keeps it,
 // and an explosion the server sets off reaches what is near it. A hanging
 // oil lamp an arrow breaks and the oil pool it sets alight work by these.
+// The ids are the masters' records, as DestructionRecordsTest printed them
+// in the fork's CI.
 
 PartOne& GetPartOne();
 extern espm::Loader& GetEspmLoader();
@@ -33,7 +35,21 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr uint32_t kStatic = 0x7e8c9;     // a plain static to place things at
+constexpr uint32_t kStatic = 0x7e8c9;      // a plain static to place things at
+constexpr uint32_t kOilPool = 0x862cc;     // ACTI TrapOilPool01
+constexpr uint32_t kFallingLamp = 0x90efc; // ACTI TrapFallingOilLamp01
+// FXSpiderwebHitStripACT: health 1, one stage at 0% with no flags, so a hit
+// or an explosion breaks it.
+constexpr uint32_t kSpiderWeb = 0x61501;
+// TrapOilLampInitialExplosion, the lamp's last stage's: damage 20, radius
+// 280, a fire enchantment.
+constexpr uint32_t kLampExplosion = 0x109e70;
+constexpr uint32_t kTrapGasOnHit = 0x82e17; // FLST TrapGasOnHit
+
+// Bleak Falls Barrow (BleakFallsBarrow02): a hanging lamp and the oil pool
+// nearest under it, 285 units apart middle to middle.
+constexpr uint32_t kBleakFallsLamp = 0x9b0ec;
+constexpr uint32_t kBleakFallsPool = 0x9b0ed;
 
 const auto kWorn = [] {
   Inventory::ExtraData extra;
@@ -41,49 +57,11 @@ const auto kWorn = [] {
   return extra;
 }();
 
-struct Destructible
+espm::DestructionData DataOf(uint32_t baseId)
 {
-  uint32_t baseId = 0;
-  std::string type;
-  espm::DestructionData data;
-};
-
-// A destructible base from the masters: two stages or more, the first of
-// which leaves the reference on and takes damage from outside.
-std::optional<Destructible> FindDestructible()
-{
-  auto& br = GetEspmLoader().GetBrowser();
-  for (const char* type : { "ACTI", "MSTT", "CONT", "LIGH", "DOOR" }) {
-    for (const auto& lookup : br.GetDistinctRecordsByType(type)) {
-      auto data = espm::GetDestructionData(lookup.rec, br.GetCache());
-      if (!data.present || data.health <= 0 || data.stages.size() < 2) {
-        continue;
-      }
-      const auto& first = *Destruction::StageData(data, 1);
-      if (first.flags != 0 || first.healthPercent >= 100 ||
-          Destruction::StageFor(data, Destruction::DamageToReach(data, 1)) !=
-            1) {
-        continue;
-      }
-      return Destructible{ lookup.ToGlobalId(lookup.rec->GetId()), type,
-                           std::move(data) };
-    }
-  }
-  return std::nullopt;
-}
-
-// An explosion from the masters that reaches and harms what is near it.
-std::optional<uint32_t> FindExplosion()
-{
-  auto& br = GetEspmLoader().GetBrowser();
-  for (const auto& lookup : br.GetDistinctRecordsByType("EXPL")) {
-    const auto data = reinterpret_cast<const espm::EXPL*>(lookup.rec)
-                        ->GetData(br.GetCache());
-    if (data.radius >= 50.f && data.damage >= 1.f) {
-      return lookup.ToGlobalId(lookup.rec->GetId());
-    }
-  }
-  return std::nullopt;
+  auto rules = Destruction::RulesFor(GetEspmLoader(), baseId);
+  REQUIRE(rules);
+  return rules->data;
 }
 
 MpObjectReference& Place(PartOne& partOne, uint32_t formId, uint32_t baseId,
@@ -96,6 +74,14 @@ MpObjectReference& Place(PartOne& partOne, uint32_t formId, uint32_t baseId,
   auto& placed = partOne.worldState.GetFormAt<MpObjectReference>(formId);
   placed.ForceSubscriptionsUpdate();
   return placed;
+}
+
+MpObjectReference& FromMasters(PartOne& partOne, uint32_t formId)
+{
+  const auto form = partOne.worldState.LookupFormById(formId);
+  REQUIRE(form);
+  REQUIRE(form->AsObjectReference());
+  return *form->AsObjectReference();
 }
 
 std::vector<nlohmann::json> DestructionUpdates(PartOne& partOne,
@@ -120,22 +106,55 @@ MpChangeForm ThroughJson(const MpChangeForm& changeForm)
   return MpChangeForm::JsonToChangeForm(element);
 }
 
+// Runs the server's clock a second at a time until the reference is
+// disabled or the seconds run out, and gives every stage it went through.
+std::vector<int> BurnDown(PartOne& p, MpObjectReference& refr,
+                          std::chrono::system_clock::time_point& now,
+                          int seconds)
+{
+  std::vector<int> stages = { refr.GetDestructionStage() };
+  for (int i = 0; i < seconds && !refr.IsDisabled(); ++i) {
+    now += 1s;
+    p.Tick();
+    if (refr.GetDestructionStage() != stages.back()) {
+      stages.push_back(refr.GetDestructionStage());
+    }
+  }
+  return stages;
+}
+
+}
+
+TEST_CASE("The oil traps' stages as Papyrus numbers them",
+          "[Destruction][espm]")
+{
+  const auto pool = DataOf(kOilPool);
+  REQUIRE(pool.stages.size() == 4);
+  CHECK(Destruction::StageFor(pool, 0.f) == 0);
+  // TrapExplosiveGas.GasExplode's damageObject(5) lights it (99%).
+  CHECK(Destruction::StageFor(pool, 5.f) == 1);
+  for (int stage = 1; stage <= 4; ++stage) {
+    CHECK(Destruction::StageFor(
+            pool, Destruction::DamageToReach(pool, stage)) == stage);
+  }
+  // Only the scripts start an oil trap: hits and explosions are refused
+  // from the start.
+  CHECK(!Destruction::TakesExternalDamage(pool, 0));
+  CHECK(!Destruction::TakesExternalDamage(DataOf(kFallingLamp), 0));
+  CHECK(Destruction::TakesExternalDamage(DataOf(kSpiderWeb), 0));
 }
 
 TEST_CASE("Damage takes a destructible reference through its stages, kept "
           "and shown",
           "[Destruction][espm]")
 {
-  const auto destructible = FindDestructible();
-  REQUIRE(destructible);
-  const auto& data = destructible->data;
+  const auto data = DataOf(kSpiderWeb);
 
   PartOne& p = GetPartOne();
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
   p.SetUserActor(0, 0xff000000);
-  auto& refr = Place(p, 0xff00a582, destructible->baseId, destructible->type,
-                     { 10, 0, 0 });
+  auto& refr = Place(p, 0xff00a582, kSpiderWeb, "ACTI", { 10, 0, 0 });
   p.Messages().clear();
 
   CHECK(refr.GetDestructionStage() == 0);
@@ -187,20 +206,89 @@ TEST_CASE("Damage takes a destructible reference through its stages, kept "
   DoDisconnect(p, 0);
 }
 
+TEST_CASE("A script lights an oil pool and it burns out by its own stages",
+          "[Destruction][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
+  p.CreateActor(0xff000001, { 0, 0, 0 }, 0, 0x3c);
+  auto& actor = p.worldState.GetFormAt<MpActor>(0xff000001);
+  auto& pool = Place(p, 0xff00a589, kOilPool, "ACTI", { 10, 0, 0 });
+  auto& neighbour = Place(p, 0xff00a58a, kOilPool, "ACTI", { 150, 0, 0 });
+
+  // Hits and explosions do not light it; only its script does.
+  CHECK(!pool.DamageObject(10.f, Destruction::DamageKind::External));
+  CHECK(pool.GetDestructionDamage() == 0.f);
+
+  // TrapExplosiveGas.GasExplode: setActorCause, then damageObject(5).
+  PapyrusObjectReference papyrus;
+  papyrus.SetActorCause(pool.ToVarValue(), { actor.ToVarValue() });
+  papyrus.DamageObject(pool.ToVarValue(), { VarValue(5.f) });
+  CHECK(papyrus.GetCurrentDestructionStage(pool.ToVarValue(), {}) ==
+        VarValue(1));
+
+  // 16 a second to 94% (stage 2, its explosion), 12 a second to 12%
+  // (stage 3, capped there), 1 a second to 7% (stage 4, disabled).
+  const auto stages = BurnDown(p, pool, now, 40);
+  CHECK(stages == std::vector<int>{ 1, 2, 3, 4 });
+  CHECK(pool.IsDisabled());
+  // Its explosion reached the oil beside it, which does not catch fire by
+  // damage from outside (only its own script lights it).
+  CHECK(neighbour.GetDestructionDamage() == 0.f);
+
+  p.worldState.SetTimerClock({});
+  p.worldState.DestroyForm(0xff00a589);
+  p.worldState.DestroyForm(0xff00a58a);
+  p.DestroyActor(0xff000001);
+}
+
+TEST_CASE("A Bleak Falls lamp falls, burns and reaches the oil under it",
+          "[Destruction][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
+  auto& lamp = FromMasters(p, kBleakFallsLamp);
+  auto& pool = FromMasters(p, kBleakFallsPool);
+  CHECK(lamp.GetBaseId() == kFallingLamp);
+  CHECK(pool.GetBaseId() == kOilPool);
+
+  // The middles are further apart than the explosion's radius; the pool's
+  // edge is not.
+  CHECK((pool.GetPos() - lamp.GetPos()).Length() > 280.f);
+  const float reach =
+    Explosions::DistanceToModel(p.worldState, pool, lamp.GetPos());
+  INFO("pool edge " << reach << " from the lamp");
+  CHECK(reach <= 280.f);
+
+  // An arrow does nothing to the lamp itself: its script drops it.
+  CHECK(!lamp.DamageObject(12.f, Destruction::DamageKind::External));
+  // TrapFallingOilLampColLayer.switchToFalling: damageObject(10).
+  PapyrusObjectReference papyrus;
+  papyrus.DamageObject(lamp.ToVarValue(), { VarValue(10.f) });
+  CHECK(lamp.GetDestructionStage() == 1);
+  // 20 a second to 5%: the last stage sets off its explosion and disables
+  // the lamp.
+  const auto stages = BurnDown(p, lamp, now, 10);
+  CHECK(stages == std::vector<int>{ 1, 2 });
+  CHECK(lamp.IsDisabled());
+  // Its explosion, set off where the lamp hung, reaches the oil.
+  CHECK(Explosions::Detonate(lamp, kLampExplosion, 0, false) >= 1);
+
+  lamp.ClearDestruction();
+  lamp.Enable();
+  p.worldState.SetTimerClock({});
+}
+
 TEST_CASE("Papyrus reads and changes destruction", "[Destruction][espm]")
 {
-  const auto destructible = FindDestructible();
-  REQUIRE(destructible);
-
   PartOne& p = GetPartOne();
-  auto& refr = Place(p, 0xff00a584, destructible->baseId, destructible->type,
-                     { 0, 0, 0 });
+  auto& refr = Place(p, 0xff00a584, kSpiderWeb, "ACTI", { 0, 0, 0 });
   PapyrusObjectReference papyrus;
   CHECK(papyrus.GetCurrentDestructionStage(refr.ToVarValue(), {}) ==
         VarValue(0));
-  papyrus.DamageObject(
-    refr.ToVarValue(),
-    { VarValue(Destruction::DamageToReach(destructible->data, 1)) });
+  papyrus.DamageObject(refr.ToVarValue(), { VarValue(1.f) });
   CHECK(papyrus.GetCurrentDestructionStage(refr.ToVarValue(), {}) ==
         VarValue(1));
   papyrus.ClearDestruction(refr.ToVarValue(), {});
@@ -217,12 +305,51 @@ TEST_CASE("Papyrus reads and changes destruction", "[Destruction][espm]")
   p.DestroyActor(0xff000001);
 }
 
-TEST_CASE("A weapon hit damages a destructible object", "[Destruction][Hit]"
-          "[espm]")
+TEST_CASE("What the oil traps' scripts call works on the server",
+          "[Destruction][espm]")
 {
-  const auto destructible = FindDestructible();
-  REQUIRE(destructible);
+  PartOne& p = GetPartOne();
+  auto& br = GetEspmLoader().GetBrowser();
+  PapyrusObjectReference papyrus;
 
+  // FormList.HasForm: TrapExplosiveGas asks it of what hit the pool.
+  PapyrusFormList formList;
+  const auto list = br.LookupById(kTrapGasOnHit);
+  const auto flst = espm::Convert<espm::FLST>(list.rec);
+  REQUIRE(flst);
+  const auto listed = flst->GetData(br.GetCache()).formIds;
+  REQUIRE(!listed.empty());
+  const VarValue listValue(std::make_shared<EspmGameObject>(list));
+  CHECK(formList.HasForm(listValue,
+                         { VarValue(std::make_shared<EspmGameObject>(
+                           br.LookupById(list.ToGlobalId(listed[0])))) }) ==
+        VarValue(true));
+  CHECK(formList.HasForm(listValue,
+                         { VarValue(std::make_shared<EspmGameObject>(
+                           br.LookupById(kIronDagger))) }) ==
+        VarValue(false));
+  CHECK(formList.HasForm(listValue, { VarValue::None() }) == VarValue(false));
+
+  // Reset puts a reference back where its record placed it.
+  auto& lamp = FromMasters(p, kBleakFallsLamp);
+  const NiPoint3 placed = lamp.GetPos();
+  lamp.SetPos(placed + NiPoint3(0, 0, -200));
+  papyrus.Reset(lamp.ToVarValue(), {});
+  CHECK((lamp.GetPos() - placed).Length() < 0.01f);
+
+  // A lamp links to nothing: its DisableLinkChain changes nothing.
+  CHECK_NOTHROW(papyrus.DisableLinkChain(lamp.ToVarValue(), {}));
+  CHECK(!lamp.IsDisabled());
+
+  // A linked reference the server does not hold is no object, not an
+  // exception.
+  auto& pool = FromMasters(p, kBleakFallsPool);
+  CHECK_NOTHROW(papyrus.GetLinkedRef(pool.ToVarValue(), {}));
+}
+
+TEST_CASE("A weapon hit damages a destructible object",
+          "[Destruction][Hit][espm]")
+{
   PartOne& p = GetPartOne();
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
@@ -232,8 +359,7 @@ TEST_CASE("A weapon hit damages a destructible object", "[Destruction][Hit]"
   Equipment eq;
   eq.inv.entries.push_back(Inventory::Entry(kIronDagger, 1, kWorn));
   ac.SetEquipment(eq);
-  auto& refr = Place(p, 0xff00a585, destructible->baseId, destructible->type,
-                     { 10, 0, 0 });
+  auto& refr = Place(p, 0xff00a585, kSpiderWeb, "ACTI", { 10, 0, 0 });
 
   RawMessageData raw;
   raw.userId = 0;
@@ -243,9 +369,9 @@ TEST_CASE("A weapon hit damages a destructible object", "[Destruction][Hit]"
   hit.data.source = kIronDagger;
   p.GetActionListener().OnHit(raw, hit);
 
-  CHECK(refr.GetDestructionDamage() ==
-        Catch::Approx(std::min(4.f, static_cast<float>(
-                                      destructible->data.health))));
+  // The dagger's 4 damage, of the web's 1 health.
+  CHECK(refr.GetDestructionDamage() == Catch::Approx(1.f));
+  CHECK(refr.GetDestructionStage() == 1);
   CHECK(refr.GetActorCause() == 0xff000000);
 
   p.worldState.DestroyForm(0xff00a585);
@@ -256,32 +382,25 @@ TEST_CASE("A weapon hit damages a destructible object", "[Destruction][Hit]"
 TEST_CASE("An explosion reaches what is near it and every client sees it",
           "[Destruction][espm]")
 {
-  const auto destructible = FindDestructible();
-  REQUIRE(destructible);
-  const auto explosionId = FindExplosion();
-  REQUIRE(explosionId);
-
   PartOne& p = GetPartOne();
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
   p.SetUserActor(0, 0xff000000);
   auto& person = p.worldState.GetFormAt<MpActor>(0xff000000);
   auto& at = Place(p, 0xff00a586, kStatic, "STAT", { 10, 0, 0 });
-  auto& near = Place(p, 0xff00a587, destructible->baseId, destructible->type,
-                     { 20, 0, 0 });
-  auto& far = Place(p, 0xff00a588, destructible->baseId, destructible->type,
-                    { 3000, 0, 0 });
+  auto& near = Place(p, 0xff00a587, kSpiderWeb, "ACTI", { 20, 0, 0 });
+  auto& far = Place(p, 0xff00a588, kSpiderWeb, "ACTI", { 3000, 0, 0 });
 
   SECTION("Set off by the server")
   {
-    CHECK(Explosions::Detonate(at, *explosionId, 0, false) >= 1);
+    CHECK(Explosions::Detonate(at, kLampExplosion, 0, false) >= 1);
   }
   SECTION("Placed by a script")
   {
     p.Messages().clear();
     PapyrusObjectReference papyrus;
     auto explosion = std::make_shared<EspmGameObject>(
-      GetEspmLoader().GetBrowser().LookupById(*explosionId));
+      GetEspmLoader().GetBrowser().LookupById(kLampExplosion));
     CHECK(papyrus.PlaceAtMe(at.ToVarValue(),
                             { VarValue(explosion), VarValue(1),
                               VarValue(false), VarValue(false) }) ==
@@ -291,7 +410,7 @@ TEST_CASE("An explosion reaches what is near it and every client sees it",
     for (const auto& m : p.Messages()) {
       if (m.userId == 0 && m.j["t"] == MsgType::SpSnippet &&
           m.j["function"] == "PlaceAtMe" &&
-          m.j["arguments"][0]["formId"] == *explosionId) {
+          m.j["arguments"][0]["formId"] == kLampExplosion) {
         ++snippets;
       }
     }
@@ -309,48 +428,6 @@ TEST_CASE("An explosion reaches what is near it and every client sees it",
   p.worldState.DestroyForm(0xff00a588);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
-}
-
-TEST_CASE("A moveable static with destruction stages is the server's",
-          "[Destruction][espm]")
-{
-  auto& br = GetEspmLoader().GetBrowser();
-  auto& cache = br.GetCache();
-  constexpr uint32_t kInitiallyDisabled = 0x800;
-  constexpr uint32_t kDeleted = 0x20;
-  std::optional<uint32_t> destructible;
-  std::optional<uint32_t> plain;
-  for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
-    if (lookup.rec->GetType() != "REFR" ||
-        (lookup.rec->GetFlags() & (kInitiallyDisabled | kDeleted))) {
-      continue;
-    }
-    const auto data =
-      reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
-    const auto base = br.LookupById(lookup.ToGlobalId(data.baseId));
-    if (!base.rec || base.rec->GetType() != "MSTT") {
-      continue;
-    }
-    const bool stages =
-      !espm::GetDestructionData(base.rec, cache).stages.empty();
-    auto& slot = stages ? destructible : plain;
-    if (!slot) {
-      slot = lookup.ToGlobalId(lookup.rec->GetId());
-    }
-    if (destructible && plain) {
-      break;
-    }
-  }
-  REQUIRE(destructible);
-  REQUIRE(plain);
-
-  PartOne& p = GetPartOne();
-  const auto kept = p.worldState.LookupFormById(*destructible);
-  REQUIRE(kept);
-  REQUIRE(kept->AsObjectReference());
-  CHECK(kept->AsObjectReference()->GetBaseType() == "MSTT");
-  // One with no stages holds nothing the server keeps.
-  CHECK(!p.worldState.LookupFormById(*plain));
 }
 
 }

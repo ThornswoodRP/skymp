@@ -3,6 +3,8 @@
 #include <cstdint>
 
 class MpObjectReference;
+class WorldState;
+class NiPoint3;
 
 // THORNSWOOD (Thornswood #8582). An explosion set off by the server: a
 // destruction stage's own (a hanging oil lamp breaking) or one a script
@@ -11,10 +13,11 @@ class MpObjectReference;
 // set one off, so nothing an explosion reaches (an oil pool under a lamp, an
 // NPC beside it) ever learned of it.
 //
-// Everything within the explosion's radius of the reference it goes off at,
-// the reference itself left out, gets the game's OnHit with the explosion as
-// its source, as the game's own explosions give it; that is what sets off an
-// oil pool (TrapExplosiveGas.onHit). A destructible object takes the
+// Everything whose model the explosion's sphere touches (DistanceToModel),
+// the reference it goes off at left out, gets the game's OnHit with the
+// explosion as its source, and OnMagicEffectApply for each effect of its
+// enchantment, as the game's own explosions give them; that is what sets
+// off an oil pool (TrapExplosiveGas). A destructible object takes the
 // explosion's damage as damage from outside (MpObjectReference::DamageObject),
 // and an NPC takes it to its health, with the health damage of the
 // explosion's enchantment. People's characters are left alone: each client
@@ -30,5 +33,14 @@ namespace Explosions {
 // Returns how many references the explosion reached.
 size_t Detonate(MpObjectReference& at, uint32_t explosionId,
                 uint32_t causeActorId, bool tellClients);
+
+// How far the point is from what the reference's model fills: its base's
+// object bounds, turned by its heading and sized by its record's scale. The
+// game finds what an explosion reaches by the shapes its sphere touches, so
+// a wide oil pool is reached at its edge. A reference whose base has no
+// bounds counts as its position. Turns about the other two axes are not
+// counted (oil pools and lamps stand level).
+float DistanceToModel(WorldState& worldState, MpObjectReference& target,
+                      const NiPoint3& point);
 
 }

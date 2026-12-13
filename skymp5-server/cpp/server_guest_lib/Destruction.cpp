@@ -1,5 +1,7 @@
 #include "Destruction.h"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace Destruction {
 
@@ -82,10 +84,18 @@ float DamageToReach(const espm::DestructionData& data, int stage)
   if (!entry) {
     return 0.f;
   }
-  const float health = static_cast<float>(std::max(data.health, 0));
-  const float damage =
-    health * (1.f - static_cast<float>(entry->healthPercent) / 100.f);
-  return std::max(damage, kLeastDamage);
+  const double health = static_cast<double>(std::max(data.health, 0));
+  float damage = std::max(
+    static_cast<float>(health -
+                       health * static_cast<double>(entry->healthPercent) /
+                         100.0),
+    kLeastDamage);
+  // The share is worked out in floats by StageFor: the least float that it
+  // puts in the stage, not one a rounding leaves just short of it.
+  for (int step = 0; step < 64 && StageFor(data, damage) < stage; ++step) {
+    damage = std::nextafter(damage, std::numeric_limits<float>::infinity());
+  }
+  return damage;
 }
 
 }

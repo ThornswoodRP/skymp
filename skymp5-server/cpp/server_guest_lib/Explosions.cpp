@@ -73,52 +73,6 @@ std::vector<uint32_t> EnchantmentEffects(WorldState& worldState,
   return res;
 }
 
-// How far the point is from what the reference's model fills: its base's
-// object bounds, turned by its heading and sized by its record's scale. The game
-// finds what an explosion reaches by the shapes its sphere touches, so a
-// wide oil pool is reached at its edge. A reference whose base has no
-// bounds counts as its position. Turns about the other two axes are not
-// counted (oil pools and lamps stand level).
-float DistanceToModel(WorldState& worldState, MpObjectReference& target,
-                      const NiPoint3& point)
-{
-  const NiPoint3 offset = point - target.GetPos();
-  const auto base =
-    worldState.GetEspm().GetBrowser().LookupById(target.GetBaseId());
-  const auto bounds =
-    espm::GetObjectBounds(base.rec, worldState.GetEspmCache());
-  if (!bounds) {
-    return offset.Length();
-  }
-  constexpr float kDegreesToRadians = 3.14159265358979f / 180.f;
-  const float heading = target.GetAngle().z * kDegreesToRadians;
-  const float cosine = std::cos(heading);
-  const float sine = std::sin(heading);
-  // The reference's own axes: +y ahead (sin, cos), +x to its right.
-  const float local[3] = { offset.x * cosine - offset.y * sine,
-                           offset.x * sine + offset.y * cosine, offset.z };
-  // The scale its record places it at; the server keeps no other.
-  float scale = 1.f;
-  const auto record =
-    worldState.GetEspm().GetBrowser().LookupById(target.GetFormId());
-  if (const auto refr = espm::Convert<espm::REFR>(record.rec)) {
-    const float placed = refr->GetData(worldState.GetEspmCache()).scale;
-    if (placed > 0.f && std::isfinite(placed)) {
-      scale = placed;
-    }
-  }
-  float squared = 0.f;
-  for (int axis = 0; axis < 3; ++axis) {
-    const float a = static_cast<float>(bounds->pos1[axis]) * scale;
-    const float b = static_cast<float>(bounds->pos2[axis]) * scale;
-    const float nearest =
-      std::clamp(local[axis], std::min(a, b), std::max(a, b));
-    const float gap = local[axis] - nearest;
-    squared += gap * gap;
-  }
-  return std::sqrt(squared);
-}
-
 // Each client near the reference sets the explosion off in its own game.
 void TellClients(MpObjectReference& at, uint32_t explosionId)
 {
@@ -264,4 +218,45 @@ size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
     }
   }
   return count;
+}
+
+float Explosions::DistanceToModel(WorldState& worldState,
+                                  MpObjectReference& target,
+                                  const NiPoint3& point)
+{
+  const NiPoint3 offset = point - target.GetPos();
+  const auto base =
+    worldState.GetEspm().GetBrowser().LookupById(target.GetBaseId());
+  const auto bounds =
+    espm::GetObjectBounds(base.rec, worldState.GetEspmCache());
+  if (!bounds) {
+    return offset.Length();
+  }
+  constexpr float kDegreesToRadians = 3.14159265358979f / 180.f;
+  const float heading = target.GetAngle().z * kDegreesToRadians;
+  const float cosine = std::cos(heading);
+  const float sine = std::sin(heading);
+  // The reference's own axes: +y ahead (sin, cos), +x to its right.
+  const float local[3] = { offset.x * cosine - offset.y * sine,
+                           offset.x * sine + offset.y * cosine, offset.z };
+  // The scale its record places it at; the server keeps no other.
+  float scale = 1.f;
+  const auto record =
+    worldState.GetEspm().GetBrowser().LookupById(target.GetFormId());
+  if (const auto refr = espm::Convert<espm::REFR>(record.rec)) {
+    const float placed = refr->GetData(worldState.GetEspmCache()).scale;
+    if (placed > 0.f && std::isfinite(placed)) {
+      scale = placed;
+    }
+  }
+  float squared = 0.f;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float a = static_cast<float>(bounds->pos1[axis]) * scale;
+    const float b = static_cast<float>(bounds->pos2[axis]) * scale;
+    const float nearest =
+      std::clamp(local[axis], std::min(a, b), std::max(a, b));
+    const float gap = local[axis] - nearest;
+    squared += gap * gap;
+  }
+  return std::sqrt(squared);
 }
