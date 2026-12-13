@@ -135,10 +135,12 @@ export class WorldView extends ClientListener {
 
     PlayerCharacterDataHolder.updateData();
 
-    state.formViews.updateAll(model, !!showMe, false);
+    // THORNSWOOD (Thornswood #8987): nobody else in the race menu's view.
+    const peopleHidden = !!this.sp.Ui.isMenuOpen('RaceSex Menu');
+    state.formViews.updateAll(model, !!showMe, false, peopleHidden);
 
     if (showClones) {
-      state.cloneFormViews.updateAll(model, false, true);
+      state.cloneFormViews.updateAll(model, false, true, peopleHidden);
     } else {
       state.cloneFormViews.resize(0);
     }
