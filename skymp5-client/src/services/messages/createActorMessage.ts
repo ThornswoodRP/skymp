@@ -43,6 +43,9 @@ export interface CreateActorMessageMainProps {
 export interface CreateActorMessageAdditionalProps {
     isOpen?: boolean;
     isHarvested?: boolean;
+    // Thornswood #8582: a damaged destructible reference's stage and damage.
+    destructionStage?: number;
+    destructionDamage?: number;
     setNodeTextureSet?: SetNodeTextureSetEntry[];
     setNodeScale?: SetNodeScaleEntry[];
     // THORNSWOOD PATCH (#495): the server sends "isDisabled"

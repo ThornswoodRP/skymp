@@ -156,6 +156,13 @@ public:
   // after a restart, for as long as the drop lasts.
   uint32_t droppedBy = 0;
 
+  // THORNSWOOD (Thornswood #8582). The damage a destructible reference has
+  // taken (its base record's DEST health is its whole), from hits, scripts'
+  // DamageObject, explosions and its stage's own burning. Its destruction
+  // stage follows from it (Destruction.h). Saved, as Skyrim saves it, so a
+  // fallen lamp or a burnt oil pool stays so until something resets it.
+  float destructionDamage = 0.f;
+
   static nlohmann::json PickupExtraToJson(
     const std::optional<Inventory::ExtraData>& extra);
 
@@ -175,7 +182,7 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy, quest);
+      droppedBy, quest, destructionDamage);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

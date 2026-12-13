@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "CreateActorMessage.h"
+#include "Destruction.h"
 #include "UpdatePropertyMessage.h"
 
 struct GridPosInfo
@@ -269,6 +270,24 @@ public:
   void SetNodeScale(const std::string& node, float scale, bool firstPerson);
   void SetDisplayName(const std::optional<std::string>& newName);
 
+  // THORNSWOOD (Thornswood #8582). Skyrim's destruction stages, kept here
+  // (Destruction.h): the stage as Papyrus numbers it (0 undamaged), the
+  // damage taken, and damage dealt to it. DamageObject does nothing to a
+  // reference whose base has no destruction data, to one already destroyed,
+  // or to outside damage its stage refuses; it returns whether the damage
+  // was taken. Each stage it enters sets off that stage's explosion,
+  // disables the reference when the stage says so, starts the stage's own
+  // damage per second and sends OnDestructionStageChanged, and every client
+  // that sees the reference is told its stage.
+  int GetDestructionStage() const;
+  float GetDestructionDamage() const;
+  bool DamageObject(float damage, Destruction::DamageKind kind);
+  void ClearDestruction();
+  // The actor a script names as the cause of what this reference does
+  // (SetActorCause): its explosions are that actor's. 0 for none.
+  void SetActorCause(uint32_t actorId);
+  uint32_t GetActorCause() const;
+
   const std::set<MpObjectReference*>& GetListeners() const;
   const std::set<MpObjectReference*>& GetEmitters() const;
 
@@ -381,6 +400,10 @@ private:
   bool activationBlocked = false;
 
   void ArmDeleteTimer(uint64_t deleteDatetimeMs);
+  // Thornswood #8582: the current stage's own damage, once a second while
+  // the stage has any (Destruction.h).
+  void ArmDestructionSelfDamage();
+  void SendDestructionProperty();
 
   struct Impl;
   std::shared_ptr<Impl> pImpl;

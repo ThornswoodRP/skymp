@@ -1,5 +1,6 @@
 #include "PapyrusObjectReference.h"
 
+#include "Explosions.h"
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
 #include "LocationalData.h"
@@ -380,20 +381,6 @@ VarValue PapyrusObjectReference::GetAnimationVariableBool(
   return VarValue(false);
 }
 
-// namespace {
-// void PlaceAtMeSpSnippet(MpObjectReference* self,
-//                         const std::vector<VarValue>& arguments)
-//{
-//   auto funcName = "PlaceAtMe";
-//   auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(arguments);
-//   for (auto listener : self->GetActorListeners()) {
-//     SpSnippet("ObjectReference", funcName, serializedArgs,
-//     self->GetFormId())
-//       .Execute(listener, SpSnippetMode::kNoReturnResult);
-//   }
-// }
-// }
-
 VarValue PapyrusObjectReference::PlaceAtMe(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -427,16 +414,27 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
     return VarValue::None();
   }
 
-  bool isExplosion = akFormToPlace.rec->GetType() == "EXPL";
-  if (isExplosion) {
-    spdlog::warn(
-      "PapyrusObjectReference::PlaceAtMe - explosion is not supported yet");
-    // Well sp snippet fails ATM. and I don't want to overpollute clients and
-    // network with those placeatme s for now
-
-    // PlaceAtMeSpSnippet(selfRefr, arguments);
-
-    // TODO: return pseudo-reference or even create real server-side form?
+  // THORNSWOOD (Thornswood #8582). An explosion is set off, not placed: the
+  // server deals what it does to what it reaches and every client near sees
+  // it (Explosions::Detonate). TrapOilPool sets its burning oil off this way.
+  // The game's PlaceAtMe returns the explosion's reference, which nothing in
+  // the game's scripts keeps; none is made here.
+  if (akFormToPlace.rec->GetType() == espm::EXPL::kType) {
+    const uint32_t explosionId =
+      akFormToPlace.ToGlobalId(akFormToPlace.rec->GetId());
+    auto worldState = selfRefr->GetParent();
+    const uint32_t selfId = selfRefr->GetFormId();
+    for (int i = 0; i < std::max(aiCount, 1); ++i) {
+      // Scripts the explosion wakes may delete the reference it went off at.
+      const auto held = worldState
+        ? worldState->LookupFormById(selfId)
+        : std::shared_ptr<MpForm>();
+      if (held.get() != selfRefr) {
+        break;
+      }
+      Explosions::Detonate(*selfRefr, explosionId, selfRefr->GetActorCause(),
+                           /*tellClients=*/true);
+    }
     return VarValue::None();
   }
 
@@ -1035,4 +1033,65 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetDistance", &PapyrusObjectReference::GetDistance);
   AddMethod(vm, "GetTotalItemWeight",
             &PapyrusObjectReference::GetTotalItemWeight);
+  AddMethod(vm, "DamageObject", &PapyrusObjectReference::DamageObject);
+  AddMethod(vm, "ClearDestruction", &PapyrusObjectReference::ClearDestruction);
+  AddMethod(vm, "GetCurrentDestructionStage",
+            &PapyrusObjectReference::GetCurrentDestructionStage);
+  AddMethod(vm, "SetActorCause", &PapyrusObjectReference::SetActorCause);
+  AddMethod(vm, "GetActorCause", &PapyrusObjectReference::GetActorCause);
+}
+
+VarValue PapyrusObjectReference::DamageObject(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (selfRefr && arguments.size() >= 1) {
+    selfRefr->DamageObject(
+      static_cast<float>(static_cast<double>(arguments[0].CastToFloat())),
+      Destruction::DamageKind::Script);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::ClearDestruction(
+  VarValue self, const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    selfRefr->ClearDestruction();
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::GetCurrentDestructionStage(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetDestructionStage() : 0);
+}
+
+VarValue PapyrusObjectReference::SetActorCause(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (selfRefr && arguments.size() >= 1) {
+    auto actor = GetFormPtr<MpActor>(arguments[0]);
+    selfRefr->SetActorCause(actor ? actor->GetFormId() : 0);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::GetActorCause(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || !selfRefr->GetActorCause()) {
+    return VarValue::None();
+  }
+  auto worldState = selfRefr->GetParent();
+  const auto form = worldState
+    ? worldState->LookupFormById(selfRefr->GetActorCause())
+    : std::shared_ptr<MpForm>();
+  auto actor = form ? form->AsActor() : nullptr;
+  return actor ? VarValue(std::make_shared<MpFormGameObject>(actor))
+               : VarValue::None();
 }

@@ -92,7 +92,9 @@ struct CreateActorMessageAdditionalProps
       .Serialize("templateChain", templateChain)
       .Serialize("inventory", inventory)
       .Serialize("isDead", isDead)
-      .Serialize("droppedByMe", droppedByMe);
+      .Serialize("droppedByMe", droppedByMe)
+      .Serialize("destructionStage", destructionStage)
+      .Serialize("destructionDamage", destructionDamage);
   }
 
   std::optional<bool> isOpen;
@@ -131,6 +133,12 @@ struct CreateActorMessageAdditionalProps
   // dropped this reference (MpObjectReference::GetDroppedBy), whose client
   // then owns it as the game's own drop would.
   std::optional<bool> droppedByMe;
+
+  // THORNSWOOD (Thornswood #8582). A damaged destructible reference's stage
+  // (as Papyrus numbers it) and the damage it has taken, which the client
+  // shows with the game's own destruction (MpObjectReference::DamageObject).
+  std::optional<uint32_t> destructionStage;
+  std::optional<float> destructionDamage;
 };
 
 struct CreateActorMessageMainProps
