@@ -20,6 +20,16 @@ export class Spawn implements System {
       if (actorId) {
         this.log("Loading character", actorId.toString(16));
         ctx.svr.setEnabled(actorId, true);
+        // Thornswood #6487. The gamemode's last word on the character before
+        // its owner's game is sent it: the season block writes today's sky
+        // for where the character stands, so the owner's game loads with the
+        // shared roll and not the one stored at logout.
+        const loading = (globalThis as typeof globalThis & {
+          __thornswoodSpawn?: { loading?: (id: number) => void };
+        }).__thornswoodSpawn;
+        if (typeof loading?.loading === "function") {
+          loading.loading(actorId);
+        }
         ctx.svr.setUserActor(userId, actorId);
         // Upstream left a TODO here. Someone who disconnected during character
         // creation comes back with an actor but no appearance, and an actor
