@@ -115,6 +115,10 @@ export const applyTints = (actor: Actor | null, appearance: Appearance): void =>
     TESModPlatform.pushTintMask(actor, tint.type, tint.argb, tint.texturePath);
   });
 
+  // THORNSWOOD (Thornswood #8933): from here on a script call made on this
+  // actor's base (getBaseObject() and anything handed it) reaches the local
+  // character's own base, because the game finds a form by its id. Write
+  // nothing through it: a name goes on the reference (setDisplayName).
   const playerBaseId = ((Game.getPlayer() as Actor).getBaseObject() as ActorBase).getFormID();
 
   if (actor)
