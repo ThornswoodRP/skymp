@@ -1,5 +1,6 @@
 #include "libespm/Browser.h"
 #include "libespm/ACHR.h"
+#include "libespm/ARMO.h"
 #include "libespm/CELL.h"
 #include "libespm/COBJ.h"
 #include "libespm/CellOrGridPos.h"
@@ -46,6 +47,7 @@ struct Browser::Impl
   std::unordered_map<const RecordHeader*, const GroupStack*>
     groupStackByRecordPtr;
   std::vector<const RecordHeader*> objectReferences;
+  std::vector<const RecordHeader*> armor;
   std::vector<const RecordHeader*> constructibleObjects;
   std::vector<const RecordHeader*> idles;
   std::vector<const RecordHeader*> keywords;
@@ -124,6 +126,9 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, espm::REFR::kType)) {
     return pImpl->objectReferences;
   }
+  if (!std::strcmp(type, espm::ARMO::kType)) {
+    return pImpl->armor;
+  }
   if (!std::strcmp(type, espm::COBJ::kType)) {
     return pImpl->constructibleObjects;
   }
@@ -152,7 +157,7 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
     return pImpl->navmeshRecords;
   }
   throw std::runtime_error(
-    "GetRecordsByType currently supports only REFR, "
+    "GetRecordsByType currently supports only REFR, ARMO, "
     "COBJ, IDLE, KYWD, LCTN, FACT, QUST, WRLD, CELL and "
     "NAVM records");
 }
@@ -266,6 +271,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
         const RefrKey refrKey(cellOrWorld, x, y);
         pImpl->cellOrWorldChildren[refrKey].push_back(refr);
       }
+    }
+
+    if (utils::Is<espm::ARMO>(t)) {
+      pImpl->armor.push_back(recHeader);
     }
 
     if (utils::Is<espm::COBJ>(t)) {

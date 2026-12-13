@@ -24,6 +24,7 @@ void* (*g_console)() = nullptr;
 void (*g_commands)(void*) = nullptr;
 void (*g_originalHeapCall)(void*) = nullptr;
 std::atomic_bool g_installed{ false };
+std::atomic_bool g_consoleBlocked{ false };
 std::atomic<std::uint32_t> g_enabled{ 0 };
 std::atomic<std::uint32_t> g_inventoryLifetime{ 0 };
 std::atomic<std::uint32_t> g_inventoryReady{ 0 };
@@ -231,6 +232,10 @@ RE::UI_MESSAGE_RESULTS Show(RE::IMenu* menu, RE::UIMessage* message)
   }
   const char* raw = message->menu.c_str();
   const std::string_view name{ raw ? raw : "" };
+  if (GameplayMenuPolicy::BlocksConsole(g_consoleBlocked.load(), name)) {
+    // Refuse the show before the menu can process it or present a frame.
+    return RE::UI_MESSAGE_RESULTS::kIgnore;
+  }
   return GameplayMenuPolicy::Show(GameplayMenuPolicy::Unpauses(
       g_enabled.load(std::memory_order_acquire) != 0, name),
     [&] {
@@ -386,6 +391,51 @@ void InstallBedPress(std::uintptr_t enabled)
   }
   logger::info("bed press: in a live world a bed takes the character like any furniture");
 }
+
+using CloudUpdate = void (*)(RE::NiAVObject*, RE::NiUpdateData*);
+CloudUpdate g_updateCloudScene = nullptr;
+std::uint32_t* g_cloudBuffer = nullptr;
+
+void UpdateMapClouds(RE::NiAVObject* clouds, RE::NiUpdateData* update)
+{
+  g_updateCloudScene(clouds, update);
+  const auto* ui = RE::UI::GetSingleton();
+  const auto* main = RE::Main::GetSingleton();
+  if (g_enabled.load(std::memory_order_acquire) && ui && !ui->numPausesGame &&
+      main && !main->freezeTime) {
+    // Skyrim Souls RE 2.4.0, src/Menus/MapMenuEx.cpp at c252e34.
+    // Cancel the map's immediate post-call flip while the live main
+    // update is also advancing this renderer buffer.
+    *g_cloudBuffer ^= 1;
+  }
+}
+
+void InstallMapCloudUpdate()
+{
+  const auto site = REL::ID(53148).address() + 0x10e;
+  const auto update = REL::ID(70251).address();
+  const auto buffer = REL::ID(391006).address();
+  constexpr std::uint8_t callAndFlip[] = {
+    0xe8, 0x5d, 0x2e, 0x39, 0x00, 0x83, 0x35, 0x66, 0xa0, 0x6a, 0x01, 0x01
+  };
+  constexpr std::uint8_t updateEntry[] = {
+    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x45, 0x33, 0xc0
+  };
+  if (update != site + 5 + 0x392e5d || buffer != site + 12 + 0x16aa066 ||
+      std::memcmp(reinterpret_cast<const void*>(site), callAndFlip, sizeof(callAndFlip)) ||
+      std::memcmp(reinterpret_cast<const void*>(update), updateEntry, sizeof(updateEntry))) {
+    logger::error("map clouds: native call or buffer flip differed");
+    return;
+  }
+  g_updateCloudScene = reinterpret_cast<CloudUpdate>(update);
+  g_cloudBuffer = reinterpret_cast<std::uint32_t*>(buffer);
+  P::Bytes thunk;
+  P::Jump(thunk, reinterpret_cast<std::uintptr_t>(&UpdateMapClouds));
+  const Patch patch{ site, P::Bytes(callAndFlip, callAndFlip + 5),
+    P::Branch(0xe8, site, Store(thunk), 5) };
+  if (Commit({ patch }))
+    logger::info("map clouds: guarded update installed");
+}
 }
 
 void GameplayMenuUnpaused::InventoryChanged(bool opened)
@@ -415,6 +465,15 @@ void GameplayMenuUnpaused::InventoryKey(const RE::ButtonEvent& button)
 void GameplayMenuUnpaused::RequestClient(bool requested)
 {
   g_world.Request(requested);
+}
+
+bool GameplayMenuUnpaused::BlockConsole()
+{
+  if (!Installed()) {
+    return false;
+  }
+  g_consoleBlocked.store(true);
+  return true;
 }
 void GameplayMenuUnpaused::WorldLoading()
 {
@@ -488,6 +547,7 @@ bool GameplayMenuUnpaused::Install()
   g_installed.store(true, std::memory_order_release);
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
   InstallBedPress(enabled);
+  InstallMapCloudUpdate();
   return true;
 }
 

@@ -198,6 +198,15 @@ export class RemoteServer extends ClientListener {
     this.controller.emitter.on("spellCastMessage", (e) => this.onSpellCastMessage(e));
     this.controller.emitter.on("updateAnimVariablesMessage", (e) => this.onUpdateAnimVariablesMessage(e));
 
+    // THORNSWOOD PATCH (Thornswood #6253). The server no longer announces a
+    // plugin reference nothing has changed, so the ones it holds are dealt
+    // with here as their cell loads. See ObjectReferenceEx.dealWithPlacedRefs.
+    this.controller.on("cellFullyLoaded", (e) => {
+      if (e.cell) {
+        ObjectReferenceEx.dealWithPlacedRefs(e.cell);
+      }
+    });
+
   }
 
   private onHostStartMessage(event: ConnectionMessage<HostStartMessage>) {
@@ -631,6 +640,10 @@ export class RemoteServer extends ClientListener {
     if (msg.isMe) {
       const earlyMenuRequest = this.worldModel.playerCharacterFormIdx < 0 && this.raceMenuRequested;
       this.cancelOwnerSpawn();
+      const robeForms = (form as Record<string, unknown>)['spellcastingRobes'];
+      if (Array.isArray(robeForms)) {
+        this.setSpellcastingRobes(robeForms);
+      }
       this.raceMenuRequested = earlyMenuRequest;
       this.ownerSpawnTarget = msg.transform;
       this.ownerInventory = msg.props?.inventory ?? msg.equipment?.inv;
@@ -1241,6 +1254,15 @@ export class RemoteServer extends ClientListener {
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === "serverNpcHealth") {
+      const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
+      if (typeof msg.refrId === "number" && form &&
+          (form.refrId === msg.refrId || form.refrId === msg.refrId + 0x100000000)) {
+        form.serverNpcHealth = msgData === true;
+        this.changed(form);
+      }
+      return;
+    }
 
     if (this.skipFormViewCreation(msg)) {
       const refrId = msg.refrId;
@@ -1332,6 +1354,9 @@ export class RemoteServer extends ClientListener {
 
     if (msg.tChangeValues) {
       this.onChangeValuesMessage({ message: msg.tChangeValues });
+    } else if (form.serverNpcHealth && msgData) {
+      form.healthPercentage = 0;
+      this.changed(form);
     }
     once('update', () => this.onUpdatePropertyMessage({ message: msg.tIsDead }));
 
@@ -1405,9 +1430,23 @@ export class RemoteServer extends ClientListener {
 
   private onChangeValuesMessage(event: ConnectionMessage<ChangeValuesMessage>): void {
     const msg = event.message;
+    const id = this.getIdManager().getId(msg.idx);
+    const form = this.worldModel.forms[id];
+    if (form?.serverNpcHealth && typeof msg.data.health === "number") {
+      // Movement can be unordered. Reliable health stays on the model even
+      // if the NPC's view is waiting to spawn or a movement packet is late.
+      form.healthPercentage = msg.data.health;
+      this.changed(form);
+    }
 
+    if (form?.serverNpcHealth && msg.data.magicka === undefined &&
+        msg.data.stamina === undefined) {
+      return;
+    }
     once('update', () => {
-      const id = this.getIdManager().getId(msg.idx);
+      if (this.getIdManager().getId(msg.idx) !== id || this.worldModel.forms[id] !== form) {
+        return;
+      }
       const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
       const ac = Actor.from(refr);
       if (!ac) {
@@ -1415,7 +1454,7 @@ export class RemoteServer extends ClientListener {
       }
 
       const { health, stamina, magicka } = msg.data;
-      if (typeof health === "number") {
+      if (!form?.serverNpcHealth && typeof health === "number") {
         setActorValuePercentage(ac, 'health', health);
       }
       if (typeof stamina === "number") {
@@ -1428,6 +1467,7 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
@@ -1443,6 +1483,40 @@ export class RemoteServer extends ClientListener {
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
     delete storage['ownerInventorySettling'];
+  }
+
+  private setSpellcastingRobes(forms?: unknown[]): void {
+    const setRobes = (this.sp as Sp & {
+      setSpellcastingRobes?: (ids?: number[]) => void;
+    }).setSpellcastingRobes;
+    if (!setRobes || !forms) {
+      setRobes?.();
+      return;
+    }
+
+    // Use the client's slots so adding or reordering plugins doesn't change
+    // which robe forms match the authoritative server list.
+    const game = this.sp.Game;
+    const plugins = new Map<string, { base: number, maxLocalId: number }>();
+    for (let index = 0; index < game.getModCount(); ++index) {
+      plugins.set(game.getModName(index).toLowerCase(),
+        { base: index * 0x1000000, maxLocalId: 0xffffff });
+    }
+    for (let index = 0; index < game.getLightModCount(); ++index) {
+      plugins.set(game.getLightModName(index).toLowerCase(),
+        { base: 0xfe000000 + index * 0x1000, maxLocalId: 0xfff });
+    }
+
+    const formIds: number[] = [];
+    for (const form of forms) {
+      if (!Array.isArray(form) || form.length !== 2) continue;
+      const [id, file] = form;
+      const plugin = typeof file === 'string' ? plugins.get(file.toLowerCase()) : undefined;
+      if (plugin && Number.isInteger(id) && id > 0 && id <= plugin.maxLocalId) {
+        formIds.push(plugin.base + id);
+      }
+    }
+    setRobes(formIds);
   }
 
   private recordOwnerOutfit(stage: string): void {
@@ -1636,7 +1710,16 @@ export class RemoteServer extends ClientListener {
         return;
       }
 
-      const spell = ac.getEquippedSpell(msg.data.castingSource);
+      // The server has already checked this spell. Equipment can change
+      // before the receiving client plays the cast.
+      const spellId = msg.data.spell;
+      if (!Number.isInteger(spellId) || spellId <= 0 || spellId >= 0xff000000 ||
+          !Number.isInteger(msg.data.castingSource) ||
+          msg.data.castingSource < SpellType.Left || msg.data.castingSource > SpellType.Instant) {
+        return;
+      }
+      const form = Game.getFormEx(spellId);
+      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form);
       if (spell) {
         // THORNSWOOD PATCH (Thornswood #2848): the server's answer for how
         // long this cast's effects hold, on the actors this machine runs. Its

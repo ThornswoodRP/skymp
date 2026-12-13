@@ -7,11 +7,107 @@
 #include "libespm/Loader.h"
 
 #include "ChangeValuesMessage.h"
+#include "SpellCastMessage.h"
 
 PartOne& GetPartOne();
+espm::Loader& GetEspmLoader();
 extern espm::Loader l;
 
 using namespace std::chrono_literals;
+
+TEST_CASE("An authorized Healing cast survives health reconciliation",
+          "[ChangeValues][Restoration][espm]")
+{
+  PartOne p;
+  p.AttachEspm(&GetEspmLoader());
+  DoConnect(p, 0);
+  const uint32_t actorId = 0xff000ABC;
+  p.CreateActor(actorId, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, actorId);
+  auto& actor = p.worldState.GetFormAt<MpActor>(actorId);
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
+  actor.SetPercentages({ 0.2f, 0.8f, 1.f });
+  actor.AddSpell(0x12FCC);
+  Equipment eq;
+  eq.rightSpell = 0x12FCC;
+  actor.SetEquipment(eq);
+
+  RawMessageData raw;
+  raw.userId = 0;
+  SpellCastMessage cast;
+  cast.data.caster = 0x14;
+  cast.data.spell = 0x12FCC;
+  cast.data.castingSource = 1;
+  p.GetActionListener().OnSpellCast(raw, cast);
+  now += 1s;
+  cast.data.interruptCast = true;
+  p.GetActionListener().OnSpellCast(raw, cast);
+
+  actor.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now());
+  ChangeValuesMessage receipt;
+  receipt.data.health = 0.2f + 10.f / actor.GetMaximumValues().health;
+  receipt.data.magicka = 0.5f;
+  p.GetActionListener().OnChangeValues(raw, receipt);
+  CHECK_THAT(actor.GetActorValues().healthPercentage,
+             Catch::Matchers::WithinAbs(*receipt.data.health, 0.001f));
+
+  receipt.data.health = 1.f;
+  actor.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now());
+  p.GetActionListener().OnChangeValues(raw, receipt);
+  CHECK(actor.GetActorValues().healthPercentage < 0.4f);
+
+  SECTION("Sustained healing gets successive samples before release")
+  {
+    now += 4s;
+    actor.SetPercentages({ 0.2f, 1.f, 1.f });
+    cast.data.interruptCast = false;
+    p.GetActionListener().OnSpellCast(raw, cast);
+    const float maxHealth = actor.GetMaximumValues().health;
+    for (int update = 1; update <= 3; ++update) {
+      now += 2s;
+      receipt.data.health = 0.2f + 20.f * update / maxHealth;
+      receipt.data.magicka = 1.f - 0.28f * update;
+      actor.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now());
+      p.GetActionListener().OnChangeValues(raw, receipt);
+      CHECK_THAT(actor.GetActorValues().healthPercentage,
+                 Catch::Matchers::WithinAbs(*receipt.data.health, 0.001f));
+    }
+  }
+
+  SECTION("The refused cast and its expiry do not earn healing")
+  {
+    now += 4s;
+    actor.SetPercentages({ 0.2f, 0.8f, 1.f });
+    actor.SetGamemodeValueAdds({ { espm::ActorValue::RestorationMod, -999900.f } });
+    cast.data.interruptCast = false;
+    p.GetActionListener().OnSpellCast(raw, cast);
+    now += 1s;
+    receipt.data.health = 0.4f;
+    receipt.data.magicka = 0.5f;
+    actor.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now());
+    p.GetActionListener().OnChangeValues(raw, receipt);
+    CHECK(actor.GetActorValues().healthPercentage < 0.21f);
+  }
+
+  SECTION("A running cast has no extra healing without spent magicka")
+  {
+    now += 4s;
+    actor.SetPercentages({ 0.2f, 0.8f, 1.f });
+    cast.data.interruptCast = false;
+    p.GetActionListener().OnSpellCast(raw, cast);
+    now += 2s;
+    receipt.data.health = 0.4f;
+    receipt.data.magicka = 0.8f;
+    actor.SetLastAttributesPercentagesUpdate(std::chrono::steady_clock::now());
+    p.GetActionListener().OnChangeValues(raw, receipt);
+    CHECK(actor.GetActorValues().healthPercentage < 0.21f);
+  }
+
+  p.worldState.SetTimerClock({});
+  p.DestroyActor(actorId);
+  DoDisconnect(p, 0);
+}
 
 TEST_CASE("Player attribute percentages are changing correctly",
           "[ChangeValues] ")

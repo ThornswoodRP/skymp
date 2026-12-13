@@ -194,6 +194,20 @@ void GiveRace(MpActor& actor, uint32_t raceId)
 }
 }
 
+TEST_CASE("A stale target race does not stop a server NPC from fighting",
+          "[ServerNpcCombat][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto original = f.Human().GetRaceId();
+  // Simulate an appearance already present in memory before validation.
+  GiveRace(f.Human(), 0x040099b8);
+  REQUIRE(f.Human().GetAppearance()->raceId == 0x040099b8);
+  REQUIRE(f.Human().GetRaceId() == original);
+  REQUIRE(f.Attack());
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
+}
+
 // Thornswood #6720: creatures, draugr and skeletons were sent "attackStart"
 // or "AttackStartH2HRight", which their races do not list, so no swing
 // showed while the damage landed.
@@ -1426,6 +1440,12 @@ TEST_CASE("Late NPC observers receive tier maximum health with the current healt
     const auto create = dynamic_cast<CreateActorMessage*>(sent.message.get());
     if (sent.userId != 1 || !create || create->idx != f.Npc().GetIdx()) continue;
     received = true;
+    REQUIRE(std::any_of(create->customPropsJsonDumps.begin(),
+                        create->customPropsJsonDumps.end(),
+                        [](const CustomPropsEntry& prop) {
+                          return prop.propName == "serverNpcHealth" &&
+                            prop.propValueJsonDump == "true";
+                        }));
     REQUIRE(create->props.health.has_value());
     REQUIRE(create->props.healthPercentage.has_value());
     REQUIRE_THAT(*create->props.health, Catch::Matchers::WithinAbs(baseline * 2.f, 0.001));

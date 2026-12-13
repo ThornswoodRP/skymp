@@ -1,4 +1,5 @@
 #include "MpActor.h"
+#include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
@@ -112,6 +113,27 @@ struct MpActor::Impl
   // this is a hot fix attempt to make permanent restoration potions work
   std::chrono::system_clock::time_point nextRestorationTime{};
 
+  struct SelfHealingCast
+  {
+    uint32_t spell = 0;
+    float healthPerSecond = 0.f;
+    float magickaPerSecond = 0.f;
+    float available = 0.f;
+    std::chrono::system_clock::time_point accounted{};
+    std::optional<std::chrono::system_clock::time_point> stopped;
+  };
+  std::array<SelfHealingCast, 2> selfHealing;
+  float selfHealingPaid = 0.f;
+  float selfHealingMagicka = 0.f;
+
+  struct BoundWeapon
+  {
+    uint32_t formId = 0;
+    std::chrono::system_clock::time_point until{};
+    bool worn = false;
+  };
+  std::array<BoundWeapon, 2> boundWeapons;
+
   // THORNSWOOD. See NumberTeleportForOwnClient. 0: nothing outstanding.
   uint32_t newestTeleportSeq = 0;
   // THORNSWOOD (#6247). See TakeClientMove and NumberRelayedMove.
@@ -154,6 +176,8 @@ struct MpActor::Impl
 };
 
 namespace {
+constexpr auto kSelfHealingWindow = std::chrono::seconds(3);
+
 
 uint64_t NextRuntimeIdentity() noexcept
 {
@@ -206,6 +230,101 @@ bool MpActor::ShouldSkipRestoration() const noexcept
   return pImpl->nextRestorationTime > std::chrono::system_clock::now();
 }
 
+void MpActor::BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
+                              float magickaPerSecond,
+                              std::chrono::system_clock::time_point now)
+{
+  auto& cast = pImpl->selfHealing.at(hand);
+  if (cast.spell == spell && !cast.stopped) {
+    return; // One running cast per hand, including repeated engine events.
+  }
+  const auto keepsSession = [now](const auto& handCast) {
+    return handCast.spell &&
+      (!handCast.stopped || now - *handCast.stopped <= kSelfHealingWindow);
+  };
+  if (std::none_of(pImpl->selfHealing.begin(), pImpl->selfHealing.end(),
+                   keepsSession)) {
+    pImpl->selfHealing = {};
+    pImpl->selfHealingPaid = 0.f;
+    pImpl->selfHealingMagicka =
+      GetActorValues().magickaPercentage * GetMaximumValues().magicka;
+  }
+  cast = { spell, healthPerSecond, magickaPerSecond, 0.f, now, {} };
+}
+
+void MpActor::EndSelfHealing(size_t hand, uint32_t spell,
+                            std::chrono::system_clock::time_point now)
+{
+  auto& cast = pImpl->selfHealing.at(hand);
+  if (cast.spell && (!spell || cast.spell == spell) && !cast.stopped) {
+    cast.stopped = now;
+  }
+}
+
+float MpActor::ReconcileSelfHealing(float requested, float naturallyAllowed,
+                                   std::optional<float> magicka,
+                                   std::chrono::system_clock::time_point now)
+{
+  // The client sends vitals every two seconds while casting Healing. Bound
+  // unused healing and the time for a final sample after the cast ends.
+  for (auto& cast : pImpl->selfHealing) {
+    if (!cast.spell) {
+      continue;
+    }
+    if (cast.stopped && now - *cast.stopped > kSelfHealingWindow) {
+      cast = {};
+      continue;
+    }
+    const auto until = cast.stopped.value_or(now);
+    const auto elapsed = std::chrono::duration<float>(
+      until - std::max(cast.accounted, until - kSelfHealingWindow)).count();
+    if (elapsed > 0.f) {
+      cast.available = std::min(
+        cast.available + elapsed * cast.healthPerSecond,
+        kSelfHealingWindow.count() * cast.healthPerSecond);
+      cast.accounted = until;
+    }
+  }
+
+  const auto hasCredit = [](const auto& cast) { return cast.available > 0.f; };
+  if (std::none_of(pImpl->selfHealing.begin(), pImpl->selfHealing.end(),
+                   hasCredit)) {
+    return naturallyAllowed;
+  }
+  const auto maximum = GetMaximumValues();
+  if (magicka && std::isfinite(*magicka)) {
+    const float spent = (GetActorValues().magickaPercentage -
+                         std::clamp(*magicka, 0.f, 1.f)) * maximum.magicka;
+    if (spent > 0.f) {
+      pImpl->selfHealingPaid = std::min(pImpl->selfHealingPaid + spent,
+                                      pImpl->selfHealingMagicka);
+    }
+  }
+  if (!std::isfinite(requested) || requested <= naturallyAllowed) {
+    return naturallyAllowed;
+  }
+
+  float accepted = naturallyAllowed;
+  for (auto& cast : pImpl->selfHealing) {
+    if (!hasCredit(cast)) {
+      continue;
+    }
+    const float magickaPerHealth = cast.magickaPerSecond / cast.healthPerSecond;
+    const float affordable = magickaPerHealth > 0.f
+      ? pImpl->selfHealingPaid / magickaPerHealth
+      : cast.available;
+    const float used = std::clamp((requested - accepted) * maximum.health,
+                                 0.f, std::min(cast.available, affordable));
+    pImpl->selfHealingPaid = std::max(
+      0.f, pImpl->selfHealingPaid - used * magickaPerHealth);
+    pImpl->selfHealingMagicka = std::max(
+      0.f, pImpl->selfHealingMagicka - used * magickaPerHealth);
+    cast.available -= used;
+    accepted += used / maximum.health;
+  }
+  return std::clamp(accepted, 0.f, 1.f);
+}
+
 MpActor::MpActor(const LocationalData& locationalData_,
                  const FormCallbacks& callbacks_, uint32_t optBaseId)
   : MpObjectReference(locationalData_, callbacks_,
@@ -228,6 +347,12 @@ uint64_t MpActor::GetRuntimeLifeIdentity() const noexcept
 
 void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
 {
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
+  pImpl->selfHealing = {};
+  pImpl->boundWeapons = {};
+  pImpl->selfHealingPaid = 0.f;
+  pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
   // A killing blow still belongs to this body. Revival, reload and ownership
   // changes revoke it; exhaustion revokes both tokens permanently.
@@ -564,7 +689,18 @@ void MpActor::SetServerControlled(bool controlled)
     }
   }
   UpdateHoster(0);
-  if (controlled) ForceSubscriptionsUpdate();
+  if (changedOwnership) {
+    const auto message = CreatePropertyMessage_(
+      this, "serverNpcHealth", controlled ? "true" : "false");
+    SendServerStateToObservers(message, true);
+  }
+  if (controlled) {
+    ForceSubscriptionsUpdate();
+    if (changedOwnership) {
+      NetSendChangeValues(
+        GetActorValues(), std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+    }
+  }
   if (changedOwnership && IsDead()) {
     RespawnWithDelay();
   }
@@ -1146,8 +1282,73 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
   }
 }
 
+void MpActor::StartBoundWeapon(size_t hand, uint32_t formId,
+                               std::chrono::system_clock::time_point until)
+{
+  if (hand < pImpl->boundWeapons.size() && formId) {
+    pImpl->boundWeapons[hand] = { formId, until, false };
+  }
+}
+
+bool MpActor::MatchesBoundWeapon(
+  const Inventory::Entry& entry, std::chrono::system_clock::time_point now) const
+{
+  const auto worn = entry.GetWorn();
+  if (entry.count == 0 || worn == Inventory::Worn::None) {
+    return false;
+  }
+  const size_t hand = worn == Inventory::Worn::Left ? 0 : 1;
+  const auto& bound = pImpl->boundWeapons[hand];
+  return bound.formId == entry.baseId && now < bound.until;
+}
+
+void MpActor::ReadBoundWeaponEquipment(
+  const Inventory& equipment, std::chrono::system_clock::time_point now)
+{
+  for (size_t hand = 0; hand < pImpl->boundWeapons.size(); ++hand) {
+    auto& bound = pImpl->boundWeapons[hand];
+    if (!bound.formId || now >= bound.until) {
+      bound = {};
+      continue;
+    }
+    const auto worn = hand == 0 ? Inventory::Worn::Left : Inventory::Worn::Right;
+    const bool equipped = std::any_of(
+      equipment.entries.begin(), equipment.entries.end(), [&](const auto& entry) {
+        return entry.GetWorn() == worn && MatchesBoundWeapon(entry, now);
+      });
+    if (bound.worn && !equipped) {
+      bound = {}; // Skyrim dispels the summon on unequip.
+    } else {
+      bound.worn = equipped;
+    }
+  }
+}
+
+bool MpActor::HasActiveBoundWeapon(
+  uint32_t formId, std::chrono::system_clock::time_point now) const
+{
+  return std::any_of(pImpl->boundWeapons.begin(), pImpl->boundWeapons.end(),
+                     [&](const auto& bound) {
+    return bound.formId == formId && bound.worn && now < bound.until;
+  });
+}
+
 void MpActor::SetEquipment(const Equipment& newEquipment)
 {
+  if (auto* world = GetParent()) {
+    const auto left = pImpl->selfHealing[0].spell;
+    const auto right = pImpl->selfHealing[1].spell;
+    const auto* robes = (left || right) && GetUserId() != Networking::InvalidUserId
+      ? world->GetSpellcastingRobes() : nullptr;
+    const bool lostRobe = robes &&
+      !SpellcastingRobes::HasWornRobe(newEquipment, *robes);
+    if (left && (lostRobe || left != newEquipment.leftSpell.value_or(0))) {
+      EndSelfHealing(0, left, world->GetTimerNow());
+    }
+    if (right && (lostRobe || right != newEquipment.rightSpell.value_or(0))) {
+      EndSelfHealing(1, right, world->GetTimerNow());
+    }
+  }
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
 }
@@ -1317,6 +1518,8 @@ void MpActor::Disable()
     return;
   }
 
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
   for (auto& sink : pImpl->disableEventSinks) {
     sink->BeforeDisable(*this);
   }
@@ -2130,13 +2333,17 @@ const Equipment& MpActor::GetEquipment() const
 uint32_t MpActor::GetRaceId() const
 {
   const auto appearance = GetAppearance();
+  auto* world = GetParent();
 
-  if (appearance) {
+  if (appearance && (!world || !world->HasEspm() ||
+                     world->IsLoadedRace(appearance->raceId))) {
     return appearance->raceId;
   }
 
+  // Use the same template race as an actor without an appearance if an older
+  // runtime admitted a missing race. Preserve the stored appearance itself.
   return EvaluateTemplate<espm::NPC_::UseTraits>(
-    GetParent(), GetBaseId(), GetTemplateChain(),
+    world, GetBaseId(), GetTemplateChain(),
     [](const auto& npcLookupResult, const auto& npcData) {
       return npcLookupResult.ToGlobalId(npcData.race);
     });
@@ -2218,6 +2425,9 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   const auto runtimeIdentity = GetRuntimeIdentity();
   auto respawnMsg = GetDeathStateMsg(position, isDead, shouldTeleport);
   if (IsServerControlled()) {
+    if (respawnMsg.tChangeValues) {
+      respawnMsg.tChangeValues->data.health = GetHealthRespawnPercentage();
+    }
     SendServerStateToObservers(respawnMsg, true);
   } else {
     if (respawnMsg.tTeleport) {
@@ -2795,6 +3005,8 @@ void MpActor::Teleport(const LocationalData& position)
 
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
   auto worldState = GetParent();
   if (!worldState || GetUserId() == Networking::InvalidUserId) {
     return std::nullopt;

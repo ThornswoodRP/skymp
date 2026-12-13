@@ -455,6 +455,14 @@ void LogOnce(uint32_t perkId, const std::string& why)
 
 namespace PerkEntryPoints {
 
+bool SelfEffectConditionsHold(
+  const MpActor& caster, const espm::LookupResult& spell,
+  const std::vector<espm::ConditionRecord>& conditions)
+{
+  return All(caster.GetParent(), conditions, spell, Subject::Actor(caster))
+    .holds == Holds::kYes;
+}
+
 std::vector<std::pair<uint32_t, uint8_t>> PerksOf(const MpActor& actor)
 {
   WorldState* worldState = actor.GetParent();

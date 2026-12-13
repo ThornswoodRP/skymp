@@ -43,7 +43,10 @@ function rig() {
       createText(x, y, name, color) { const id = ++nextId; texts.set(id, { name, color }); return id; },
       destroyText(id) { assert(texts.delete(id), 'destroy a live text exactly once'); },
       setTextPos(id) { assert(texts.has(id), 'only a live text can be moved'); },
-      setTextSize(id) { assert(texts.has(id), 'only a live text can be sized'); },
+      setTextSize(id, size) {
+        assert(texts.has(id), 'only a live text can be sized');
+        texts.get(id).size = size;
+      },
     },
     '../sync/animation': { setDefaultAnimsDisabled() {} },
     './modelApplyUtils': { ModelApplyUtils: new Proxy({}, { get: () => () => {} }) },
@@ -133,6 +136,25 @@ test('distance hiding and reappearance reuse the same character view', () => {
   assert.equal(w.views.getNthFormView(0), view);
   assert.equal(label(w, a.refrId).name, 'A');
   assert.equal(w.texts.size, 1);
+});
+
+test('an overhead name shrinks with distance and grows again on approach', () => {
+  const w = rig(); const a = form(0xff000101, 'A');
+  draw(w, [a]);
+  const id = w.storage.idTextNickname[a.refrId];
+  assert.equal(label(w, a.refrId).size, 0.5);
+  w.visibility.distance = 500;
+  tick(w, [a]);
+  const middle = label(w, a.refrId).size;
+  assert(middle < 0.5, 'the name should shrink before the visibility cutoff');
+  w.visibility.distance = 1000;
+  tick(w, [a]);
+  assert(label(w, a.refrId).size < middle);
+  assert(label(w, a.refrId).size >= 0.35, 'the last visible size stays readable');
+  w.visibility.distance = 10;
+  tick(w, [a]);
+  assert.equal(label(w, a.refrId).size, 0.5);
+  assert.equal(w.storage.idTextNickname[a.refrId], id, 'sizing keeps the same native text');
 });
 
 test('the own-character filter destroys a previously shown view and tag', () => {

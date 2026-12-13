@@ -13,7 +13,12 @@
 #include "Quests.h"
 #include "libespm/ACHR.h"
 #include "libespm/Convert.h"
+#include "libespm/ARMO.h"
 #include "libespm/GroupUtils.h"
+#include "libespm/RACE.h"
+#include "libespm/ScriptData.h"
+#include "SpellcastingRobes.h"
+#include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
 #include "script_classes/PapyrusClassesFactory.h"
@@ -93,6 +98,7 @@ struct RelootTimeForTypesEntry
 
 struct WorldState::Impl
 {
+  std::optional<std::vector<uint32_t>> spellcastingRobes;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -219,6 +225,48 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   espmFiles = espm->GetLoadOrder();
   pImpl->placedActorIds.reset();
   pImpl->placedActorsByBase.reset();
+  pImpl->spellcastingRobes.reset();
+}
+
+const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
+{
+  // This is a Thornswood gameplay rule. Other SkyMP worlds keep their rules.
+  if (!HasEspmFile("Thornswood-Content.esp")) {
+    return nullptr;
+  }
+  if (pImpl->spellcastingRobes) {
+    return &*pImpl->spellcastingRobes;
+  }
+  auto& browser = GetEspm().GetBrowser();
+  auto& cache = browser.GetCache();
+  std::vector<uint32_t> robes;
+  for (const auto& lookup : browser.GetDistinctRecordsByType("ARMO")) {
+    if (!lookup.rec || lookup.rec->GetType() != espm::ARMO::kType) {
+      continue;
+    }
+    const auto* armor = static_cast<const espm::ARMO*>(lookup.rec);
+    const auto id = lookup.ToGlobalId(armor->GetId());
+    const auto* editorId = armor->GetEditorId(cache);
+    if (id == 0 || !editorId || !*editorId) {
+      continue;
+    }
+    try {
+      const auto data = armor->GetData(cache);
+      const auto slots = data.bod2.present ? data.bod2.bodyPartFlags
+                                           : data.bodt.bodyPartFlags;
+      const bool clothing = data.bod2.present
+        ? data.bod2.skill == 2
+        : data.bodt.present && data.bodt.skill == 2;
+      if (SpellcastingRobes::IsRobe(editorId, slots, clothing)) {
+        robes.push_back(id);
+      }
+    } catch (const std::runtime_error&) {
+      // A record without usable armor data cannot be a wearable robe.
+    }
+  }
+  std::sort(robes.begin(), robes.end());
+  pImpl->spellcastingRobes = std::move(robes);
+  return &*pImpl->spellcastingRobes;
 }
 
 void WorldState::AttachSaveStorage(
@@ -406,9 +454,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
         return;
       }
 
-      const auto rec = espm->GetBrowser().LookupById(appearance.raceId).rec;
-
-      if (!rec || rec->GetType().ToString() != "RACE") {
+      if (!IsLoadedRace(appearance.raceId)) {
         spdlog::warn("Skipping ChangeForm {:x}: bad raceId {:x} in "
                      "appearanceDump",
                      formId, appearance.raceId);
@@ -665,8 +711,20 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   bool isTree = t == "TREE" &&
     reinterpret_cast<const espm::TREE*>(base.rec)->GetData(cache).resultItem;
 
+  bool activationMarker = false;
+  // Shroud Hearth's toggle lives on a placed XMarker. Only this supported
+  // script shape can opt a static into the same-cell activation graph.
+  if (t == "STAT" && baseId == 0x3b && !data.activationParents.empty()) {
+    espm::ScriptData scripts;
+    record->GetScriptData(&scripts, cache);
+    activationMarker = std::any_of(scripts.scripts.begin(), scripts.scripts.end(),
+      [](const espm::Script& script) {
+        const CIString name(script.scriptName.begin(), script.scriptName.end());
+        return name == CIString("defaultActivateToggleLinkedRefOnce");
+      });
+  }
   if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree) {
+      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());
@@ -1702,6 +1760,12 @@ espm::Loader& WorldState::GetEspm() const
 bool WorldState::HasEspm() const
 {
   return !!espm;
+}
+
+bool WorldState::IsLoadedRace(uint32_t raceId) const
+{
+  return espm && espm::Convert<espm::RACE>(
+    espm->GetBrowser().LookupById(raceId).rec) != nullptr;
 }
 
 espm::CompressedFieldsCache& WorldState::GetEspmCache()

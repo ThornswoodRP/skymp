@@ -49,6 +49,11 @@ export interface ConnectionStats {
   messagesToResend: number;
   packetLoss: number;
   limitedByCongestion: boolean;
+  // Thornswood #6253. Since the connection opened: CreateActor messages sent,
+  // and plugin references left out because the client's own plugins already
+  // place them so.
+  createsSent: number;
+  placedAsPluginsNotSent: number;
 }
 
 export interface ScampServer {

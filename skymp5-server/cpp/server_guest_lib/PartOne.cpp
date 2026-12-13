@@ -245,6 +245,8 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
   } else {
     // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      outgoing->SetAnimationVariableBool(
+        AnimationVariableBool::kVariable_IsSprinting, false);
       outgoing->ForgetSessionProperties();
     }
     serverState.actorsMap.Erase(userId);
@@ -824,6 +826,42 @@ void PartOne::Init()
       return;
     }
 
+    auto& listenerInfo = serverState.userInfo[listenerUserId];
+
+    // THORNSWOOD PATCH (Thornswood #6253). A plugin reference nothing has
+    // changed is not sent.
+    //
+    // Upstream sent a CreateActor for every reference the server holds in
+    // the 3 by 3 cells around a person, whether or not it differed from what
+    // the person's own plugins had already put there: 316 at Whiterun's gate
+    // and up to 655 in Solitude, read from the five masters (Alduinak RP
+    // counted 569 on entering a city on the same code). For a plugin
+    // reference that is not an actor or a door the client makes no view
+    // (remoteServer.ts, skipFormViewCreation); it applied the message's
+    // flags, which for an unchanged reference are the plugin's own, and
+    // blocked presses on it (ObjectReferenceEx.dealWithRef). The client now
+    // does that blocking itself for every placed reference the server holds
+    // as each cell loads (ObjectReferenceEx.dealWithPlacedRefs), so the
+    // message carries nothing it lacks.
+    //
+    // A reference anything has written since it was loaded, or that loaded
+    // with a saved change form, is sent as before: its message is how a
+    // person arriving learns of the change. One that changes while the person
+    // is near reaches them as an UpdateProperty, as it always did, because
+    // the subscription itself is kept. A door is sent as before: the client
+    // makes a view of every door (formView.ts) and needs the message for it.
+    // So is one somebody hosts.
+    if (!emitterAsActor && emitter->IsAsThePluginsPlaceIt() &&
+        emitter->GetBaseType() != "DOOR") {
+      auto hoster = worldState.hosters.find(emitter->GetFormId());
+      if (hoster == worldState.hosters.end() || hoster->second == 0) {
+        if (listenerInfo) {
+          ++listenerInfo->placedAsPluginsNotSent;
+        }
+        return;
+      }
+    }
+
     CreateActorMessage message;
 
     std::string jAnimation;
@@ -903,6 +941,22 @@ void PartOne::Init()
                      message.customPropsJsonDumps.end(), isFilteredOut),
       message.customPropsJsonDumps.end());
 
+    if (emitterAsActor && emitterAsActor->IsServerControlled()) {
+      // Use the extensible property list so the binary layout stays compatible.
+      message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
+    }
+    if (isMe) {
+      if (const auto* robes = worldState.GetSpellcastingRobes()) {
+        auto forms = nlohmann::json::array();
+        for (const auto id : *robes) {
+          const auto desc = FormDesc::FromFormId(id, worldState.espmFiles);
+          forms.push_back({ desc.shortFormId, desc.file });
+        }
+        message.customPropsJsonDumps.push_back(
+          { "spellcastingRobes", forms.dump() });
+      }
+    }
+
     const bool hasUser = emitterAsActor &&
       serverState.UserByActor(emitterAsActor) != Networking::InvalidUserId;
     auto hosterIterator = worldState.hosters.find(emitter->GetFormId());
@@ -931,6 +985,9 @@ void PartOne::Init()
     message.transform.worldOrCell = worldOrCell;
 
     sendTarget->Send(listenerUserId, message, true);
+    if (listenerInfo) {
+      ++listenerInfo->createsSent;
+    }
     if (emitterAsActor && emitterAsActor->IsServerControlled()) {
       sendTarget->Send(listenerUserId,
                        emitterAsActor->GetServerMovementMessage(), true);
@@ -949,6 +1006,17 @@ void PartOne::Init()
     MpActor* emitterAsActor = emitter->AsActor();
     if (!isMe && emitterAsActor &&
         !emitterAsActor->ShouldPublishToOtherClients()) {
+      return;
+    }
+
+    // THORNSWOOD PATCH (Thornswood #6253). The client keeps no view of a
+    // plugin reference that is not an actor or a door (remoteServer.ts,
+    // skipFormViewCreation), so a DestroyActor for one names nothing it
+    // holds. Upstream sent one anyway, as many on leaving a city as there
+    // were creates on entering it, and each cost the client a pass over its
+    // views (onDestroyActorMessage) for an index it never had.
+    if (!emitterAsActor && emitter->IsEspmForm() &&
+        emitter->GetBaseType() != "DOOR") {
       return;
     }
 
