@@ -51,6 +51,13 @@ constexpr uint32_t kTrapGasOnHit = 0x82e17; // FLST TrapGasOnHit
 constexpr uint32_t kBleakFallsLamp = 0x9b0ec;
 constexpr uint32_t kBleakFallsPool = 0x9b0ed;
 
+// Bleak Falls Barrow (BleakFallsBarrow01): a web across the way in,
+// FXspiderWebKitDestructible, health 10, a first stage at 99% that caps
+// damage and a cut stage at 0% (Thornswood #8990).
+constexpr uint32_t kBleakFallsBarrow01 = 0x371de;
+constexpr uint32_t kBleakFallsWeb = 0x800d5;
+constexpr uint32_t kWebKit = 0xec3de;
+
 const auto kWorn = [] {
   Inventory::ExtraData extra;
   extra.worn_ = true;
@@ -375,6 +382,87 @@ TEST_CASE("A weapon hit damages a destructible object",
   CHECK(refr.GetActorCause() == 0xff000000);
 
   p.worldState.DestroyForm(0xff00a585);
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+TEST_CASE("A Bleak Falls web cut by one person is cut for another",
+          "[Destruction][Hit][espm]")
+{
+  // Thornswood #8990: on Main each client cut its own copy of a web, so the
+  // next person in found it whole. The server owns the cut now.
+  PartOne& p = GetPartOne();
+  auto& web = FromMasters(p, kBleakFallsWeb);
+  CHECK(web.GetBaseId() == kWebKit);
+  const auto data = DataOf(kWebKit);
+  CHECK(data.health == 10);
+  REQUIRE(data.stages.size() == 2);
+  web.ClearDestruction();
+
+  const NiPoint3 beside = web.GetPos() + NiPoint3{ 60, 0, 0 };
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, beside, 0, kBleakFallsBarrow01);
+  p.SetUserActor(0, 0xff000000);
+  DoConnect(p, 1);
+  p.CreateActor(0xff000001, beside + NiPoint3{ 0, 60, 0 }, 0,
+                kBleakFallsBarrow01);
+  p.SetUserActor(1, 0xff000001);
+  auto& cutter = p.worldState.GetFormAt<MpActor>(0xff000000);
+  cutter.AddItem(kIronDagger, 1);
+  Equipment eq;
+  eq.inv.entries.push_back(Inventory::Entry(kIronDagger, 1, kWorn));
+  cutter.SetEquipment(eq);
+  web.ForceSubscriptionsUpdate();
+  p.Messages().clear();
+
+  // The first stage caps damage, so one blow never cuts it; blows go on
+  // until it is cut.
+  std::vector<int> stages = { web.GetDestructionStage() };
+  int blows = 0;
+  while (web.GetDestructionStage() < 2 && blows < 10) {
+    RawMessageData raw;
+    raw.userId = 0;
+    HitMessage hit;
+    hit.data.aggressor = 0x14;
+    hit.data.target = kBleakFallsWeb;
+    hit.data.source = kIronDagger;
+    p.GetActionListener().OnHit(raw, hit);
+    ++blows;
+    if (web.GetDestructionStage() != stages.back()) {
+      stages.push_back(web.GetDestructionStage());
+    }
+  }
+  INFO(blows << " blows");
+  CHECK(stages == std::vector<int>{ 0, 1, 2 });
+  CHECK(blows > 1);
+  CHECK(web.GetDestructionDamage() == Catch::Approx(10.f));
+
+  // The other person's client is told it is cut, as the cutter's is.
+  for (Networking::UserId user : { 0, 1 }) {
+    int lastStage = -1;
+    for (const auto& m : p.Messages()) {
+      if (m.userId == user && m.j["t"] == MsgType::UpdateProperty &&
+          m.j["propName"] == "destruction" &&
+          m.j["refrId"] == kBleakFallsWeb) {
+        lastStage = nlohmann::json::parse(
+          m.j.at("dataDump").get<std::string>())["stage"];
+      }
+    }
+    INFO("user " << user);
+    CHECK(lastStage == 2);
+  }
+
+  // Somebody who comes in later is sent it cut, and a save keeps it.
+  CreateActorMessage created;
+  web.VisitProperties(created, VisitPropertiesMode::All);
+  REQUIRE(created.props.destructionStage);
+  CHECK(*created.props.destructionStage == 2);
+  CHECK(ThroughJson(web.GetChangeForm()).destructionDamage ==
+        Catch::Approx(10.f));
+
+  web.ClearDestruction();
+  p.DestroyActor(0xff000001);
+  DoDisconnect(p, 1);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
 }
