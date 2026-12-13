@@ -14,6 +14,7 @@
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
+#include "FurnitureLoadClear.h"
 #include "PickpocketPrompt.h"
 #include "SpeedMultHandler.h"
 #include "Hooks.h"
@@ -211,8 +212,13 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // here; DataLoaded is too late to assume those sites are quiescent (#6497).
   GameplayMenuUnpaused::Install();
   // Before any actor's AI runs, so no furniture load is ever left with a
-  // freed listener (Thornswood #6884).
-  LoadTrace::MarkFurnitureProtection(InteractionLoadCancel::Install());
+  // freed listener, when an interaction ends (Thornswood #6884) or when the
+  // actor's animation sets are cleared (Thornswood #8722).
+  {
+    const bool endInteraction = InteractionLoadCancel::Install();
+    const bool clearSets = FurnitureLoadClear::Install();
+    LoadTrace::MarkFurnitureProtection(endInteraction, clearSets);
+  }
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();

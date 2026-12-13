@@ -100,6 +100,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS interaction-load-patch-test)
   add_test(NAME interaction_load_patch COMMAND interaction-load-patch-test)
 
+  # Clearing an actor's animation sets cancels its queued furniture load
+  # (Thornswood #8722), run on the game's own bytes.
+  add_executable(furniture-load-clear-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/furniture_load_clear_patch_test.cpp")
+  target_include_directories(furniture-load-clear-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS furniture-load-clear-patch-test)
+  add_test(NAME furniture_load_clear_patch COMMAND furniture-load-clear-patch-test)
+
   # Only a person's character offers Pickpocket (Thornswood #8331), run on
   # the game's own bytes.
   add_executable(pickpocket-prompt-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/pickpocket_prompt_patch_test.cpp")
