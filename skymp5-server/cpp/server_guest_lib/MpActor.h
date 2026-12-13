@@ -253,15 +253,20 @@ public:
     const std::optional<std::vector<espm::ActorValue>>& avFilter);
 
   std::chrono::steady_clock::time_point GetLastAttributesPercentagesUpdate();
+  // Thornswood #8647. A weapon hit is remembered with the hand that struck
+  // it (0 left, 1 right). With no hand given, the latest hit by either hand.
   std::chrono::steady_clock::time_point GetLastHitTime(
-    std::optional<uint32_t> targetId) const;
-  size_t CountRecentHits(std::chrono::duration<float> timeWindow) const;
+    std::optional<uint32_t> targetId,
+    std::optional<size_t> hand = std::nullopt) const;
+  size_t CountRecentHits(std::chrono::duration<float> timeWindow,
+                         std::optional<size_t> hand = std::nullopt) const;
 
   void SetLastAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point timePoint =
       std::chrono::steady_clock::now());
   void SetLastHitTime(uint32_t targetId,
-                      std::chrono::steady_clock::time_point timePoint);
+                      std::chrono::steady_clock::time_point timePoint,
+                      size_t hand = 1);
 
   std::chrono::duration<float> GetDurationOfAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point now);
