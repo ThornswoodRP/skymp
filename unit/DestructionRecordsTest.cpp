@@ -25,6 +25,9 @@ extern espm::Loader& GetEspmLoader();
 // the server sees them, so the run's log is the measurement of the lamp's
 // script, stages and explosion.
 
+// Everything here is in the file's own namespace: the tests are compiled
+// eight files to one (cmake/thornswood_unity_build.cmake).
+namespace DestructionRecordsTest {
 namespace {
 
 std::string Lower(std::string s)
@@ -277,4 +280,6 @@ TEST_CASE("Destruction: the Bleak Falls Barrow traps as the server reads them",
     }
   }
   REQUIRE(printed > 0);
+}
+
 }

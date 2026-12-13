@@ -1,3 +1,4 @@
+#include "TestFormIds.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
@@ -25,11 +26,13 @@
 PartOne& GetPartOne();
 extern espm::Loader& GetEspmLoader();
 
+// Everything here is in the file's own namespace: the tests are compiled
+// eight files to one (cmake/thornswood_unity_build.cmake).
+namespace DestructionTest {
 namespace {
 
 using namespace std::chrono_literals;
 
-constexpr uint32_t kIronDagger = 0x1397e; // 4 damage
 constexpr uint32_t kStatic = 0x7e8c9;     // a plain static to place things at
 
 const auto kWorn = [] {
@@ -348,4 +351,6 @@ TEST_CASE("A moveable static with destruction stages is the server's",
   CHECK(kept->AsObjectReference()->GetBaseType() == "MSTT");
   // One with no stages holds nothing the server keeps.
   CHECK(!p.worldState.LookupFormById(*plain));
+}
+
 }

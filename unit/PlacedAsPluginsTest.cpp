@@ -2,6 +2,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "Messages.h"
+#include "TestFormIds.h"
 
 // Thornswood #6253. Upstream sent a CreateActor for every reference the
 // server holds near a person, changed or not: 316 at Whiterun's gate and up
@@ -17,7 +18,6 @@ extern espm::Loader& GetEspmLoader();
 
 namespace {
 constexpr uint32_t kWhiterun = 0x1a26f;
-constexpr uint32_t kBarrel = 0x20570; // BarrelFood01, Whiterun market
 const NiPoint3 kAtBarrel = { 21272.f, -7816.f, -3608.f };
 // The town side of Whiterun's gate: where the door from Tamriel puts a person.
 const NiPoint3 kAtGate = { 19516.f, -7428.f, -3640.f };

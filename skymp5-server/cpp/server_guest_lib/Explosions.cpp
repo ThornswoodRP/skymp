@@ -11,6 +11,9 @@
 #include <spdlog/spdlog.h>
 #include <vector>
 
+// The helpers are in the module's own namespace: the server compiles its
+// sources eight to a file (cmake/thornswood_unity_build.cmake).
+namespace Explosions {
 namespace {
 
 // The health an NPC loses to the explosion: its own damage, then each
@@ -62,6 +65,7 @@ void TellClients(MpObjectReference& at, uint32_t explosionId)
   }
 }
 
+}
 }
 
 size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
