@@ -165,6 +165,8 @@ struct WorldState::Impl
   std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>
     placedActorsByBase;
   std::unordered_set<uint32_t> npcPlacementExclusions;
+  // Thornswood #8886. See SetServerMadeNpcPlacements.
+  std::unordered_set<uint32_t> serverMadeNpcPlacements;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
   {
@@ -777,7 +779,15 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     DeletedRecord = 0x20
   };
 
-  if (refr->GetFlags() & InitiallyDisabled) {
+  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
+
+  // THORNSWOOD (Thornswood #8886). A kept NPC's placed actor is switched off
+  // in its plugin, so nobody's own game draws or runs the plugin's copy, and
+  // the server makes it all the same: its copy is the only one, and each
+  // game switches the placed reference on when the server's copy reaches it.
+  const bool serverMade =
+    isNpc && pImpl->serverMadeNpcPlacements.count(formId) > 0;
+  if ((refr->GetFlags() & InitiallyDisabled) && !serverMade) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips initially disabled references\n");
@@ -800,8 +810,6 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
     return false;
   }
-
-  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
 
   if (isNpc) {
     if (NpcSourceFilesOverriden() && !IsNpcAllowed(formId)) {
@@ -1605,6 +1613,10 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
     if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
       throw std::invalid_argument("An NPC exclusion must name an ACHR record");
     }
+    if (pImpl->serverMadeNpcPlacements.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
     const auto loaded = LookupFormByIdNoLoad(id);
     const auto deferred = pImpl->changeFormsForDeferredLoad.find(id);
     if (deferred != pImpl->changeFormsForDeferredLoad.end() &&
@@ -1632,6 +1644,35 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
       actor.Disable();
     }
   }
+}
+
+void WorldState::SetServerMadeNpcPlacements(const std::vector<uint32_t>& ids)
+{
+  if (ids.size() > 20000) {
+    throw std::invalid_argument("Too many server-made NPC placements");
+  }
+  std::unordered_set<uint32_t> next;
+  for (const auto id : ids) {
+    if (id >= 0xff000000 ||
+        FormDesc::FromFormId(id, espmFiles) == FormDesc{ 0x14, "Skyrim.esm" }) {
+      throw std::invalid_argument(
+        "Server-made placements require existing placed NPC identities");
+    }
+    const auto lookup = GetEspm().GetBrowser().LookupById(id);
+    if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
+      throw std::invalid_argument(
+        "A server-made placement must name an ACHR record");
+    }
+    if (pImpl->npcPlacementExclusions.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
+    next.insert(id);
+  }
+  // Validate the whole list before changing the policy. A placement already
+  // made keeps its form; one its plugin switches off is made by the next
+  // load that reaches it (LoadNpcBatch or a chunk).
+  pImpl->serverMadeNpcPlacements = std::move(next);
 }
 
 std::vector<uint32_t> WorldState::GetLoadedNpcIds() const

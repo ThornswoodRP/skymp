@@ -161,6 +161,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
       InstanceMethod("setNpcPlacementExclusions", &ScampServer::SetNpcPlacementExclusions),
+      InstanceMethod("setServerMadeNpcPlacements", &ScampServer::SetServerMadeNpcPlacements),
       InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
       InstanceMethod("setKnownNames", &ScampServer::SetKnownNames),
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
@@ -2439,6 +2440,24 @@ Napi::Value ScampServer::SetNpcPlacementExclusions(const Napi::CallbackInfo& inf
     for (uint32_t i = 0; i < input.Length(); ++i)
       ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
     partOne->worldState.SetNpcPlacementExclusions(ids);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// THORNSWOOD (Thornswood #8886). See WorldState::SetServerMadeNpcPlacements.
+Napi::Value ScampServer::SetServerMadeNpcPlacements(const Napi::CallbackInfo& info)
+{
+  try {
+    if (!info[0].IsArray()) throw std::invalid_argument("Server-made NPC placements must be an array");
+    const auto input = info[0].As<Napi::Array>();
+    if (input.Length() > 20000) throw std::invalid_argument("Too many server-made NPC placements");
+    std::vector<uint32_t> ids;
+    ids.reserve(input.Length());
+    for (uint32_t i = 0; i < input.Length(); ++i)
+      ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
+    partOne->worldState.SetServerMadeNpcPlacements(ids);
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());

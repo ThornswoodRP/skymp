@@ -177,6 +177,9 @@ export interface ScampServer {
   sheatheNpcWeapon(formId: number): void;
   getLoadedFormCount(): number;
   setNpcPlacementExclusions(formIds: number[]): void;
+  // Thornswood #8886. Kept placed actors the last plugin switches off in each
+  // person's game; the server makes them all the same.
+  setServerMadeNpcPlacements(formIds: number[]): void;
   /** Thornswood #7476. On: a character's name reaches only the games of
    * people who know them (setKnownNames); every other game is told Stranger.
    * Actors with no profile keep their names. Off is upstream: every name. */
