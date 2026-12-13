@@ -1508,6 +1508,32 @@ bool CanHit(const MpActor& actor, const HitData& hitData,
     fmt::format("Cannot get weapon speed from source: {0:x}", hitData.source));
 }
 
+// Thornswood #8647. Each hand swings on its own clock, so a dual wielder's
+// strike is paced by that hand's last hit and never thrown away because the
+// other hand struck a moment before. The hit names a weapon form, not a hand:
+// of the hands holding that form, the one whose last hit is oldest struck.
+// Unarmed attacks keep one clock, as a creature has one attack.
+size_t PickHitHand(const MpActor& actor, const HitData& hitData)
+{
+  constexpr size_t kRightHand = 1;
+  if (IsUnarmedAttack(hitData.source)) {
+    return kRightHand;
+  }
+  const auto weapons = actor.GetEquippedWeapon();
+  std::optional<size_t> picked;
+  for (size_t hand = 0; hand < weapons.size(); ++hand) {
+    if (!weapons[hand] || weapons[hand]->baseId != hitData.source) {
+      continue;
+    }
+    if (!picked ||
+        actor.GetLastHitTime(std::nullopt, hand) <
+          actor.GetLastHitTime(std::nullopt, *picked)) {
+      picked = hand;
+    }
+  }
+  return picked.value_or(kRightHand);
+}
+
 bool ShouldBeBlocked(const MpActor& aggressor, const MpActor& target)
 {
   NiPoint3 targetViewDirection = target.GetViewDirection();
@@ -2353,7 +2379,9 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
 
   auto& targetActor = *targetActorPtr;
 
-  const auto lastHitTimeAnyTarget = aggressor->GetLastHitTime(std::nullopt);
+  const size_t hand = PickHitHand(*aggressor, hitData);
+  const auto lastHitTimeAnyTarget =
+    aggressor->GetLastHitTime(std::nullopt, hand);
   const std::chrono::duration<float> timePassedAnyTarget =
     currentHitTime - lastHitTimeAnyTarget;
 
@@ -2369,7 +2397,8 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
                  aggressor->GetFormId(), targetActor.GetFormId());
 
     // Check if THIS specific target was hit recently
-    auto lastHitSpecific = aggressor->GetLastHitTime(targetActor.GetFormId());
+    auto lastHitSpecific =
+      aggressor->GetLastHitTime(targetActor.GetFormId(), hand);
     std::chrono::duration<float> timeSinceSpecific =
       currentHitTime - lastHitSpecific;
 
@@ -2381,8 +2410,9 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
       return;
     }
 
-    if (aggressor->CountRecentHits(std::chrono::duration<float>(
-          kSplashTimeWindow)) >= kMaxSplashTargets) {
+    if (aggressor->CountRecentHits(
+          std::chrono::duration<float>(kSplashTimeWindow), hand) >=
+        kMaxSplashTargets) {
       spdlog::warn("Splash attack from {:x} to {:x} ignored, too many "
                    "targets hit recently",
                    aggressor->GetFormId(), targetActor.GetFormId());
@@ -2468,7 +2498,7 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   if (damage > 0 && currentActorValues.healthPercentage < healthPercentage) {
     targetActor.RecordServerCombatTarget(aggressor->GetFormId());
   }
-  aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime);
+  aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime, hand);
 
   spdlog::debug(
     "OnWeaponHit - Target {0:x} is hit by {1} damage. Percentage was: {3}, "

@@ -68,8 +68,14 @@ struct MpActor::Impl
   bool isRespawning = false;
   bool isBlockActive = false;
   std::chrono::steady_clock::time_point lastAttributesUpdateTimePoint;
-  std::vector<std::pair<uint32_t, std::chrono::steady_clock::time_point>>
-    lastHitTimesLRU;
+  struct HitMemory
+  {
+    uint32_t targetId = 0;
+    size_t hand = 1;
+    std::chrono::steady_clock::time_point at;
+  };
+  // Oldest first. One entry per target and hand (Thornswood #8647).
+  std::vector<HitMemory> lastHitTimesLRU;
   using RestorationTimePoints =
     std::unordered_map<espm::ActorValue,
                        std::chrono::steady_clock::time_point>;
@@ -2062,18 +2068,13 @@ MpActor::GetLastAttributesPercentagesUpdate()
 }
 
 std::chrono::steady_clock::time_point MpActor::GetLastHitTime(
-  std::optional<uint32_t> targetId) const
+  std::optional<uint32_t> targetId, std::optional<size_t> hand) const
 {
-  if (!targetId) {
-    if (pImpl->lastHitTimesLRU.empty()) {
-      return std::chrono::steady_clock::time_point();
-    }
-    return pImpl->lastHitTimesLRU.back().second;
-  }
-
-  for (const auto& entry : pImpl->lastHitTimesLRU) {
-    if (entry.first == *targetId) {
-      return entry.second;
+  const auto& hits = pImpl->lastHitTimesLRU;
+  for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+    if ((!targetId || it->targetId == *targetId) &&
+        (!hand || it->hand == *hand)) {
+      return it->at;
     }
   }
   return std::chrono::steady_clock::time_point();
@@ -2086,40 +2087,39 @@ void MpActor::SetLastAttributesPercentagesUpdate(
 }
 
 void MpActor::SetLastHitTime(uint32_t targetId,
-                             std::chrono::steady_clock::time_point timePoint)
+                             std::chrono::steady_clock::time_point timePoint,
+                             size_t hand)
 {
   constexpr size_t kMaxHitMemory = 16;
 
   auto& hits = pImpl->lastHitTimesLRU;
 
-  auto it =
-    std::find_if(hits.begin(), hits.end(), [targetId](const auto& entry) {
-      return entry.first == targetId;
-    });
+  auto it = std::find_if(hits.begin(), hits.end(), [&](const auto& entry) {
+    return entry.targetId == targetId && entry.hand == hand;
+  });
 
   if (it != hits.end()) {
-    it->second = timePoint;
+    it->at = timePoint;
     std::rotate(it, it + 1, hits.end());
     return;
   }
 
   if (kMaxHitMemory > 0) {
-    if (pImpl->lastHitTimesLRU.size() >= kMaxHitMemory) {
-      pImpl->lastHitTimesLRU.erase(pImpl->lastHitTimesLRU.begin());
+    if (hits.size() >= kMaxHitMemory) {
+      hits.erase(hits.begin());
     }
-    pImpl->lastHitTimesLRU.push_back({ targetId, timePoint });
+    hits.push_back({ targetId, hand, timePoint });
   }
 }
 
-size_t MpActor::CountRecentHits(std::chrono::duration<float> timeWindow) const
+size_t MpActor::CountRecentHits(std::chrono::duration<float> timeWindow,
+                                std::optional<size_t> hand) const
 {
   size_t count = 0;
-  if (pImpl->lastHitTimesLRU.size() > 0) {
-    const auto now = std::chrono::steady_clock::now();
-    for (const auto& entry : pImpl->lastHitTimesLRU) {
-      if (now - entry.second < timeWindow) {
-        count++;
-      }
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto& entry : pImpl->lastHitTimesLRU) {
+    if ((!hand || entry.hand == *hand) && now - entry.at < timeWindow) {
+      count++;
     }
   }
   return count;
