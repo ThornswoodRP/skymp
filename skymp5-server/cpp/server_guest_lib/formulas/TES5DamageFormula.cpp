@@ -81,9 +81,31 @@ uint32_t ThornswoodConditionOf(const Inventory::Entry& entry)
   return std::min(value, kThornswoodConditionHighest);
 }
 
-bool ThornswoodAtHighestCondition(const Inventory::Entry& entry)
+/*
+  THORNSWOOD PATCH (Thornswood #8611). A WORN PIECE HITS AND HOLDS LESS.
+
+  Patrick, 13 December 2026 (answer C on q-8611-wear-penalty): a piece below
+  100% condition loses weapon damage or its own armour rating evenly with
+  its wear, up to a quarter at 0%. At 50% a weapon does an eighth less damage
+  and an armour piece gives an eighth less of its rating. From 100% to 119%
+  a piece is as its record has it, and 120% keeps its 5% (#1384). How fast a
+  piece wears and when it breaks are the gamemode's and do not change.
+*/
+constexpr float kThornswoodMostWornLoss = 0.25f;
+
+float ThornswoodConditionMultOf(const Inventory::Entry& entry)
 {
-  return ThornswoodConditionOf(entry) >= kThornswoodConditionHighest;
+  const uint32_t condition = ThornswoodConditionOf(entry);
+  if (condition >= kThornswoodConditionHighest) {
+    return kThornswoodHighestConditionMult;
+  }
+  if (condition >= kThornswoodConditionSound) {
+    return 1.f;
+  }
+  return 1.f -
+    kThornswoodMostWornLoss *
+    static_cast<float>(kThornswoodConditionSound - condition) /
+    static_cast<float>(kThornswoodConditionSound);
 }
 
 /*
@@ -124,13 +146,11 @@ float ThornswoodQualityMultOf(const Inventory::Entry& entry)
   return 1.f;
 }
 
-// What a piece's name does to its one number: its condition at 120% and its
-// quality, together.
+// What a piece's name does to its one number: its condition (worn below
+// 100%, 5% more at 120%) and its quality, together.
 float ThornswoodPieceMultOf(const Inventory::Entry& entry)
 {
-  return (ThornswoodAtHighestCondition(entry) ? kThornswoodHighestConditionMult
-                                              : 1.f) *
-    ThornswoodQualityMultOf(entry);
+  return ThornswoodConditionMultOf(entry) * ThornswoodQualityMultOf(entry);
 }
 
 // Clothing carries no buff. A piece of clothing has no armour rating to
@@ -330,8 +350,9 @@ float TES5DamageFormulaImpl::CalcArmorRatingComponent(
       espm::GetData<espm::ARMO>(opponentEquipmentEntry.baseId, espmProvider);
     // TODO(#458): take other components into account
     auto ac = static_cast<float>(armorData.baseRatingX100) / 100;
-    // THORNSWOOD PATCH (#1384, #3151): 5% more of this piece's own rating at
-    // 120% condition, and a tenth less or more for crude or masterwork.
+    // THORNSWOOD PATCH (#1384, #3151, #8611): 5% more of this piece's own
+    // rating at 120% condition, up to a quarter less as it wears below 100%,
+    // and a tenth less or more for crude or masterwork.
     if (!ThornswoodIsClothing(armorData)) {
       ac *= ThornswoodPieceMultOf(opponentEquipmentEntry);
     }
