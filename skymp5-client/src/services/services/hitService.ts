@@ -62,6 +62,9 @@ export class HitService extends ClientListener {
             this.recentMagicHits.set(aggressorId, now);
         }
 
+        if (aggressor === 0x14 && isWeapon) {
+            this.controller.emitter.emit("flushPlayerEquipment");
+        }
         this.controller.emitter.emit("sendMessage", {
             message: { t: MsgType.OnHit, data: this.getHitData(e) },
             reliability: "reliable"

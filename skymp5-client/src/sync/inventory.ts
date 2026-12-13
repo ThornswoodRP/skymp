@@ -1,4 +1,5 @@
 import {
+  getActiveBoundItems,
   getExtraContainerChanges,
   getContainer,
   BaseExtraList,
@@ -689,13 +690,19 @@ export const getDiff = (
   return { entries: lhsCopy.entries.filter((x) => x.count !== 0) };
 };
 
-export const getInventory = (refr: ObjectReference): Inventory => {
-  return squash(
+export const getInventory = (refr: ObjectReference, includeBoundItems = false): Inventory => {
+  const inventory = squash(
     sumInventories(
       getBaseContainerAsInventory(refr),
       getExtraContainerChangesAsInventory(refr)
     )
   );
+  if (!includeBoundItems && refr.getFormID() === 0x14 && inventory.entries.length > 0 &&
+      typeof getActiveBoundItems === "function") {
+    const bound = new Set(getActiveBoundItems(refr.getFormID()));
+    inventory.entries = inventory.entries.filter((entry) => !bound.has(entry.baseId));
+  }
+  return inventory;
 };
 
 const basesReset = (): Set<number> => {

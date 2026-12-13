@@ -12,6 +12,7 @@ declare module "skyrimPlatform" {
     // Poll completion of work queued before this call. It does not imply
     // successful mutation: compare inventory after completion and retry.
     function getInventoryQueueFence(): () => boolean;
+    function getActiveBoundItems(actorId: number): number[];
     // Thornswood #1651. Renames count units of baseId named `from` in the
     // reference's inventory to `to`, where they lie. False when no set of
     // its extra lists holds exactly those units; nothing is changed then.
@@ -39,6 +40,10 @@ declare module "skyrimPlatform" {
     function getTextRefrNode(textId: number): string;
     function getTextRefrOffset(textId: number): number[];
     function getTextRefrScreenOffset(textId: number): number[];
+    // Thornswood #4661. Sets the whole days the game's Calendar counts, which
+    // the day of the week is taken from. Writing the GameDaysPassed global
+    // alone is lost the next frame. A whole number from 0 below 2^24.
+    function setCalendarDaysPassed(wholeDays: number): void;
 }
 
 export type Sp = Omit<typeof sp, "on" | "once">;

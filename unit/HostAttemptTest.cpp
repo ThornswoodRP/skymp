@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include "ActionListener.h"
 #include "ChangeValuesMessage.h"
@@ -595,7 +596,7 @@ namespace {
 // What one user was told about one actor's hoster, in order: "start",
 // "stop", "hosted" (isHostedByOther true) or "free" (isHostedByOther false).
 std::vector<std::string> HostNews(PartOne& p, Networking::UserId userId,
-                                  MpActor& remote)
+                                  MpObjectReference& remote)
 {
   std::vector<std::string> res;
   for (const auto& sent : p.Messages()) {
@@ -624,6 +625,97 @@ std::string Last(const std::vector<std::string>& news)
 {
   return news.empty() ? "" : news.back();
 }
+}
+
+TEST_CASE("Initial hosted actor values belong to the current NPC host",
+          "[HostAttempt][espm]")
+{
+  auto time = std::chrono::system_clock::now();
+  PartOne p;
+  p.AttachEspm(&GetEspmLoader());
+  p.worldState.SetTimerClock([&] { return time; });
+  constexpr uint32_t host = 0xff000abc;
+  constexpr uint32_t remoteId = 0xff000abd;
+  DoConnect(p, 0);
+  p.CreateActor(host, {1, 1, 1}, 0, 0x3c, 42);
+  p.SetUserActor(0, host);
+  const LocationalData where{{1, 1, 1}, {}, FormDesc::Tamriel()};
+  ActionListener listener(p);
+  RawMessageData raw;
+  raw.userId = 0;
+  HostMessage msg;
+  msg.remoteId = remoteId;
+
+  bool expectValues = true;
+  bool rehosted = false;
+  SECTION("container hosting needs no actor synchronization")
+  {
+    const auto baseId =
+      p.worldState.GetFormAt<MpObjectReference>(0x20570).GetBaseId();
+    p.worldState.AddForm(std::make_unique<MpObjectReference>(
+      where, p.CreateFormCallbacks(), baseId, "CONT"), remoteId);
+    auto& object = p.worldState.GetFormAt<MpObjectReference>(remoteId);
+    listener.OnHostAttempt(raw, msg);
+    REQUIRE(p.worldState.hosters.at(remoteId) == host);
+    REQUIRE(Has(HostNews(p, 0, object), "start"));
+    expectValues = false;
+  }
+  SECTION("only the current actor and hosting session get the update")
+  {
+    const auto addNpc = [&] {
+      p.worldState.AddForm(std::make_unique<MpActor>(
+        where, p.CreateFormCallbacks(), 0x1e7a4), remoteId);
+      listener.OnHostAttempt(raw, msg);
+      REQUIRE(p.worldState.hosters.at(remoteId) == host);
+    };
+    addNpc();
+    SECTION("the original actor is still hosted") {}
+    SECTION("a removed actor sends no update")
+    {
+      p.worldState.DestroyForm(remoteId);
+      expectValues = false;
+    }
+    SECTION("a replacement actor with the same ID has its own timer")
+    {
+      time += std::chrono::milliseconds(750);
+      p.worldState.DestroyForm(remoteId);
+      // Release the old reference's host before granting the replacement.
+      p.SetUserActor(0, 0);
+      p.SetUserActor(0, host);
+      addNpc();
+      expectValues = false;
+      rehosted = true;
+    }
+    SECTION("a new hosting session on the same actor has its own timer")
+    {
+      time += std::chrono::milliseconds(750);
+      p.SetUserActor(0, 0);
+      p.SetUserActor(0, host);
+      listener.OnHostAttempt(raw, msg);
+      REQUIRE(p.worldState.hosters.at(remoteId) == host);
+      expectValues = false;
+      rehosted = true;
+    }
+  }
+
+  p.Messages().clear();
+  time += rehosted ? std::chrono::milliseconds(500)
+                   : std::chrono::milliseconds(1250);
+  REQUIRE_NOTHROW(p.worldState.Tick());
+  const auto countValues = [&] {
+    return std::count_if(p.Messages().begin(), p.Messages().end(),
+      [](const auto& sent) {
+        return sent.userId == 0 && sent.reliable &&
+          dynamic_cast<const ChangeValuesMessage*>(sent.message.get());
+      });
+  };
+  CHECK(countValues() == (expectValues ? 1 : 0));
+  if (rehosted) {
+    p.Messages().clear();
+    time += std::chrono::seconds(1);
+    p.worldState.Tick();
+    CHECK(countValues() == 1);
+  }
 }
 
 // Thornswood #6247. A hoster keeps an NPC until its session ends or it can

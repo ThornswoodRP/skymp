@@ -51,6 +51,14 @@ struct UserInfo
   std::vector<std::vector<DeferredMessage>> deferredChannels;
 
   std::string guid;
+
+  // THORNSWOOD PATCH (Thornswood #6253). What this connection was told of
+  // the references that came near it: CreateActor messages sent, and plugin
+  // references left out because its own plugins already place them so
+  // (MpObjectReference::IsAsThePluginsPlaceIt). mp.getConnectionStats
+  // reports both.
+  uint64_t createsSent = 0;
+  uint64_t placedAsPluginsNotSent = 0;
 };
 
 class ServerState

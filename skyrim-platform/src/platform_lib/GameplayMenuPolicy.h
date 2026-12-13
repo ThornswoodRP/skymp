@@ -84,6 +84,11 @@ inline bool KeepsPause(std::string_view menu)
   return menu == "RaceSex Menu";
 }
 
+inline bool BlocksConsole(bool enabled, std::string_view menu)
+{
+  return enabled && (menu == "Console" || menu == "Console Native UI Menu");
+}
+
 // Whether Show takes the pause off this menu: a live world, and not the face menu.
 inline bool Unpauses(bool worldInSession, std::string_view menu)
 {

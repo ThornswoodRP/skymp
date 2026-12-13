@@ -221,6 +221,31 @@ TEST_CASE("A weight of 300 never reaches a neighbour", "[PartOne]")
   REQUIRE(ac.GetAppearance()->weight == 100.f);
 }
 
+TEST_CASE("An appearance update must name a race in the loaded world",
+          "[PartOne][espm]")
+{
+  extern PartOne& GetPartOne();
+  auto& partOne = GetPartOne();
+  constexpr uint32_t id = 0xff000abc;
+  DoConnect(partOne, 0);
+  partOne.CreateActor(id, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
+  partOne.SetUserActor(0, id);
+  auto& actor = partOne.worldState.GetFormAt<MpActor>(id);
+  auto sent = jAppearance;
+  sent["idx"] = actor.GetIdx();
+  sent["data"]["raceId"] = 0x040099b8;
+  partOne.SetRaceMenuOpen(id, true);
+  DoMessage(partOne, 0, sent);
+  REQUIRE_FALSE(actor.HasStoredAppearance());
+  REQUIRE(actor.IsRaceMenuOpen());
+
+  sent["data"]["raceId"] = 0x13746; // NordRace
+  DoMessage(partOne, 0, sent);
+  REQUIRE(actor.HasStoredAppearance());
+  REQUIRE(actor.GetRaceId() == 0x13746);
+  REQUIRE_FALSE(actor.IsRaceMenuOpen());
+}
+
 TEST_CASE("A negative appearance weight is held to 0", "[PartOne]")
 {
   PartOne partOne;

@@ -80,7 +80,7 @@ function fixture(save = false, options = {}) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../skyrim-platform/src/platform_se/skyrim_platform/assets/storageProxy.js'), 'utf8'))(sp);
   sp.storage.worldModel = world;
   const listeners = new Map();
-  const controller = {emitter: {on: (name, fn) => listeners.set(name, fn), emit() {}}, lookupListener: () => ({
+  const controller = {on: (event, fn) => sp.on(event, fn), emitter: {on: (name, fn) => listeners.set(name, fn), emit() {}}, lookupListener: () => ({
     getTime: () => ({newGameHourValue: 12}), loadGame: (...args) => {initialInventory = args[6]; loadedAt = frame + 20;
       if (options.nativePreload && initialInventory) for (const e of initialInventory.entries) {items.set(e.baseId, (items.get(e.baseId) || 0) + e.count); if (e.worn) worn.add(e.baseId);}}
   })};

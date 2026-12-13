@@ -80,12 +80,18 @@ const over = save && list ? T.overrides(save, list.records) : [];
 yes('no change form in it carries state over a record the kept list holds (' + over.length + ')',
   !!save && !!list && over.length === 0);
 for (const f of over.slice(0, 20)) console.log('      ' + T.name(save, f) + ' type ' + f.type + ' flags 0x' + (f.flags >>> 0).toString(16));
+const lingering = save && list ? T.stoppedQuestData(save, list.records) : null;
+yes('no stopped quest has a saved quest-static reference',
+  !!lingering && lingering.removed === 0);
 
 if (process.env.THORNSWOOD) {
   const now = save && build ? T.overrides(save, build.records) : [];
   yes('no change form in it carries state over a record that content build changes (' + now.length + ')',
     !!save && !!build && now.length === 0);
   for (const f of now.slice(0, 20)) console.log('      ' + T.name(save, f) + ' type ' + f.type + ' flags 0x' + (f.flags >>> 0).toString(16));
+  const nowQuests = save && build ? T.stoppedQuestData(save, build.records) : null;
+  yes('the starting save has no quest-static reference changed by this content build',
+    !!nowQuests && nowQuests.removed === 0);
 }
 
 if (save && list) {
@@ -111,6 +117,7 @@ if (save && list) {
   if (quest) withQuest.add(T.refKey(save, quest));
   yes('a kept quest form is found once the list holds its quest',
     !!quest && T.overrides(save, withQuest).length === over.length + 1);
+  yes('the template retains quest-static references to quests it does not stop', lingering.retained > 0);
   const mine = new Set(list.records);
   for (const id of [T.PLAYER_REF, T.PLAYER_BASE]) {
     const f = save.forms.find((x) => x.formId === id);

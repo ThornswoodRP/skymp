@@ -11,10 +11,21 @@ import { SpellCastMsgData, SpellCastMessage } from "../messages/spellCastMessage
 import { UpdateAnimVariablesMessageMsgData } from "../messages/updateAnimVariablesMessage";
 
 export class MagicSyncService extends ClientListener {
+    // Healing, Skyrim.esm. Its owner reports health during the stream.
+    isCastingHealing(): boolean {
+        return this.activeConcentrationCasts.get(SpellType.Left)?.spell === 0x12fcc ||
+            this.activeConcentrationCasts.get(SpellType.Right)?.spell === 0x12fcc;
+    }
+
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
+        // Older Platform runtimes do not expose the native concentration state.
+        this.getActiveConcentrationSpell = (sp as Sp & {
+            getActiveConcentrationSpell?: (actorId: number, source: number) => number;
+        }).getActiveConcentrationSpell;
         this.controller.on("update", () => this.onUpdate());
         this.controller.on("spellCast", (e) => this.onSpellCast(e));
+        this.controller.emitter.on("connectionAccepted", () => this.activeConcentrationCasts.clear());
 
         const self = this;
 
@@ -28,6 +39,7 @@ export class MagicSyncService extends ClientListener {
     }
 
     private onUpdate() {
+        this.endReleasedConcentrationCasts();
         if (this.isAnyMagicStuffEquiped() === false) {
             return;
         }
@@ -60,13 +72,51 @@ export class MagicSyncService extends ClientListener {
         const isInterruptCast = false;
 
         const msg: SpellCastMsgData = this.getSpellCastEventData(event, isInterruptCast);
+        if (event.caster.getFormID() === this.playerId) {
+            // The server checks the worn robe before accepting a cast.
+            // Bound conjuration may already have replaced the spell in the
+            // hand, so send its cast before reporting the summoned weapon.
+            if (!(event as SpellCastEvent & { isBoundWeapon?: boolean }).isBoundWeapon) {
+                this.controller.emitter.emit("flushPlayerEquipment");
+            }
+        }
 
         this.controller.emitter.emit("sendMessage", {
             message: { t: MsgType.SpellCast, data: msg },
             reliability: "reliable"
         });
 
-        this.lastSpellCastEventMsg = msg;
+        // The native cast source can stop while the same spell stays equipped.
+        // Keep each running stream until Skyrim has actually stopped that caster.
+        if ((event as SpellCastEvent & { isConcentration?: boolean }).isConcentration &&
+            event.caster.getFormID() === this.playerId && this.getActiveConcentrationSpell) {
+            this.activeConcentrationCasts.set(msg.castingSource, msg);
+        } else {
+            this.lastSpellCastEventMsg = msg;
+        }
+    }
+
+    private endReleasedConcentrationCasts() {
+        const read = this.getActiveConcentrationSpell;
+        if (!read) return;
+
+        this.activeConcentrationCasts.forEach((cast, source) => {
+            if (read(this.playerId, source) === cast.spell) return;
+            this.activeConcentrationCasts.delete(source);
+            this.sendCastStop(cast);
+        });
+    }
+
+    private sendCastStop(cast: SpellCastMsgData) {
+        const stop: SpellCastMsgData = {
+            ...cast,
+            interruptCast: true,
+            actorAnimationVariables: this.getAnimationVariablesFromActorConverted(remoteIdToLocalId(cast.caster)),
+        };
+        this.controller.emitter.emit("sendMessage", {
+            message: { t: MsgType.SpellCast, data: stop },
+            reliability: "reliable"
+        });
     }
 
     private onSendAnimationEventLeave(ctx: { animEventName: string, animationSucceeded: boolean }) {
@@ -76,18 +126,10 @@ export class MagicSyncService extends ClientListener {
         }
 
         this.controller.once('update', () => {
-            if (!this.lastSpellCastEventMsg || this.lastSpellCastEventMsg.interruptCast) {
-                return;
-            }
-
-            let msg: SpellCastMsgData = this.lastSpellCastEventMsg;
-            msg.interruptCast = true;
-            msg.actorAnimationVariables = this.getAnimationVariablesFromActorConverted(remoteIdToLocalId(this.lastSpellCastEventMsg.caster));
-
-            this.controller.emitter.emit("sendMessage", {
-                message: { t: MsgType.SpellCast, data: msg },
-                reliability: "reliable"
-            });
+            const cast = this.lastSpellCastEventMsg;
+            if (!cast) return;
+            this.lastSpellCastEventMsg = null;
+            this.sendCastStop(cast);
         });
 
     }
@@ -183,5 +225,7 @@ export class MagicSyncService extends ClientListener {
     private playerId = 0x14;
     private sendUpdateAnimationVariablesRateMs = 500;
     private lastSpellCastEventMsg: SpellCastMsgData | null = null;
+    private activeConcentrationCasts = new Map<number, SpellCastMsgData>();
+    private getActiveConcentrationSpell?: (actorId: number, source: number) => number;
     private lastSendUpdateAnimationVariables: number = 0;
 }

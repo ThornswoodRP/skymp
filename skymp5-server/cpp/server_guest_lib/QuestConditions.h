@@ -1,19 +1,16 @@
 #pragma once
 #include "libespm/CTDA.h"
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <vector>
 
 class MpActor;
-class MpObjectReference;
 class QuestGameObject;
-class WorldState;
+class Quests;
 
-// THORNSWOOD (Thornswood #8376). The conditions of a quest stage's log
-// entries.
+// THORNSWOOD (Thornswood #8376, #8375). The conditions of a quest: a stage's
+// log entries and an alias's Match Conditions, one tester for both.
 //
 // Setting a stage runs the fragment of every log entry of the stage whose
 // conditions hold, in the record's order; an entry with no conditions always
@@ -22,19 +19,22 @@ class WorldState;
 // stages in 53 quests have a fragment on an entry after one with no
 // conditions, which a "first entry that holds" rule would never run (MQ304
 // stage 5 has one entry for each dragon that may be dead). Before this the
-// server ran entry 0's fragment only.
+// server ran entry 0's fragment only. An alias is filled with the first
+// candidate its conditions hold for.
 //
-// The log entries of those masters use 18 condition functions, each answered
-// here from the server's own state. Most ask about the quests, the globals
-// or a quest's aliases; the rest ask about a reference, which is the
-// person whose script set the stage where the game would ask about the
-// player. A condition the server can't answer (no person set the stage, a
-// function not listed here) leaves its entry's answer unknown: the entry is
-// not run, and the log says which condition and why.
+// The conditions are tested the game's way: OR binds the conditions it joins
+// into one group and the groups are ANDed. Each function is answered from
+// the server's own state and from what QuestAliasWorld reads of the plugins.
+// A condition that asks about the player asks about the person whose script
+// set the stage or started the quest. A condition the server can't answer
+// (no such person, a function not answered here, a subject swapped with a
+// target the quest has none of) leaves the answer unknown, with the reason:
+// a log entry is not run and an alias is not filled, and the log says
+// which condition and why.
 class QuestConditions
 {
 public:
-  explicit QuestConditions(WorldState& worldState);
+  explicit QuestConditions(Quests& quests);
 
   struct Answer
   {
@@ -49,15 +49,27 @@ public:
     std::string why;
   };
 
+  // What a condition run on its subject asks about: a reference or a
+  // location, by form id; 0 for nothing.
+  struct Subject
+  {
+    uint32_t id = 0;
+    bool isLocation = false;
+  };
+
   // Whether the server answers this condition function.
   static bool IsKnownFunction(uint16_t functionIndex);
 
-  // The answer to a log entry's conditions. subject is the person whose
-  // script set the stage, or null when nobody's did (the world started the
-  // quest).
+  // The name of a condition function for the log, "condition function N"
+  // for one not named here.
+  static std::string FunctionName(uint16_t functionIndex);
+
+  // The answer to a list of conditions. person is the person whose script
+  // set the stage or started the quest, or null when nobody's did (the
+  // world started the quest); a log entry's subject is that person.
   Answer Evaluate(QuestGameObject& quest,
                   const std::vector<espm::ConditionRecord>& conditions,
-                  MpActor* subject);
+                  Subject subject, MpActor* person);
 
 private:
   struct Value
@@ -67,25 +79,10 @@ private:
   };
 
   Answer EvaluateOne(QuestGameObject& quest,
-                     const espm::ConditionRecord& condition,
-                     MpActor* subject);
+                     const espm::ConditionRecord& condition, Subject subject,
+                     MpActor* person);
   Value CallFunction(QuestGameObject& quest,
-                     const espm::ConditionRecord& condition,
-                     MpObjectReference* runsOn);
+                     const espm::ConditionRecord& condition, Subject runsOn);
 
-  // The location of the cell a reference is in now, or of the cell it is
-  // placed in by its plugin, or 0.
-  uint32_t CurrentLocation(MpObjectReference& ref);
-  uint32_t EditorLocation(MpObjectReference& ref);
-  // The cell record a reference is in now, or 0 (an exterior cell the
-  // plugins have no record for).
-  uint32_t CurrentCell(MpObjectReference& ref);
-  uint32_t ExteriorCell(uint32_t worldId, float x, float y);
-  uint32_t CellLocation(uint32_t cellId);
-  // Whether location is ancestor or one of its child locations.
-  bool IsOrIsIn(uint32_t location, uint32_t ancestor);
-
-  WorldState& worldState;
-  std::optional<std::map<std::tuple<uint32_t, int32_t, int32_t>, uint32_t>>
-    exteriorCells;
+  Quests& quests;
 };

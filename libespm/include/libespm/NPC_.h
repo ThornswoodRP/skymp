@@ -2,6 +2,7 @@
 #include "CONT.h"
 #include "ObjectBounds.h"
 #include "RecordHeader.h"
+#include <array>
 #include <set>
 
 #pragma pack(push, 1)
@@ -79,6 +80,35 @@ public:
     uint32_t baseTemplate = 0;
     uint16_t templateDataFlags = 0;
     uint32_t deathItem = 0;
+
+    // THORNSWOOD (Thornswood #8432). ACBS: Auto-calc stats (0x10) and PC
+    // Level Mult (0x80), the level (a thousandth of the multiplier when PC
+    // Level Mult is set) and the calc range.
+    bool autoCalcStats = false;
+    bool pcLevelMult = false;
+    uint16_t level = 0;
+    uint16_t calcMinLevel = 0;
+    uint16_t calcMaxLevel = 0;
+
+    // DNAM: the eighteen skills, One-Handed (actor value 6) to Enchanting
+    // (23) in actor value order, and the offset added to each. The
+    // Creation Kit writes the values for every record, worked out at the
+    // record's level when its stats are auto-calculated (Skyrim.esm: all
+    // 5120 NPC_ records hold them).
+    static constexpr size_t kSkillCount = 18;
+    static constexpr int32_t kFirstSkill = 6;
+    bool hasSkills = false;
+    std::array<uint8_t, kSkillCount> skillValues = {};
+    std::array<uint8_t, kSkillCount> skillOffsets = {};
+
+    // PRKR: the perks the record gives, form ids local to the record's file,
+    // with their rank.
+    struct Perk
+    {
+      uint32_t formId = 0;
+      uint8_t rank = 0;
+    };
+    std::vector<Perk> perks;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

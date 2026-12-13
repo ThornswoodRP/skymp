@@ -359,6 +359,8 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
     variable = AnimationVariableBool::kVariable_IsBlocking;
   } else if (!Utils::stricmp(name, "IsSneaking")) {
     variable = AnimationVariableBool::kVariable_IsSneaking;
+  } else if (!Utils::stricmp(name, "IsSprinting")) {
+    variable = AnimationVariableBool::kVariable_IsSprinting;
   }
 
   if (variable == AnimationVariableBool::kInvalidVariable) {
@@ -373,7 +375,7 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
 
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
-  if (pImpl->primitive) {
+  if (pImpl->primitive && !IsDisabled()) {
     return Primitive::IsInside(point, pImpl->primitive->polygonProc);
   }
   return false;
@@ -513,6 +515,10 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
             activationSource.GetFormId();
         });
       if (it == data.activationParents.end()) {
+        if (GetBaseType() == "STAT") {
+          throw std::runtime_error(
+            "This static can be activated only by its authored parent");
+        }
         if (data.isParentActivationOnly) {
           throw std::runtime_error(
             "Only activation parents can activate this object");
@@ -639,7 +645,9 @@ void MpObjectReference::SetPos(const NiPoint3& newPos, SetPosMode setPosMode)
       const auto set = *primitivesWeAreInside;
 
       for (MpObjectReference* emitterRefr : set) {
-        emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        if (!emitterRefr->IsDisabled()) {
+          emitterRefr->SendPapyrusEvent("OnTrigger", &me, 1);
+        }
       }
     }
   }
@@ -1988,6 +1996,10 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         FormDesc::FromFormId(formId, GetParent()->espmFiles);
     },
     mode);
+  // THORNSWOOD PATCH (Thornswood #6253). Naming itself is not a change to
+  // the reference. A saved change form applied after this (WorldState::
+  // AddForm, LoadForm) is one, and marks it again.
+  ForgetIdentityEdit();
 
   auto refrId = GetFormId();
   if (parent->HasEspm() && IsEspmForm() && !AsActor()) {
@@ -2002,6 +2014,11 @@ void MpObjectReference::Init(WorldState* parent, uint32_t formId,
         { refrId, info.delay });
     }
   }
+}
+
+bool MpObjectReference::IsAsThePluginsPlaceIt() const
+{
+  return IsEspmForm() && !AsActor() && !HasBeenEdited();
 }
 
 bool MpObjectReference::IsLocationSavingNeeded() const
