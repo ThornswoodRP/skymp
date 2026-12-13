@@ -101,6 +101,23 @@ written by Game.SetInChargen's abDisableWaiting) is set, with sNoSleepInCell
 for a bed and sNoWaitInCell for the Wait key. The client no longer sets it
 (enforceLimitationsService.ts); this picker's OK is where hours are refused.
 
+## Getting up out of a bed (Thornswood #8997)
+
+Read from the 1.6.1170 in-memory image. The player's update (ID 40447) stands
+the character up when a movement key is held: at +0x625, off a mount (ID
+17965), when the sit/sleep state (+0xC8, bits 14-17) is exactly 3, sitting,
+and the move vector is not zero, it activates the furniture the character is
+in (ID 19796). TESFurniture Activate answers an actor already in a sit or
+sleep state with its InitiateGetUpPackage (vtable +0x6F0, ID 40487), which is
+what E reaches too. A bed lays the character down in state 7, sleeping, so a
+movement key did nothing there and only E got them up. In a live world the
+compare now masks the state with 0x2C000, which reads 7 as 3 and no other
+state as 3, so a movement key gets the character out of a bed the way it gets
+them off a chair. Offline the game's compare is unchanged. The 38-byte window
+at 40447+0x625 and its call to 17965 are checked before the 10 bytes at
++0x63B are replaced. The fixture runs the emitted stub for all 16 states, live
+and offline.
+
 ## UI scheduling
 
 [Skyrim Souls RE's 1.6.1170 implementation](https://github.com/Vermunds/SkyrimSoulsRE/blob/714c44301d9e278b3d0a609fb291de50cd17cf45/src/MenuProcessing.cpp)

@@ -392,6 +392,31 @@ void InstallBedPress(std::uintptr_t enabled)
   logger::info("bed press: in a live world a bed takes the character like any furniture");
 }
 
+// Thornswood #8997: in a live world a movement key gets the character up
+// out of a bed as it does off a chair, as E does. Why, and the bytes:
+// platform_lib/GameplayMenuPatches.h, kGetUpWindow. Its own checked write,
+// so a site that differs leaves beds to E alone and everything else
+// installed.
+void InstallGetUpOnMove(std::uintptr_t enabled)
+{
+  const auto window = REL::ID(40447).address() + P::kGetUpOffset;
+  if (!P::GetUpWindowMatches(reinterpret_cast<const std::uint8_t*>(window)) ||
+      P::GetUpMountCallTarget(window) != REL::ID(17965).address()) {
+    logger::error("get up on move: native bytes differ at {:X}; a bed is left by E alone",
+                  window - REL::Module::get().base());
+    return;
+  }
+  const auto site = window + P::kGetUpSite;
+  const P::Bytes before(P::kGetUpWindow + P::kGetUpSite,
+                        P::kGetUpWindow + P::kGetUpSite + P::kGetUpSiteSize);
+  const auto stub = Store(P::GetUpOnMove(enabled, window + P::kGetUpResume));
+  if (!Commit({ { site, before, P::Branch(0xe9, site, stub, P::kGetUpSiteSize) } })) {
+    logger::error("get up on move: not installed; a bed is left by E alone");
+    return;
+  }
+  logger::info("get up on move: in a live world a movement key gets the character out of a bed");
+}
+
 using CloudUpdate = void (*)(RE::NiAVObject*, RE::NiUpdateData*);
 CloudUpdate g_updateCloudScene = nullptr;
 std::uint32_t* g_cloudBuffer = nullptr;
@@ -547,6 +572,7 @@ bool GameplayMenuUnpaused::Install()
   g_installed.store(true, std::memory_order_release);
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
   InstallBedPress(enabled);
+  InstallGetUpOnMove(enabled);
   InstallMapCloudUpdate();
   return true;
 }
