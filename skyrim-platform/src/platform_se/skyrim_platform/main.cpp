@@ -14,6 +14,7 @@
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
+#include "DrawGroupTrace.h"
 #include "FurnitureLoadClear.h"
 #include "PickpocketPrompt.h"
 #include "SpeedMultHandler.h"
@@ -220,6 +221,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
     const bool clearSets = FurnitureLoadClear::Install();
     LoadTrace::MarkFurnitureProtection(endInteraction, clearSets);
   }
+  // Before anything is drawn: names what fills the game's 512 draw groups
+  // when a pass reaches half of them (Thornswood #8967). Measures only.
+  DrawGroupTrace::Install();
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();
