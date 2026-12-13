@@ -279,3 +279,34 @@ TEST_CASE("Held door presses and the movement behind them, dev 5 Oct 2026",
   DoDisconnect(partOne, 0);
   partOne.DestroyActor(0xff000000);
 }
+
+// Thornswood #8935. Measured on Main on 13 Dec 2026: a character loaded
+// under the floor of Jorrvaskr (165b5) fell to z -5000, and the game set it
+// down on the cell's center marker (COCMarkerHeading 17217 at
+// -256.2,-776.2,64.0; the platform log has -256,-776,64). That move is over
+// 4096 units, so the server sent the character back to -5000: 135 times in
+// 55 seconds, the character standing in the void until it quit.
+TEST_CASE("The game's set-down of a character that fell out of Jorrvaskr",
+          "[MovementValidation][espm]")
+{
+  auto& partOne = GetPartOne();
+  DoConnect(partOne, 0);
+  partOne.CreateActor(0xff000000, { 545.49f, -48.19f, -5000.f }, 0, 0x165b5);
+  partOne.SetUserActor(0, 0xff000000);
+  auto& actor = partOne.worldState.GetFormAt<MpActor>(0xff000000);
+
+  partOne.Messages().clear();
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, 64.f }, 0);
+  REQUIRE(CountSent(partOne, MsgType::Teleport2) == 0);
+  REQUIRE(actor.GetPos() == NiPoint3{ -256.f, -776.f, 64.f });
+
+  // Anywhere else in the hall is still too far for one move.
+  actor.SetPos({ 545.49f, -48.19f, -5000.f });
+  partOne.Messages().clear();
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -176.f, 64.f }, 0);
+  REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
+  REQUIRE(actor.GetPos() == NiPoint3{ 545.49f, -48.19f, -5000.f });
+
+  DoDisconnect(partOne, 0);
+  partOne.DestroyActor(0xff000000);
+}

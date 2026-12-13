@@ -205,6 +205,18 @@ struct PartOne
   PartOneSendTargetWrapper& GetSendTarget() { return sendTarget; }
 };
 
+// Thornswood #8935. Validate asks this before it refuses a move of the own
+// character: whether the game set a character that fell out of an interior
+// cell down on the cell's center marker. The replay has no plugins and no
+// marker, and none of the moves of 5 Oct was one.
+namespace MovementValidation {
+template <class... Args>
+bool IsInteriorFallRescue(Args&&...)
+{
+  return false;
+}
+}
+
 #include "MovementValidationUnderTest.inc"
 
 class ActionListener
