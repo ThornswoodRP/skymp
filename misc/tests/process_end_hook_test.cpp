@@ -23,7 +23,7 @@
 //   detach     ExitProcess(8), then TerminateProcess(self) from a DLL
 //              detach stand-in (a thread_local destructor, which runs
 //              during ExitProcess's shutdown)           -> once, no hang
-#include "ProcessEndHook.h"
+#include "../../skyrim-platform/src/platform_se/skyrim_platform/ProcessEndHook.h"
 
 #include <cstdio>
 #include <cstdlib>

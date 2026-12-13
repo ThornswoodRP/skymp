@@ -2,7 +2,7 @@
 
 #include <Windows.h>
 #include <atomic>
-#include <mhook-lib/mhook.h>
+#include <mhook.h>
 
 // Thornswood #8957. Why: ProcessEndHook.h.
 namespace {
