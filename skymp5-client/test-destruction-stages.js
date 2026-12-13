@@ -23,7 +23,8 @@
 //   5. a reference that streamed in again whole is damaged by all of it;
 //   6. stage 0 mends a damaged reference, and leaves a whole one alone;
 //   7. a missing or broken value reads as whole;
-//   8. remoteServer.ts applies it on a stream and on an update.
+//   8. remoteServer.ts applies it on a stream and on an update;
+//   9. hits on moveable statics reach the server (a lamp is one), statics' do not.
 'use strict';
 
 const fs = require('fs');
@@ -148,6 +149,11 @@ yes('8a. remoteServer.ts applies it when a reference is made',
   /applyModelDestruction\(refr, \{\s*stage: msg\.props\.destructionStage \?\? 0,\s*damage: msg\.props\.destructionDamage \?\? 0,?\s*\}\)/.test(remote));
 yes('8b. and on the "destruction" update',
   /propName === 'destruction'\)\s*\{\s*ModelApplyUtils\.applyModelDestruction\(refr, msgData as DestructionModel\)/.test(remote));
+
+// 9. Hits on moveable statics.
+const hits = fs.readFileSync(path.join(ROOT, 'src', 'services', 'services', 'hitService.ts'), 'utf8');
+yes('9a. hits on statics are left out', /if \(type === FormType\.Static\) \{\s*return;/.test(hits));
+yes('9b. hits on moveable statics are not', !/FormType\.MovableStatic/.test(hits));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

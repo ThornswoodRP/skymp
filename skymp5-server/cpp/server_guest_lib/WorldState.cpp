@@ -14,6 +14,7 @@
 #include "libespm/ACHR.h"
 #include "libespm/Convert.h"
 #include "libespm/ARMO.h"
+#include "libespm/Destruction.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/RACE.h"
 #include "libespm/ScriptData.h"
@@ -748,8 +749,16 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
         return name == CIString("defaultActivateToggleLinkedRefOnce");
       });
   }
+  // THORNSWOOD (Thornswood #8582). A moveable static with destruction
+  // stages is the server's as well: it keeps the reference's destruction
+  // and tells every client its stage (MpObjectReference::DamageObject).
+  // Other moveable statics hold no state the server keeps, so they stay the
+  // clients' alone. Lights are already the server's (IsItem).
+  const bool isDestructible = t == "MSTT" &&
+    !espm::GetDestructionData(base.rec, cache).stages.empty();
   if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker) {
+      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker &&
+      !isDestructible) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());

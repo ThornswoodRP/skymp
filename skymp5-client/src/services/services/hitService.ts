@@ -37,7 +37,10 @@ export class HitService extends ClientListener {
         const base = e.target.getBaseObject();
         const type = base?.getType();
 
-        if (type === FormType.Static || type === FormType.MovableStatic) {
+        // THORNSWOOD (Thornswood #8582). A moveable static can have
+        // destruction stages (a hanging oil lamp an arrow breaks), which the
+        // server keeps, so hits on those go to the server; a static cannot.
+        if (type === FormType.Static) {
             return;
         }
 

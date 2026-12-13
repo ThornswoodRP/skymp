@@ -254,7 +254,8 @@ TEST_CASE("Destruction: the Bleak Falls Barrow traps as the server reads them",
       std::stringstream ss;
       ss << "THORNSWOOD-8582 cell " << Hex(cell) << " " << cellEditorId
          << " ref " << Hex(placed.refId) << " base "
-         << Describe(placed.ref.ToGlobalId(placed.data.baseId));
+         << Describe(placed.ref.ToGlobalId(placed.data.baseId)) << " flags 0x"
+         << std::hex << placed.ref.rec->GetFlags() << std::dec;
       if (placed.data.loc) {
         ss << " at " << placed.data.loc->pos[0] << ","
            << placed.data.loc->pos[1] << "," << placed.data.loc->pos[2];

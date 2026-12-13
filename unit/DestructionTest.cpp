@@ -8,6 +8,7 @@
 #include "MpObjectReference.h"
 #include "libespm/Destruction.h"
 #include "libespm/EXPL.h"
+#include "libespm/REFR.h"
 #include "script_classes/PapyrusObjectReference.h"
 #include "script_objects/EspmGameObject.h"
 #include <chrono>
@@ -305,4 +306,46 @@ TEST_CASE("An explosion reaches what is near it and every client sees it",
   p.worldState.DestroyForm(0xff00a588);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
+}
+
+TEST_CASE("A moveable static with destruction stages is the server's",
+          "[Destruction][espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  auto& cache = br.GetCache();
+  constexpr uint32_t kInitiallyDisabled = 0x800;
+  constexpr uint32_t kDeleted = 0x20;
+  std::optional<uint32_t> destructible;
+  std::optional<uint32_t> plain;
+  for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
+    if (lookup.rec->GetType() != "REFR" ||
+        (lookup.rec->GetFlags() & (kInitiallyDisabled | kDeleted))) {
+      continue;
+    }
+    const auto data =
+      reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
+    const auto base = br.LookupById(lookup.ToGlobalId(data.baseId));
+    if (!base.rec || base.rec->GetType() != "MSTT") {
+      continue;
+    }
+    const bool stages =
+      !espm::GetDestructionData(base.rec, cache).stages.empty();
+    auto& slot = stages ? destructible : plain;
+    if (!slot) {
+      slot = lookup.ToGlobalId(lookup.rec->GetId());
+    }
+    if (destructible && plain) {
+      break;
+    }
+  }
+  REQUIRE(destructible);
+  REQUIRE(plain);
+
+  PartOne& p = GetPartOne();
+  const auto kept = p.worldState.LookupFormById(*destructible);
+  REQUIRE(kept);
+  REQUIRE(kept->AsObjectReference());
+  CHECK(kept->AsObjectReference()->GetBaseType() == "MSTT");
+  // One with no stages holds nothing the server keeps.
+  CHECK(!p.worldState.LookupFormById(*plain));
 }

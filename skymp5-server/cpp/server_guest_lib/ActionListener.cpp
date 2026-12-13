@@ -1889,6 +1889,24 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   MpObjectReference* targetRef =
     targetForm ? targetForm->AsObjectReference() : nullptr;
   if (!targetRef) {
+    // THORNSWOOD (Thornswood #8582). Clients report hits on moveable
+    // statics, for the ones with destruction stages the server keeps
+    // (WorldState::AttachEspmRecord). The rest are the clients' alone.
+    const auto targetRecord =
+      partOne.GetEspm().GetBrowser().LookupById(hitData.target);
+    if (targetRecord.rec && targetRecord.rec->GetType() == "REFR") {
+      const auto base = partOne.GetEspm().GetBrowser().LookupById(
+        targetRecord.ToGlobalId(reinterpret_cast<const espm::REFR*>(
+                                  targetRecord.rec)
+                                  ->GetData(partOne.worldState.GetEspmCache())
+                                  .baseId));
+      if (base.rec && base.rec->GetType() == "MSTT") {
+        spdlog::debug("ActionListener::OnHit - {:x} is a moveable static the "
+                      "server does not keep",
+                      hitData.target);
+        return;
+      }
+    }
     spdlog::error("ActionListener::OnHit - MpObjectReference not found for "
                   "hitData.target {:x}",
                   hitData.target);
@@ -1933,16 +1951,6 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
 
   auto sourceInEspm =
     partOne.GetEspm().GetBrowser().LookupById(hitData.source);
-
-  // THORNSWOOD (Thornswood #8582). A client's game reports what an explosion
-  // it set off reached. The server sets off its own explosions and deals
-  // what they do (Explosions::Detonate), so these are not hits to deal.
-  if (sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::EXPL::kType) {
-    spdlog::debug("ActionListener::OnHit {:x} - explosion {:x} on {:x} is "
-                  "the server's to deal",
-                  hitData.aggressor, hitData.source, hitData.target);
-    return;
-  }
 
   const bool isSourceSpell =
     sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::SPEL::kType;
