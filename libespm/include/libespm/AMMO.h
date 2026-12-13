@@ -13,6 +13,10 @@ public:
   struct Data
   {
     float weight;
+    // THORNSWOOD (Thornswood #8582). The projectile it flies as and the
+    // damage it adds to the bow's (DATA, SSE layout).
+    uint32_t projectile = 0;
+    float damage = 0.f;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const;

@@ -23,8 +23,6 @@ PartOne& GetPartOne();
 
 namespace {
 constexpr uint32_t kMover = 0xff000000;
-// BarrelFood01, as in PartOne_ActivateTest's put and take.
-constexpr uint32_t kBarrel = 0x20570;
 
 // Refuses the one event named while armed (PartOne is shared and keeps every
 // listener), and counts what it refused.

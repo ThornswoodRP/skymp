@@ -18,6 +18,73 @@ struct CTDA
     LessThenOrEqualTo = 5
   };
 
+  // THORNSWOOD (Thornswood #8582, #7247). The condition functions (the
+  // function index) the server answers, said once for every file that tests
+  // conditions: the server compiles its sources eight to a file (the unity
+  // build), so two files each keeping their own list of these, with names in
+  // common, could not share a batch. A file takes them with
+  // `using enum espm::CTDA::Function;`.
+  enum Function : uint16_t
+  {
+    kGetActorValue = 14,
+    kGetDisabled = 35,
+    kGetDead = 46,
+    kGetItemCount = 47,
+    kGetQuestRunning = 56,
+    kGetStage = 58,
+    kGetStageDone = 59,
+    kGetInCell = 67,
+    kGetInFaction = 71,
+    kGetIsID = 72,
+    kGetGlobalValue = 74,
+    kGetLevel = 80,
+    kGetDeadCount = 84,
+    kGetIsReference = 136,
+    kHasSameEditorLocAsRef = 180,
+    kHasSameEditorLocAsRefAlias = 181,
+    kGetInCurrentLoc = 359,
+    kIsChild = 365,
+    kHasPerk = 448,
+    kGetQuestCompleted = 543,
+    kHasKeyword = 560,
+    kHasRefType = 561,
+    kLocationHasKeyword = 562,
+    kLocationHasRefType = 563,
+    kGetIsEditorLocation = 565,
+    kGetIsAliasRef = 566,
+    kGetIsEditorLocAlias = 567,
+    kGetEquippedItemType = 597,
+    kLocAliasIsLocation = 605,
+    kLocAliasHasKeyword = 610,
+    kGetVMQuestVariable = 629,
+    kGetActorValuePercent = 640,
+    kIsLinkedTo = 650,
+    kWornHasKeyword = 682,
+    kEPMagicSpellHasKeyword = 693,
+    kEPMagicSpellHasSkill = 696,
+    kIsAttackType = 697
+  };
+
+  // Whether a value stands to the comparison value the way the operator asks.
+  static bool Compare(float a, Operator op, float b) noexcept
+  {
+    switch (op) {
+      case Operator::EqualTo:
+        return a == b;
+      case Operator::NotEqualTo:
+        return a != b;
+      case Operator::GreaterThen:
+        return a > b;
+      case Operator::GreaterThenOrEqualTo:
+        return a >= b;
+      case Operator::LessThen:
+        return a < b;
+      case Operator::LessThenOrEqualTo:
+        return a <= b;
+    }
+    return false;
+  }
+
   enum class Flags : uint8_t
   {
     ANDORDEFAULT = 0x00,

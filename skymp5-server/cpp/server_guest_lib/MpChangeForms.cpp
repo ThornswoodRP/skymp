@@ -131,6 +131,10 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["droppedBy"] = changeForm.droppedBy;
   }
 
+  if (changeForm.destructionDamage > 0.f) {
+    res["destructionDamage"] = changeForm.destructionDamage;
+  }
+
   if (changeForm.factions.has_value()) {
     auto factionsJson = nlohmann::json::array();
     for (int i = 0; i < static_cast<int>(changeForm.factions.value().size());
@@ -212,6 +216,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer pickupExtra("pickupExtra");
   static const JsonPointer deleteDatetime("deleteDatetime");
   static const JsonPointer droppedBy("droppedBy");
+  static const JsonPointer destructionDamage("destructionDamage");
   static const JsonPointer quest("quest");
 
   MpChangeForm res;
@@ -463,6 +468,11 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   if (element.at_pointer(droppedBy.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, droppedBy, &res.droppedBy);
+  }
+
+  if (element.at_pointer(destructionDamage.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, destructionDamage, &res.destructionDamage);
   }
 
   if (element.at_pointer(quest.GetData()).error() ==

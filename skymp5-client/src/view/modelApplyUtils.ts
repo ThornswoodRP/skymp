@@ -5,7 +5,57 @@ import { SetNodeScaleEntry, SetNodeTextureSetEntry } from "src/services/messages
 
 // For 0xff000000+ used from FormView
 // For objects from master files used directly from remoteServer.ts
+// THORNSWOOD (Thornswood #8582). A destructible reference's stage as the
+// server keeps it (MpObjectReference::DamageObject): Papyrus numbering, 0
+// while undamaged, and the damage it has taken.
+export interface DestructionModel {
+  stage: number;
+  damage: number;
+}
+
 export class ModelApplyUtils {
+  /*
+    THORNSWOOD (Thornswood #8582). The server owns a destructible
+    reference's damage, so a hanging oil lamp an arrow broke is broken, and
+    an oil pool it set alight burns, in every game near it, not only in the
+    game of the one who shot. This game shows the server's stage with the
+    game's own destruction: DamageObject puts the reference through each
+    stage up to it, with the stage's model, explosion and debris, and
+    ClearDestruction mends it when the server says it is whole again.
+
+    The damage this game has put on each reference is remembered so only the
+    rest is added. A reference this game holds undamaged (one that streamed
+    in again) has had none put on it. One already at or past the server's
+    stage (the shooter's own game, which broke it first) is left as it is.
+  */
+  private static destructionApplied = new Map<number, number>();
+
+  static applyModelDestruction(refr: ObjectReference, destruction: DestructionModel | undefined): void {
+    const id = refr.getFormID();
+    const stage = destruction && Number.isFinite(destruction.stage) ? destruction.stage : 0;
+    const damage = destruction && Number.isFinite(destruction.damage) ? destruction.damage : 0;
+    const localStage = refr.getCurrentDestructionStage();
+    if (stage <= 0) {
+      ModelApplyUtils.destructionApplied.delete(id);
+      if (localStage > 0) {
+        refr.clearDestruction();
+      }
+      return;
+    }
+    if (localStage >= stage) {
+      ModelApplyUtils.destructionApplied.set(id, damage);
+      return;
+    }
+    const applied = localStage > 0 ? (ModelApplyUtils.destructionApplied.get(id) ?? 0) : 0;
+    ModelApplyUtils.destructionApplied.set(id, damage);
+    const missing = damage - applied;
+    if (missing > 0) {
+      refr.damageObject(missing).catch((e) => {
+        logError("ModelApplyUtils", `damageObject failed for ${id.toString(16)}:`, e);
+      });
+    }
+  }
+
   static applyModelInventory(refr: ObjectReference, inventory: Inventory) {
     applyInventory(refr, inventory, false, true);
   }

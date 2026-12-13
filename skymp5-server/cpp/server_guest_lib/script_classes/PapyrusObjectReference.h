@@ -89,6 +89,27 @@ public:
 
   VarValue GetDistance(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #8582). Destruction, kept by the server
+  // (MpObjectReference::DamageObject).
+  VarValue DamageObject(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue ClearDestruction(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue GetCurrentDestructionStage(VarValue self,
+                                      const std::vector<VarValue>& arguments);
+  VarValue SetActorCause(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  VarValue GetActorCause(VarValue self,
+                         const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #8582). What the oil traps' scripts call once
+  // they run on the server: a falling lamp disables its link chain, an oil
+  // pool that is not used up resets itself after burning.
+  VarValue EnableLinkChain(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue DisableLinkChain(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue Reset(VarValue self, const std::vector<VarValue>& arguments);
+
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;
 };

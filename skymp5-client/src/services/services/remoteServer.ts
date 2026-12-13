@@ -29,7 +29,7 @@ import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getIn
 import { Movement, Transform } from '../../sync/movement';
 import { learnSpells, removeAllSpells } from '../../sync/spell';
 import { markEnchantmentsKnown } from '../../sync/enchantments';
-import { ModelApplyUtils } from '../../view/modelApplyUtils';
+import { DestructionModel, ModelApplyUtils } from '../../view/modelApplyUtils';
 import { FormModel, WorldModel } from '../../view/model';
 import { LoadGameService } from './loadGameService';
 import { UpdateMovementMessage } from '../messages/updateMovementMessage';
@@ -519,6 +519,12 @@ export class RemoteServer extends ClientListener {
             };
             this.masterRefFlags.set(refr.getFormID(), flags);
             ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
+
+            // THORNSWOOD (Thornswood #8582). See ModelApplyUtils.applyModelDestruction.
+            ModelApplyUtils.applyModelDestruction(refr, {
+              stage: msg.props.destructionStage ?? 0,
+              damage: msg.props.destructionDamage ?? 0,
+            });
 
             // TODO: move to a separate module
             const animation = msg.props.lastAnimation;
@@ -1276,6 +1282,8 @@ export class RemoteServer extends ClientListener {
           ModelApplyUtils.applyModelInventory(refr, msgData as Inventory);
         } else if (msg.propName === 'isOpen') {
           ModelApplyUtils.applyModelIsOpen(refr, !!msgData);
+        } else if (msg.propName === 'destruction') {
+          ModelApplyUtils.applyModelDestruction(refr, msgData as DestructionModel);
         } else if (msg.propName === 'isHarvested' || msg.propName === 'disabled' || msg.propName === 'isDisabled') {
           // THORNSWOOD PATCH (Thornswood #2328): with the other flag as the
           // server last sent it, so neither undoes the other.

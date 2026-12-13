@@ -24,6 +24,7 @@
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
 #include "script_objects/EspmGameObject.h"
 #include "libespm/MGEF.h"
+#include "libespm/espm.h"
 #include "libespm/RACE.h"
 #include "libespm/SPEL.h"
 #include <algorithm>
@@ -1477,6 +1478,54 @@ bool IsBowOrCrossbowShot(const HitData& hitData, WorldState* worldState)
   return true;
 }
 
+// THORNSWOOD (Thornswood #8582). The ammunition worn for a bow or crossbow
+// shot: its arrow or bolt record, or none for any other hit.
+espm::LookupResult ShotAmmo(MpActor& aggressor, const HitData& hitData,
+                            WorldState* worldState)
+{
+  if (!IsBowOrCrossbowShot(hitData, worldState)) {
+    return {};
+  }
+  auto& browser = worldState->GetEspm().GetBrowser();
+  const auto& equipment = aggressor.GetEquipment();
+  for (const auto& entry : equipment.inv.entries) {
+    if (entry.GetWorn() == Inventory::Worn::None) {
+      continue;
+    }
+    auto lookup = browser.LookupById(entry.baseId);
+    if (lookup.rec && lookup.rec->GetType() == espm::AMMO::kType) {
+      return lookup;
+    }
+  }
+  return {};
+}
+
+// THORNSWOOD (Thornswood #8582). The damage a weapon hit does to a
+// destructible object, as the game deals it: the weapon's own damage, and a
+// shot's arrow or bolt's on top.
+float DestructionDamageOfHit(MpActor& aggressor, const HitData& hitData,
+                             WorldState* worldState)
+{
+  auto& browser = worldState->GetEspm().GetBrowser();
+  float damage = 0.f;
+  const auto weapon = espm::Convert<espm::WEAP>(
+    browser.LookupById(hitData.source).rec);
+  if (weapon) {
+    const auto data = weapon->GetData(worldState->GetEspmCache());
+    if (data.weapData) {
+      damage += static_cast<float>(data.weapData->damage);
+    }
+  }
+  const auto ammoLookup = ShotAmmo(aggressor, hitData, worldState);
+  if (const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec)) {
+    const float ammoDamage = ammo->GetData(worldState->GetEspmCache()).damage;
+    if (std::isfinite(ammoDamage)) {
+      damage += ammoDamage;
+    }
+  }
+  return damage > 0.f ? damage : 0.f;
+}
+
 bool IsDistanceValid(const MpActor& actor, const MpActor& targetActor,
                      const HitData& hitData)
 {
@@ -1892,6 +1941,16 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
 
   auto sourceInEspm =
     partOne.GetEspm().GetBrowser().LookupById(hitData.source);
+
+  // THORNSWOOD (Thornswood #8582). A client's game reports what an explosion
+  // it set off reached. The server sets off its own explosions and deals
+  // what they do (Explosions::Detonate), so these are not hits to deal.
+  if (sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::EXPL::kType) {
+    spdlog::debug("ActionListener::OnHit {:x} - explosion {:x} on {:x} is "
+                  "the server's to deal",
+                  hitData.aggressor, hitData.source, hitData.target);
+    return;
+  }
 
   const bool isSourceSpell =
     sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::SPEL::kType;
@@ -2374,8 +2433,29 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   const auto currentHitTime = std::chrono::steady_clock::now();
   auto* targetActorPtr = targetRef ? targetRef->AsActor() : nullptr;
   if (!targetActorPtr) {
+    if (!aggressor || !targetRef) return;
+    // THORNSWOOD (Thornswood #8582). A destructible object takes the hit's
+    // damage (a hanging oil lamp an arrow breaks). Both are held: the OnHit
+    // event runs scripts, which may delete either.
+    const auto heldAggressor =
+      partOne.worldState.LookupFormById(aggressor->GetFormId());
+    const auto heldTarget =
+      partOne.worldState.LookupFormById(targetRef->GetFormId());
+    if (heldAggressor.get() != aggressor || heldTarget.get() != targetRef) {
+      return;
+    }
     SendPapyrusOnHitEvent(aggressor, targetRef, hitData);
-    return; // Not an actor, damage calculation is not needed
+    if (partOne.worldState.LookupFormById(targetRef->GetFormId()).get() !=
+        targetRef) {
+      return;
+    }
+    const float damage =
+      DestructionDamageOfHit(*aggressor, hitData, &partOne.worldState);
+    if (damage > 0.f) {
+      targetRef->SetActorCause(aggressor->GetFormId());
+      targetRef->DamageObject(damage, Destruction::DamageKind::External);
+    }
+    return;
   }
   const HitActorLease lease(*aggressor, *targetActorPtr);
   if (!lease.Current()) return;
@@ -2541,7 +2621,21 @@ void ActionListener::SendPapyrusOnHitEvent(MpActor* aggressor,
   args[0] = VarValue(aggressor->ToGameObject()); // akAggressor
   args[1] = VarValue(std::make_shared<EspmGameObject>(
     browser.LookupById(hitData.source)));    // akSource
-  args[2] = VarValue::None();                // akProjectile
+  // THORNSWOOD (Thornswood #8582). A shot's projectile, its arrow or
+  // bolt's: oil pools are set off by fire arrows' (TrapExplosiveGas).
+  args[2] = VarValue::None(); // akProjectile
+  const auto ammoLookup = ShotAmmo(*aggressor, hitData, &partOne.worldState);
+  if (const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec)) {
+    const uint32_t projectile =
+      ammo->GetData(partOne.worldState.GetEspmCache()).projectile;
+    if (projectile) {
+      const auto projectileLookup =
+        browser.LookupById(ammoLookup.ToGlobalId(projectile));
+      if (projectileLookup.rec) {
+        args[2] = VarValue(std::make_shared<EspmGameObject>(projectileLookup));
+      }
+    }
+  }
   args[3] = VarValue(hitData.isPowerAttack); // abPowerAttack
   args[4] = VarValue(hitData.isSneakAttack); // abSneakAttack
   args[5] = VarValue(hitData.isBashAttack);  // abBashAttack

@@ -10,6 +10,7 @@
 #include "HostStopMessage.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
+#include "Explosions.h"
 #include "MsgType.h"
 #include "Primitive.h"
 #include "ScriptVariablesHolder.h"
@@ -33,6 +34,7 @@
 #include <antigo/Context.h>
 #include <antigo/ResolvedContext.h>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -197,6 +199,10 @@ public:
   std::set<uint32_t> benchStockReaders;
   // THORNSWOOD PATCH (Thornswood #8157). See SetSessionPropertyValueDump.
   DynamicFields sessionFields;
+  // THORNSWOOD (Thornswood #8582). See SetActorCause and
+  // ArmDestructionSelfDamage.
+  uint32_t actorCause = 0;
+  bool destructionSelfDamageArmed = false;
 };
 
 ChangeFormGuard::Mode MpObjectReference::SaveModeFor(bool isLocationSaveNeeded,
@@ -430,6 +436,15 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
 
   if (IsEspmForm() && IsDisabled()) {
     message.props.isDisabled = true;
+  }
+
+  if (const int stage = GetDestructionStage(); stage > 0) {
+    message.props.destructionStage = static_cast<uint32_t>(stage);
+    message.props.destructionDamage = GetDestructionDamage();
+    // A stage that burns itself down does so while someone is near, as the
+    // game's does while its cell is loaded; after a restart this is where
+    // it starts again.
+    ArmDestructionSelfDamage();
   }
 
   if (ChangeForm().lastAnimation.has_value()) {
@@ -1736,6 +1751,180 @@ void MpObjectReference::SetDisplayName(
 {
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.displayName = newName; });
+}
+
+int MpObjectReference::GetDestructionStage() const
+{
+  const float damage = ChangeForm().destructionDamage;
+  auto worldState = GetParent();
+  if (!(damage > 0.f) || !worldState || !worldState->HasEspm()) {
+    return 0;
+  }
+  const auto rules = Destruction::RulesFor(worldState->GetEspm(), GetBaseId());
+  return rules ? Destruction::StageFor(rules->data, damage) : 0;
+}
+
+float MpObjectReference::GetDestructionDamage() const
+{
+  return ChangeForm().destructionDamage;
+}
+
+void MpObjectReference::SetActorCause(uint32_t actorId)
+{
+  pImpl->actorCause = actorId;
+}
+
+uint32_t MpObjectReference::GetActorCause() const
+{
+  return pImpl->actorCause;
+}
+
+void MpObjectReference::SendDestructionProperty()
+{
+  const nlohmann::json value = { { "stage", GetDestructionStage() },
+                                 { "damage", GetDestructionDamage() } };
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "destruction", value.dump()), true);
+}
+
+bool MpObjectReference::DamageObject(float damage,
+                                     Destruction::DamageKind kind)
+{
+  if (!std::isfinite(damage) || damage <= 0.f) {
+    return false;
+  }
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return false;
+  }
+  const auto rules = Destruction::RulesFor(worldState->GetEspm(), GetBaseId());
+  if (!rules) {
+    return false;
+  }
+  const auto& data = rules->data;
+
+  const float before = ChangeForm().destructionDamage;
+  const int oldStage = Destruction::StageFor(data, before);
+  // A stage that ignores damage from outside refuses a hit or an explosion
+  // while the reference is in it, and so does the next stage before the
+  // reference reaches it: an oil pool or an ore vein ignores weapons from
+  // the start and only its script damages it (measured in the masters,
+  // Thornswood #8582). A destroyed stage still takes damage: a burning oil
+  // pool's first stage is destroyed and burns itself down.
+  if (kind == Destruction::DamageKind::External &&
+      !Destruction::TakesExternalDamage(data, oldStage)) {
+    return false;
+  }
+
+  float after = before + damage;
+  if (data.health > 0) {
+    after = std::min(after, static_cast<float>(data.health));
+  }
+  int newStage = Destruction::StageFor(data, after);
+  // A stage that caps damage is not passed in the same blow that reached it.
+  for (int stage = oldStage + 1; stage < newStage; ++stage) {
+    const auto* entry = Destruction::StageData(data, stage);
+    if (entry && (entry->flags & espm::DestructionStage::CapDamage)) {
+      after = Destruction::DamageToReach(data, stage);
+      newStage = stage;
+      break;
+    }
+  }
+  if (after <= before) {
+    return false;
+  }
+
+  // Scripts the stages wake may delete or disable this reference.
+  const auto keep = worldState->LookupFormById(GetFormId());
+  if (keep.get() != this) {
+    return false;
+  }
+
+  EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.destructionDamage = after; });
+
+  if (newStage == oldStage) {
+    return true;
+  }
+
+  spdlog::info("MpObjectReference::DamageObject {:x} - destruction stage {} "
+               "to {} ({} of {} health taken)",
+               GetFormId(), oldStage, newStage, after, data.health);
+  SendDestructionProperty();
+
+  for (int stage = oldStage + 1; stage <= newStage; ++stage) {
+    if (worldState->LookupFormById(GetFormId()).get() != this) {
+      break;
+    }
+    const auto* entry = Destruction::StageData(data, stage);
+    if (!entry) {
+      continue;
+    }
+    if (entry->explosion) {
+      // The clients set off the stage's own explosion themselves when they
+      // show the stage (the game's destruction), so only its effects on
+      // what the server owns are dealt here.
+      Explosions::Detonate(*this,
+                           rules->base.ToGlobalId(entry->explosion),
+                           GetActorCause(), /*tellClients=*/false);
+    }
+    if (entry->flags & espm::DestructionStage::Disable) {
+      Disable();
+    }
+    VarValue args[2] = { VarValue(stage - 1), VarValue(stage) };
+    SendPapyrusEvent("OnDestructionStageChanged", args, 2);
+  }
+
+  if (worldState->LookupFormById(GetFormId()).get() == this) {
+    ArmDestructionSelfDamage();
+  }
+  return true;
+}
+
+void MpObjectReference::ClearDestruction()
+{
+  if (ChangeForm().destructionDamage == 0.f) {
+    return;
+  }
+  EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.destructionDamage = 0.f; });
+  SendDestructionProperty();
+}
+
+void MpObjectReference::ArmDestructionSelfDamage()
+{
+  if (pImpl->destructionSelfDamageArmed) {
+    return;
+  }
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return;
+  }
+  const auto rules = Destruction::RulesFor(worldState->GetEspm(), GetBaseId());
+  if (!rules) {
+    return;
+  }
+  const auto* entry = Destruction::StageData(
+    rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
+  if (!entry || entry->selfDamagePerSecond <= 0) {
+    return;
+  }
+  pImpl->destructionSelfDamageArmed = true;
+  const float perSecond = static_cast<float>(entry->selfDamagePerSecond);
+  worldState->SetTimer(std::chrono::seconds(1))
+    .Then([worldState, formId = GetFormId(), self = this,
+           perSecond](Viet::Void) {
+      // The same reference, not one made again with its id since.
+      auto form = worldState->LookupFormById(formId);
+      if (form.get() != self) {
+        return;
+      }
+      self->pImpl->destructionSelfDamageArmed = false;
+      self->DamageObject(perSecond, Destruction::DamageKind::Self);
+      if (worldState->LookupFormById(formId).get() == self) {
+        self->ArmDestructionSelfDamage();
+      }
+    });
 }
 
 const std::set<MpObjectReference*>& MpObjectReference::GetListeners() const
