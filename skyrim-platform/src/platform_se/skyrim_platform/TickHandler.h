@@ -1,4 +1,5 @@
 #pragma once
+#include "LoadTrace.h"
 #include "PapyrusTESModPlatform.h"
 #include "PlayerMovementLog.h"
 #include "SkyrimPlatform.h"
@@ -26,6 +27,8 @@ private:
   }
 
   const std::function<void()> onTick = [] {
+    // Thornswood #7763: the first of these ends the start trace.
+    LoadTrace::FirstTick();
     SkyrimPlatform::GetSingleton()->PushAndWait([=](Napi::Env env) {
       SkyrimPlatform::GetSingleton()->JsTick(env, false);
     });
