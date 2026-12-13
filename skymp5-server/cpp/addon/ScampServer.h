@@ -100,6 +100,7 @@ public:
   Napi::Value SheatheNpcWeapon(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedFormCount(const Napi::CallbackInfo& info);
   Napi::Value SetNpcPlacementExclusions(const Napi::CallbackInfo& info);
+  Napi::Value SetServerMadeNpcPlacements(const Napi::CallbackInfo& info);
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);
   Napi::Value SetKnownNames(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedNpcIds(const Napi::CallbackInfo& info);

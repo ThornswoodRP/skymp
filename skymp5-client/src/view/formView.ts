@@ -340,7 +340,8 @@ export class FormView {
         // the world cleaner picked it at random, so for a moment every kept
         // trader or animal stood twice. Take the placed one when it is there
         // and usable; spawn only when it is not (unloaded, already cleaned, or
-        // a different base, e.g. leveled).
+        // a different base, e.g. leveled). It is switched off in its plugin
+        // until it is taken (Thornswood #8886).
         const adopted = FormView.findKeptPlacedRef(model.refrId, base);
         let adoptedNow = false;
         if (adopted) {
@@ -581,8 +582,15 @@ export class FormView {
     if (placedId <= 0 || placedId >= 0xff000000 || placedId === 0x14) {
       return null;
     }
+    // THORNSWOOD PATCH (Thornswood #8886). A disabled placed reference is
+    // taken too: Thornswood's last plugin switches every kept actor off, so
+    // that this game never draws or runs the plugin's copy on its own (it
+    // stood for a moment until the world cleaner deleted it, and walked its
+    // own schedule into rooms). SpawnProcess moves the taken reference to the
+    // server's position and then switches it on, as it does a spawned one.
+    // A deleted one is gone and is never taken.
     const ac = Actor.from(Game.getFormEx(placedId));
-    if (!ac || ac.getFormID() !== placedId || ac.isDeleted() || ac.isDisabled()) {
+    if (!ac || ac.getFormID() !== placedId || ac.isDeleted()) {
       return null;
     }
     const placedBase = ac.getBaseObject();

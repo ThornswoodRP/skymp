@@ -260,6 +260,14 @@ public:
   };
   size_t PrepareNpcLoad();
   void SetNpcPlacementExclusions(const std::vector<uint32_t>& ids);
+
+  // THORNSWOOD (Thornswood #8886). Placed actors the gamemode keeps, which
+  // its last plugin switches off (Initially Disabled) so that no person's
+  // own game draws or runs the plugin's copy before the server's copy takes
+  // that reference over. The server makes these as if the flag were not
+  // there; every other initially disabled reference is still never made.
+  // The whole list is checked before it replaces the last one.
+  void SetServerMadeNpcPlacements(const std::vector<uint32_t>& ids);
   std::vector<uint32_t> GetLoadedNpcIds() const;
 
   // See LookupFormById comment

@@ -11,7 +11,8 @@
 // trader or animal stood twice.
 //
 // The fix: take the placed reference (refrId - 0x100000000) as the view's
-// reference when it is loaded, enabled and of the same base; spawn only when it
+// reference when it is loaded, not deleted and of the same base (a disabled one
+// too since #8886: the last plugin switches kept actors off); spawn only when it
 // is not. On destroy an adopted reference gives back its protection and is
 // switched off, never deleted as if this view had spawned it.
 //
@@ -169,16 +170,32 @@ run('placed copy not usable', function () {
 
   const w2 = rig();
   const p2 = w2.actor(KEPT, w2.base);
-  p2.disabledFlag = true;
+  p2.deletedFlag = true;
   const v2 = new w2.FormView(WIRE);
   v2.update(w2.model());
-  yes('placed copy already cleaned (disabled): spawns as before', w2.spawnedAt.length === 1);
+  yes('placed copy already cleaned (deleted): spawns as before', w2.spawnedAt.length === 1);
 
   const w3 = rig();
   w3.actor(KEPT, { getFormID: function () { return 0x999; }, getType: function () { return NPC; } });
   const v3 = new w3.FormView(WIRE);
   v3.update(w3.model());
   yes('placed copy of another base (leveled): spawns as before', w3.spawnedAt.length === 1);
+});
+
+// Thornswood #8886. Thornswood's last plugin switches every kept actor off, so
+// the placed copy a kept NPC's view finds is disabled. It is taken all the same
+// (SpawnProcess moves it to the server's position and switches it on), and no
+// second copy is spawned.
+run('placed copy switched off in its plugin', function () {
+  const w = rig();
+  const placed = w.actor(KEPT, w.base);
+  placed.disabledFlag = true;
+  const view = new w.FormView(WIRE);
+  view.update(w.model());
+  yes('a disabled placed copy is taken, not spawned again', w.spawnedAt.length === 0 && view.getLocalRefrId() === KEPT);
+  yes('the taken copy goes through the spawn process, which switches it on',
+    w.spawnProcess.length === 1 && w.spawnProcess[0] === KEPT);
+  yes('findKeptPlacedRef takes a disabled placed copy', w.FormView.findKeptPlacedRef(WIRE, w.base) === placed);
 });
 
 run('ids that are not kept NPCs', function () {
