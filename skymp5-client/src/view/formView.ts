@@ -216,7 +216,13 @@ export class FormView {
           if (equalWithoutNames) {
             // Change name inplace
             const refr = ObjectReference.from(Game.getFormEx(this.refrId));
-            refr?.getBaseObject()?.setName(model.appearance.name);
+            // THORNSWOOD (Thornswood #8933): the name goes on the reference
+            // only, which is what the game shows for them. Their base carries
+            // the local character's base id once their tints are applied
+            // (applyTints, setFormIdUnsafe), and a script call reaches a form
+            // by its id, so getBaseObject().setName here renamed the local
+            // character: a tester's own skills page and container tab read
+            // the name of the other person in their party.
             refr?.setDisplayName(model.appearance.name, true);
             // THORNSWOOD (Thornswood #7476): the tag over their head was
             // written with the old name when it was made. The server sends
