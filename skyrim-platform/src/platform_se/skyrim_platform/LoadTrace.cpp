@@ -181,18 +181,25 @@ const char* MessageName(uint32_t type)
   return "other";
 }
 
-// Where a thread is: its instruction pointer, read while it is stopped for
-// that one read. Nothing that can take a lock runs while it is stopped, so
-// it cannot be left waiting on this thread.
-bool ThreadAt(HANDLE thread, uint64_t& rip)
+// A thread's registers, read while it is stopped for that one read. This is
+// the only place a thread is stopped. Nothing that can take a lock runs
+// while it is stopped, so it cannot be left waiting on this thread.
+bool StoppedContext(HANDLE thread, CONTEXT& context)
 {
   if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
     return false;
   }
-  CONTEXT context{};
-  context.ContextFlags = CONTEXT_CONTROL;
   const bool read = GetThreadContext(thread, &context) != 0;
   ResumeThread(thread);
+  return read;
+}
+
+// Where a thread is: its instruction pointer.
+bool ThreadAt(HANDLE thread, uint64_t& rip)
+{
+  CONTEXT context{};
+  context.ContextFlags = CONTEXT_CONTROL;
+  const bool read = StoppedContext(thread, context);
   rip = read ? context.Rip : 0;
   return read;
 }
@@ -305,12 +312,7 @@ std::vector<std::string> MainFrames()
   }
   CONTEXT context{};
   context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-  if (SuspendThread(g_mainThread) == static_cast<DWORD>(-1)) {
-    return named;
-  }
-  const bool read = GetThreadContext(g_mainThread, &context) != 0;
-  ResumeThread(g_mainThread);
-  if (!read) {
+  if (!StoppedContext(g_mainThread, context)) {
     return named;
   }
   uint64_t frames[kWaitFrames] = {};

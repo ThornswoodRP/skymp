@@ -41,7 +41,7 @@ check('records whether furniture protection installed in the retained startup tr
       /LoadTrace::MarkFurnitureProtection\(InteractionLoadCancel::Install\(\)\);/.test(load) &&
       /Say\("\[load\] furniture animation protection: \{\}",\s*installed \? "installed" : "unavailable"\);/.test(furniture));
 
-const look = code(body(src, 'bool ThreadAt(HANDLE thread, uint64_t& rip)'));
+const look = code(body(src, 'bool StoppedContext(HANDLE thread, CONTEXT& context)'));
 const suspend = look.indexOf('SuspendThread(thread)');
 const resume = look.indexOf('ResumeThread(thread)');
 const between = look.slice(suspend, resume);
@@ -50,6 +50,9 @@ check('  with only the context read while it is stopped',
       /GetThreadContext\(thread, &context\)/.test(between) &&
       !/lock|logger|ModuleOf|GetModuleHandle|new |std::string|push_back/.test(between));
 check('  and no other place stops a thread', (src.match(/SuspendThread\(/g) || []).length === 1);
+check('  and both looks, where a thread is and the main thread\'s frames, go through it',
+      /StoppedContext\(thread, context\)/.test(code(body(src, 'bool ThreadAt(HANDLE thread, uint64_t& rip)'))) &&
+      /StoppedContext\(g_mainThread, context\)/.test(code(body(src, 'std::vector<std::string> MainFrames()'))));
 
 const sample = code(body(src, 'void Sample()'));
 check('the main thread\'s module is named after it runs again',
