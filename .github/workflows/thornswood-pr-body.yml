@@ -29,11 +29,22 @@
 # upstream sync, misc/thornswood/Sync-Upstream.ps1) starts no pull_request
 # run, so that script starts this one by name on its branch, and the run
 # reads the body of the open pull request whose head is that branch.
+#
+# IN THE MERGE QUEUE (Thornswood #8224). thornswood/engine-changes lands
+# through a merge queue, which merges a pull request only once every check
+# the ruleset requires has passed on its merge_group run, this one among
+# them. So it runs there too and reads the body, as it is now, of the pull
+# request the queue's branch names
+# (gh-readonly-queue/thornswood/engine-changes/pr-<number>-<commit>), as
+# Thornswood's own pr-body.yml does. The base branch's name holds a slash, so
+# the branch is read up to the last "/pr-".
 name: Thornswood pull request body
 on:
   pull_request:
     branches: [thornswood/engine-changes]
     types: [opened, edited, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 permissions:
   contents: read
@@ -72,13 +83,23 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.ref_name }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
           DOTNET_NOLOGO: '1'
         run: |
           $f = Join-Path $env:RUNNER_TEMP 'pr-body.md'
           $body = [string]$env:PR_BODY
           $author = [string]$env:PR_AUTHOR
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+          if ($env:GITHUB_EVENT_NAME -eq 'merge_group') {
+            # The pull request the queue's branch names, its body as it is now.
+            if ($env:QUEUE_REF -notmatch '^(refs/heads/)?gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]{40}$') { Write-Host "STOP  the merge queue's branch names no pull request: $env:QUEUE_REF"; exit 1 }
+            $num = $Matches[2]
+            $pr = gh api "repos/$env:GITHUB_REPOSITORY/pulls/$num" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { Write-Host "STOP  pull request #$num could not be read"; exit 1 }
+            $body = [string]$pr.body
+            $author = [string]$pr.user.login
+            Write-Host "pull request #$($pr.number) in the merge queue, opened by $author"
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             # The open pull request whose head is this branch, in this repository.
             $owner = $env:GITHUB_REPOSITORY.Split('/')[0]
             $q = [uri]::EscapeDataString("${owner}:$env:HEAD_REF")

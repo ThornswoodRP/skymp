@@ -163,6 +163,30 @@
 # misc\thornswood\Test-ActionPins.ps1, a step of this build, fails on one that
 # does not. Dependabot's github-actions entry (dependabot.yml on main) moves
 # the pins, one grouped pull request a month.
+#
+# THE MERGE QUEUE (Thornswood #8224). A pull request into
+# thornswood/engine-changes lands through the branch's merge queue
+# (Thornswood's records/github-repo-settings.json), as Thornswood's main does.
+# Fork pull requests 263 and 264 sat green with auto-merge on for two and a
+# half hours on 6 Dec 2026 while GitHub never tried to merge them, and
+# nothing here built what a merge would land before it landed. The queue
+# makes the merge commit the branch will get (the branch's head merged with
+# the pull request, and with any entries ahead of it), runs this workflow on
+# it as a merge_group event, and moves the branch to exactly that commit once
+# the ruleset's checks pass on it. So build-pr and save-directory-linux run
+# there too: build-pr with the pull request's read-only token and vcpkg
+# source, since the queue's commit is not on the branch yet. It keeps no
+# artifact there: the push build after the queue lands is the build
+# Thornswood records, the pull request's own run kept the pull request's,
+# and an artifact of the same name from a merge_group run would only be one
+# more file nobody reads. client-view-tests is no check the ruleset requires,
+# so it runs on the pull request and the push and not in the queue.
+# The queue lets a group go when an entry ahead of it fails or its time runs
+# out, and GitHub deletes the group's branch but does not stop its run; a
+# merge_group event names no pull request a concurrency group could be keyed
+# on (Thornswood #8906). So build-pr's first step on a merge_group event asks
+# whether the group's branch is still there and stops when it is gone, before
+# anything is checked out or built.
 
 name: Thornswood PR Windows
 
@@ -171,6 +195,9 @@ on:
     branches: [ thornswood/engine-changes ]
   push:
     branches: [ thornswood/engine-changes ]
+  # The header, THE MERGE QUEUE.
+  merge_group:
+    types: [ checks_requested ]
   # A branch a workflow pushed with its own token, such as the upstream sync's
   # upstream-sync/next (Thornswood #5154): that push, and a pull request that
   # token opens, start no run, so the sync starts this. It builds as a pull
@@ -179,7 +206,8 @@ on:
 
 # A pull request's newer push cancels its older build, and a newer start by
 # hand on the same branch its older one. A push to the branch never cancels
-# another: each commit of the engine keeps its own build.
+# another: each commit of the engine keeps its own build. Each merge group has
+# a branch of its own, so no merge_group run cancels another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
@@ -206,6 +234,8 @@ jobs:
   # ran nowhere. Some of them load the
   # TypeScript compiler or the server's packages, so both are installed.
   client-view-tests:
+    # The header, THE MERGE QUEUE: no required check, so not in the queue.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -221,6 +251,8 @@ jobs:
         run: node misc/thornswood/test-every-test-runs.js
       - name: No checkout leaves its token behind (Thornswood 6093)
         run: node misc/thornswood/test-checkout-credentials.js
+      - name: The required checks run in the merge queue (Thornswood 8224)
+        run: node misc/thornswood/test-merge-queue-runs.js
       - name: Install the client's and the server's packages
         run: |
           yarn --cwd skymp5-client install --frozen-lockfile --ignore-scripts
@@ -308,7 +340,7 @@ jobs:
   # repository would get a write token if the job asked for one. The fork's
   # default token is read only.
   build-pr:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 135
     permissions:
@@ -317,6 +349,22 @@ jobs:
     env:
       VCPKG_BINARY_SOURCES: 'clear;nuget,GitHub,read'
     steps: &build-steps
+      # The header, THE MERGE QUEUE: a group the queue let go builds nothing.
+      # git ls-remote exits 2 when the branch is not there; any other failure
+      # (no network) says so and the build goes on, since a live group's
+      # build must not fail on this step. Nothing waits or tries again.
+      - name: The merge queue still holds this group
+        if: github.event_name == 'merge_group'
+        shell: pwsh
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          git ls-remote --exit-code "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" "$env:QUEUE_REF" | Out-Null
+          $code = $LASTEXITCODE
+          if ($code -eq 0) { Write-Host "The merge queue still holds $env:QUEUE_REF"; exit 0 }
+          if ($code -eq 2) { Write-Host "::error::the merge queue let this group go: $env:QUEUE_REF is gone, so nothing reads this build and it stops here (Thornswood 8906)"; exit 1 }
+          Write-Host "git could not say whether $env:QUEUE_REF is still there (exit $code), so the build goes on"
+          exit 0
       # The header, LINE ENDS AS ONE BUILDS. Before the checkout, so the fork
       # and its submodules (vcpkg among them) are checked out as committed.
       - name: Check out as committed, LF
@@ -555,7 +603,9 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('forkbuild=sha256:' + $fbSum)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('days=' + $(if ($env:EVENT -eq 'push') { '90' } else { '14' }))
 
+      # Not from the merge queue: the header, THE MERGE QUEUE.
       - name: Keep the build Thornswood records
+        if: github.event_name != 'merge_group'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: thornswood-engine-${{ github.sha }}
