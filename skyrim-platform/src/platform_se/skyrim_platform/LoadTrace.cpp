@@ -85,6 +85,10 @@ DWORD g_mainThreadId = 0;
 HMODULE g_game = nullptr;
 Clock::time_point g_started;
 std::atomic<bool> g_dataLoaded = false;
+// Set at the plugins' first tick, which ends the trace (#7763).
+std::atomic<bool> g_ended = false;
+// When the data load came, written before g_dataLoaded is set.
+Clock::time_point g_dataLoadedAt;
 std::mutex g_mutex;
 std::vector<Phase> g_phases;
 std::unordered_map<DWORD, ThreadName> g_threadNames;
@@ -527,8 +531,9 @@ void Report(Clock::time_point ended, const Totals& atEnd,
             const std::map<std::string, long long>& fileMs)
 {
   std::lock_guard lock(g_mutex);
-  Say("[load] from the plugin's load to the game's data load: {} ms",
-               Since(g_started, ended));
+  Say("[load] from the plugin's load to the game's data load: {} ms, and "
+      "to the plugins' first tick: {} ms",
+      Since(g_started, g_dataLoadedAt), Since(g_started, ended));
   for (size_t i = 0; i < g_phases.size(); ++i) {
     const Phase& phase = g_phases[i];
     const bool last = i + 1 == g_phases.size();
@@ -595,7 +600,7 @@ void Sample()
   std::vector<std::string> lastFrames;
   OtherThreads(lastCpuMs, hot);
 
-  while (!g_dataLoaded) {
+  while (!g_ended) {
     std::this_thread::sleep_for(kSampleEvery);
     const auto now = Clock::now();
 
@@ -753,7 +758,7 @@ void LoadTrace::Start()
     g_phases.push_back({ "from the plugin's load", g_started, Now() });
   }
   std::thread(Sample).detach();
-  Say("[load] tracing the start every {} ms until the data load",
+  Say("[load] tracing the start every {} ms until the plugins' first tick",
                kSampleEvery.count());
 }
 
@@ -773,11 +778,25 @@ void LoadTrace::Mark(uint32_t skseMessageType)
   const auto now = Clock::now();
   Say("[load] SKSE message {} ({}) at +{} ms", skseMessageType,
                MessageName(skseMessageType), Since(g_started, now));
-  if (skseMessageType == kDataLoaded) {
-    g_dataLoaded = true;
-    return;
-  }
   std::lock_guard lock(g_mutex);
+  if (skseMessageType == kDataLoaded) {
+    // The trace goes on to the plugins' first tick: on some starts the game
+    // read no mouse for up to 3 s after the data load, and nothing was
+    // measured there (#7763).
+    g_dataLoadedAt = now;
+    g_dataLoaded = true;
+  }
   g_phases.push_back(
     { std::string("after ") + MessageName(skseMessageType), now, Now() });
+}
+
+void LoadTrace::FirstTick()
+{
+  if (!g_mainThread || !g_dataLoaded || g_ended) {
+    return;
+  }
+  const auto now = Clock::now();
+  Say("[load] the plugins' first tick at +{} ms, {} ms after the data load",
+      Since(g_started, now), Since(g_dataLoadedAt, now));
+  g_ended = true;
 }

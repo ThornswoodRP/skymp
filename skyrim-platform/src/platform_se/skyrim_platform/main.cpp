@@ -174,7 +174,8 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   logger::info("Loading plugin.");
 
   SKSE::Init(skse);
-  // Thornswood #6200: measures the start up to the data load (LoadTrace.h).
+  // Thornswood #6200: measures the start up to the plugins' first tick
+  // (LoadTrace.h).
   LoadTrace::Start();
   const auto audioRoute = GameAudioRoute::ApplyAtStartup();
   if (audioRoute == GameAudioRoute::Result::Applied) {
