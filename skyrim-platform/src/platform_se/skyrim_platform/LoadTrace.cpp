@@ -632,10 +632,12 @@ void LoadTrace::Start()
                kSampleEvery.count());
 }
 
-void LoadTrace::MarkFurnitureProtection(bool installed)
+void LoadTrace::MarkFurnitureProtection(bool endInteraction, bool clearSets)
 {
-  Say("[load] furniture animation protection: {}",
-      installed ? "installed" : "unavailable");
+  Say("[load] furniture animation protection: ending an interaction {}, "
+      "clearing an actor's sets {}",
+      endInteraction ? "installed" : "unavailable",
+      clearSets ? "installed" : "unavailable");
 }
 
 void LoadTrace::Mark(uint32_t skseMessageType)

@@ -24,8 +24,9 @@ namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.
 void Start();
 
-// Keep the furniture protection result with this session's startup trace.
-void MarkFurnitureProtection(bool installed);
+// Keep the furniture protection results with this session's startup trace:
+// ending an interaction (#6884) and clearing an actor's sets (#8722).
+void MarkFurnitureProtection(bool endInteraction, bool clearSets);
 
 // Each SKSE message, as the game's main thread passes it to plugins. The
 // data load's message ends the trace.
