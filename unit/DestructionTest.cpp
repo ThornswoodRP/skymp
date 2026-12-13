@@ -388,8 +388,8 @@ TEST_CASE("An explosion reaches what is near it and every client sees it",
   p.SetUserActor(0, 0xff000000);
   auto& person = p.worldState.GetFormAt<MpActor>(0xff000000);
   auto& at = Place(p, 0xff00a586, kStatic, "STAT", { 10, 0, 0 });
-  auto& near = Place(p, 0xff00a587, kSpiderWeb, "ACTI", { 20, 0, 0 });
-  auto& far = Place(p, 0xff00a588, kSpiderWeb, "ACTI", { 3000, 0, 0 });
+  auto& nearWeb = Place(p, 0xff00a587, kSpiderWeb, "ACTI", { 20, 0, 0 });
+  auto& farWeb = Place(p, 0xff00a588, kSpiderWeb, "ACTI", { 3000, 0, 0 });
 
   SECTION("Set off by the server")
   {
@@ -417,8 +417,8 @@ TEST_CASE("An explosion reaches what is near it and every client sees it",
     CHECK(snippets == 1);
   }
 
-  CHECK(near.GetDestructionDamage() > 0.f);
-  CHECK(far.GetDestructionDamage() == 0.f);
+  CHECK(nearWeb.GetDestructionDamage() > 0.f);
+  CHECK(farWeb.GetDestructionDamage() == 0.f);
   // A person's own client sets the explosion off and hurts its own
   // character, so the server does not hurt it a second time.
   CHECK(person.GetChangeForm().actorValues.healthPercentage == 1.f);
