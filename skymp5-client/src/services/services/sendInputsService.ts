@@ -75,11 +75,17 @@ export class SendInputsService extends ClientListener {
             this.equipmentChanged = true;
         }
 
-        // Send OnEquip for any equips including spell tomes, potions, ingredients
-        // Otherwise, the server won't trigger spell learn, potion drink, ingredient eat and Papyrus scripts
+        // Send OnEquip for any equips including spell tomes, potions,
+        // ingredients Otherwise, the server won't trigger spell learn, potion
+        // drink, ingredient eat and Papyrus scripts THORNSWOOD PATCH
+        // (Thornswood #8410). Reliable: the game leaves a drink's or a meal's
+        // health, stamina and magicka to the server (ValueModifierEffectHook),
+        // so an eat the server never heard of would be an item gone and
+        // nothing changed.
         this.controller.emitter.emit("sendMessage", {
-            message: { t: MsgType.OnEquip, baseId: event.baseObj.getFormID() },
-            reliability: "unreliable"
+          message :
+            { t : MsgType.OnEquip, baseId : event.baseObj.getFormID() },
+          reliability : "reliable"
         });
     }
 
