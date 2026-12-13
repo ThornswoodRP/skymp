@@ -107,6 +107,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS furniture-load-clear-patch-test)
   add_test(NAME furniture_load_clear_patch COMMAND furniture-load-clear-patch-test)
 
+  # The draw group trace's bookkeeping (Thornswood #8967).
+  add_executable(draw-group-count-test "${CMAKE_SOURCE_DIR}/misc/tests/draw_group_count_test.cpp")
+  target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS draw-group-count-test)
+  add_test(NAME draw_group_count COMMAND draw-group-count-test)
+
   # Only a person's character offers Pickpocket (Thornswood #8331), run on
   # the game's own bytes.
   add_executable(pickpocket-prompt-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/pickpocket_prompt_patch_test.cpp")
