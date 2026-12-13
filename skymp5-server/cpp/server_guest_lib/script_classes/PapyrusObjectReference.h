@@ -101,6 +101,15 @@ public:
   VarValue GetActorCause(VarValue self,
                          const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #8582). What the oil traps' scripts call once
+  // they run on the server: a falling lamp disables its link chain, an oil
+  // pool that is not used up resets itself after burning.
+  VarValue EnableLinkChain(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue DisableLinkChain(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue Reset(VarValue self, const std::vector<VarValue>& arguments);
+
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;
 };

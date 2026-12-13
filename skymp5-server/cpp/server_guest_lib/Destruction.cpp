@@ -65,6 +65,17 @@ const espm::DestructionStage* StageData(const espm::DestructionData& data,
   return nullptr;
 }
 
+bool TakesExternalDamage(const espm::DestructionData& data, int stage)
+{
+  for (int checked : { stage, stage + 1 }) {
+    const auto* entry = StageData(data, checked);
+    if (entry && (entry->flags & espm::DestructionStage::IgnoreExternalDamage)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 float DamageToReach(const espm::DestructionData& data, int stage)
 {
   const auto* entry = StageData(data, stage);

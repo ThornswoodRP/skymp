@@ -4,8 +4,10 @@
 #include "MpObjectReference.h"
 #include "SpSnippet.h"
 #include "WorldState.h"
+#include "libespm/ObjectBounds.h"
 #include "libespm/espm.h"
 #include "script_objects/EspmGameObject.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <spdlog/spdlog.h>
@@ -45,6 +47,76 @@ float HealthDamage(WorldState& worldState, const espm::LookupResult& explosion,
     }
   }
   return damage > 0.f ? damage : 0.f;
+}
+
+// The magic effects of the explosion's enchantment (the fire of a falling
+// oil lamp), as global form ids.
+std::vector<uint32_t> EnchantmentEffects(WorldState& worldState,
+                                         const espm::LookupResult& explosion,
+                                         const espm::EXPL::Data& data)
+{
+  std::vector<uint32_t> res;
+  if (!data.enchantment) {
+    return res;
+  }
+  const auto enchantment = worldState.GetEspm().GetBrowser().LookupById(
+    explosion.ToGlobalId(data.enchantment));
+  if (!enchantment.rec || enchantment.rec->GetType() != espm::ENCH::kType) {
+    return res;
+  }
+  for (const auto& effect :
+       enchantment.GetGlobalEffects(worldState.GetEspmCache())) {
+    if (effect.effectId) {
+      res.push_back(effect.effectId);
+    }
+  }
+  return res;
+}
+
+// How far the point is from what the reference's model fills: its base's
+// object bounds, turned by its heading and sized by its record's scale. The game
+// finds what an explosion reaches by the shapes its sphere touches, so a
+// wide oil pool is reached at its edge. A reference whose base has no
+// bounds counts as its position. Turns about the other two axes are not
+// counted (oil pools and lamps stand level).
+float DistanceToModel(WorldState& worldState, MpObjectReference& target,
+                      const NiPoint3& point)
+{
+  const NiPoint3 offset = point - target.GetPos();
+  const auto base =
+    worldState.GetEspm().GetBrowser().LookupById(target.GetBaseId());
+  const auto bounds =
+    espm::GetObjectBounds(base.rec, worldState.GetEspmCache());
+  if (!bounds) {
+    return offset.Length();
+  }
+  constexpr float kDegreesToRadians = 3.14159265358979f / 180.f;
+  const float heading = target.GetAngle().z * kDegreesToRadians;
+  const float cosine = std::cos(heading);
+  const float sine = std::sin(heading);
+  // The reference's own axes: +y ahead (sin, cos), +x to its right.
+  const float local[3] = { offset.x * cosine - offset.y * sine,
+                           offset.x * sine + offset.y * cosine, offset.z };
+  // The scale its record places it at; the server keeps no other.
+  float scale = 1.f;
+  const auto record =
+    worldState.GetEspm().GetBrowser().LookupById(target.GetFormId());
+  if (const auto refr = espm::Convert<espm::REFR>(record.rec)) {
+    const float placed = refr->GetData(worldState.GetEspmCache()).scale;
+    if (placed > 0.f && std::isfinite(placed)) {
+      scale = placed;
+    }
+  }
+  float squared = 0.f;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float a = static_cast<float>(bounds->pos1[axis]) * scale;
+    const float b = static_cast<float>(bounds->pos2[axis]) * scale;
+    const float nearest =
+      std::clamp(local[axis], std::min(a, b), std::max(a, b));
+    const float gap = local[axis] - nearest;
+    squared += gap * gap;
+  }
+  return std::sqrt(squared);
 }
 
 // Each client near the reference sets the explosion off in its own game.
@@ -122,12 +194,13 @@ size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
         neighbour->GetCellOrWorld() != at.GetCellOrWorld()) {
       continue;
     }
-    if ((neighbour->GetPos() - origin).SqrLength() <= radius * radius) {
+    if (DistanceToModel(*worldState, *neighbour, origin) <= radius) {
       reached.push_back(neighbour->GetFormId());
     }
   }
 
   const float healthDamage = HealthDamage(*worldState, explosion, data);
+  const auto effects = EnchantmentEffects(*worldState, explosion, data);
   size_t count = 0;
   for (uint32_t targetId : reached) {
     const auto targetForm = worldState->LookupFormById(targetId);
@@ -149,6 +222,20 @@ size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
     args[5] = VarValue(false);                               // abBashAttack
     args[6] = VarValue(false);                               // abHitBlocked
     target->SendPapyrusEvent("OnHit", args.data(), args.size());
+    // Its enchantment's effects reach the reference as well: an oil pool
+    // catches fire from a falling lamp's by its fire keyword.
+    for (uint32_t effectId : effects) {
+      if (worldState->LookupFormById(targetId).get() != target ||
+          target->IsDisabled()) {
+        break;
+      }
+      VarValue effectArgs[2] = {
+        args[0], // akCaster
+        VarValue(std::make_shared<EspmGameObject>(
+          worldState->GetEspm().GetBrowser().LookupById(effectId))) // akEffect
+      };
+      target->SendPapyrusEvent("OnMagicEffectApply", effectArgs, 2);
+    }
     if (worldState->LookupFormById(targetId).get() != target ||
         target->IsDisabled()) {
       continue;

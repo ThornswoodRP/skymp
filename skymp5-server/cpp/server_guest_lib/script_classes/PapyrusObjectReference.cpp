@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <set>
 
 namespace {
 // THORNSWOOD PATCH (Thornswood #8355). A count as a script reads it. The
@@ -830,9 +831,15 @@ static VarValue GetLinkedRef(VarValue self)
     auto data =
       espm::GetData<espm::REFR>(selfRefr->GetFormId(), selfRefr->GetParent());
     if (data.linkedRefId) {
-      auto& linkedRef = selfRefr->GetParent()->GetFormAt<MpObjectReference>(
+      // THORNSWOOD (Thornswood #8582). A linked reference the server does
+      // not hold (one placed initially disabled) is no object to the script,
+      // as GetLinkedRef gives for one that is not there, instead of an
+      // exception that stops the script half way.
+      const auto linked = selfRefr->GetParent()->LookupFormById(
         lookupRes.ToGlobalId(data.linkedRefId));
-      return VarValue(std::make_shared<MpFormGameObject>(&linkedRef));
+      if (auto linkedRef = linked ? linked->AsObjectReference() : nullptr) {
+        return VarValue(std::make_shared<MpFormGameObject>(linkedRef));
+      }
     }
   }
 
@@ -1039,6 +1046,10 @@ void PapyrusObjectReference::Register(
             &PapyrusObjectReference::GetCurrentDestructionStage);
   AddMethod(vm, "SetActorCause", &PapyrusObjectReference::SetActorCause);
   AddMethod(vm, "GetActorCause", &PapyrusObjectReference::GetActorCause);
+  AddMethod(vm, "EnableLinkChain", &PapyrusObjectReference::EnableLinkChain);
+  AddMethod(vm, "DisableLinkChain",
+            &PapyrusObjectReference::DisableLinkChain);
+  AddMethod(vm, "Reset", &PapyrusObjectReference::Reset);
 }
 
 VarValue PapyrusObjectReference::DamageObject(
@@ -1094,4 +1105,138 @@ VarValue PapyrusObjectReference::GetActorCause(
   auto actor = form ? form->AsActor() : nullptr;
   return actor ? VarValue(std::make_shared<MpFormGameObject>(actor))
                : VarValue::None();
+}
+
+namespace LinkChainUtils {
+// Every reference after this one in its chain of links under the keyword
+// (none: the links with no keyword), as the game's EnableLinkChain and
+// DisableLinkChain walk it. A link to a reference the server does not hold
+// ends the chain, and so does one back to a reference already walked.
+static std::vector<MpObjectReference*> Chain(MpObjectReference& start,
+                                             const VarValue& keyword)
+{
+  std::vector<MpObjectReference*> res;
+  auto worldState = start.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return res;
+  }
+  auto& browser = worldState->GetEspm().GetBrowser();
+  uint32_t keywordId = 0;
+  if (keyword != VarValue::None()) {
+    const auto& keywordRec = GetRecordPtr(keyword);
+    if (!keywordRec.rec) {
+      return res;
+    }
+    keywordId = keywordRec.ToGlobalId(keywordRec.rec->GetId());
+  }
+  std::set<uint32_t> walked = { start.GetFormId() };
+  MpObjectReference* cursor = &start;
+  while (cursor) {
+    const auto record = browser.LookupById(cursor->GetFormId());
+    const auto refr = espm::Convert<espm::REFR>(record.rec);
+    if (!refr) {
+      break;
+    }
+    uint32_t next = 0;
+    for (const auto& [linkKeyword, linkedRef] :
+         refr->GetData(worldState->GetEspmCache()).linkedRefs) {
+      const uint32_t globalKeyword =
+        linkKeyword ? record.ToGlobalId(linkKeyword) : 0;
+      if (globalKeyword == keywordId && linkedRef) {
+        next = record.ToGlobalId(linkedRef);
+        break;
+      }
+    }
+    if (!next || !walked.insert(next).second) {
+      break;
+    }
+    const auto form = worldState->LookupFormById(next);
+    cursor = form ? form->AsObjectReference() : nullptr;
+    if (cursor) {
+      res.push_back(cursor);
+    }
+  }
+  return res;
+}
+}
+
+VarValue PapyrusObjectReference::EnableLinkChain(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr) {
+    return VarValue::None();
+  }
+  const VarValue keyword =
+    arguments.empty() ? VarValue::None() : arguments[0];
+  for (MpObjectReference* linked : LinkChainUtils::Chain(*selfRefr, keyword)) {
+    Enable(linked->ToVarValue(), { VarValue(false) });
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::DisableLinkChain(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr) {
+    return VarValue::None();
+  }
+  const VarValue keyword =
+    arguments.empty() ? VarValue::None() : arguments[0];
+  const VarValue fadeOut =
+    arguments.size() >= 2 ? arguments[1] : VarValue(false);
+  for (MpObjectReference* linked : LinkChainUtils::Chain(*selfRefr, keyword)) {
+    Disable(linked->ToVarValue(), { fadeOut });
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::Reset(VarValue self,
+                                       const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || selfRefr->AsActor()) {
+    if (selfRefr) {
+      spdlog::warn("Reset {:x} - resetting an actor is not done on the "
+                   "server",
+                   selfRefr->GetFormId());
+    }
+    return VarValue::None();
+  }
+  // Back where its record placed it, or at the target given.
+  const auto* target = arguments.empty()
+    ? nullptr
+    : GetFormPtr<MpObjectReference>(arguments[0]);
+  NiPoint3 pos;
+  NiPoint3 rot;
+  if (target) {
+    pos = target->GetPos();
+    rot = target->GetAngle();
+  } else {
+    auto worldState = selfRefr->GetParent();
+    if (!worldState || !worldState->HasEspm()) {
+      return VarValue::None();
+    }
+    const auto record =
+      worldState->GetEspm().GetBrowser().LookupById(selfRefr->GetFormId());
+    const auto refr = espm::Convert<espm::REFR>(record.rec);
+    const auto data =
+      refr ? refr->GetData(worldState->GetEspmCache()) : espm::REFR::Data();
+    if (!data.loc) {
+      return VarValue::None();
+    }
+    constexpr float kRadiansToDegrees = 180.f / 3.14159265358979f;
+    pos = { data.loc->pos[0], data.loc->pos[1], data.loc->pos[2] };
+    rot = { data.loc->rotRadians[0] * kRadiansToDegrees,
+            data.loc->rotRadians[1] * kRadiansToDegrees,
+            data.loc->rotRadians[2] * kRadiansToDegrees };
+  }
+  if (target) {
+    selfRefr->SetCellOrWorld(target->GetCellOrWorld());
+  }
+  selfRefr->SetAngle(rot);
+  selfRefr->SetPos(pos);
+  selfRefr->SendPlacedTransform();
+  return VarValue::None();
 }

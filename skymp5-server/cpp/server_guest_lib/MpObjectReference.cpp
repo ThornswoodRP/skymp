@@ -1633,12 +1633,14 @@ bool MpObjectReference::DamageObject(float damage,
 
   const float before = ChangeForm().destructionDamage;
   const int oldStage = Destruction::StageFor(data, before);
-  const auto* current = Destruction::StageData(data, oldStage);
-  if (current && (current->flags & espm::DestructionStage::Destroy)) {
-    return false;
-  }
-  if (kind == Destruction::DamageKind::External && current &&
-      (current->flags & espm::DestructionStage::IgnoreExternalDamage)) {
+  // A stage that ignores damage from outside refuses a hit or an explosion
+  // while the reference is in it, and so does the next stage before the
+  // reference reaches it: an oil pool or an ore vein ignores weapons from
+  // the start and only its script damages it (measured in the masters,
+  // Thornswood #8582). A destroyed stage still takes damage: a burning oil
+  // pool's first stage is destroyed and burns itself down.
+  if (kind == Destruction::DamageKind::External &&
+      !Destruction::TakesExternalDamage(data, oldStage)) {
     return false;
   }
 
@@ -1732,8 +1734,7 @@ void MpObjectReference::ArmDestructionSelfDamage()
   }
   const auto* entry = Destruction::StageData(
     rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
-  if (!entry || entry->selfDamagePerSecond <= 0 ||
-      (entry->flags & espm::DestructionStage::Destroy)) {
+  if (!entry || entry->selfDamagePerSecond <= 0) {
     return;
   }
   pImpl->destructionSelfDamageArmed = true;

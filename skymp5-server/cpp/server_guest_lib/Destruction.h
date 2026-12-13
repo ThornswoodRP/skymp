@@ -20,7 +20,8 @@ namespace Destruction {
 
 enum class DamageKind
 {
-  // A hit or an explosion. A stage flagged IgnoreExternalDamage refuses it.
+  // A hit or an explosion. A stage flagged IgnoreExternalDamage refuses it
+  // while the reference is in it or is the next one to enter.
   External,
   // A script's DamageObject.
   Script,
@@ -45,6 +46,10 @@ int StageFor(const espm::DestructionData& data, float damage);
 // The stage's own record, or nullptr for stage 0.
 const espm::DestructionStage* StageData(const espm::DestructionData& data,
                                         int stage);
+
+// Whether a reference in this stage takes damage from a hit or an explosion:
+// neither the stage nor the next one ignores damage from outside.
+bool TakesExternalDamage(const espm::DestructionData& data, int stage);
 
 // The least damage that puts the reference in this stage (0 for stage 0).
 float DamageToReach(const espm::DestructionData& data, int stage);
