@@ -83,6 +83,11 @@ export declare function loadGame(pos: number[], angle: number[], worldOrCell: nu
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
+ * the day of the week from them (whole days modulo 7, Sundas first) and writes the
+ * GameDaysPassed global from them every frame, so a write of that global alone is lost.
+ * wholeDays is a whole number from 0 below 2^24. Call it in update. */
+export declare function setCalendarDaysPassed(wholeDays: number): void
 
 export type PacketType = 'message' | 'disconnect' | 'connectionAccepted' | 'connectionFailed' | 'connectionDenied'
 
@@ -183,6 +188,7 @@ export interface ActivateEvent {
   target: ObjectReference
   caster: ObjectReference
   isCrimeToActivate: boolean
+  isTeleportDoor: boolean
 }
 
 export interface MoveAttachDetachEvent {
@@ -310,6 +316,7 @@ export interface SpellCastEvent {
   target: ObjectReference | null
   spell: Spell
   isDualCasting: boolean
+  isConcentration: boolean
   castingSource: SpellType
   aimAngle: number
   aimHeading: number
@@ -1678,6 +1685,7 @@ export declare function setInventory(formId: number, inventory: Inventory): void
 // Thornswood #2848: durationMult, how many times their usual time the effects of this cast hold on this machine; left out, the game's own.
 export declare function castSpellImmediate(actorCasterFormId: number, castingSource: SpellType, formIdSpell: number, formIdTarget: number, aimAngle: number, aimHeading: number, animationVariables: ActorAnimationVariables, durationMult?: number): void;
 export declare function interruptCast(actorCasterFormId: number, castingSource: SpellType, animationVariables: ActorAnimationVariables): void;
+export declare function getActiveConcentrationSpell(actorCasterFormId: number, castingSource: SpellType): number;
 export declare function getAnimationVariablesFromActor(actorFormId: number): ActorAnimationVariables;
 export declare function applyAnimationVariablesToActor(actorFormId: number, animationVariables: ActorAnimationVariables): boolean;
 

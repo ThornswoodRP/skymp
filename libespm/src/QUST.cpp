@@ -6,6 +6,13 @@
 
 namespace espm {
 
+namespace {
+std::string ReadZString(const char* data, uint32_t dataSize)
+{
+  return std::string(data, strnlen(data, dataSize));
+}
+}
+
 std::vector<QUST::Alias> QUST::GetQuestAliases(
   CompressedFieldsCache& compressedFieldsCache) const noexcept
 {
@@ -35,8 +42,19 @@ std::vector<QUST::Alias> QUST::GetQuestAliases(
         inAlias = false;
       } else if (!std::memcmp(type, "CTDA", 4)) {
         if (dataSize >= sizeof(CTDA)) {
-          result.back().conditions.push_back(
-            *reinterpret_cast<const CTDA*>(data));
+          ConditionRecord condition;
+          std::memcpy(&condition.ctda, data, sizeof(CTDA));
+          result.back().conditions.push_back(std::move(condition));
+        }
+      } else if (!std::memcmp(type, "CIS1", 4)) {
+        if (!result.back().conditions.empty()) {
+          result.back().conditions.back().firstStringParameter =
+            ReadZString(data, dataSize);
+        }
+      } else if (!std::memcmp(type, "CIS2", 4)) {
+        if (!result.back().conditions.empty()) {
+          result.back().conditions.back().secondStringParameter =
+            ReadZString(data, dataSize);
         }
       } else if (!std::memcmp(type, "ALID", 4)) {
         result.back().aliasName = data;
@@ -169,13 +187,6 @@ std::vector<QUST::QuestObjective> QUST::GetQuestObjectives(
     },
     compressedFieldsCache);
   return result;
-}
-
-namespace {
-std::string ReadZString(const char* data, uint32_t dataSize)
-{
-  return std::string(data, strnlen(data, dataSize));
-}
 }
 
 // A log entry is QSDT, then its CTDA conditions (each with its CIS1/CIS2

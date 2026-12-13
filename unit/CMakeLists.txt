@@ -74,6 +74,19 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The whole days sp.setCalendarDaysPassed gives the game's Calendar
+  # (Thornswood #4661).
+  add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
+  target_include_directories(calendar-days-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS calendar-days-test)
+  add_test(NAME calendar_days COMMAND calendar-days-test)
+
+  # The server's game clock, the clients' calendar (Thornswood #8449).
+  add_executable(game-clock-test "${CMAKE_SOURCE_DIR}/misc/tests/game_clock_test.cpp")
+  target_include_directories(game-clock-test PRIVATE "${CMAKE_SOURCE_DIR}/skymp5-server/cpp/server_guest_lib")
+  apply_default_settings(TARGETS game-clock-test)
+  add_test(NAME game_clock COMMAND game-clock-test)
+
   # Which plugins SkyrimPlatform preloads in SKSE's preload phase (Thornswood
   # #7524), on the real file system.
   add_executable(preload-list-test "${CMAKE_SOURCE_DIR}/misc/tests/preload_list_test.cpp")
@@ -93,6 +106,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(pickpocket-prompt-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS pickpocket-prompt-patch-test)
   add_test(NAME pickpocket_prompt_patch COMMAND pickpocket-prompt-patch-test)
+
+  # A SpeedMult change moves the actor at once (Thornswood #4663), run on the
+  # game's own handler bytes.
+  add_executable(speed-mult-handler-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/speed_mult_handler_patch_test.cpp")
+  target_include_directories(speed-mult-handler-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS speed-mult-handler-patch-test)
+  add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
 
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.

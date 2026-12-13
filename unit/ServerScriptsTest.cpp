@@ -1,6 +1,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "GameClock.h"
 #include "GlobalVariables.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
@@ -852,6 +853,39 @@ TEST_CASE("A quest stage's log entry can ask a global variable, which "
   REQUIRE_FALSE(server.World().GetGlobalVariables().Set(kDa08, 1.f));
 }
 
+// Thornswood #8449: the calendar globals are the server's game clock, the
+// same date, hour and days the clients' TimeService sets, and a script does
+// not move them.
+TEST_CASE("The calendar globals read the game clock", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(FragmentsReportingNames("QF_DA08_0004A37B", {}));
+  auto& globals = server.World().GetGlobalVariables();
+
+  auto before = GameClock::Now();
+  auto daysPassed = globals.Get(GameClock::kGameDaysPassed);
+  auto year = globals.Get(GameClock::kGameYear);
+  auto month = globals.Get(GameClock::kGameMonth);
+  auto day = globals.Get(GameClock::kGameDay);
+  auto hour = globals.Get(GameClock::kGameHour);
+  auto after = GameClock::Now();
+  REQUIRE(daysPassed);
+  REQUIRE(*daysPassed >= static_cast<float>(before.daysPassed) - 0.001f);
+  REQUIRE(*daysPassed <= static_cast<float>(after.daysPassed) + 0.001f);
+  REQUIRE(year == static_cast<float>(after.year));
+  REQUIRE(month == static_cast<float>(after.month));
+  REQUIRE(day == static_cast<float>(after.day));
+  REQUIRE(hour);
+  REQUIRE(*hour >= 0.f);
+  REQUIRE(*hour < 24.f);
+
+  REQUIRE_FALSE(globals.Set(GameClock::kGameHour, 3.f));
+  REQUIRE_FALSE(globals.Set(GameClock::kGameDaysPassed, 1.f));
+  auto stillDays = globals.Get(GameClock::kGameDaysPassed);
+  REQUIRE(stillDays);
+  REQUIRE(*stillDays > 340.f);
+}
+
 TEST_CASE("A quest stage's log entry that asks about the player asks about "
           "the person whose script set the stage",
           "[Papyrus][espm]")
@@ -937,7 +971,7 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
   using Kind = QuestConditions::Answer::Kind;
   auto& conditions = server.World().GetQuests().GetConditions();
   const auto answer = [&](std::vector<espm::ConditionRecord> list) {
-    return conditions.Evaluate(*quest, list, nullptr);
+    return conditions.Evaluate(*quest, list, {}, nullptr);
   };
 
   // GetStageDone(MQ205, 40) == 1, GetQuestRunning(MQ205) == 1,
@@ -992,4 +1026,32 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
   auto noSuchVariable = variableIs0;
   noSuchVariable.secondStringParameter = "::nothing_var";
   REQUIRE(answer({ noSuchVariable }).kind == Kind::kUnknown);
+
+  // The same tester answers an alias's Match Conditions on a candidate.
+  // RadiantReservedMarker 0x2ceaa is in Riverwood by the exterior cell at
+  // its position; Riverwood (0x13163) is in Whiterun Hold (0x16772), in
+  // Tamriel (0x130ff). The editor location is the one given or a child of
+  // it.
+  constexpr uint32_t kMarker = 0x2ceaa;
+  constexpr uint32_t kInteriorGate = 0x1b1f3;
+  const auto answerOn = [&](uint32_t id, bool isLocation,
+                            std::vector<espm::ConditionRecord> list) {
+    return conditions.Evaluate(*quest, list, { id, isLocation }, nullptr).kind;
+  };
+  const auto editorLocationIs = [](uint32_t location) {
+    return LogCondition(565, 0x00, 1.f, location);
+  };
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x13163) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x16772) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kMarker, false, { editorLocationIs(0x130ff) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kInteriorGate, false, { editorLocationIs(0x13163) }) ==
+          Kind::kFails);
+  // GetIsReference, and a function about a reference asked of a location.
+  REQUIRE(answerOn(kMarker, false,
+                   { LogCondition(136, 0x00, 1.f, kMarker) }) == Kind::kHolds);
+  REQUIRE(answerOn(0x13163, true, { LogCondition(136, 0x00, 1.f, kMarker) }) ==
+          Kind::kFails);
 }

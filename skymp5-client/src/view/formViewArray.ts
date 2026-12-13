@@ -43,11 +43,21 @@ export class FormViewArray {
 
     const forms = model.forms;
     const n = forms.length;
+    const now = Date.now();
     for (let i = 0; i < n; ++i) {
       const form = forms[i];
 
       if (!form || (model.playerCharacterFormIdx === i && !showMe)) {
         this.destroyForm(i);
+        continue;
+      }
+
+      // THORNSWOOD (Thornswood #6254). A view with nothing to do this frame
+      // is left alone (FormView.wants). Every view was updated every frame,
+      // changed or not.
+      const view = this.formViews[i];
+      if (view && view.getRemoteRefrId() === form.refrId && !view.wants(form, now)) {
+        view.drawEachFrame(form);
         continue;
       }
 

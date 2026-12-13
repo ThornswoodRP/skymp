@@ -88,6 +88,19 @@ export class GamemodeUpdateService extends ClientListener {
         this.updateNeighborCtx.i = i;
     }
 
+    // THORNSWOOD (Thornswood #6254). Whether a neighbour script would run for
+    // this form: one is set for a property the form has. Those scripts are
+    // written to run every frame (they wait for a body to load, replay an
+    // idle on a new one), so FormView updates such a form every frame.
+    hasNeighborWork(model: FormModel): boolean {
+        for (const key of this.updateNeighborFunctionsKeys) {
+            if ((model as Record<string, unknown>)[key] !== undefined) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     updateNeighbor(refr: ObjectReference, model: FormModel, state: Record<string, unknown>) {
         for (const key of this.updateNeighborFunctionsKeys) {
             const v = (model as Record<string, unknown>)[key];

@@ -50,6 +50,7 @@ type EventTypes = {
     'sendMessage': [SendMessageEvent<AnyMessage>],
     'sendRawMessage': [SendRawMessageEvent],
     'sendMessageWithRefrId': [SendMessageWithRefrIdEvent<AnyMessage>],
+    'flushPlayerEquipment': [],
 
     'applyDeathStateEvent': [ApplyDeathStateEvent],
     'applyKillMoveEvent': [ApplyKillMoveEvent],

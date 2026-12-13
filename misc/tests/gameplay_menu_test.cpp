@@ -323,6 +323,13 @@ int main()
   CHECK(P::Unpauses(true, "InventoryMenu") && !P::Unpauses(false, "InventoryMenu"));
   CHECK(!P::Unpauses(true, "RaceSex Menu") && !P::Unpauses(false, "RaceSex Menu"));
   CHECK(!P::KeepsPause(""));
+  for (std::string_view name : { "Console", "Console Native UI Menu" }) {
+    CHECK(!P::BlocksConsole(false, name));
+    CHECK(P::BlocksConsole(true, name));
+  }
+  CHECK(!P::BlocksConsole(true, "Console Help"));
+  CHECK(!P::BlocksConsole(true, "InventoryMenu"));
+  CHECK(!P::BlocksConsole(true, ""));
   {
     Menu face{ unrelated };
     int pauses = 0;
