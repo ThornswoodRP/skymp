@@ -2508,11 +2508,22 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   }
   aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime, hand);
 
-  spdlog::debug(
-    "OnWeaponHit - Target {0:x} is hit by {1} damage. Percentage was: {3}, "
-    "percentage now: {2}, base health: {4})",
-    hitData.target, damage, currentActorValues.healthPercentage,
-    healthPercentage, outBaseHealth);
+  // Thornswood #8615 and #8619: testers reported a draugr that took about
+  // twenty greatsword swings, and one already nearly dead when first met,
+  // and no log said what a swing did. This was a debug line, which the
+  // servers do not keep, so each accepted weapon hit on an actor is now one
+  // line of the server log: who hit whom (with the target's base, so the
+  // variant a leveled placement became is known), with what, and what it
+  // did to the target's health. "was" on the first hit of a fight is the
+  // health the target met it with.
+  spdlog::info(
+    "weapon hit: {:x} hit {:x} (base {:x}) with {:x}{}{}{}: {:.2f} damage, "
+    "health {:.1f}% -> {:.1f}% of {:.1f}",
+    aggressor->GetFormId(), hitData.target, targetActor.GetBaseId(),
+    hitData.source, hitData.isPowerAttack ? ", power" : "",
+    hitData.isBashAttack ? ", bash" : "",
+    hitData.isHitBlocked ? ", blocked" : "", damage, healthPercentage * 100.f,
+    currentActorValues.healthPercentage * 100.f, outBaseHealth);
 }
 
 void ActionListener::SendPapyrusOnHitEvent(MpActor* aggressor,
