@@ -163,6 +163,28 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
   set_tests_properties(crash_reporting PROPERTIES TIMEOUT 120)
 
+  # The game server's goodbye runs once as the game's process ends, however it
+  # ends itself (Thornswood #8957), on Windows itself: each case is this test
+  # run again as a child that installs the real ExitProcess and
+  # TerminateProcess hooks and ends itself one way.
+  if(WIN32)
+    find_library(PROCESS_END_MHOOK_LIBRARY_DEBUG mhook)
+    string(REPLACE "/debug/lib/" "/lib/" PROCESS_END_MHOOK_LIBRARY_RELEASE ${PROCESS_END_MHOOK_LIBRARY_DEBUG})
+    find_path(PROCESS_END_MHOOK_INCLUDE_DIR NAMES mhook.h PATH_SUFFIXES mhook-lib REQUIRED)
+    get_filename_component(PROCESS_END_MHOOK_INCLUDE_DIR ${PROCESS_END_MHOOK_INCLUDE_DIR} DIRECTORY)
+    add_executable(process-end-hook-test
+      "${CMAKE_SOURCE_DIR}/misc/tests/process_end_hook_test.cpp"
+      "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform/ProcessEndHook.cpp")
+    target_include_directories(process-end-hook-test PRIVATE
+      "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform"
+      ${PROCESS_END_MHOOK_INCLUDE_DIR})
+    target_link_libraries(process-end-hook-test PRIVATE
+      "$<IF:$<CONFIG:Debug>,${PROCESS_END_MHOOK_LIBRARY_DEBUG},${PROCESS_END_MHOOK_LIBRARY_RELEASE}>")
+    apply_default_settings(TARGETS process-end-hook-test)
+    add_test(NAME process_end_hook COMMAND process-end-hook-test "${CMAKE_BINARY_DIR}/process-end-hook-tests")
+    set_tests_properties(process_end_hook PROPERTIES TIMEOUT 240)
+  endif()
+
   # This contract runner must not use unit/main.cpp, which loads game plugins.
   add_executable(save-capability-test "${CMAKE_SOURCE_DIR}/misc/tests/save_capability_test.cpp")
   target_link_libraries(save-capability-test PRIVATE viet)
