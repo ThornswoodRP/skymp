@@ -359,4 +359,64 @@ TEST_CASE("Destruction: the Bleak Falls Barrow traps as the server reads them",
   REQUIRE(printed > 0);
 }
 
+// Thornswood #8994: Folgunthur's placed scripted things, printed so the run's
+// log is the measurement of its puzzles' records. Measurement only.
+TEST_CASE("Folgunthur's scripted things as the server reads them",
+          "[espm][Folgunthur8994]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  auto& cache = br.GetCache();
+  size_t printed = 0;
+  for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
+    if (lookup.rec->GetType() != "REFR") {
+      continue;
+    }
+    const uint32_t cell = lookup.ToGlobalId(espm::GetWorldOrCell(br, lookup.rec));
+    const auto cellLookup = br.LookupById(cell);
+    const std::string cellEditorId = EditorId(cellLookup);
+    if (Lower(cellEditorId).find("folgunthur") == std::string::npos) {
+      continue;
+    }
+    const auto data =
+      reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
+    const auto base = br.LookupById(lookup.ToGlobalId(data.baseId));
+    if (!base.rec) {
+      continue;
+    }
+    const std::string type = base.rec->GetType().ToString();
+    espm::ScriptData baseScripts;
+    base.rec->GetScriptData(&baseScripts, cache);
+    espm::ScriptData refScripts;
+    lookup.rec->GetScriptData(&refScripts, cache);
+    if (baseScripts.scripts.empty() && refScripts.scripts.empty() &&
+        data.activationParents.empty() && type != "DOOR") {
+      continue;
+    }
+    std::stringstream ss;
+    ss << "THORNSWOOD-8994 cell " << Hex(cell) << " " << cellEditorId
+       << " ref " << Hex(lookup.ToGlobalId(lookup.rec->GetId())) << " base "
+       << Describe(lookup.ToGlobalId(data.baseId)) << " flags 0x" << std::hex
+       << lookup.rec->GetFlags() << std::dec;
+    if (data.loc) {
+      ss << " at " << data.loc->pos[0] << "," << data.loc->pos[1] << ","
+         << data.loc->pos[2] << " rot " << data.loc->rotRadians[0] << ","
+         << data.loc->rotRadians[1] << "," << data.loc->rotRadians[2];
+    }
+    if (data.linkedRefId) {
+      ss << " linked " << Describe(lookup.ToGlobalId(data.linkedRefId));
+    }
+    for (const auto& [keyword, linked] : data.linkedRefs) {
+      ss << " linked[" << Describe(lookup.ToGlobalId(keyword)) << "] "
+         << Hex(lookup.ToGlobalId(linked));
+    }
+    for (const auto& parent : data.activationParents) {
+      ss << " activation parent " << Hex(lookup.ToGlobalId(parent.refrId));
+    }
+    ss << DescribeScripts(base) << " ref" << DescribeScripts(lookup);
+    std::cout << ss.str() << std::endl;
+    ++printed;
+  }
+  REQUIRE(printed > 0);
+}
+
 }
