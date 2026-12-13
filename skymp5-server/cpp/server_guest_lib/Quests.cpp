@@ -2,6 +2,7 @@
 
 #include "FormCallbacks.h"
 #include "MpActor.h"
+#include "MpChangeForms.h"
 #include "QuestAliasFills.h"
 #include "ScriptVariablesHolder.h"
 #include "WorldState.h"
@@ -81,12 +82,20 @@ bool AliasGameObject::HasFlag(uint32_t flag) const noexcept
   return (record.flags & flag) != 0;
 }
 
-void AliasGameObject::ForceTo(uint32_t formId)
+void AliasGameObject::SetFilled(uint32_t formId)
 {
   const auto oldId = filledId;
   filledId = formId;
   if (quest) {
     quest->GetQuests().OnFilled(this, oldId, formId);
+  }
+}
+
+void AliasGameObject::ForceTo(uint32_t formId)
+{
+  SetFilled(formId);
+  if (quest) {
+    quest->Save();
   }
 }
 
@@ -573,11 +582,12 @@ bool QuestGameObject::MayTake(AliasGameObject& alias, uint32_t id)
 
 void QuestGameObject::Put(AliasGameObject& alias, uint32_t id)
 {
-  alias.ForceTo(id);
+  // Saved once with the start (Thornswood #8377), not fill by fill.
+  alias.SetFilled(id);
   const auto& r = alias.GetRecord();
   if (r.hasForcedIntoAlias) {
     if (auto target = GetAlias(static_cast<int32_t>(r.forcedIntoAlias))) {
-      target->ForceTo(id);
+      target->SetFilled(id);
     }
   }
 }
@@ -650,6 +660,7 @@ void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
 bool QuestGameObject::Start(MpActor* startedBy)
 {
   if (running) {
+    Resume();
     return true;
   }
 
@@ -658,7 +669,7 @@ bool QuestGameObject::Start(MpActor* startedBy)
     spdlog::info("{} did not start: its required {} {}", GetStringID(),
                  alias.GetStringID(), whyNot);
     for (auto& filled : aliases) {
-      filled->Clear();
+      filled->SetFilled(0);
     }
     DeleteCreated();
     return false;
@@ -706,6 +717,7 @@ bool QuestGameObject::Start(MpActor* startedBy)
       quests.Reserve(alias.get(), alias->GetFilledId());
     }
   }
+  Save();
 
   const bool firstStart = !scriptsAttached;
   if (firstStart) {
@@ -752,18 +764,123 @@ bool QuestGameObject::Start(MpActor* startedBy)
   return running;
 }
 
+void QuestGameObject::Resume()
+{
+  if (!resumePending) {
+    return;
+  }
+  resumePending = false;
+
+  if (!scriptsAttached) {
+    AttachQuestScripts();
+    scriptsAttached = true;
+  }
+  for (auto& alias : aliases) {
+    alias->scripts.clear();
+    AttachAliasScripts(*alias);
+  }
+
+  spdlog::info("{} resumed on the server at stage {}, its scripts [{}]",
+               GetStringID(), currentStage,
+               fmt::join(ScriptNames(scripts), ", "));
+  for (auto& alias : aliases) {
+    if (alias->scripts.empty()) {
+      continue;
+    }
+    spdlog::info("{} holds {}, its scripts [{}]", alias->GetStringID(),
+                 alias->GetFilledId()
+                   ? fmt::format("{:x}", alias->GetFilledId())
+                   : std::string("nothing"),
+                 fmt::join(ScriptNames(alias->scripts), ", "));
+  }
+
+  auto selfPtr = self.lock();
+  quests.SendEvent(selfPtr, "OnInit", {}, nullptr);
+  for (auto& alias : aliases) {
+    if (!alias->scripts.empty()) {
+      quests.SendEvent(alias, "OnInit", {}, nullptr);
+    }
+  }
+}
+
+QuestState QuestGameObject::GetState() const
+{
+  const auto& espmFiles = quests.GetWorldState().espmFiles;
+  QuestState state;
+  state.running = running;
+  state.completed = completed;
+  state.currentStage = currentStage;
+  state.stagesDone.assign(stagesDone.begin(), stagesDone.end());
+  for (auto& alias : aliases) {
+    if (alias->GetFilledId()) {
+      state.aliasFills.emplace_back(
+        alias->GetId(), FormDesc::FromFormId(alias->GetFilledId(), espmFiles));
+    }
+  }
+  std::sort(state.aliasFills.begin(), state.aliasFills.end(),
+            [](auto& a, auto& b) { return a.first < b.first; });
+  return state;
+}
+
+void QuestGameObject::ApplySaved(const QuestState& state)
+{
+  const auto& espmFiles = quests.GetWorldState().espmFiles;
+  running = state.running;
+  completed = state.completed;
+  currentStage = state.currentStage;
+  stagesDone =
+    std::set<int32_t>(state.stagesDone.begin(), state.stagesDone.end());
+  resumePending = running;
+  for (auto& [aliasId, filledBy] : state.aliasFills) {
+    auto alias = GetAlias(aliasId);
+    if (!alias) {
+      // The quest's record no longer has that alias (its plugin changed),
+      // so nothing can be in it; the next save of the quest leaves it out.
+      spdlog::warn("{}: its saved alias {} is not the quest's any more, "
+                   "{} is not put back in it",
+                   GetStringID(), aliasId, filledBy.ToString());
+      continue;
+    }
+    alias->SetFilled(filledBy.ToFormId(espmFiles));
+  }
+  // A running quest holds the reservations its fills made when it started
+  // (Thornswood #8375), so the quests that start after it pass them by.
+  if (running) {
+    using Flags = espm::QUST::Alias::AliasFlags;
+    for (auto& alias : aliases) {
+      if (alias->GetFilledId() &&
+          alias->HasFlag(Flags::ReservesLocationOrReference)) {
+        quests.Reserve(alias.get(), alias->GetFilledId());
+      }
+    }
+  }
+}
+
+void QuestGameObject::Save()
+{
+  quests.Save(*this);
+}
+
+void QuestGameObject::CompleteQuest()
+{
+  completed = true;
+  Save();
+}
+
 void QuestGameObject::Stop()
 {
   if (!running) {
     return;
   }
   running = false;
+  resumePending = false;
   quests.ReleaseReservations(this);
   for (auto& alias : aliases) {
-    alias->Clear();
+    alias->SetFilled(0);
     alias->scripts.clear();
   }
   spdlog::info("{} stopped", GetStringID());
+  Save();
 }
 
 void QuestGameObject::Reset()
@@ -775,6 +892,7 @@ void QuestGameObject::Reset()
   completed = false;
   scripts.clear();
   scriptsAttached = false;
+  Save();
   if (wasRunning) {
     Start(nullptr);
   }
@@ -804,6 +922,7 @@ bool QuestGameObject::SetStage(int32_t stage, MpActor* setBy)
   currentStage = stage;
   stagesDone.insert(stage);
   spdlog::info("{} is at stage {}", GetStringID(), stage);
+  Save();
 
   // Every log entry whose conditions hold runs its fragment, in the
   // record's order (Thornswood #8376). The conditions are read as each
@@ -827,7 +946,7 @@ bool QuestGameObject::SetStage(int32_t stage, MpActor* setBy)
     RunFragment(stage, static_cast<int32_t>(i), setBy);
     if (entries[i].logFlags &
         espm::QUST::QuestStage::QuestLogEntry::CompleteQuest) {
-      completed = true;
+      CompleteQuest();
     }
   }
 
@@ -955,15 +1074,75 @@ std::shared_ptr<QuestGameObject> Quests::Get(uint32_t questFormId)
   auto quest = std::make_shared<QuestGameObject>(*this, lookup);
   quest->self = quest;
   quests[questFormId] = quest;
+  auto saved = savedStates.find(questFormId);
+  if (saved != savedStates.end()) {
+    quest->ApplySaved(saved->second);
+  }
   return quest;
 }
 
-void Quests::StartGameEnabledQuests()
+void Quests::LoadSaved(uint32_t questFormId, const QuestState& state)
 {
-  if (gameEnabledStarted || !worldState.HasEspm()) {
+  if (questsStarted) {
+    throw std::runtime_error(
+      fmt::format("Quests::LoadSaved - quest {:x}'s saved state came after "
+                  "the quests started",
+                  questFormId));
+  }
+  savedStates[questFormId] = state;
+
+  // A script property of a reference loaded before this change form can
+  // have made the quest's object already. Nothing runs a quest before the
+  // quests start, so it is still as its record makes it and takes the
+  // saved state as a new one would.
+  auto it = quests.find(questFormId);
+  if (it != quests.end()) {
+    auto& quest = *it->second;
+    if (quest.running || quest.completed || quest.scriptsAttached ||
+        !quest.stagesDone.empty()) {
+      throw std::runtime_error(
+        fmt::format("Quests::LoadSaved - {} changed before its saved state "
+                    "was loaded",
+                    quest.GetStringID()));
+    }
+    quest.ApplySaved(state);
+  }
+}
+
+void Quests::Save(const QuestGameObject& quest)
+{
+  MpChangeForm changeForm;
+  changeForm.recType = MpChangeForm::QUST;
+  changeForm.formDesc =
+    FormDesc::FromFormId(quest.GetFormId(), worldState.espmFiles);
+  changeForm.baseDesc = changeForm.formDesc;
+  changeForm.quest = quest.GetState();
+  worldState.RequestQuestSave(std::move(changeForm));
+}
+
+void Quests::StartQuests()
+{
+  if (questsStarted || !worldState.HasEspm()) {
     return;
   }
-  gameEnabledStarted = true;
+  questsStarted = true;
+
+  size_t resumed = 0, saved = 0;
+  for (auto& [id, state] : savedStates) {
+    ++saved;
+    if (!state.running) {
+      continue;
+    }
+    auto quest = Get(id);
+    if (!quest) {
+      spdlog::warn("Quests: saved quest {:x} is not a quest in the loaded "
+                   "plugins, it is not resumed",
+                   id);
+      continue;
+    }
+    quest->Resume();
+    ++resumed;
+  }
 
   std::vector<uint32_t> ids;
   for (auto& lookup :
@@ -981,13 +1160,19 @@ void Quests::StartGameEnabledQuests()
       continue;
     }
     ++startGameEnabled;
+    if (savedStates.count(id)) {
+      // Its saved state says what it is now: running (resumed above),
+      // stopped, or done.
+      continue;
+    }
     if (quest->Start(nullptr)) {
       ++started;
     }
   }
-  spdlog::info("Quests: {} of the {} quests that start with the game "
-               "started on the server; their fills loaded {} NPCs",
-               started, startGameEnabled,
+  spdlog::info("Quests: {} of the {} saved quests resumed, {} of the {} "
+               "quests that start with the game started on the server; their "
+               "fills loaded {} NPCs",
+               resumed, saved, started, startGameEnabled,
                worldState.GetLoadedNpcIds().size() - npcsBefore);
 }
 
