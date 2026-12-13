@@ -174,11 +174,14 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
     add_executable(process-end-hook-test
       "${CMAKE_SOURCE_DIR}/misc/tests/process_end_hook_test.cpp"
       "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform/ProcessEndHook.cpp")
-    # Only mhook's own folder, as the platform's mhook target gives it. With
-    # the whole vcpkg include folder on its path, this test's first build
-    # (job 151281663221) pulled in napi.h, whose node_api.h is on the
-    # platform's own targets' path and not this one's.
-    target_include_directories(process-end-hook-test PRIVATE ${PROCESS_END_MHOOK_INCLUDE_DIR})
+    # mhook's header alone, copied into a folder of the test's own where
+    # <mhook-lib/mhook.h> finds it. The first build put the whole vcpkg include
+    # folder on this test's path (job 151281663221) and failed in napi.h,
+    # whose node_api.h is on the platform's own targets' path and not this
+    # one's. None of the other tests here names a vcpkg folder.
+    set(PROCESS_END_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/process-end-hook-include")
+    file(COPY "${PROCESS_END_MHOOK_INCLUDE_DIR}/mhook.h" DESTINATION "${PROCESS_END_INCLUDE}/mhook-lib")
+    target_include_directories(process-end-hook-test PRIVATE "${PROCESS_END_INCLUDE}")
     target_link_libraries(process-end-hook-test PRIVATE
       "$<IF:$<CONFIG:Debug>,${PROCESS_END_MHOOK_LIBRARY_DEBUG},${PROCESS_END_MHOOK_LIBRARY_RELEASE}>")
     apply_default_settings(TARGETS process-end-hook-test)
