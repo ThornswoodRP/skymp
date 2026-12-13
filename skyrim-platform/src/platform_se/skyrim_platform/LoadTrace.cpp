@@ -34,6 +34,8 @@ constexpr size_t kTopThreads = 6;
 constexpr size_t kTopThreadModules = 5;
 constexpr size_t kTopThreadPlaces = 6;
 constexpr uint32_t kDataLoaded = 8;
+// The frames named when the main thread waits a whole line (#8888).
+constexpr size_t kWaitFrames = 24;
 
 struct Totals
 {
@@ -179,18 +181,25 @@ const char* MessageName(uint32_t type)
   return "other";
 }
 
-// Where a thread is: its instruction pointer, read while it is stopped for
-// that one read. Nothing that can take a lock runs while it is stopped, so
-// it cannot be left waiting on this thread.
-bool ThreadAt(HANDLE thread, uint64_t& rip)
+// A thread's registers, read while it is stopped for that one read. This is
+// the only place a thread is stopped. Nothing that can take a lock runs
+// while it is stopped, so it cannot be left waiting on this thread.
+bool StoppedContext(HANDLE thread, CONTEXT& context)
 {
   if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
     return false;
   }
-  CONTEXT context{};
-  context.ContextFlags = CONTEXT_CONTROL;
   const bool read = GetThreadContext(thread, &context) != 0;
   ResumeThread(thread);
+  return read;
+}
+
+// Where a thread is: its instruction pointer.
+bool ThreadAt(HANDLE thread, uint64_t& rip)
+{
+  CONTEXT context{};
+  context.ContextFlags = CONTEXT_CONTROL;
+  const bool read = StoppedContext(thread, context);
   rip = read ? context.Rip : 0;
   return read;
 }
@@ -214,6 +223,110 @@ std::string ModuleOf(uint64_t rip, HMODULE& module)
   std::string name = slash ? slash + 1 : path;
   names[module] = name;
   return name;
+}
+
+// THORNSWOOD PATCH (Thornswood #8888): what the main thread waits in. On One
+// on 13 Dec 2026 (run 20261213-114302) the main thread used no processor at
+// all from 19.7 s after the plugin's load, before the data load, for the
+// four and a half minutes until the game closed, and every look found it in
+// ntdll.dll: in a wait, which the module alone cannot name. So when the main
+// thread used no processor over a whole line, its frames are read once and
+// written as module and offset, outermost last, each time they differ from
+// the last written. The offsets in SkyrimSE.exe are read with the address
+// library offline; nothing here looks a name up.
+
+// The main thread's stack bounds, from its own thread block: an unwound
+// frame outside them is not one of its frames.
+bool MainStack(uint64_t& low, uint64_t& high)
+{
+  struct BasicInformation
+  {
+    LONG exitStatus;
+    PVOID teb;
+    HANDLE clientProcess;
+    HANDLE clientThread;
+    ULONG_PTR affinity;
+    LONG priority;
+    LONG basePriority;
+  };
+  using QueryFn = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  static const auto query = reinterpret_cast<QueryFn>(GetProcAddress(
+    GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+  BasicInformation info{};
+  // ThreadBasicInformation, 0.
+  if (!query || query(g_mainThread, 0, &info, sizeof(info), nullptr) < 0 ||
+      !info.teb) {
+    return false;
+  }
+  const NT_TIB* tib = static_cast<const NT_TIB*>(info.teb);
+  low = reinterpret_cast<uint64_t>(tib->StackLimit);
+  high = reinterpret_cast<uint64_t>(tib->StackBase);
+  return low && high > low;
+}
+
+// The return addresses from a context, by the images' own unwind data. It
+// runs after the thread is let go, so no lock the thread might hold is
+// asked for while it is stopped; the thread is waiting, and a frame read
+// as it wakes is stopped by the stack bounds or the guard. Plain C, so the
+// guard can catch a read that faults.
+size_t Unwind(CONTEXT* context, uint64_t low, uint64_t high, uint64_t* frames,
+              size_t most)
+{
+  size_t n = 0;
+  __try {
+    while (n < most && context->Rip) {
+      frames[n++] = context->Rip;
+      DWORD64 imageBase = 0;
+      PRUNTIME_FUNCTION function =
+        RtlLookupFunctionEntry(context->Rip, &imageBase, nullptr);
+      if (function) {
+        PVOID handlerData = nullptr;
+        DWORD64 establisher = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context->Rip, function,
+                         context, &handlerData, &establisher, nullptr);
+      } else {
+        // A function with no unwind data leaves its return address at the
+        // top of the stack.
+        if (context->Rsp < low || context->Rsp + 8 > high) {
+          break;
+        }
+        context->Rip = *reinterpret_cast<const DWORD64*>(context->Rsp);
+        context->Rsp += 8;
+      }
+      if (context->Rsp < low || context->Rsp >= high) {
+        break;
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return n;
+}
+
+// The main thread's frames, as module+offset, innermost first.
+std::vector<std::string> MainFrames()
+{
+  std::vector<std::string> named;
+  uint64_t low = 0, high = 0;
+  if (!MainStack(low, high)) {
+    return named;
+  }
+  CONTEXT context{};
+  context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+  if (!StoppedContext(g_mainThread, context)) {
+    return named;
+  }
+  uint64_t frames[kWaitFrames] = {};
+  const size_t n = Unwind(&context, low, high, frames, kWaitFrames);
+  for (size_t i = 0; i < n; ++i) {
+    HMODULE module = nullptr;
+    const std::string name = ModuleOf(frames[i], module);
+    char at[48] = {};
+    snprintf(at, sizeof(at), "+0x%llX",
+             static_cast<unsigned long long>(
+               frames[i] - (module ? reinterpret_cast<uint64_t>(module) : 0)));
+    named.push_back(module ? name + at : std::string(at + 1));
+  }
+  return named;
 }
 
 // The module a look landed in, and its page of SkyrimSE.exe when it is
@@ -479,6 +592,7 @@ void Sample()
   std::unordered_map<DWORD, uint64_t> lastCpuMs;
   std::vector<HotThread> hot;
   std::map<DWORD, std::map<std::string, uint32_t>> lineThreadModules;
+  std::vector<std::string> lastFrames;
   OtherThreads(lastCpuMs, hot);
 
   while (!g_dataLoaded) {
@@ -557,6 +671,17 @@ void Sample()
                    at.readOps - lineAt.readOps,
                    file.empty() ? std::string("no plugin file") : file,
                    mostly.empty() ? std::string("nothing") : mostly[0].first);
+      if (at.mainCpuMs == lineAt.mainCpuMs) {
+        auto frames = MainFrames();
+        if (!frames.empty() && frames != lastFrames) {
+          std::string chain;
+          for (const std::string& frame : frames) {
+            chain += (chain.empty() ? "" : " < ") + frame;
+          }
+          Say("[load]   the main thread waits in {}", chain);
+          lastFrames = std::move(frames);
+        }
+      }
       for (const auto& [id, modules] : lineThreadModules) {
         const auto most = Top(modules, 1);
         Say("[load]   and {} was mostly in {}", Describe(id),
