@@ -206,12 +206,12 @@ struct PartOne
 };
 
 // Thornswood #8935. Validate asks this before it refuses a move of the own
-// character: whether the game set a character that fell out of an interior
-// cell down on the cell's center marker. The replay has no plugins and no
-// marker, and none of the moves of 5 Oct was one.
+// character: whether it is the game putting back a character that fell out
+// of the world. The replay has no plugins and so no ground, and none of the
+// moves of 5 Oct came from under the world.
 namespace MovementValidation {
 template <class... Args>
-bool IsInteriorFallRescue(Args&&...)
+bool IsReturnFromUnderTheWorld(Args&&...)
 {
   return false;
 }

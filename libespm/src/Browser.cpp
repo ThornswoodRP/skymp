@@ -57,6 +57,8 @@ struct Browser::Impl
   std::vector<const RecordHeader*> worlds;
   std::vector<const RecordHeader*> cells;
   std::vector<const RecordHeader*> navmeshRecords;
+  // THORNSWOOD (Thornswood #8935). Exterior cells' terrain.
+  std::vector<const RecordHeader*> lands;
   std::array<uint32_t, 256> highestLocalId{};
 
   GroupStack grStack;
@@ -156,10 +158,13 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, "NAVM")) {
     return pImpl->navmeshRecords;
   }
+  if (!std::strcmp(type, "LAND")) {
+    return pImpl->lands;
+  }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
-    "COBJ, IDLE, KYWD, LCTN, FACT, QUST, WRLD, CELL and "
-    "NAVM records");
+    "COBJ, IDLE, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
+    "NAVM and LAND records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -299,6 +304,9 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
 
     if (t == "NAVM") {
       pImpl->navmeshRecords.push_back(recHeader);
+    }
+    if (t == "LAND") {
+      pImpl->lands.push_back(recHeader);
     }
     if (utils::Is<espm::NAVM>(t)) {
       auto nvnm = reinterpret_cast<const NAVM*>(recHeader);

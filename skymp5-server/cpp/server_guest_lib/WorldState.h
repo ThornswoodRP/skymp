@@ -359,6 +359,12 @@ public:
   bool HasEspm() const;
   bool IsLoadedRace(uint32_t raceId) const;
   espm::CompressedFieldsCache& GetEspmCache();
+  // THORNSWOOD (Thornswood #8935). The bottom of the world at pos in
+  // cellOrWorld (WorldGround.h): nothing without plugins or ground there.
+  std::optional<float> LowestGround(uint32_t cellOrWorld,
+                                    const NiPoint3& pos);
+  // Reads that ground from the plugins now instead of on the first question.
+  void ReadWorldGround();
   IScriptStorage* GetScriptStorage() const;
   VirtualMachine& GetPapyrusVm();
   const std::set<uint32_t>& GetActorsByProfileId(int32_t profileId) const;
