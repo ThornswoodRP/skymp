@@ -347,41 +347,4 @@ TEST_CASE("The Papyrus lock natives work on the server's lock", "[Lock][espm]")
   CHECK(open.HasLock());
   CHECK(open.IsLocked());
 }
-
-TEST_CASE("A lock the gamemode holds is the gamemode's", "[Lock][espm]")
-{
-  auto& p = GetPartOne();
-  p.Messages().clear();
-  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
-  door.SetLockHeldByGamemode(true);
-  auto& person = PersonAt(p, 0, 0xff000000, door, kDragonsreachBasement, 60);
-
-  // No game is told of it.
-  auto res = FindRefrMessage<CreateActorMessage>(p, kJailDoor);
-  REQUIRE(res.filteredMessages.size() == 1);
-  CHECK_FALSE(res.filteredMessages[0].props.isLocked.has_value());
-
-  // The server neither refuses a press for it nor opens it.
-  person.AddItem(kLockpick, 1);
-  OpenLock(p, 0, kJailDoor);
-  CHECK(door.IsLocked());
-  Press(p, 0, kJailDoor);
-  CHECK(door.IsOpen());
-
-  // Let go, it is the server's again.
-  p.Messages().clear();
-  door.SetLockHeldByGamemode(false);
-  CHECK(LockNews(p, 0, kJailDoor) == std::vector<std::string>{ "true" });
-
-  // Both halves of a load door are held together.
-  auto& house = p.worldState.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
-  house.SetLockHeldByGamemode(true);
-  auto& basement =
-    p.worldState.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
-  CHECK(basement.IsLockHeldByGamemode());
-  house.SetLockHeldByGamemode(false);
-  CHECK_FALSE(basement.IsLockHeldByGamemode());
-
-  Leave(p, 0, 0xff000000);
-}
 }

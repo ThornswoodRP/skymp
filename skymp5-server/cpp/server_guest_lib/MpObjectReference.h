@@ -364,15 +364,6 @@ public:
   // unless tellRefused is false: a press that carried the opening is
   // refused, and told, by the activation that follows it.
   bool OpenLock(MpActor& actor, bool tellRefused = true);
-  // While the gamemode holds a reference's lock it is the gamemode's alone:
-  // the server tells no game about it, refuses nothing for it and opens it
-  // for nobody, and what it keeps of the lock is left as it was for when
-  // the gamemode lets it go. Thornswood's claimed buildings and jail cells
-  // lock their doors per person (property.ts in the gamemode), which one
-  // shared lock cannot do. Both halves of a load door are held together.
-  // Not saved: the gamemode says it again at start.
-  void SetLockHeldByGamemode(bool held);
-  bool IsLockHeldByGamemode() const;
 
   const std::set<MpObjectReference*>& GetListeners() const;
   const std::set<MpObjectReference*>& GetEmitters() const;

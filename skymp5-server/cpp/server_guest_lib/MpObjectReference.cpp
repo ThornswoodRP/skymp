@@ -203,8 +203,6 @@ public:
   // ArmDestructionSelfDamage.
   uint32_t actorCause = 0;
   bool destructionSelfDamageArmed = false;
-  // THORNSWOOD (Thornswood #9062). See SetLockHeldByGamemode.
-  bool lockHeldByGamemode = false;
 };
 
 ChangeFormGuard::Mode MpObjectReference::SaveModeFor(bool isLocationSaveNeeded,
@@ -457,10 +455,8 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   }
 
   // THORNSWOOD (Thornswood #9062). See HasLock.
-  if (!IsLockHeldByGamemode()) {
-    if (const auto lock = ReadLock(); lock.has) {
-      message.props.isLocked = lock.locked;
-    }
+  if (const auto lock = ReadLock(); lock.has) {
+    message.props.isLocked = lock.locked;
   }
 
   if (auto actor = AsActor(); actor && actor->IsDead()) {
@@ -2060,9 +2056,6 @@ void MpObjectReference::SetLockLevel(int32_t level)
 
 bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
 {
-  if (IsLockHeldByGamemode()) {
-    return false; // the gamemode's: its own pick report decides (property.ts)
-  }
   const auto lock = ReadLock();
   if (!lock.has || !lock.locked) {
     return true;
@@ -2100,40 +2093,10 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
   return true;
 }
 
-/*
-  The pair's lock is one lock, so the gamemode holds both halves of a load
-  door together: a half it did not name would otherwise still be told, and
-  refuse, the lock kept on the half it did.
-*/
-void MpObjectReference::SetLockHeldByGamemode(bool held)
-{
-  MpObjectReference* partner = nullptr;
-  if (const uint32_t destination = ReadTeleportDestination(*this);
-      destination && GetParent()) {
-    const auto& form = GetParent()->LookupFormById(destination);
-    partner = form ? form->AsObjectReference() : nullptr;
-  }
-  for (auto* half : { this, partner }) {
-    if (half && half->pImpl->lockHeldByGamemode != held) {
-      half->pImpl->lockHeldByGamemode = held;
-      half->SendLockProperty();
-    }
-  }
-}
-
-bool MpObjectReference::IsLockHeldByGamemode() const
-{
-  return pImpl->lockHeldByGamemode;
-}
-
 // What a game is told of this reference's lock: true or false, or null for
-// one with no lock or whose lock the gamemode holds (the game then leaves
-// its own copy as it is).
+// one with no lock (the game then leaves its own copy as it is).
 std::string MpObjectReference::LockPropertyDump() const
 {
-  if (IsLockHeldByGamemode()) {
-    return "null";
-  }
   const auto lock = ReadLock();
   if (!lock.has) {
     return "null";
@@ -2775,11 +2738,10 @@ void MpObjectReference::ProcessActivateNormal(
     there (activationService.ts): it runs Skyrim's lockpicking game and says
     when the lock opened (OpenLock), so a press that finds the lock shut
     here came from a game that holds it open on its own, and that game is
-    told it is locked. A lock the gamemode holds is the gamemode's to refuse.
+    told it is locked.
   */
   if ((t == espm::DOOR::kType || t == espm::CONT::kType) && actorActivator &&
-      actorActivator->GetUserId() != Networking::InvalidUserId &&
-      !IsLockHeldByGamemode()) {
+      actorActivator->GetUserId() != Networking::InvalidUserId) {
     if (const auto lock = ReadLock(); lock.has && lock.locked) {
       if (lock.key &&
           actorActivator->GetInventory().GetItemCount(lock.key) > 0) {

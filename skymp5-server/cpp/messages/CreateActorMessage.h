@@ -144,8 +144,7 @@ struct CreateActorMessageAdditionalProps
   // THORNSWOOD (Thornswood #9062). Whether the reference's lock is shut, as
   // the server keeps it (MpObjectReference::IsLocked), for a reference that
   // has a lock the server keeps. The client locks or opens its own copy to
-  // match. Absent for a reference with no lock, and for one whose lock the
-  // gamemode holds (MpObjectReference::SetLockHeldByGamemode).
+  // match. Absent for a reference with no lock.
   std::optional<bool> isLocked;
 };
 

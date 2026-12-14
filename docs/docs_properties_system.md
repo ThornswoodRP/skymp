@@ -18,7 +18,6 @@ These properties can be modified by a script with `mp.set`.
 - isOpen
 - isDisabled
 - isLocked (whether a door's or a container's lock is shut, kept and saved by the server for everybody; setting it shuts or opens the lock, as Papyrus `Lock` does)
-- lockHeldByGamemode (while true the gamemode keeps that reference's lock itself: the server tells no client about it, refuses no activation for it and opens it for nobody; both halves of a load door are held together; not saved)
 
 ### Readonly properties
 
