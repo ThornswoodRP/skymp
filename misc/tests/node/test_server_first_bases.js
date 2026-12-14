@@ -131,8 +131,11 @@ const FormTypeEx = { isItem: function (t) { return t === FormType.Misc; } };
 const skyrimPlatform = Object.assign({}, sp, {
   Flora: { from: function () { return null; } }, Form: {}, FormType: FormType, MotionType: MotionType,
 });
+// The client's record of the server's locks (Thornswood #9062), the real one.
+const Locks = load(path.join(ROOT, 'skymp5-client', 'src', 'view', 'serverLocks.ts'), { skyrimPlatform: skyrimPlatform });
 const Ex = load(EX, {
   skyrimPlatform: skyrimPlatform,
+  '../view/serverLocks': Locks,
   '../sync/movement': {},
   './formTypeEx': { FormTypeEx: FormTypeEx },
 }).ObjectReferenceEx;
@@ -157,6 +160,7 @@ const Act = load(ACT, {
   './lastInvService': { LastInvService: function () { } },
   '../../logging': { logError: (_source, ...args) => errors.push(args), logTrace: function () { } },
   '../../extensions/objectReferenceEx': { ObjectReferenceEx: Ex },
+  '../../view/serverLocks': Locks,
 }).ActivationService;
 new Act(sp, controller);
 
