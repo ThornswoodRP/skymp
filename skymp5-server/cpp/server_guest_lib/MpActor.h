@@ -350,6 +350,18 @@ public:
   // false when it was refused, a throw when the engine refused it with an
   // error. ActionListener answers the dropper (AnswerMove).
   bool DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+
+  // THORNSWOOD (Thornswood #8993). An arrow of this ammo left the bow and is
+  // in the air. Bow shots and landings are counted per ammo, so a landing is
+  // placed only for an arrow that was really shot.
+  void NoteArrowShot(uint32_t ammoId);
+  // Puts the arrow down where the shooter's game says it came to rest, in
+  // the shooter's own cell or world, as an item anybody can pick up; false
+  // (with the reason in the log) when no arrow of that ammo is in the air.
+  bool PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
+                        const NiPoint3& rot);
+  // How many arrows of this ammo are in the air.
+  uint32_t ArrowsInFlight(uint32_t ammoId) const;
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
   NiPoint3 GetViewDirection() const;

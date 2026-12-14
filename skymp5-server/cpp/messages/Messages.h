@@ -17,6 +17,7 @@
 #include "OnEquipMessage.h"
 #include "OpenContainerMessage.h"
 #include "PlayerBowShotMessage.h"
+#include "ArrowLandedMessage.h"
 #include "PutItemMessage.h"
 #include "SetInventoryMessage.h"
 #include "KillMoveMessage.h"
@@ -57,6 +58,7 @@
   REGISTER_MESSAGE(HostStopMessage)                                           \
   REGISTER_MESSAGE(OnEquipMessage)                                            \
   REGISTER_MESSAGE(PlayerBowShotMessage)                                      \
+  REGISTER_MESSAGE(ArrowLandedMessage)                                        \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \
   REGISTER_MESSAGE(SetRaceMenuOpenMessage)                                    \

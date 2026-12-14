@@ -43,5 +43,8 @@ enum class MsgType : uint8_t
   // Thornswood #4507
   KillMove = 34,
 
+  // Thornswood #8993
+  ArrowLanded = 35,
+
   Max
 };

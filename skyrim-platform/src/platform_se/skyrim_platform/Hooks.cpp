@@ -1,4 +1,5 @@
 #include "Hooks.h"
+#include "ArrowLandedHook.h"
 #include "EventHandler.h"
 #include "ItemNameStackHook.h"
 #include "MagicApi.h"
@@ -136,6 +137,8 @@ void Hooks::Install()
   ItemNameStackHook::Install();
   // THORNSWOOD PATCH (Thornswood #8410)
   ValueModifierEffectHook::Install();
+  // THORNSWOOD PATCH (Thornswood #8993)
+  ArrowLandedHook::Install();
 
   logger::info("CommonLib hooks installed.");
 }

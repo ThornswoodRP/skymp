@@ -8,6 +8,7 @@
 #include "DevApi.h"
 #include "DirectoryMonitor.h"
 #include "EncodingApi.h"
+#include "ArrowLandedHook.h"
 #include "EventsApi.h"
 #include "ExceptionPrinter.h"
 #include "FileInfoApi.h"
@@ -219,6 +220,8 @@ private:
     jsPromiseTaskQueue.Update(env);
     TextApi::OnUpdate();
     playerWoodChopSink.Update();
+    // THORNSWOOD PATCH (Thornswood #8993)
+    ArrowLandedHook::SendLandings(env);
     EventsApi::SendEvent("update", {});
   }
 

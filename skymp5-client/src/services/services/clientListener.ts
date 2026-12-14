@@ -44,6 +44,23 @@ declare module "skyrimPlatform" {
     // the day of the week is taken from. Writing the GameDaysPassed global
     // alone is lost the next frame. A whole number from 0 below 2^24.
     function setCalendarDaysPassed(wholeDays: number): void;
+    // Thornswood #8993. An arrow came to rest in the world: stuck in the
+    // ground or in something that is not a body. Where it lies, and how it
+    // is turned in degrees. The projectile is this game's own drawn arrow.
+    interface ArrowLandedEvent {
+        projectile: ObjectReference | undefined;
+        shooter: Actor | undefined;
+        ammo: Ammo;
+        stuckIn: ObjectReference | undefined;
+        x: number;
+        y: number;
+        z: number;
+        angleX: number;
+        angleY: number;
+        angleZ: number;
+    }
+    function on(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
+    function once(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
 }
 
 export type Sp = Omit<typeof sp, "on" | "once">;

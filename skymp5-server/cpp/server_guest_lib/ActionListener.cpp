@@ -1075,6 +1075,23 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
     return; // The active bound bow owns that arrow count on the caster.
   }
   ac->RemoveItem(msg.ammoId, 1, nullptr);
+  // THORNSWOOD (Thornswood #8993). The arrow is in the air until its game
+  // says where it came to rest (OnArrowLanded).
+  ac->NoteArrowShot(msg.ammoId);
+}
+
+void ActionListener::OnArrowLanded(const RawMessageData& rawMsgData,
+                                   const ArrowLandedMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnArrowLanded - no actor for user "
+                         "{}",
+                         rawMsgData.userId);
+  }
+  const NiPoint3 pos = { msg.pos[0], msg.pos[1], msg.pos[2] };
+  const NiPoint3 rot = { msg.rot[0], msg.rot[1], msg.rot[2] };
+  ac->PlaceLandedArrow(msg.ammoId, pos, rot);
 }
 
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,
