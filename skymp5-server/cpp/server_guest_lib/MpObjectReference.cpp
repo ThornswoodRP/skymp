@@ -998,7 +998,16 @@ void MpObjectReference::ForceSubscriptionsUpdate()
 
 void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2)
 {
-  auto vertices = Primitive::GetVertices(GetPos(), GetAngle(), boundsDiv2);
+  // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the box is
+  // built from radians; passing degrees turned every trigger box by a
+  // different wrong amount (about 67 degrees on the one upstream measured).
+  static const float kDegreesToRadians = std::acos(-1.f) / 180.f;
+  const NiPoint3& angle = GetAngle();
+  auto vertices = Primitive::GetVertices(
+    GetPos(),
+    { angle.x * kDegreesToRadians, angle.y * kDegreesToRadians,
+      angle.z * kDegreesToRadians },
+    boundsDiv2);
   pImpl->primitive =
     PrimitiveData{ boundsDiv2, Primitive::CreateGeoPolygonProc(vertices) };
 }

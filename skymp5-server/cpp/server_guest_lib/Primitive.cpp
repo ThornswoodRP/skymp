@@ -6,21 +6,28 @@
 std::vector<NiPoint3> Primitive::GetVertices(NiPoint3 pos, NiPoint3 rotRad,
                                              NiPoint3 boundsDiv2)
 {
-  std::vector<NiPoint3> res;
-  static const float pi = acosf(-1);
+  // THORNSWOOD (Thornswood #9070). A box is its record's half sizes along
+  // the reference's own axes, turned the way the game turns every
+  // reference: +y ahead at (sin z, cos z), +x to its right at
+  // (cos z, -sin z), as Explosions::DistanceToModel reads a model's bounds.
+  // The old corners put the x half size on the y axis and turned the other
+  // way, a mirror of the real box across the line at 45 degrees.
+  const float cosine = std::cos(rotRad.z);
+  const float sine = std::sin(rotRad.z);
 
+  std::vector<NiPoint3> res;
+  res.reserve(8);
   for (auto zk : { -1, 1 })
-    for (auto k : { 1, -1 }) {
-      for (auto a : { pi / 2, -pi / 2 }) {
+    for (auto yk : { 1, -1 })
+      for (auto xk : { 1, -1 }) {
+        const float localX = xk * yk * boundsDiv2[0];
+        const float localY = yk * boundsDiv2[1];
         auto p = pos;
-        p.x += k * cos(rotRad.z) * boundsDiv2[1];
-        p.x += k * cos(rotRad.z + a) * boundsDiv2[0];
-        p.y += k * sin(rotRad.z) * boundsDiv2[1];
-        p.y += k * sin(rotRad.z + a) * boundsDiv2[0];
+        p.x += localX * cosine + localY * sine;
+        p.y += -localX * sine + localY * cosine;
         p.z += zk * boundsDiv2[2];
         res.push_back(p);
       }
-    }
 
   return res;
 }

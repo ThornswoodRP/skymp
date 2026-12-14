@@ -8,6 +8,8 @@
 class Primitive
 {
 public:
+  // rotRad is in radians, as a record holds it. A reference's GetAngle() is
+  // in degrees.
   static std::vector<NiPoint3> GetVertices(NiPoint3 pos, NiPoint3 rotRad,
                                            NiPoint3 boundsDiv2);
   static std::vector<NiPoint3> GetVertices(const espm::REFR* refr);
