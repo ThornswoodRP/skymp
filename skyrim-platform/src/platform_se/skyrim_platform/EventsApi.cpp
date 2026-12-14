@@ -4,6 +4,7 @@
 #include "Handler.h"
 #include "Hook.h"
 #include "HookPattern.h"
+#include "HooksStorage.h"
 #include "IPC.h"
 #include "InvalidArgumentException.h"
 #include "JsUtils.h"
@@ -12,20 +13,28 @@
 #include "SkyrimPlatform.h"
 #include "ThreadPoolWrapper.h"
 
-class EventsGlobalState
+namespace {
+// The two hooks. Game threads read them while the script thread may replace
+// them (EventsApi::Clear), so each reader takes its own reference first.
+std::shared_ptr<Hook> NewSendAnimationEventHook()
 {
-public:
-  EventsGlobalState()
-  {
-    sendAnimationEvent.reset(
-      new Hook("sendAnimationEvent", "animEventName", "animationSucceeded"));
-    sendPapyrusEvent.reset(
-      new Hook("sendPapyrusEvent", "papyrusEventName", std::nullopt));
-  }
+  return std::make_shared<Hook>("sendAnimationEvent", "animEventName",
+                                "animationSucceeded");
+}
 
-  std::shared_ptr<Hook> sendAnimationEvent;
-  std::shared_ptr<Hook> sendPapyrusEvent;
-} g;
+std::shared_ptr<Hook> NewSendPapyrusEventHook()
+{
+  return std::make_shared<Hook>("sendPapyrusEvent", "papyrusEventName",
+                                std::nullopt);
+}
+
+std::atomic<std::shared_ptr<Hook>> g_sendAnimationEvent{
+  NewSendAnimationEventHook()
+};
+std::atomic<std::shared_ptr<Hook>> g_sendPapyrusEvent{
+  NewSendPapyrusEventHook()
+};
+}
 
 void EventsApi::SendEvent(const char* eventName,
                           const std::vector<Napi::Value>& arguments)
@@ -81,7 +90,13 @@ void EventsApi::SendEvent(const char* eventName,
 
 void EventsApi::Clear()
 {
-  g = {};
+  for (auto* hook : { &g_sendAnimationEvent, &g_sendPapyrusEvent }) {
+    auto old = hook->exchange(hook == &g_sendAnimationEvent
+                                ? NewSendAnimationEventHook()
+                                : NewSendPapyrusEventHook());
+    old->ReleaseHandlers();
+  }
+  HooksStorage::GetSingleton().Clear();
 
   EventManager::GetSingleton()->ClearCallbacks();
 }
@@ -89,54 +104,58 @@ void EventsApi::Clear()
 void EventsApi::SendAnimationEventEnter(uint32_t selfId,
                                         std::string& animEventName) noexcept
 {
-  g.sendAnimationEvent->Enter(selfId, animEventName);
+  g_sendAnimationEvent.load()->Enter(selfId, animEventName);
 }
 
 void EventsApi::SendAnimationEventLeave(bool animationSucceeded) noexcept
 {
-  g.sendAnimationEvent->Leave(animationSucceeded);
+  g_sendAnimationEvent.load()->Leave(animationSucceeded);
 }
 
 void EventsApi::SendPapyrusEventEnter(uint32_t selfId,
                                       std::string& papyrusEventName) noexcept
 {
-  g.sendPapyrusEvent->Enter(selfId, papyrusEventName);
+  g_sendPapyrusEvent.load()->Enter(selfId, papyrusEventName);
 }
 
 void EventsApi::SendPapyrusEventLeave() noexcept
 {
-  g.sendPapyrusEvent->Leave(true);
+  g_sendPapyrusEvent.load()->Leave(true);
 }
 
 namespace {
+// hooks.<name>.add(scriptOrHandler, [minSelfId], [maxSelfId], [pattern])
+//  - a string is a hook script: it runs on the game thread that sent the
+//    event and may change or blank it (QuickJSHookEngine.h says what it gets);
+//  - an object with enter/leave is a handler: it is told on this thread after
+//    the game finished the event, and changes nothing in it.
 Napi::Value CreateHookApi(Napi::Env env, std::shared_ptr<Hook> hookInfo)
 {
   auto hook = Napi::Object::New(env);
   hook.Set(
     "add",
     Napi::Function::New(env, [hookInfo](const Napi::CallbackInfo& info) {
-      auto handlerObj = NapiHelper::ExtractObject(info[0], "handlerObj");
-
-      std::optional<double> minSelfId;
+      HookFilter filter;
       if (info[1].IsNumber()) {
-        minSelfId = NapiHelper::ExtractDouble(info[1], "minSelfId");
+        filter.minSelfId = NapiHelper::ExtractDouble(info[1], "minSelfId");
       }
-
-      std::optional<double> maxSelfId;
       if (info[2].IsNumber()) {
-        maxSelfId = NapiHelper::ExtractDouble(info[2], "maxSelfId");
+        filter.maxSelfId = NapiHelper::ExtractDouble(info[2], "maxSelfId");
       }
-
-      std::optional<HookPattern> pattern;
       if (info[3].IsString()) {
         auto s = NapiHelper::ExtractString(info[3], "pattern");
-        pattern = HookPattern::Parse(s);
+        filter.pattern = HookPattern::Parse(s);
       }
 
-      auto handler =
-        std::make_shared<Handler>(handlerObj, minSelfId, maxSelfId, pattern);
-      uint32_t id = hookInfo->AddHandler(handler);
-
+      uint32_t id;
+      if (info[0].IsString()) {
+        auto source = NapiHelper::ExtractString(info[0], "source");
+        id = hookInfo->AddScript(source, std::move(filter));
+      } else {
+        auto handlerObj = NapiHelper::ExtractObject(info[0], "handlerObj");
+        id = hookInfo->AddHandler(std::make_shared<Handler>(handlerObj),
+                                  std::move(filter));
+      }
       return Napi::Number::New(info.Env(), id);
     }));
 
@@ -144,20 +163,103 @@ Napi::Value CreateHookApi(Napi::Env env, std::shared_ptr<Hook> hookInfo)
     "remove",
     Napi::Function::New(env, [hookInfo](const Napi::CallbackInfo& info) {
       uint32_t toRemove = NapiHelper::ExtractUInt32(info[0], "toRemove");
-      hookInfo->RemoveHandler(toRemove);
+      hookInfo->Remove(toRemove);
       return info.Env().Undefined();
     }));
   return hook;
+}
+
+Napi::Value StorageValueToNapi(Napi::Env env, const HooksStorage::Value& val)
+{
+  if (std::holds_alternative<bool>(val)) {
+    return Napi::Boolean::New(env, std::get<bool>(val));
+  }
+  if (std::holds_alternative<double>(val)) {
+    return Napi::Number::New(env, std::get<double>(val));
+  }
+  if (std::holds_alternative<std::string>(val)) {
+    return Napi::String::New(env, std::get<std::string>(val));
+  }
+  return env.Undefined();
+}
+
+HooksStorage::Value NapiToStorageValue(const Napi::Value& val)
+{
+  if (val.IsBoolean()) {
+    return val.As<Napi::Boolean>().Value();
+  }
+  if (val.IsNumber()) {
+    return val.As<Napi::Number>().DoubleValue();
+  }
+  if (val.IsString()) {
+    return val.As<Napi::String>().Utf8Value();
+  }
+  return std::monostate{};
 }
 }
 
 Napi::Value EventsApi::GetHooks(Napi::Env env)
 {
   auto res = Napi::Object::New(env);
-  for (auto& hook : { g.sendAnimationEvent, g.sendPapyrusEvent }) {
+  for (auto hook :
+       { g_sendAnimationEvent.load(), g_sendPapyrusEvent.load() }) {
     res.Set(hook->GetName(), CreateHookApi(env, hook));
   }
   return res;
+}
+
+// sp.hooksStorage: what the client tells its hook scripts, and they tell it
+// (HooksStorage.h). Booleans, numbers and strings; anything else erases.
+Napi::Value EventsApi::GetHooksStorage(Napi::Env env)
+{
+  auto obj = Napi::Object::New(env);
+  obj.Set("get", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            return StorageValueToNapi(info.Env(),
+                                      HooksStorage::GetSingleton().Get(key));
+          }));
+  obj.Set("set", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            HooksStorage::GetSingleton().Set(key, NapiToStorageValue(info[1]));
+            return info.Env().Undefined();
+          }));
+  obj.Set("has", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            return Napi::Boolean::New(info.Env(),
+                                      HooksStorage::GetSingleton().Has(key));
+          }));
+  obj.Set("erase",
+          Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            HooksStorage::GetSingleton().Erase(key);
+            return info.Env().Undefined();
+          }));
+  obj.Set("add", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            double delta = info[1].IsNumber()
+              ? info[1].As<Napi::Number>().DoubleValue()
+              : 1.0;
+            return Napi::Number::New(
+              info.Env(), HooksStorage::GetSingleton().Add(key, delta));
+          }));
+  obj.Set("take", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            return Napi::Boolean::New(info.Env(),
+                                      HooksStorage::GetSingleton().Take(key));
+          }));
+  obj.Set("append",
+          Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            auto text = NapiHelper::ExtractString(info[1], "text");
+            HooksStorage::GetSingleton().Append(key, text);
+            return info.Env().Undefined();
+          }));
+  obj.Set("pop", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+            auto key = NapiHelper::ExtractString(info[0], "key");
+            return StorageValueToNapi(info.Env(),
+                                      HooksStorage::GetSingleton().Pop(key));
+          }));
+  return obj;
 }
 
 namespace {

@@ -1,4 +1,3 @@
-import { logTrace } from "../../logging";
 import { ClientListener, Sp, CombinedController } from "./clientListener";
 
 export class BlockedAnimationsService extends ClientListener {
@@ -7,16 +6,12 @@ export class BlockedAnimationsService extends ClientListener {
 
         const blockedAnims: string[] = [];
 
-        const self = this;
-
+        // Thornswood #9057: a hook script, run on the game thread that sends
+        // the event, so the game does not wait for this thread.
         blockedAnims.forEach(blockedAnim => {
-            this.sp.hooks.sendAnimationEvent.add({
-                enter(ctx) {
-                    logTrace(self, `blocking animation event`, ctx.animEventName);
-                    ctx.animEventName = "";
-                },
-                leave() { }
-            }, 0x14, 0x14, blockedAnim);
+            this.sp.hooks.sendAnimationEvent.add(
+                "function enter(ctx) { ctx.animEventName = ''; }",
+                0x14, 0x14, blockedAnim);
         });
     }
 };

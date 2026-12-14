@@ -13,9 +13,21 @@
  * Send Event hook
  */
 
+// Whether this call's enter was told, kept in the call's own invocation data
+// for its leave (Thornswood #9057). The hooks pair every enter with its leave
+// per thread, and Override is one flag for the whole process that a script
+// thread's native call can set or clear between a game thread's enter and
+// leave, so the leave asks this, not Override.
+static bool* EnterTold(GumInvocationContext* ic)
+{
+  return static_cast<bool*>(
+    gum_invocation_context_get_listener_invocation_data(ic, sizeof(bool)));
+}
+
 // (VMHandle handle, const BSFixedString& eventName, IFunctionArguments* args)
 void OnSendEventEnter(GumInvocationContext* ic)
 {
+  *EnterTold(ic) = false;
   if (Override::IsOverriden()) {
     return;
   }
@@ -39,6 +51,7 @@ void OnSendEventEnter(GumInvocationContext* ic)
   }
 
   auto eventNameStr = std::string(*eventName);
+  *EnterTold(ic) = true;
   EventsApi::SendPapyrusEventEnter(selfId, eventNameStr);
 
   auto blockEvents = TESModPlatform::GetPapyrusEventsBlocked();
@@ -79,7 +92,7 @@ void OnSendEventEnter(GumInvocationContext* ic)
 
 void OnSendEventLeave(GumInvocationContext* ic)
 {
-  if (Override::IsOverriden()) {
+  if (!*EnterTold(ic)) {
     return;
   }
   EventsApi::SendPapyrusEventLeave();
@@ -160,6 +173,7 @@ void InstallDrawSheatheWeaponActorHook()
  */
 void OnSendAnimationEventEnter(GumInvocationContext* ic)
 {
+  *EnterTold(ic) = false;
   if (Override::IsOverriden()) {
     return;
   }
@@ -172,14 +186,17 @@ void OnSendAnimationEventEnter(GumInvocationContext* ic)
   auto animEventName =
     (char**)gum_invocation_context_get_nth_argument(ic, argIdx);
 
-  if (!refr || !animEventName)
-    return;
-
-  std::string str = *animEventName;
-  if (str == "") {
+  // Every enter is told, even one with no name, because its leave is told too
+  // and the hook pairs them per thread (Thornswood #9057). An empty name runs
+  // nothing.
+  const bool named =
+    refr && animEventName && *animEventName && **animEventName;
+  std::string str = named ? *animEventName : "";
+  *EnterTold(ic) = true;
+  EventsApi::SendAnimationEventEnter(formId, str);
+  if (!named) {
     return;
   }
-  EventsApi::SendAnimationEventEnter(formId, str);
   if (str != *animEventName) {
     auto fs =
       const_cast<RE::BSFixedString*>(&StringHolder::ThreadSingleton()[str]);
@@ -190,7 +207,7 @@ void OnSendAnimationEventEnter(GumInvocationContext* ic)
 
 void OnSendAnimationEventLeave(GumInvocationContext* ic)
 {
-  if (Override::IsOverriden()) {
+  if (!*EnterTold(ic)) {
     return;
   }
   bool res = !!gum_invocation_context_get_return_value(ic);
