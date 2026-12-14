@@ -17,6 +17,7 @@
 #include "UpdatePropertyMessage.h"
 #include "WorldState.h"
 #include "gamemode_events/ActivateEvent.h"
+#include "gamemode_events/LockOpenedEvent.h"
 #include "gamemode_events/PickUpItemEvent.h"
 #include "gamemode_events/PutItemEvent.h"
 #include "gamemode_events/TakeItemEvent.h"
@@ -2090,6 +2091,7 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
                GetFormId(), actor.GetFormId(),
                hasKey ? "its key" : "a lockpick");
   SetLocked(false);
+  LockOpenedEvent(GetFormId(), actor.GetFormId(), hasKey).Fire(GetParent());
   return true;
 }
 
@@ -2749,6 +2751,8 @@ void MpObjectReference::ProcessActivateNormal(
                      "the lock with its key",
                      GetFormId(), actorActivator->GetFormId());
         SetLocked(false);
+        LockOpenedEvent(GetFormId(), actorActivator->GetFormId(), true)
+          .Fire(GetParent());
       } else {
         spdlog::info("MpObjectReference::ProcessActivate {:x} - locked, "
                      "refused to {:x}",

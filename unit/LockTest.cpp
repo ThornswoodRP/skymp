@@ -8,6 +8,7 @@
 // The references are the masters' own, measured in Skyrim.esm: no later
 // master overrides any of them.
 #include "TestUtils.hpp"
+#include <algorithm>
 #include <catch2/catch_all.hpp>
 
 #include "MpChangeForms.h"
@@ -256,6 +257,62 @@ TEST_CASE("A key opens a lock that a pick could too", "[Lock][espm]")
   CHECK_FALSE(chest.IsLocked());
 
   Leave(p, 0, 0xff000000);
+}
+
+class LockOpenedListener : public FakeListener
+{
+public:
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    if (std::string(event.GetName()) == "onLockOpened") {
+      opened.push_back(event.GetArgumentsJsonArray());
+    }
+    return true;
+  }
+
+  std::vector<std::string> opened;
+};
+
+std::string Opened(uint32_t refrId, uint32_t actorId, const char* how)
+{
+  return "[" + std::to_string(refrId) + "," + std::to_string(actorId) +
+    ",\"" + how + "\"]";
+}
+
+TEST_CASE("The gamemode hears who opened a lock, and how", "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto listener = std::make_shared<LockOpenedListener>();
+  p.AddListener(listener);
+
+  SECTION("a pick")
+  {
+    auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
+    chest.SetLocked(true);
+    auto& person = PersonAt(p, 0, 0xff000000, chest, kFortNeugrad, 60);
+    OpenLock(p, 0, kBanditChest);
+    CHECK(listener->opened.empty()); // no lockpick: refused, nothing said
+    person.AddItem(kLockpick, 1);
+    OpenLock(p, 0, kBanditChest);
+    CHECK(listener->opened ==
+          std::vector<std::string>{ Opened(kBanditChest, 0xff000000,
+                                           "lockpick") });
+  }
+
+  SECTION("a key at a press")
+  {
+    auto& chest = p.worldState.GetFormAt<MpObjectReference>(kIngunChest);
+    chest.SetLocked(true);
+    auto& person = PersonAt(p, 0, 0xff000000, chest, kElgrims, 60);
+    person.AddItem(kIngunKey, 1);
+    Press(p, 0, kIngunChest);
+    CHECK(listener->opened ==
+          std::vector<std::string>{ Opened(kIngunChest, 0xff000000, "key") });
+  }
+
+  Leave(p, 0, 0xff000000);
+  auto& ls = p.worldState.listeners;
+  ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
 }
 
 TEST_CASE("An opened lock stays open across a restart, and locking again "
