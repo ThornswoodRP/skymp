@@ -134,6 +134,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
+  # Only a change of the person's own pack reaches the scripts as
+  # containerChanged (Thornswood #9069, upstream skymp issue 1314).
+  add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")
+  target_include_directories(person-container-changes-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS person-container-changes-test)
+  add_test(NAME person_container_changes COMMAND person-container-changes-test)
+
   # A SpeedMult change moves the actor at once (Thornswood #4663), run on the
   # game's own handler bytes.
   add_executable(speed-mult-handler-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/speed_mult_handler_patch_test.cpp")
