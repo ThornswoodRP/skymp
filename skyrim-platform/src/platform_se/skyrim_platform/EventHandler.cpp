@@ -7,8 +7,12 @@
 #include "GameplayMenuUnpaused.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
+#include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
 #include "TickHandler.h"
+#include <chrono>
+#include <mutex>
+#include <string>
 
 namespace {
 inline void SendEvent(const char* eventName)
@@ -388,11 +392,31 @@ EventResult EventHandler::ProcessEvent(
     return EventResult::kContinue;
   }
 
+  auto oldContainerId = event->oldContainer;
+  auto newContainerId = event->newContainer;
+
+  // Thornswood #9069: only a change of the person's own pack reaches the
+  // scripts. See PersonContainerChanges.h.
+  if (!PersonContainerChanges::Involves(oldContainerId, newContainerId)) {
+    static std::mutex leftOutMutex;
+    static PersonContainerChanges::LeftOut leftOut;
+    std::string line;
+    {
+      std::lock_guard lock(leftOutMutex);
+      line = leftOut.Add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count()));
+    }
+    if (!line.empty()) {
+      spdlog::info("{}", line);
+    }
+    return EventResult::kContinue;
+  }
+
   auto refr = event->reference.get().get();
   auto refrId = refr ? refr->GetFormID() : 0;
 
-  auto oldContainerId = event->oldContainer;
-  auto newContainerId = event->newContainer;
   auto baseObjId = event->baseObj;
   auto itemCount = event->itemCount;
   auto uniqueID = event->uniqueID;
