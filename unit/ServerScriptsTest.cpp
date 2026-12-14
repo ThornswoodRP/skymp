@@ -578,7 +578,9 @@ struct WorldFolder
 // is written before it goes.
 void StopWorld(PartOne& partOne)
 {
+  auto t0 = std::chrono::steady_clock::now();
   const auto result = partOne.worldState.CompleteSavesForShutdown(10000);
+  spdlog::info("MEASURE-9095 StopWorld {:.1f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
   REQUIRE(result.phase ==
           WorldState::SaveCompletionResult::Phase::WritesCompleted);
 }

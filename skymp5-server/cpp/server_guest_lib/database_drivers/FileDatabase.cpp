@@ -1,6 +1,8 @@
 #include "FileDatabase.h"
 #include "SaveDirectory.h"
+#include <chrono>
 #include <cstdio>
+#include <spdlog/spdlog.h>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -180,7 +182,10 @@ struct FileDatabase::Impl
     }
 
     // Validate the whole batch before replacing even one actor file.
+    auto r0 = std::chrono::steady_clock::now();
     ValidateBatch(batch);
+    spdlog::info("MEASURE-9095 recover validate {:.1f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count());
+    auto r1 = std::chrono::steady_clock::now();
     auto writeRange = [&](size_t start, size_t stride) {
       for (size_t i = start; i < batch.size(); i += stride) {
         const auto& entry = batch[i];
@@ -209,9 +214,12 @@ struct FileDatabase::Impl
         std::rethrow_exception(failure);
       }
     }
+    spdlog::info("MEASURE-9095 recover writes {} files {:.1f} ms", batch.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r1).count());
+    auto r2 = std::chrono::steady_clock::now();
     SyncDirectory(changeFormsDirectory);
     std::filesystem::remove(path);
     SyncDirectory(changeFormsDirectory);
+    spdlog::info("MEASURE-9095 recover sync and remove {:.1f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r2).count());
   }
 };
 
@@ -254,7 +262,10 @@ std::vector<std::optional<MpChangeForm>>&& FileDatabase::UpsertImpl(
     }
     outNumUpserted = 0;
     if (!batch.empty()) {
+      auto t0 = std::chrono::steady_clock::now();
+      auto ms = [](auto from) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); };
       ValidateBatch(batch);
+      double validateMs = ms(t0);
       auto journal = nlohmann::json{
         { "version", 1 },
         { "batch", batch },
@@ -263,8 +274,13 @@ std::vector<std::optional<MpChangeForm>>&& FileDatabase::UpsertImpl(
       if (journal.size() > kMaxJournalBytes) {
         throw std::runtime_error("Save batch journal exceeds its size limit");
       }
+      auto t1 = std::chrono::steady_clock::now();
       ReplaceFile(pImpl->JournalPath(), journal);
+      double journalMs = ms(t1);
+      auto t2 = std::chrono::steady_clock::now();
       pImpl->Recover();
+      spdlog::info("MEASURE-9095 batch {} files, {} bytes journal: validate {:.1f} ms, journal {:.1f} ms, recover {:.1f} ms, total {:.1f} ms",
+                   batch.size(), journal.size(), validateMs, journalMs, ms(t2), ms(t0));
       outNumUpserted = submitted;
     }
     return std::move(changeForms);
