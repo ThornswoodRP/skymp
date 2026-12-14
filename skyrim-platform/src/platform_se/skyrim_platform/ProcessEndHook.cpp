@@ -123,15 +123,23 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
     g_why = "kernel32.dll or ntdll.dll is not loaded";
     return false;
   }
-  auto exitProcess =
-    reinterpret_cast<TExitProcess>(GetProcAddress(kernel32, "ExitProcess"));
+  /*
+    ExitProcess is hooked where it does its work, ntdll's RtlExitUserProcess.
+    kernel32's ExitProcess on the build machine's Windows begins
+    48 83 EC 28 48 FF 15 ..: sub rsp, 28h, then a call through a pointer
+    beside itself (job 151295673165), which mhook would not move, and that
+    call is to RtlExitUserProcess. Every way a process ends itself on its own
+    thread comes through it: ExitProcess, and the C runtime's exit after it.
+  */
+  auto exitProcess = reinterpret_cast<TExitProcess>(
+    GetProcAddress(ntdll, "RtlExitUserProcess"));
   auto terminateProcess = reinterpret_cast<TTerminateProcess>(
     GetProcAddress(kernel32, "TerminateProcess"));
   g_shutdownInProgress = reinterpret_cast<TRtlDllShutdownInProgress>(
     GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
   if (!exitProcess || !terminateProcess || !g_shutdownInProgress) {
-    g_why = "ExitProcess, TerminateProcess or RtlDllShutdownInProgress is "
-            "not exported";
+    g_why = "RtlExitUserProcess, TerminateProcess or "
+            "RtlDllShutdownInProgress is not exported";
     return false;
   }
 
@@ -150,7 +158,7 @@ bool ProcessEndHook::Install(void (*onEnd)(const char* how))
   }
   if (!Mhook_SetHook(reinterpret_cast<PVOID*>(&g_exitProcess),
                      reinterpret_cast<PVOID>(HookedExitProcess))) {
-    RefusedAt("ExitProcess", reinterpret_cast<void*>(g_exitProcess));
+    RefusedAt("RtlExitUserProcess", reinterpret_cast<void*>(g_exitProcess));
     g_exitProcess = nullptr;
     g_terminateProcess = nullptr;
     return false;

@@ -14,7 +14,9 @@
 //
 // Every way a process ends itself goes through kernel32's ExitProcess or
 // TerminateProcess on its own handle: the C runtime's exit and _exit call
-// ExitProcess, so a WinMain that returns is covered too. Both are hooked.
+// ExitProcess, so a WinMain that returns is covered too. Both are hooked:
+// ExitProcess where it does its work, ntdll's RtlExitUserProcess, and
+// TerminateProcess where kernel32's export jumps to (ProcessEndHook.cpp).
 //
 // ExitProcess stops every other thread before it tells the DLLs, and RakNet's
 // threads are among them, so a goodbye from DLL detach would wait on threads
