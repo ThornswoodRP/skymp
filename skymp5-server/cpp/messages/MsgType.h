@@ -46,5 +46,8 @@ enum class MsgType : uint8_t
   // Thornswood #8993
   ArrowLanded = 35,
 
+  // Thornswood #9083
+  GameClock = 36,
+
   Max
 };

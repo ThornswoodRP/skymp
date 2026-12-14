@@ -39,5 +39,8 @@ export enum MsgType {
   KillMove = 34,
 
   // Thornswood #8993
-  ArrowLanded = 35
+  ArrowLanded = 35,
+
+  // Thornswood #9083
+  GameClock = 36
 }
