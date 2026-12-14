@@ -2438,14 +2438,16 @@ std::optional<uint32_t> MpObjectReference::GetOwnerSet() const noexcept
 
 uint32_t MpObjectReference::OwnerOfThis(bool fromGround) const
 {
+  // What a person dropped is theirs wherever it lies, a house somebody
+  // else holds included.
+  if (fromGround && GetDroppedBy()) {
+    return GetDroppedBy();
+  }
   if (const auto& set = ChangeForm().owner) {
     return *set;
   }
   if (auto actor = AsActor()) {
     return actor->IsCreatedAsPlayer() ? GetFormId() : 0;
-  }
-  if (fromGround && GetDroppedBy()) {
-    return GetDroppedBy();
   }
   auto world = GetParent();
   if (!world || !world->HasEspm()) {

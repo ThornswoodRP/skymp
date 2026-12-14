@@ -144,11 +144,19 @@ TEST_CASE("What another person dropped is stolen when picked up",
 
   SECTION("the gamemode says it is nobody's")
   {
-    gold.SetDroppedBy(0xff000200);
     gold.SetOwner(0);
     gold.Activate(ac);
     REQUIRE(StackOf(ac.GetInventory(), kGold, std::nullopt));
     REQUIRE(heard->args["onPickUpItem"][0][5] == 0);
+  }
+
+  SECTION("dropped by another person where the gamemode names an owner")
+  {
+    // A person's drop stays theirs in a house somebody else holds.
+    gold.SetOwner(0xff000000);
+    gold.SetDroppedBy(0xff000200);
+    gold.Activate(ac);
+    REQUIRE(StackOf(ac.GetInventory(), kGold, 0xff000200));
   }
 
   SECTION("the gamemode says it is an NPC's")

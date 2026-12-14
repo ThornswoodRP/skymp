@@ -386,10 +386,11 @@ public:
     so the item is marked stolen exactly when it was taken from somebody.
 
     OwnerOfThis is who owns this reference, by form id, or 0 for nobody:
-      - who the gamemode said (SetOwner, mp.set(id, 'owner', ...)), first;
+      - off the ground (fromGround), the character who dropped it there,
+        first: what a person dropped is theirs wherever it lies;
+      - who the gamemode said (SetOwner, mp.set(id, 'owner', ...));
       - a body: the character's own (taking from a person, alive or not, is
         theft from them); an NPC's body is nobody's, as in the game;
-      - off the ground (fromGround), the character who dropped it there;
       - the owner the load order writes on the reference (XOWN);
       - the owner of the interior cell it is in (the cell's XOWN), which is
         what the game falls back to.
