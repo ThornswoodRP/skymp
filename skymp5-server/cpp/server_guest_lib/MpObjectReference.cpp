@@ -1711,8 +1711,10 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
           auto refr = form ? form->AsObjectReference() : nullptr;
           auto leaver = leaverForm ? leaverForm->AsObjectReference() : nullptr;
           if (!refr || !leaver) {
-            wst->logger->info("OnTriggerLeave not sent: {:x} or {:x} is gone",
-                              id, leaverId);
+            // spdlog's own logger: a world with no logger attached (the
+            // unit tests' PartOne) has none of its own.
+            spdlog::info("OnTriggerLeave not sent: {:x} or {:x} is gone", id,
+                         leaverId);
             return;
           }
           auto me = leaver->ToVarValue();
