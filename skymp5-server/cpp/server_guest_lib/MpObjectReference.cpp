@@ -533,6 +533,65 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
     });
 }
 
+/*
+  THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container shut
+  for a person, unless they carry its key, which opens it as the game's own
+  does. A person's game sends no press on a lock that is shut there
+  (activationService.ts): it runs Skyrim's lockpicking game and says when the
+  lock opened (OpenLock), so a press that finds the lock shut here came from
+  a game that holds it open on its own, and that game is told it is locked.
+  The one press a game sends on a shut lock is on a latched half of a load
+  door (HasLockLatch), which goes through and leaves the lock shut.
+
+  This is asked before anything hears of the press (onActivate, the Papyrus
+  OnActivate), so a press the lock refuses is no press at all: nothing keeps
+  a claim alive, writes the door somebody came in by or asks about a dungeon
+  for a door that did not open. Answers whether the press goes on.
+*/
+bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
+{
+  auto actorActivator = activationSource.AsActor();
+  if (!actorActivator ||
+      actorActivator->GetUserId() == Networking::InvalidUserId) {
+    return true;
+  }
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm() || !GetBaseId()) {
+    return true;
+  }
+  auto base = worldState->GetEspm().GetBrowser().LookupById(GetBaseId());
+  if (!base.rec) {
+    return true;
+  }
+  auto t = base.rec->GetType();
+  if (t != espm::DOOR::kType && t != espm::CONT::kType) {
+    return true;
+  }
+  const auto lock = ReadLock();
+  if (!lock.has || !lock.locked) {
+    return true;
+  }
+  if (lock.key && actorActivator->GetInventory().GetItemCount(lock.key) > 0) {
+    spdlog::info("MpObjectReference::Activate {:x} - {:x} opens the lock "
+                 "with its key",
+                 GetFormId(), actorActivator->GetFormId());
+    SetLocked(false);
+    LockOpenedEvent(GetFormId(), actorActivator->GetFormId(), true)
+      .Fire(worldState);
+    return true;
+  }
+  if (HasLockLatch()) {
+    spdlog::info("MpObjectReference::Activate {:x} - {:x} goes out through "
+                 "its latch, and it stays locked",
+                 GetFormId(), actorActivator->GetFormId());
+    return true;
+  }
+  spdlog::info("MpObjectReference::Activate {:x} - locked, refused to {:x}",
+               GetFormId(), actorActivator->GetFormId());
+  SendLockPropertyTo(*actorActivator);
+  return false;
+}
+
 void MpObjectReference::Activate(MpObjectReference& activationSource,
                                  bool defaultProcessingOnly,
                                  bool isSecondActivation)
@@ -572,6 +631,10 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
         }
       }
     }
+  }
+
+  if (!isSecondActivation && !LockLetsPress(activationSource)) {
+    return;
   }
 
   if (isSecondActivation) {
@@ -2895,42 +2958,6 @@ void MpObjectReference::ProcessActivateNormal(
   }
 
   auto t = base.rec->GetType();
-
-  /*
-    THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container
-    shut for a person, unless they carry its key, which opens it as the
-    game's own does. A person's game sends no press on a lock that is shut
-    there (activationService.ts): it runs Skyrim's lockpicking game and says
-    when the lock opened (OpenLock), so a press that finds the lock shut
-    here came from a game that holds it open on its own, and that game is
-    told it is locked. The one press a game sends on a shut lock is on a
-    latched half of a load door (HasLockLatch), which goes through and
-    leaves the lock shut.
-  */
-  if ((t == espm::DOOR::kType || t == espm::CONT::kType) && actorActivator &&
-      actorActivator->GetUserId() != Networking::InvalidUserId) {
-    if (const auto lock = ReadLock(); lock.has && lock.locked) {
-      if (lock.key &&
-          actorActivator->GetInventory().GetItemCount(lock.key) > 0) {
-        spdlog::info("MpObjectReference::ProcessActivate {:x} - {:x} opens "
-                     "the lock with its key",
-                     GetFormId(), actorActivator->GetFormId());
-        SetLocked(false);
-        LockOpenedEvent(GetFormId(), actorActivator->GetFormId(), true)
-          .Fire(GetParent());
-      } else if (HasLockLatch()) {
-        spdlog::info("MpObjectReference::ProcessActivate {:x} - {:x} goes "
-                     "out through its latch, and it stays locked",
-                     GetFormId(), actorActivator->GetFormId());
-      } else {
-        spdlog::info("MpObjectReference::ProcessActivate {:x} - locked, "
-                     "refused to {:x}",
-                     GetFormId(), actorActivator->GetFormId());
-        SendLockPropertyTo(*actorActivator);
-        return;
-      }
-    }
-  }
 
   bool pickable = espm::utils::Is<espm::TREE>(t) ||
     espm::utils::Is<espm::FLOR>(t) || espm::utils::IsItem(t);

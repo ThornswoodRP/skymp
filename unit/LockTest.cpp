@@ -153,20 +153,42 @@ TEST_CASE("A game coming near a locked door is told it is locked",
   Leave(p, 0, 0xff000000);
 }
 
+// The gamemode events a press raised, by name, in order.
+class EventNamesListener : public FakeListener
+{
+public:
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    names.push_back(event.GetName());
+    return true;
+  }
+
+  std::vector<std::string> names;
+};
+
 TEST_CASE("A press on a shut lock is refused and the presser told",
           "[Lock][espm]")
 {
   auto& p = GetPartOne();
+  auto listener = std::make_shared<EventNamesListener>();
+  p.AddListener(listener);
   auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
   PersonAt(p, 0, 0xff000000, chest, kFortNeugrad, 60);
   p.Messages().clear();
+  listener->names.clear();
 
   Press(p, 0, kBanditChest);
   CHECK_FALSE(chest.IsOpen());
   CHECK(chest.IsLocked());
   CHECK(LockNews(p, 0, kBanditChest) == std::vector<std::string>{ "true" });
+  // Refused before anything hears of it: the gamemode is not asked about a
+  // press that opens nothing.
+  CHECK(std::find(listener->names.begin(), listener->names.end(),
+                  "onActivate") == listener->names.end());
 
   Leave(p, 0, 0xff000000);
+  auto& ls = p.worldState.listeners;
+  ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
 }
 
 TEST_CASE("A lock picked by one person is open for everybody", "[Lock][espm]")
