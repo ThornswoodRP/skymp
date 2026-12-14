@@ -134,6 +134,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
+  # Only a change of the person's own pack reaches the scripts as
+  # containerChanged (Thornswood #9069, upstream skymp issue 1314).
+  add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")
+  target_include_directories(person-container-changes-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS person-container-changes-test)
+  add_test(NAME person_container_changes COMMAND person-container-changes-test)
+
   # A SpeedMult change moves the actor at once (Thornswood #4663), run on the
   # game's own handler bytes.
   add_executable(speed-mult-handler-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/speed_mult_handler_patch_test.cpp")
@@ -164,6 +171,41 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS background-file-reads-test)
   add_test(NAME background_file_reads COMMAND background-file-reads-test "${CMAKE_BINARY_DIR}/background-file-reads-tests")
   set_tests_properties(background_file_reads PROPERTIES TIMEOUT 60)
+
+  # SkyrimPlatform's HttpClient against a real server on this machine
+  # (Thornswood #9073): every request calls back once, with the reason when no
+  # answer came, and options.timeout ends a request in time. Not on MSVC:
+  # napi.h's inline error helpers name node's own functions, which only a
+  # link that drops unused sections leaves out. Built when the packages the
+  # client uses are there; the configure line says when they are not.
+  if(NOT MSVC)
+    find_package(httplib CONFIG QUIET)
+    find_package(OpenSSL QUIET)
+    find_package(unofficial-node-addon-api QUIET)
+    find_path(BS_THREAD_POOL_INCLUDE_DIR "BS_thread_pool.hpp")
+    if(httplib_FOUND AND OPENSSL_FOUND AND unofficial-node-addon-api_FOUND AND BS_THREAD_POOL_INCLUDE_DIR)
+      add_executable(http-client-test
+        "${CMAKE_SOURCE_DIR}/misc/tests/http_client_test.cpp"
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib/HttpClient.cpp")
+      target_include_directories(http-client-test PRIVATE
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib"
+        "${CMAKE_SOURCE_DIR}/viet/include"
+        "${BS_THREAD_POOL_INCLUDE_DIR}")
+      find_package(Threads REQUIRED)
+      target_link_libraries(http-client-test PRIVATE httplib::httplib
+        OpenSSL::SSL OpenSSL::Crypto
+        unofficial::node-addon-api::node-addon-api Threads::Threads)
+      target_compile_definitions(http-client-test PRIVATE NAPI_DISABLE_CPP_EXCEPTIONS)
+      target_compile_features(http-client-test PRIVATE cxx_std_20)
+      target_compile_options(http-client-test PRIVATE -ffunction-sections -fdata-sections)
+      target_link_options(http-client-test PRIVATE -Wl,--gc-sections)
+      apply_default_settings(TARGETS http-client-test)
+      add_test(NAME http_client COMMAND http-client-test)
+      set_tests_properties(http_client PROPERTIES TIMEOUT 60)
+    else()
+      message(STATUS "http-client-test not built: httplib ${httplib_FOUND}, OpenSSL ${OPENSSL_FOUND}, node-addon-api ${unofficial-node-addon-api_FOUND}, thread pool ${BS_THREAD_POOL_INCLUDE_DIR}")
+    endif()
+  endif()
 
   # scam_native.node has Windows report a native crash of the server
   # (Thornswood #1267): two real crashes with LocalDumps armed, before and

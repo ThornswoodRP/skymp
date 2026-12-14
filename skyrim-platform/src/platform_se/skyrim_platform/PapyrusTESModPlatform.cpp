@@ -666,6 +666,7 @@ void TESModPlatform::PushTintMask(RE::BSScript::IVirtualMachine* vm,
 namespace {
 thread_local bool g_worn = false;
 thread_local bool g_wornLeft = false;
+thread_local uint32_t g_owner = 0;
 }
 
 void TESModPlatform::PushWornState(IVM* vm, StackID stackId,
@@ -676,7 +677,39 @@ void TESModPlatform::PushWornState(IVM* vm, StackID stackId,
   g_wornLeft = wornLeft;
 }
 
+// THORNSWOOD (Thornswood #9080). Who the next AddItemEx's item was taken
+// from, as the server names them (Inventory::ExtraData::owner): an NPC or a
+// faction of the load order by its form id, or a person by their character's
+// id. 0 is nobody: the item is not stolen.
+void TESModPlatform::PushOwnerState(IVM* vm, StackID stackId,
+                                    RE::StaticFunctionTag*, int32_t ownerId)
+{
+  g_owner = static_cast<uint32_t>(ownerId);
+}
+
 namespace {
+// The form the game's stolen mark (ExtraOwnership) names for a server owner.
+// An NPC or a faction of the load order is itself. A person has no form in
+// this game, so a faction made here stands for every person: nobody on this
+// game is in it, so the game shows what it marks as stolen, and the mark is
+// all this client needs (the server keeps whose it was). Game thread only.
+RE::TESForm* OwnerFormOf(uint32_t ownerId)
+{
+  if (ownerId == 0) {
+    return nullptr;
+  }
+  if (ownerId < 0xff000000) {
+    auto form = RE::TESForm::LookupByID(ownerId);
+    if (form &&
+        (form->Is(RE::FormType::NPC) || form->Is(RE::FormType::Faction))) {
+      return form;
+    }
+  }
+  static RE::TESFaction* const standIn =
+    TESModPlatform::CreateForm<RE::TESFaction>();
+  return standIn;
+}
+
 RE::ExtraDataList* CreateExtraDataList()
 {
   constexpr size_t kBaseExtraListSizeMax = 24;
@@ -718,8 +751,10 @@ void TESModPlatform::AddItemEx(
   // Consume the next-item flags even when this call is rejected while paused.
   const bool worn = g_worn;
   const bool wornLeft = g_wornLeft;
+  const uint32_t ownerId = g_owner;
   g_worn = false;
   g_wornLeft = false;
+  g_owner = 0;
   auto markType = [](RE::BaseExtraList::PresenceBitfield* presence,
                      uint32_t type, bool bCleared) {
     uint32_t index = (type >> 3);
@@ -778,10 +813,11 @@ void TESModPlatform::AddItemEx(
     if (containerRefr != RE::TESForm::LookupByID<RE::TESObjectREFR>(refrId))
       return;
 
+    RE::TESForm* const owner = OwnerFormOf(ownerId);
     RE::ExtraDataList* extraList = nullptr;
     if (item->formType != RE::FormType::Ammo && (health > 1 || enchantment || chargePercent > 0 ||
         strlen(textDisplayData.data()) > 0 || (soul > 0 && soul <= 5) ||
-        poison)) {
+        poison || owner)) {
       extraList = CreateExtraDataList();
 
       auto extraList_ = reinterpret_cast<void*>(extraList);
@@ -840,6 +876,16 @@ void TESModPlatform::AddItemEx(
         if (extra) {
           ::new (extra) RE::ExtraPoison(poison, poisonCount);
           addExtra(extraList_, static_cast<uint32_t>(RE::ExtraDataType::kPoison),
+                   extra);
+        }
+      }
+
+      if (owner) {
+        auto extra = RE::malloc<RE::ExtraOwnership>();
+        if (extra) {
+          ::new (extra) RE::ExtraOwnership(owner);
+          addExtra(extraList_,
+                   static_cast<uint32_t>(RE::ExtraDataType::kOwnership),
                    extra);
         }
       }
@@ -1315,6 +1361,11 @@ bool TESModPlatform::Register(IVM* vm)
     new RE::BSScript::NativeFunction<true, decltype(PushWornState), void,
                                      RE::StaticFunctionTag*, bool, bool>(
       "PushWornState", "TESModPlatform", PushWornState));
+
+  vm->BindNativeMethod(
+    new RE::BSScript::NativeFunction<true, decltype(PushOwnerState), void,
+                                     RE::StaticFunctionTag*, int32_t>(
+      "PushOwnerState", "TESModPlatform", PushOwnerState));
 
   vm->BindNativeMethod(
     new RE::BSScript::NativeFunction<true, decltype(ResetContainer), void,

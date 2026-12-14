@@ -8,6 +8,7 @@
 #include "MessageBase.h"
 #include "MpChangeForms.h"
 #include "MpForm.h"
+#include "Primitive.h"
 #include "libespm/Loader.h"
 #include <chrono>
 #include <functional>
@@ -96,10 +97,11 @@ public:
   static const char* Type() { return "ObjectReference"; }
   const char* GetFormType() const override { return "ObjectReference"; }
 
-  MpObjectReference(
-    const LocationalData& locationalData, const FormCallbacks& callbacks,
-    uint32_t baseId, std::string baseType,
-    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt);
+  MpObjectReference(const LocationalData& locationalData,
+                    const FormCallbacks& callbacks, uint32_t baseId,
+                    std::string baseType,
+                    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt,
+                    Primitive::Shape primitiveShape = Primitive::Shape::Box);
 
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
@@ -173,7 +175,7 @@ public:
                                 bool value);
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
-  void SetPrimitive(const NiPoint3& boundsDiv2);
+  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.
@@ -252,8 +254,12 @@ public:
                const Inventory::ExtraData& extraData = Inventory::ExtraData());
   void AddItems(const std::vector<Inventory::Entry>& entries);
   void RemoveItem(uint32_t baseId, uint32_t count, MpObjectReference* target);
+  // onArrival, when given, changes each entry as target gets it (Thornswood
+  // #9080: a take gives the item its owner, see OwnerOfTaken).
+  using Arrival = std::function<void(Inventory::Entry&)>;
   void RemoveItems(const std::vector<Inventory::Entry>& entries,
-                   MpObjectReference* target = nullptr);
+                   MpObjectReference* target = nullptr,
+                   const Arrival& onArrival = Arrival());
   // THORNSWOOD (Thornswood #8405). Throws, as RemoveItems would and with its
   // words, when this can't give the entries (to target, when there is one):
   // it holds too few, they are an NPC's inherited gear, or the target can't
@@ -261,7 +267,8 @@ public:
   // moves that ask the gamemode, so the gamemode hears only moves that then
   // happen.
   void CheckCanGive(const std::vector<Inventory::Entry>& entries,
-                    const MpObjectReference* target = nullptr) const;
+                    const MpObjectReference* target = nullptr,
+                    const Arrival& onArrival = Arrival()) const;
   void RemoveAllItems(MpObjectReference* target = nullptr);
 
   // THORNSWOOD (Thornswood #8404). Items with their own reference
@@ -415,6 +422,49 @@ public:
   void SetDroppedBy(uint32_t characterFormId);
   uint32_t GetDroppedBy() const noexcept;
 
+  /*
+    THORNSWOOD (Thornswood #9080). Who owns what is taken.
+
+    The server works out the owner of every item taken out of this reference
+    (a container, or a body) or picked up off the ground as this reference,
+    and keeps it on the entry the taker gets (Inventory::ExtraData::owner),
+    so the item is marked stolen exactly when it was taken from somebody.
+
+    OwnerOfThis is who owns this reference, by form id, or 0 for nobody:
+      - off the ground (fromGround), the character who dropped it there,
+        first: what a person dropped is theirs wherever it lies;
+      - who the gamemode said (SetOwner, mp.set(id, 'owner', ...));
+      - a body: the character's own (taking from a person, alive or not, is
+        theft from them); an NPC's body is nobody's, as in the game;
+      - the owner the load order writes on the reference (XOWN);
+      - the owner of the interior cell it is in (the cell's XOWN), which is
+        what the game falls back to.
+    SetOwner(std::nullopt) goes back to the load order's; GetOwnerSet says
+    what the gamemode set, if anything.
+
+    OwnerOfTaken is the owner an item of this reference has once taker has
+    it: the owner the item already had (stolen goods stay stolen, whoever
+    takes them on), or else this reference's; and none (0) when that is the
+    taker: the taker themselves, a faction they are in, or the game's player
+    and its faction, which every person is.
+
+    OwnerOfPut is the owner an item a person puts in this container keeps:
+    the owner it already had (stolen goods stay stolen), or else the person
+    who put it, when this container is somebody else's. So what a person
+    puts in a chest that is not theirs is still theirs: taking it back is no
+    theft, and anybody else who takes it steals it from them. A gift put in
+    another person's pack (this a body) is that person's, with no owner.
+  */
+  void SetOwner(std::optional<uint32_t> owner);
+  std::optional<uint32_t> GetOwnerSet() const noexcept;
+  uint32_t OwnerOfThis(bool fromGround) const;
+  uint32_t OwnerOfTaken(const Inventory::ExtraData& item,
+                        MpObjectReference& taker, bool fromGround) const;
+  static bool IsOwnedBy(MpObjectReference& taker, uint32_t owner);
+  uint32_t OwnerOfPut(const Inventory::ExtraData& item, MpActor& putter) const;
+  // Gives each entry putter puts here its OwnerOfPut, for RemoveItems.
+  Arrival ArrivalOfPut(MpActor& putter);
+
   // THORNSWOOD PATCH (Thornswood #3498). The reference is deleted at `when`,
   // on the world's timer clock. The moment is saved with the reference, so
   // ApplyChangeForm sets the timer again after a restart, and a moment that
@@ -454,7 +504,8 @@ private:
   void GivePickupItemsToActivationSource(MpObjectReference& activationSource,
                                          const espm::LookupResult& base);
   void SendPickUpItemEvent(MpObjectReference& activationSource,
-                           uint32_t baseId, uint32_t count);
+                           uint32_t baseId, uint32_t count,
+                           uint32_t owner = 0);
   void ActivateChilds();
   bool CheckIfObjectCanStartOccupyThis(MpObjectReference& activationSource,
                                        float occupationReach);

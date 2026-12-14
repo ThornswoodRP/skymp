@@ -322,7 +322,11 @@ Napi::Value Sp3Api::SP3GetFunctionImplementation(
 
     // Promise is also an object. Creating a property on a Promise instance
     // is valid. It likely causes de-optimization though
-    if (jsRes.IsObject()) {
+    // Thornswood #9073 (upstream SkyMP 2489): an object already named by what
+    // it is (an alias or an active effect, see CallNative.cpp
+    // GetSingleObjectPtr) keeps that name; an array gets its element type.
+    if (jsRes.IsObject() &&
+        !jsRes.As<Napi::Object>().Has("_sp3ObjectType")) {
       auto& vmProvider = VmProvider::GetSingleton();
       FunctionInfo_* functionInfo =
         vmProvider.GetFunctionInfo(className, functionName);

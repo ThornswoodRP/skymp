@@ -1,5 +1,6 @@
 #pragma once
 #include "ActivateMessage.h"
+#include "ArrowLandedMessage.h"
 #include "ChangeValuesMessage.h"
 #include "ConsoleCommandMessage.h"
 #include "CraftItemMessage.h"
@@ -10,18 +11,18 @@
 #include "DestroyActorMessage.h"
 #include "DropItemMessage.h"
 #include "FinishSpSnippetMessage.h"
+#include "GameClockMessage.h"
 #include "HitMessage.h"
 #include "HostMessage.h"
 #include "HostStartMessage.h"
 #include "HostStopMessage.h"
+#include "KillMoveMessage.h"
 #include "OnEquipMessage.h"
 #include "OpenContainerMessage.h"
 #include "OpenLockMessage.h"
 #include "PlayerBowShotMessage.h"
-#include "ArrowLandedMessage.h"
 #include "PutItemMessage.h"
 #include "SetInventoryMessage.h"
-#include "KillMoveMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "SpSnippetMessage.h"
 #include "SpellCastMessage.h"
@@ -72,4 +73,5 @@
   REGISTER_MESSAGE(UpdateAppearanceMessage)                                   \
   REGISTER_MESSAGE(UpdateGameModeDataMessage)                                 \
   REGISTER_MESSAGE(CreateActorMessage)                                        \
-  REGISTER_MESSAGE(KillMoveMessage)
+  REGISTER_MESSAGE(KillMoveMessage)                                           \
+  REGISTER_MESSAGE(GameClockMessage)

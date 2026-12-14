@@ -179,12 +179,6 @@ struct ScriptState
   std::map<std::string, std::shared_ptr<ScriptVariablesHolder>> varHolders;
 };
 
-struct PrimitiveData
-{
-  NiPoint3 boundsDiv2;
-  GeoProc::GeoPolygonProc polygonProc;
-};
-
 struct MpObjectReference::Impl
 {
 public:
@@ -192,7 +186,7 @@ public:
   bool scriptsInited = false;
   std::unique_ptr<ScriptState> scriptState;
   AnimGraphHolder animGraphHolder;
-  std::optional<PrimitiveData> primitive;
+  std::optional<Primitive::Volume> primitive;
   bool teleportFlag = false;
   bool setPropertyCalled = false;
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
@@ -244,7 +238,7 @@ MpChangeForm MakeChangeForm(const LocationalData& locationalData)
 MpObjectReference::MpObjectReference(
   const LocationalData& locationalData_, const FormCallbacks& callbacks_,
   uint32_t baseId_, std::string baseType_,
-  std::optional<NiPoint3> primitiveBoundsDiv2)
+  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape)
   : callbacks(new FormCallbacks(callbacks_))
   , baseId(baseId_)
   , baseType(baseType_)
@@ -254,7 +248,7 @@ MpObjectReference::MpObjectReference(
   asObjectReference = this;
 
   if (primitiveBoundsDiv2)
-    SetPrimitive(*primitiveBoundsDiv2);
+    SetPrimitive(*primitiveBoundsDiv2, primitiveShape);
 }
 
 void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
@@ -396,7 +390,7 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
   if (pImpl->primitive && !IsDisabled()) {
-    return Primitive::IsInside(point, pImpl->primitive->polygonProc);
+    return Primitive::IsInside(point, *pImpl->primitive);
   }
   return false;
 }
@@ -768,8 +762,9 @@ bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
     throw std::runtime_error(err.str());
   }
 
-  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
-  ac.CheckCanGive({ e }, this);
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked, as it
+  // arrives (Thornswood #9080, OwnerOfPut).
+  ac.CheckCanGive({ e }, this, ArrivalOfPut(ac));
 
   PutItemEvent putItemEvent(&ac, this, e);
   return putItemEvent.Fire(GetParent());
@@ -1005,11 +1000,19 @@ void MpObjectReference::ForceSubscriptionsUpdate()
   everSubscribedOrListened = true;
 }
 
-void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2)
+void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
+                                     Primitive::Shape shape)
 {
-  auto vertices = Primitive::GetVertices(GetPos(), GetAngle(), boundsDiv2);
-  pImpl->primitive =
-    PrimitiveData{ boundsDiv2, Primitive::CreateGeoPolygonProc(vertices) };
+  // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the volume
+  // is built from radians; passing degrees turned every trigger box by a
+  // different wrong amount (about 67 degrees on the one upstream measured).
+  static const float kDegreesToRadians = std::acos(-1.f) / 180.f;
+  const NiPoint3& angle = GetAngle();
+  pImpl->primitive = Primitive::CreateVolume(GetPos(),
+                                             { angle.x * kDegreesToRadians,
+                                               angle.y * kDegreesToRadians,
+                                               angle.z * kDegreesToRadians },
+                                             boundsDiv2, shape);
 }
 
 void MpObjectReference::UpdateHoster(uint32_t newHosterId)
@@ -1460,7 +1463,7 @@ void MpObjectReference::RemoveItem(uint32_t baseId, uint32_t count,
 
 void MpObjectReference::CheckCanGive(
   const std::vector<Inventory::Entry>& wanted,
-  const MpObjectReference* target) const
+  const MpObjectReference* target, const Arrival& onArrival) const
 {
   // THORNSWOOD (Thornswood #8404). Who asks names an item by what it is; an
   // item with its own reference is taken for it when the plain stacks hold
@@ -1481,7 +1484,13 @@ void MpObjectReference::CheckCanGive(
   // THORNSWOOD (Thornswood #8405). Throws RemoveItems's own words when this
   // holds too few, on a copy, so nothing changes.
   Inventory(GetInventory()).RemoveItems(entries);
-  if (target && !target->GetInventory().CanAddItems(entries)) {
+  std::vector<Inventory::Entry> arriving = entries;
+  if (onArrival) {
+    for (auto& entry : arriving) {
+      onArrival(entry);
+    }
+  }
+  if (target && !target->GetInventory().CanAddItems(arriving)) {
     throw std::runtime_error(fmt::format(
       "MpObjectReference::RemoveItems - {:#x} can't take the entries from "
       "{:#x}: a stack would pass its limit",
@@ -1490,11 +1499,12 @@ void MpObjectReference::CheckCanGive(
 }
 
 void MpObjectReference::RemoveItems(
-  const std::vector<Inventory::Entry>& wanted, MpObjectReference* target)
+  const std::vector<Inventory::Entry>& wanted, MpObjectReference* target,
+  const Arrival& onArrival)
 {
   // Refused before the source gives anything up, so a target that can't
   // take the entries leaves both as they were.
-  CheckCanGive(wanted, target);
+  CheckCanGive(wanted, target, onArrival);
   // Thornswood #8404: the stacks taken, items with their own reference
   // among them as themselves.
   const std::vector<Inventory::Entry> entries =
@@ -1514,8 +1524,15 @@ void MpObjectReference::RemoveItems(
     }
   });
 
-  if (target)
-    target->AddItems(entries);
+  if (target) {
+    std::vector<Inventory::Entry> arriving = entries;
+    if (onArrival) {
+      for (auto& entry : arriving) {
+        onArrival(entry);
+      }
+    }
+    target->AddItems(arriving);
+  }
   NoteLostItems(heldBefore);
 
   SendInventoryUpdate();
@@ -2639,13 +2656,28 @@ void MpObjectReference::GivePickupItemsToActivationSource(
     uint32_t resultingCount =
       std::max(kCountDefault, std::max(countRecord, countChangeForm));
 
+    // THORNSWOOD (Thornswood #9080). An item picked up off the ground
+    // belongs to whoever owns it there (OwnerOfTaken): it is marked stolen,
+    // and the gamemode is told whose it was. A harvest is not an item lying
+    // there, and keeps no owner.
+    uint32_t owner = 0;
+    if (espm::utils::IsItem(t)) {
+      owner = OwnerOfTaken(GetPickupExtra().value_or(Inventory::ExtraData()),
+                           activationSource, true);
+    }
     if (const auto& pickupExtra = GetPickupExtra()) {
+      Inventory::ExtraData extra = *pickupExtra;
+      extra.owner = owner ? std::optional<uint32_t>(owner) : std::nullopt;
       activationSource.AddItems(
-        { Inventory::Entry(resultItem, resultingCount, *pickupExtra) });
+        { Inventory::Entry(resultItem, resultingCount, extra) });
+    } else if (owner) {
+      Inventory::ExtraData extra;
+      extra.owner = owner;
+      activationSource.AddItem(resultItem, resultingCount, extra);
     } else {
       activationSource.AddItem(resultItem, resultingCount);
     }
-    SendPickUpItemEvent(activationSource, resultItem, resultingCount);
+    SendPickUpItemEvent(activationSource, resultItem, resultingCount, owner);
   }
 }
 
@@ -2655,10 +2687,11 @@ void MpObjectReference::GivePickupItemsToActivationSource(
 // log. Raised while this reference still exists: a 0xff item is deleted
 // after the give (ProcessActivateNormal), and droppedBy is read from it here.
 void MpObjectReference::SendPickUpItemEvent(
-  MpObjectReference& activationSource, uint32_t baseId, uint32_t count)
+  MpObjectReference& activationSource, uint32_t baseId, uint32_t count,
+  uint32_t owner)
 {
   PickUpItemEvent pickUpEvent(GetFormId(), activationSource.GetFormId(),
-                              baseId, count, GetDroppedBy());
+                              baseId, count, GetDroppedBy(), owner);
   pickUpEvent.Fire(GetParent());
 }
 
@@ -2685,6 +2718,114 @@ void MpObjectReference::SetDroppedBy(uint32_t characterFormId)
 uint32_t MpObjectReference::GetDroppedBy() const noexcept
 {
   return ChangeForm().droppedBy;
+}
+
+void MpObjectReference::SetOwner(std::optional<uint32_t> owner)
+{
+  EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.owner = owner; });
+}
+
+std::optional<uint32_t> MpObjectReference::GetOwnerSet() const noexcept
+{
+  return ChangeForm().owner;
+}
+
+uint32_t MpObjectReference::OwnerOfThis(bool fromGround) const
+{
+  // What a person dropped is theirs wherever it lies, a house somebody
+  // else holds included.
+  if (fromGround && GetDroppedBy()) {
+    return GetDroppedBy();
+  }
+  if (const auto& set = ChangeForm().owner) {
+    return *set;
+  }
+  if (auto actor = AsActor()) {
+    return actor->IsCreatedAsPlayer() ? GetFormId() : 0;
+  }
+  auto world = GetParent();
+  if (!world || !world->HasEspm()) {
+    return 0;
+  }
+  auto& browser = world->GetEspm().GetBrowser();
+  auto& cache = world->GetEspmCache();
+  if (IsEspmForm()) {
+    auto lookup = browser.LookupById(GetFormId());
+    if (auto refr = espm::Convert<espm::REFR>(lookup.rec)) {
+      if (auto raw = refr->GetData(cache).ownerFaction) {
+        return lookup.ToGlobalId(raw);
+      }
+    }
+  }
+  // An exterior reference's place is its worldspace, which has no owner.
+  const auto cellId = GetCellOrWorld().ToFormId(world->espmFiles);
+  auto cellLookup = browser.LookupById(cellId);
+  if (auto cell = espm::Convert<espm::CELL>(cellLookup.rec)) {
+    if (auto raw = cell->GetData(cache).ownerId) {
+      return cellLookup.ToGlobalId(raw);
+    }
+  }
+  return 0;
+}
+
+bool MpObjectReference::IsOwnedBy(MpObjectReference& taker, uint32_t owner)
+{
+  // The game's player (an NPC_) and its faction: every person is the player
+  // on their own game, so what the load order gives the player is theirs.
+  constexpr uint32_t kPlayer = 0x7;
+  constexpr uint32_t kPlayerFaction = 0xdb1;
+  if (owner == 0 || owner == taker.GetFormId()) {
+    return true;
+  }
+  auto actor = taker.AsActor();
+  if (!actor) {
+    return false;
+  }
+  if (owner == kPlayer || owner == kPlayerFaction) {
+    return actor->IsCreatedAsPlayer();
+  }
+  auto world = taker.GetParent();
+  if (!world || !world->HasEspm() || owner >= 0xff000000) {
+    return false;
+  }
+  auto lookup = world->GetEspm().GetBrowser().LookupById(owner);
+  if (!lookup.rec || lookup.rec->GetType() != "FACT") {
+    return false;
+  }
+  return actor->IsInFaction(FormDesc::FromFormId(owner, world->espmFiles));
+}
+
+uint32_t MpObjectReference::OwnerOfTaken(const Inventory::ExtraData& item,
+                                         MpObjectReference& taker,
+                                         bool fromGround) const
+{
+  uint32_t owner = item.owner.value_or(0);
+  if (!owner) {
+    owner = OwnerOfThis(fromGround);
+  }
+  return IsOwnedBy(taker, owner) ? 0 : owner;
+}
+
+MpObjectReference::Arrival MpObjectReference::ArrivalOfPut(MpActor& putter)
+{
+  return [this, &putter](Inventory::Entry& arriving) {
+    const auto owner = OwnerOfPut(arriving, putter);
+    arriving.owner =
+      owner ? std::optional<uint32_t>(owner) : std::nullopt;
+  };
+}
+
+uint32_t MpObjectReference::OwnerOfPut(const Inventory::ExtraData& item,
+                                       MpActor& putter) const
+{
+  if (item.owner) {
+    return *item.owner;
+  }
+  if (AsActor() || !putter.IsCreatedAsPlayer()) {
+    return 0;
+  }
+  return IsOwnedBy(putter, OwnerOfThis(false)) ? 0 : putter.GetFormId();
 }
 
 void MpObjectReference::SetDeleteDatetime(

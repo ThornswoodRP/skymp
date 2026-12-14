@@ -1,5 +1,8 @@
 #pragma once
+#include "HitData.h"
 #include "libespm/ActorValue.h"
+#include "libespm/RACE.h"
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -8,6 +11,10 @@
 #include <vector>
 
 class MpActor;
+class WorldState;
+namespace espm {
+struct LookupResult;
+}
 
 /*
   THORNSWOOD PATCH (Thornswood #8416). WHAT AN ACTOR'S VALUES READ WHEN THE
@@ -58,5 +65,58 @@ std::string_view NameOf(espm::ActorValue av);
 // 0 is left out; two names of one value add up.
 std::map<espm::ActorValue, float> AddsFromNames(
   const std::vector<std::pair<std::string, double>>& named);
+
+/*
+  THORNSWOOD PATCH (Thornswood #9063). WHAT A BLOW WAS STRUCK WITH, AND HOW
+  BIG ITS STRIKER IS.
+
+  The game's hit (HitData::Populate) keeps the attack the striker was making:
+  its race's attack data (RACE ATKD and ATKE), which multiplies the blow (a
+  Nord's power attacks 2, a dual power attack 1.5, a shield bash 0.5) and
+  says the hand it swings (the Left flag). The server had no attack, only the
+  client's power and bash flags, and doubled every power attack. The hit now
+  names its attack (HitData::attackEvent) and these read it from the
+  striker's race. A bow or crossbow shot has none, as in the game: the arrow
+  is the blow.
+
+  The game's reach and a blow are also multiplied by how big the striker is
+  (TESObjectREFR::GetScale): the reference's own scale (XSCL), its race's
+  height for its sex and its base record's height (NAM6).
+*/
+
+// The race's attacks, or when it lists none, those of the race its ATKR
+// names (empty when neither has any).
+std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
+                                                  uint32_t raceId);
+
+// The attack hit names among its aggressor's race's (case ignored), when the
+// attack is a bash and a power attack exactly when the hit says so; nullopt
+// when the hit names none, names one the race does not have or one that
+// disagrees with it, and for a bow or crossbow shot.
+std::optional<espm::RACE::Data::Attack> AttackOf(const MpActor& aggressor,
+                                                 const HitData& hit);
+
+// Whether the attack swings the hand (0 left, 1 right, as
+// MpActor::GetEquippedWeapon; upstream skymp #1151): an attack with the
+// race's Left flag the left, a dual attack (attackStartDualWield,
+// attackPowerStartDualWield, the playable races' only two, neither flagged)
+// both, any other the right.
+bool AttackSwingsHand(const espm::RACE::Data::Attack& attack, size_t hand);
+
+// Whether hit is an arrow or a bolt: its source a bow or crossbow and not a
+// bash with it.
+bool IsBowOrCrossbowShot(WorldState& worldState, const HitData& hit);
+
+// THORNSWOOD (Thornswood #8582). The ammunition worn for a bow or crossbow
+// shot: its arrow or bolt record, or none for any other hit.
+espm::LookupResult ShotAmmo(const MpActor& aggressor, const HitData& hit);
+
+// The reference's own scale (XSCL): 1 for an actor the server made (a
+// person, a spawned NPC). The game multiplies a blow by it.
+float ReferenceScale(const MpActor& actor);
+
+// The game's GetScale: the reference's scale times its race's height for its
+// sex times its base record's height. The game multiplies reach by it.
+float Scale(const MpActor& actor);
 
 }

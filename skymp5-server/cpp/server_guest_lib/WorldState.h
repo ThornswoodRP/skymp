@@ -133,6 +133,13 @@ public:
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;
   const std::vector<uint32_t>* GetSpellcastingRobes() const;
+  // THORNSWOOD (Thornswood #9063). The float game setting (GMST) named
+  // editorId, case ignored, as the load order sets it: the last plugin that
+  // has it wins, as in the game. gameDefault, the value the game itself
+  // starts with, when no plugin has it (Skyrim.esm leaves fArmorRatingPCBase,
+  // fPlayerMaxResistance, the bash minimums and most difficulty multipliers
+  // to the game).
+  float GetGameSetting(std::string_view editorId, float gameDefault) const;
 
   template <typename T>
   Viet::Promise<Viet::Void> SetTimer(T&& duration,

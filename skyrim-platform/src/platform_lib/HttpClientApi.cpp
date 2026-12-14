@@ -54,6 +54,30 @@ inline HttpClient::Headers GetHeaders(const Napi::Value& options)
   });
   return res;
 }
+
+// Thornswood #9073 (upstream SkyMP 2214): options.timeout, in milliseconds,
+// for connecting, sending and each wait for the answer. Missing keeps
+// cpp-httplib's own.
+inline std::chrono::milliseconds GetTimeout(const Napi::Value& options)
+{
+  if (!options.IsObject()) {
+    return std::chrono::milliseconds(0);
+  }
+  auto timeout = options.As<Napi::Object>().Get("timeout");
+  if (timeout.IsUndefined() || timeout.IsNull()) {
+    return std::chrono::milliseconds(0);
+  }
+  if (!timeout.IsNumber()) {
+    throw std::runtime_error("Expected options.timeout to be a number of "
+                             "milliseconds but got " +
+                             timeout.ToString().Utf8Value());
+  }
+  double ms = timeout.As<Napi::Number>().DoubleValue();
+  if (!(ms > 0)) {
+    throw std::runtime_error("Expected options.timeout to be more than 0");
+  }
+  return std::chrono::milliseconds(static_cast<int64_t>(ms));
+}
 }
 
 Napi::Value HttpClientApi::Constructor(const Napi::CallbackInfo& info)
@@ -100,7 +124,7 @@ Napi::Value HttpClientApi::Get(const Napi::CallbackInfo& info)
       new Napi::Reference<Napi::Function>(Napi::Persistent(resolver)));
 
     g_httpClient.Get(
-      hostStr.data(), pathStr.data(), GetHeaders(options),
+      hostStr.data(), pathStr.data(), GetHeaders(options), GetTimeout(options),
       [resolverRef](Napi::Env env, const HttpClient::HttpResult& res) {
         auto result = Napi::Object::New(env);
         result.Set("body",
@@ -161,7 +185,7 @@ Napi::Value HttpClientApi::Post(const Napi::CallbackInfo& info)
 
     g_httpClient.Post(
       hostStr.data(), pathStr.data(), bodyStr.data(), type.data(),
-      GetHeaders(options),
+      GetHeaders(options), GetTimeout(options),
       [resolverRef](Napi::Env env, const HttpClient::HttpResult& res) {
         auto result = Napi::Object::New(env);
         result.Set("body",

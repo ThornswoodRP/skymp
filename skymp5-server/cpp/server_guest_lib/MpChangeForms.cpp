@@ -131,6 +131,10 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["droppedBy"] = changeForm.droppedBy;
   }
 
+  if (changeForm.owner.has_value()) {
+    res["owner"] = *changeForm.owner;
+  }
+
   if (changeForm.destructionDamage > 0.f) {
     res["destructionDamage"] = changeForm.destructionDamage;
   }
@@ -227,6 +231,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer pickupExtra("pickupExtra");
   static const JsonPointer deleteDatetime("deleteDatetime");
   static const JsonPointer droppedBy("droppedBy");
+  static const JsonPointer owner("owner");
   static const JsonPointer destructionDamage("destructionDamage");
   static const JsonPointer isLocked("isLocked");
   static const JsonPointer lockLevel("lockLevel");
@@ -482,6 +487,13 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   if (element.at_pointer(droppedBy.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, droppedBy, &res.droppedBy);
+  }
+
+  if (element.at_pointer(owner.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    uint32_t ownerId = 0;
+    ReadEx(element, owner, &ownerId);
+    res.owner = ownerId;
   }
 
   if (element.at_pointer(destructionDamage.GetData()).error() ==

@@ -24,6 +24,7 @@ import { OpenLockMessage } from "./openLockMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
 import { KillMoveMessage } from "./killMoveMessage";
+import { GameClockMessage } from "./gameClockMessage";
 import { SetRaceMenuOpenMessage } from "./setRaceMenuOpenMessage";
 import { SpSnippetMessage } from "./spSnippetMessage";
 import { TakeItemMessage } from "./takeItemMessage";
@@ -64,6 +65,7 @@ export type AnyMessage = ActivateMessage
     | DestroyActorMessage
     | SetRaceMenuOpenMessage
     | KillMoveMessage
+    | GameClockMessage
     | SpSnippetMessage
     | UpdateGamemodeDataMessage
     | UpdatePropertyMessage

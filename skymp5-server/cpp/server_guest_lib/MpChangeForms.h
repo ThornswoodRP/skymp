@@ -156,6 +156,12 @@ public:
   // after a restart, for as long as the drop lasts.
   uint32_t droppedBy = 0;
 
+  // THORNSWOOD (Thornswood #9080). Who owns this reference, as the gamemode
+  // says (mp.set(id, 'owner', ...)): an NPC_ or a FACT of the load order or
+  // a character, by form id, or 0 for nobody. None: owned as the load order
+  // has it (MpObjectReference::OwnerOfThis). Saved.
+  std::optional<uint32_t> owner;
+
   // THORNSWOOD (Thornswood #8582). The damage a destructible reference has
   // taken (its base record's DEST health is its whole), from hits, scripts'
   // DamageObject, explosions and its stage's own burning. Its destruction
@@ -197,7 +203,8 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy, quest, destructionDamage, isLocked, lockLevel, lockLatch);
+      droppedBy, quest, destructionDamage, owner, isLocked, lockLevel,
+      lockLatch);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

@@ -41,6 +41,9 @@ export enum MsgType {
   // Thornswood #8993
   ArrowLanded = 35,
 
+  // Thornswood #9083
+  GameClock = 36,
+
   // Thornswood #9062
-  OpenLock = 36
+  OpenLock = 37
 }

@@ -83,28 +83,28 @@ void AnimationSystem::InitAdditionalCallbacks()
       "attackStart",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 7.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kRight);
       },
     },
     {
       "attackStartLeftHand",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 7.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kLeft);
       },
     },
     {
       "AttackStartH2HRight",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 4.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kRight);
       },
     },
     {
       "AttackStartH2HLeft",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 4.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kLeft);
       },
     },
     {
@@ -133,7 +133,7 @@ void AnimationSystem::InitAdditionalCallbacks()
           GetLastAttackReleaseAnimationTime(actor);
         if (elapsedTime > std::chrono::seconds(1)) {
           constexpr float defaultModifier = 10.f;
-          HandleAttackAnim(actor, defaultModifier);
+          HandleAttackAnim(actor, defaultModifier, SwingingHands::kRight);
         } else {
           constexpr float defaultModifier = 40.f;
           actor->DamageActorValue(espm::ActorValue::Stamina, defaultModifier);
@@ -144,7 +144,7 @@ void AnimationSystem::InitAdditionalCallbacks()
       "crossbowAttackStart",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 10.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kRight);
       },
     },
     {
@@ -158,7 +158,7 @@ void AnimationSystem::InitAdditionalCallbacks()
       "attackStartDualWield",
       [this](MpActor* actor) {
         constexpr float defaultModifier = 14.f;
-        HandleAttackAnim(actor, defaultModifier);
+        HandleAttackAnim(actor, defaultModifier, SwingingHands::kBoth);
       },
     },
     {
@@ -278,13 +278,20 @@ float AnimationSystem::ComputeWeaponStaminaModifier(uint32_t baseId) const
     : *std::max_element(keywordModifiers.begin(), keywordModifiers.end());
 }
 
-void AnimationSystem::HandleAttackAnim(MpActor* actor,
-                                       float defaultModifier) const
+// Thornswood #9063 (upstream skymp #1989). An attack costs the stamina of
+// the weapons it swings: a right-hand swing the right hand's, a left-hand one
+// the left's, a dual one both. Every swing cost both hands' before, so a
+// sword swung beside a held dagger cost the dagger's too.
+void AnimationSystem::HandleAttackAnim(MpActor* actor, float defaultModifier,
+                                       SwingingHands hands) const
 {
   float modifier = 0.f;
-  for (const auto& weaponEntry : actor->GetEquippedWeapon()) {
-    modifier += weaponEntry.has_value()
-      ? ComputeWeaponStaminaModifier(weaponEntry.value().baseId)
+  const auto weapons = actor->GetEquippedWeapon(); // 0 left, 1 right
+  for (size_t hand = 0; hand < weapons.size(); ++hand) {
+    const bool swung = hands == SwingingHands::kBoth ||
+      (hand == 0) == (hands == SwingingHands::kLeft);
+    modifier += swung && weapons[hand].has_value()
+      ? ComputeWeaponStaminaModifier(weapons[hand].value().baseId)
       : 0.f;
   }
   modifier =
