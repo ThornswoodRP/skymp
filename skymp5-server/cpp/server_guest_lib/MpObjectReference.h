@@ -125,6 +125,11 @@ public:
   bool GetAnimationVariableBool(const char* name) const;
   bool IsPointInsidePrimitive(const NiPoint3& point) const;
   bool HasPrimitive() const;
+  // THORNSWOOD (Thornswood #9022). How many references stand inside this
+  // reference's trigger volume now: the game's
+  // ObjectReference.GetTriggerObjectCount, which a pressure plate's script
+  // asks once a second.
+  int GetTriggerObjectCount() const;
   FormCallbacks GetCallbacks() const;
   bool HasScript(const char* name) const;
   bool IsActivationBlocked() const;

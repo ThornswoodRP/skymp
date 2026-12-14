@@ -73,6 +73,8 @@ public:
                          const std::vector<VarValue>& arguments);
 
   VarValue GetOpenState(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetTriggerObjectCount(VarValue self,
+                                 const std::vector<VarValue>& arguments);
 
   VarValue GetAllItemsCount(VarValue self,
                             const std::vector<VarValue>& arguments);

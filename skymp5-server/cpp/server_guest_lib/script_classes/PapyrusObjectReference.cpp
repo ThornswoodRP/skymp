@@ -942,6 +942,17 @@ VarValue PapyrusObjectReference::GetOpenState(VarValue self,
   return VarValue(0);
 }
 
+// THORNSWOOD (Thornswood #9022). A pressure plate's script counts what
+// stands on it (dunSerpentsBluffPressurePlate, once a second).
+VarValue PapyrusObjectReference::GetTriggerObjectCount(
+  VarValue self, const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->GetTriggerObjectCount());
+  }
+  return VarValue(0);
+}
+
 VarValue PapyrusObjectReference::GetAllItemsCount(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -1062,6 +1073,8 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetNthLinkedRef", &PapyrusObjectReference::GetNthLinkedRef);
   AddMethod(vm, "GetParentCell", &PapyrusObjectReference::GetParentCell);
   AddMethod(vm, "GetOpenState", &PapyrusObjectReference::GetOpenState);
+  AddMethod(vm, "GetTriggerObjectCount",
+            &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);
   AddMethod(vm, "IsContainerEmpty", &PapyrusObjectReference::IsContainerEmpty);
   AddMethod(vm, "SetDisplayName", &PapyrusObjectReference::SetDisplayName);

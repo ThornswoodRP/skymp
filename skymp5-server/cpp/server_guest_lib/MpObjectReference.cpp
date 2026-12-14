@@ -405,6 +405,22 @@ bool MpObjectReference::HasPrimitive() const
   return pImpl->primitive.has_value();
 }
 
+int MpObjectReference::GetTriggerObjectCount() const
+{
+  if (!HasPrimitive() || IsDisabled() || !listeners) {
+    return 0;
+  }
+  int count = 0;
+  for (auto* listener : *listeners) {
+    if (listener->primitivesWeAreInside &&
+        listener->primitivesWeAreInside->count(
+          const_cast<MpObjectReference*>(this))) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 FormCallbacks MpObjectReference::GetCallbacks() const
 {
   if (!callbacks)
@@ -1687,6 +1703,38 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
 
   if (listener->emittersWithPrimitives && hasPrimitive) {
     listener->emittersWithPrimitives->erase(emitter);
+  }
+
+  // THORNSWOOD (Thornswood #9022). A listener that goes out of reach while
+  // inside the trigger has left it: it no longer counts as inside, it is
+  // sent no more OnTrigger, and the trigger hears OnTriggerLeave, as the
+  // game sends it when anything leaves a trigger volume. Before this the
+  // trigger kept it inside for ever, sent it OnTrigger at every step it
+  // took anywhere, and never heard it leave.
+  if (hasPrimitive && listener->primitivesWeAreInside &&
+      listener->primitivesWeAreInside->erase(emitter) > 0) {
+    if (auto wst = emitter->GetParent()) {
+      auto id = emitter->GetFormId();
+      auto leaverId = listener->GetFormId();
+      wst->SetTimer(std::chrono::seconds(0))
+        .Then([wst, id, leaverId](Viet::Void) {
+          // Both by id: either may be gone by the next tick (a person who
+          // logged out), and a form that is gone is sent nothing.
+          auto& form = wst->LookupFormById(id);
+          auto& leaverForm = wst->LookupFormById(leaverId);
+          auto refr = form ? form->AsObjectReference() : nullptr;
+          auto leaver = leaverForm ? leaverForm->AsObjectReference() : nullptr;
+          if (!refr || !leaver) {
+            // spdlog's own logger: a world with no logger attached (the
+            // unit tests' PartOne) has none of its own.
+            spdlog::info("OnTriggerLeave not sent: {:x} or {:x} is gone", id,
+                         leaverId);
+            return;
+          }
+          auto me = leaver->ToVarValue();
+          refr->SendPapyrusEvent("OnTriggerLeave", &me, 1);
+        });
+    }
   }
 
   // THORNSWOOD (Thornswood #6247). A hoster that can no longer see the NPC
@@ -3164,6 +3212,14 @@ void MpObjectReference::BeforeDestroy()
   MpForm::BeforeDestroy();
 
   RemoveFromGridAndUnsubscribeAll();
+
+  // THORNSWOOD (Thornswood #9022). It also stops listening to what is near
+  // it, so no neighbour keeps a pointer to it once it is gone. The move
+  // above does that only for a reference that is enabled: a disabled one
+  // left the grid at Disable, its move updates no subscriptions, and each
+  // neighbour still listed it as a listener and reached through the freed
+  // pointer at its own next move.
+  UnsubscribeFromAll();
 
   // THORNSWOOD (Thornswood #8379). The script machine was given this
   // reference's object in InitScripts; it lets go of it with the reference.
