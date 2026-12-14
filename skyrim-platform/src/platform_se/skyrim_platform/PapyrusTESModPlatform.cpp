@@ -705,7 +705,8 @@ RE::TESForm* OwnerFormOf(uint32_t ownerId)
       return form;
     }
   }
-  static RE::TESFaction* const standIn = CreateForm<RE::TESFaction>();
+  static RE::TESFaction* const standIn =
+    TESModPlatform::CreateForm<RE::TESFaction>();
   return standIn;
 }
 
