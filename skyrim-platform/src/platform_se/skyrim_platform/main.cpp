@@ -14,6 +14,7 @@
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
+#include "DoorFade.h"
 #include "DrawGroupTrace.h"
 #include "FurnitureLoadClear.h"
 #include "PersonBases.h"
@@ -232,6 +233,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();
+  // Before any door is pressed, so a door the server answers starts no fade
+  // that only a teleport would end (Thornswood #8996).
+  DoorFade::Install();
   // Before any actor's AI runs, so a person's character never starts
   // Skyrim's combat (Thornswood #8574).
   PersonCombat::Install();

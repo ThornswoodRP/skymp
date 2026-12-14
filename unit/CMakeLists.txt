@@ -107,6 +107,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS furniture-load-clear-patch-test)
   add_test(NAME furniture_load_clear_patch COMMAND furniture-load-clear-patch-test)
 
+  # A door the server answers starts no fade of its own (Thornswood #8996),
+  # run on the game's own bytes.
+  add_executable(door-fade-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/door_fade_patch_test.cpp")
+  target_include_directories(door-fade-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS door-fade-patch-test)
+  add_test(NAME door_fade_patch COMMAND door-fade-patch-test)
+
   # The draw group trace's bookkeeping (Thornswood #8967).
   add_executable(draw-group-count-test "${CMAKE_SOURCE_DIR}/misc/tests/draw_group_count_test.cpp")
   target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
