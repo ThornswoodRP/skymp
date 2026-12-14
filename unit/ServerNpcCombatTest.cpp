@@ -972,6 +972,99 @@ TEST_CASE("A server NPC puts its weapon away in every game when its fight ends",
   REQUIRE_THROWS_AS(f.Npc().SheatheServerWeapon(), std::invalid_argument);
 }
 
+// Thornswood #9034: a server NPC's state reached each game only as its
+// movement message, so nothing could show it sitting, sleeping or working at
+// a station.
+TEST_CASE("A server NPC sits down and gets up again in every game, and a "
+          "later one sees it seated",
+          "[ServerNpcCombat][NpcIdle][NpcDelivery][PartOne][espm]")
+{
+  DeliveryFixture f;
+  f.Npc().SheatheServerWeapon();
+  f.Npc().StopServerMovement();
+  f.p.Messages().clear();
+  f.Npc().PlayServerIdle("IdleChairFrontEnter");
+  REQUIRE(f.Npc().GetLastAnimEvent());
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "IdleChairFrontEnter");
+  const auto seated = f.Npc().GetLastAnimEvent()->numChanges;
+  CheckDirectDelivery<UpdateAnimationMessage>(
+    f.p,
+    [&](const auto& message) {
+      if (message.idx != f.Npc().GetIdx())
+        return false;
+      CHECK(message.data.animEventName == "IdleChairFrontEnter");
+      CHECK(message.data.numChanges == seated);
+      return true;
+    },
+    true, { 0, 1 });
+
+  // Somebody who comes near after gets the NPC already seated.
+  DoConnect(f.p, 3);
+  f.p.CreateActor(0xff000003, f.Npc().GetPos(), 0, 0x3c);
+  f.p.Messages().clear();
+  f.p.SetUserActor(3, 0xff000003);
+  bool created = false;
+  for (const auto& sent : f.p.Messages()) {
+    auto create = dynamic_cast<CreateActorMessage*>(sent.message.get());
+    if (!create || create->idx != f.Npc().GetIdx())
+      continue;
+    REQUIRE(sent.userId == 3);
+    REQUIRE(create->animation);
+    REQUIRE(create->animation->animEventName == "IdleChairFrontEnter");
+    REQUIRE(create->animation->numChanges == seated);
+    created = true;
+  }
+  REQUIRE(created);
+
+  // Getting up is the next change, so every game plays it.
+  f.p.Messages().clear();
+  f.Npc().PlayServerIdle("IdleChairFrontExit");
+  CheckDirectDelivery<UpdateAnimationMessage>(
+    f.p,
+    [&](const auto& message) {
+      if (message.idx != f.Npc().GetIdx())
+        return false;
+      CHECK(message.data.animEventName == "IdleChairFrontExit");
+      CHECK(message.data.numChanges == seated + 1);
+      return true;
+    },
+    true, { 0, 1, 3 });
+}
+
+TEST_CASE(
+  "A server NPC idle is refused while it moves, fights or is not the server's",
+  "[ServerNpcCombat][NpcIdle][PartOne][espm]")
+{
+  DeliveryFixture f;
+  const auto before = f.Npc().GetLastAnimEvent();
+  const auto refused = [&](const std::string& name) {
+    f.p.Messages().clear();
+    REQUIRE_THROWS_AS(f.Npc().PlayServerIdle(name), std::invalid_argument);
+    REQUIRE(f.p.Messages().empty());
+    REQUIRE(f.Npc().GetLastAnimEvent().has_value() == before.has_value());
+  };
+
+  // Its weapon is out.
+  REQUIRE(f.Npc().IsWeaponDrawn());
+  refused("IdleChairFrontEnter");
+
+  // It is walking.
+  f.Npc().SheatheServerWeapon();
+  f.Npc().UpdateServerMovement({ 1, 0, 0 }, { 0, 0, 90 },
+                               f.Npc().GetServerMovementSpeeds().walk);
+  refused("IdleChairFrontEnter");
+  f.Npc().StopServerMovement();
+
+  // Not an animation event's name.
+  refused("");
+  refused("Idle Chair");
+  refused(std::string(65, 'a'));
+
+  // Not the server's.
+  f.Npc().SetServerControlled(false);
+  refused("IdleChairFrontEnter");
+}
+
 TEST_CASE("A disconnected observer receives no later server NPC movement or health events",
           "[ServerNpcCombat][NpcDelivery][PartOne][espm]")
 {

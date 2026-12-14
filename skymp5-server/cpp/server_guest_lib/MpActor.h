@@ -102,6 +102,11 @@ public:
   // its fight is over. Nothing when it is already away.
   void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
+  // Thornswood #9034. Plays an animation event on a server NPC in every
+  // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
+  // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
+  // living, enabled server NPC standing still with its weapon away.
+  void PlayServerIdle(const std::string& animEventName);
 
   bool IsSpellLearned(uint32_t spellId) const; // including from base
   bool IsSpellLearnedFromBase(uint32_t spellId) const;

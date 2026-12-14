@@ -159,6 +159,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
+      InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
       InstanceMethod("setNpcPlacementExclusions", &ScampServer::SetNpcPlacementExclusions),
       InstanceMethod("setServerMadeNpcPlacements", &ScampServer::SetServerMadeNpcPlacements),
@@ -2130,6 +2131,20 @@ Napi::Value ScampServer::SheatheNpcWeapon(const Napi::CallbackInfo& info)
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
     partOne->worldState.GetFormAt<MpActor>(id).SheatheServerWeapon();
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #9034. Sits, lays or sets a server NPC to work in every game:
+// MpActor::PlayServerIdle.
+Napi::Value ScampServer::PlayNpcIdle(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto name = NapiHelper::ExtractString(info[1], "animEventName");
+    partOne->worldState.GetFormAt<MpActor>(id).PlayServerIdle(name);
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
