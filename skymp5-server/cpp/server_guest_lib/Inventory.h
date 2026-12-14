@@ -184,7 +184,8 @@ public:
         .Serialize("worn", worn_)
         .Serialize("wornLeft", wornLeft)
         .Serialize("made", made)
-        .Serialize("madeEnchantment", madeEnchantment);
+        .Serialize("madeEnchantment", madeEnchantment)
+        .Serialize("owner", owner);
       // Provenance stays on the server and in JSON saves. It is not part of
       // the client protocol: ordinary entries keep their existing wire layout.
       if constexpr (!std::is_same_v<Archive, BitStreamInputArchive> &&
@@ -219,6 +220,21 @@ public:
     // server's own: saved, never sent to a client and never shown to or
     // taken from the gamemode (WithoutReferences, KeepReferences).
     std::optional<uint32_t> reference;
+    /*
+      THORNSWOOD (Thornswood #9080). Who the item was taken from, when it
+      was taken from somebody: the form id of an NPC_ or a FACT of the load
+      order (the owner the game writes on a reference or a cell), or of a
+      character (0xff000000 and up). None when it is the holder's own. The
+      game's stolen mark: the server works it out at each take and pickup
+      (MpObjectReference::OwnerOfTaken), keeps it with the item wherever it
+      goes, saves it, and sends it to the client the way a temper or a
+      poison goes, so the client marks exactly these items stolen and keeps
+      the mark over a logout. It goes when the owner takes it back. A
+      client names an owner only as its game holds it, so what a client
+      sends is matched to the stack it means (MatchClientOwner) and never
+      trusted as the owner.
+    */
+    std::optional<uint32_t> owner;
   };
 
   class Entry : public ExtraData
@@ -287,6 +303,20 @@ public:
     wrong piece. Only an entry that names no stack goes on to the others.
   */
   std::vector<Entry> ResolveRemoval(const std::vector<Entry>& wanted) const;
+
+  /*
+    THORNSWOOD (Thornswood #9080). The stack a client means.
+
+    A client reads an item's owner off its game, which names a character
+    by a form of its own and may have marked a take as the game sees the
+    place, so the owner in what it sends says only whether its game had the
+    item marked. asked with the owner of the stack of this inventory it
+    means: one equal to it in everything else, with as many as it asks for,
+    marked or not as asked when there is such a stack; else asked as it is,
+    which the move that follows then refuses as it refuses any stack this
+    does not hold. Changes nothing.
+  */
+  Entry MatchClientOwner(const Entry& asked) const;
 
   /*
     THORNSWOOD (Thornswood #8404). Items with their own reference.

@@ -74,6 +74,9 @@ const removeUnnecessaryExtra = (inv: Inventory, ignoreAmmo: boolean): Inventory 
         r.count = Ammo.from(Game.getFormEx(x.baseId)) ? 1000 : 1;
       }
       delete r.name;
+      // Thornswood #9080: what is worn says nothing of whose it was. The
+      // stolen mark is the pack's, and the server keeps it there.
+      delete r.owner;
       return r;
     }),
   };

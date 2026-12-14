@@ -89,6 +89,16 @@ Napi::Value ToJsValue(Napi::Env env, RE::ExtraWornLeft& extra)
   return res;
 }
 
+// THORNSWOOD (Thornswood #9080). Whose an item is: the game's stolen mark.
+Napi::Value ToJsValue(Napi::Env env, RE::ExtraOwnership& extra)
+{
+  auto res = Napi::Object::New(env);
+  res.Set("ownerId",
+          Napi::Number::New(env, (extra.owner ? extra.owner->formID : 0)));
+  res.Set("type", Napi::String::New(env, "Ownership"));
+  return res;
+}
+
 Napi::Value ToJsValue(Napi::Env env, RE::BSExtraData* extraData)
 {
   /**
@@ -117,6 +127,9 @@ Napi::Value ToJsValue(Napi::Env env, RE::BSExtraData* extraData)
       case RE::ExtraDataType::kWornLeft:
         return ToJsValue(env,
                          *reinterpret_cast<RE::ExtraWornLeft*>(extraData));
+      case RE::ExtraDataType::kOwnership:
+        return ToJsValue(env,
+                         *reinterpret_cast<RE::ExtraOwnership*>(extraData));
     }
   }
   return env.Undefined();

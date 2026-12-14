@@ -937,6 +937,8 @@ void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
     static_cast<Inventory::ExtraData&>(entry) =
       static_cast<const Inventory::ExtraData&>(msg);
     entry.SetWorn(Inventory::Worn::None);
+    // Thornswood #9080: the stack the client means, by the owner it holds.
+    entry = actor->GetInventory().MatchClientOwner(entry);
 
     return ref.PutItem(*actor, entry);
   });
@@ -970,6 +972,8 @@ void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
     entry.count = msg.count;
     static_cast<Inventory::ExtraData&>(entry) =
       static_cast<const Inventory::ExtraData&>(msg);
+    // Thornswood #9080: the stack the client means, by the owner it holds.
+    entry = ref.GetInventory().MatchClientOwner(entry);
 
     return ref.TakeItem(*actor, entry);
   });

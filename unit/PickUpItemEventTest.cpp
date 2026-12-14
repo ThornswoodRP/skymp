@@ -30,12 +30,13 @@ public:
   bool answer = true;
 };
 
+// owner: who the item was taken from (Thornswood #9080), 0 for nobody.
 std::string Args(uint32_t refrId, uint32_t actorId, uint32_t baseId,
-                 uint32_t count, uint32_t droppedBy)
+                 uint32_t count, uint32_t droppedBy, uint32_t owner = 0)
 {
   return "[" + std::to_string(refrId) + "," + std::to_string(actorId) + "," +
     std::to_string(baseId) + "," + std::to_string(count) + "," +
-    std::to_string(droppedBy) + "]";
+    std::to_string(droppedBy) + "," + std::to_string(owner) + "]";
 }
 
 struct Setup
@@ -100,7 +101,8 @@ TEST_CASE("Gold picked up off the ground tells the gamemode what and to whom",
     REQUIRE(s.ac->GetInventory().GetItemCount(kGold001) == 1500);
     REQUIRE(s.listener->pickUps ==
             std::vector<std::string>{
-              Args(goldId, 0xff000000, kGold001, 1500, 0xff000200) });
+              Args(goldId, 0xff000000, kGold001, 1500, 0xff000200,
+                   0xff000200) });
   }
 
   SECTION("A false answer cannot take back what is already given")
