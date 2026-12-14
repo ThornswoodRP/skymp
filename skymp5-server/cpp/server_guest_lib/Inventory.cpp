@@ -116,13 +116,14 @@ bool Inventory::Entry::EqualExceptCount(const Inventory::Entry& other) const
                          removeEnchantmentOnUnequip, chargePercent, name, soul,
                          poisonId, poisonCount, GetWorn(), made,
                          madeEnchantment, npcEquipment.value_or(false),
-                         reference) ==
+                         reference, owner) ==
     std::make_tuple(other.baseId, other.health, other.enchantmentId,
                     other.maxCharge, other.removeEnchantmentOnUnequip,
                     other.chargePercent, other.name, other.soul,
                     other.poisonId, other.poisonCount, other.GetWorn(),
                     other.made, other.madeEnchantment,
-                    other.npcEquipment.value_or(false), other.reference);
+                    other.npcEquipment.value_or(false), other.reference,
+                    other.owner);
 }
 
 void Inventory::Round(Made& made)
@@ -263,7 +264,7 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
   std::vector<Entry> taken;
 
   auto take = [&](const Entry& e, uint32_t& remaining, bool byName,
-                  bool byReference = false) {
+                  bool byReference = false, bool byOwner = false) {
     for (auto& entry : left) {
       if (!remaining) {
         return;
@@ -279,6 +280,9 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
       }
       if (byReference) {
         asWanted.reference = e.reference;
+      }
+      if (byOwner) {
+        asWanted.owner = e.owner;
       }
       if (!asWanted.EqualExceptCount(e)) {
         continue;
@@ -316,6 +320,17 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
         take(e, remaining, true, true);
       }
     }
+    if (!e.owner) {
+      // Thornswood #9080: then the holder's stolen goods. An apple taken
+      // from a shop is still eaten, and stolen iron still smelted.
+      for (int pass = 0; pass < 4 && remaining; ++pass) {
+        const bool byName = pass & 1, byReference = pass & 2;
+        if ((byName && e.name) || (byReference && e.reference)) {
+          continue;
+        }
+        take(e, remaining, byName, byReference, true);
+      }
+    }
     if (remaining) {
       throw std::runtime_error(
         fmt::format("Source inventory doesn't have enough {:#x} ({} is "
@@ -324,6 +339,38 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
     }
   }
   return taken;
+}
+
+Inventory::Entry Inventory::MatchClientOwner(const Entry& asked) const
+{
+  for (const auto& entry : entries) {
+    if (entry.EqualExceptCount(asked)) {
+      return asked;
+    }
+  }
+  // Marked as asked and holding enough first, then holding enough, then
+  // marked as asked, then any.
+  for (int pass = 0; pass < 4; ++pass) {
+    const bool sameMark = pass == 0 || pass == 2;
+    const bool enough = pass < 2;
+    for (const auto& entry : entries) {
+      Entry asWanted = entry;
+      asWanted.owner = asked.owner;
+      if (!asWanted.EqualExceptCount(asked)) {
+        continue;
+      }
+      if (sameMark && entry.owner.has_value() != asked.owner.has_value()) {
+        continue;
+      }
+      if (enough && entry.count < asked.count) {
+        continue;
+      }
+      Entry res = asked;
+      res.owner = entry.owner;
+      return res;
+    }
+  }
+  return asked;
 }
 
 std::vector<Inventory::Entry> Inventory::ResolveReferences(

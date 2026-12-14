@@ -131,7 +131,7 @@ export interface Win32 {
 export declare let win32: Win32
 
 export interface ExtraData {
-  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft'
+  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft' | 'Ownership'
 }
 export interface ExtraHealth extends ExtraData {
   type: 'Health'
@@ -169,6 +169,11 @@ export interface ExtraWorn extends ExtraData {
 }
 export interface ExtraWornLeft extends ExtraData {
   type: 'WornLeft'
+}
+// The game's stolen mark: the form the item belongs to (Thornswood #9080)
+export interface ExtraOwnership extends ExtraData {
+  type: 'Ownership'
+  ownerId: number
 }
 export type BaseExtraList = ExtraData[]
 export interface InventoryChangesEntry {
@@ -3363,6 +3368,7 @@ export declare class TESModPlatform extends PapyrusObject {
   static getSkinColor(base: ActorBase | null): ColorForm | null
   static isPlayerRunningEnabled(): boolean
   static moveRefrToPosition(refr: ObjectReference | null, cell: Cell | null, world: WorldSpace | null, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number): void
+  static pushOwnerState(ownerId: number): void
   static pushTintMask(targetActor: Actor | null, type: number, argb: number, texturePath: string): void
   static pushWornState(worn: boolean, wornLeft: boolean): void
   static resetContainer(container: Form | null): void

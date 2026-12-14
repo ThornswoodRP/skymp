@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_all.hpp>
+#include <memory>
 #include <numeric>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -18,12 +19,18 @@ TEST_CASE("Bug", "[espm]")
 
   auto chestId = 0x774bf;
 
-  std::atomic<bool> finished = false;
+  // THORNSWOOD (Thornswood #9080's engine build): the watchdog is detached,
+  // so it outlives this test. It held `finished` by reference to this
+  // frame, and once the test returned it read whatever later tests left
+  // there: a false read kept it waiting, and 10 s after this test began it
+  // aborted whichever test was running then (skymp #369's build aborted
+  // the Jorrvaskr movement test that way). It owns its flag now.
+  auto finished = std::make_shared<std::atomic<bool>>(false);
 
-  std::thread([&] {
+  std::thread([finished] {
     auto was = std::chrono::system_clock::now();
 
-    while (finished.load() == false) {
+    while (finished->load() == false) {
       std::this_thread::sleep_for(1ms);
 
       auto now = std::chrono::system_clock::now();
@@ -51,7 +58,7 @@ TEST_CASE("Bug", "[espm]")
         GetEspmLoader().GetBrowser(), lvli, count, pcLevel, nullptr);
     }
   }
-  finished = true;
+  finished->store(true);
 }
 
 TEST_CASE("Evaluate LItemFoodCabbage75", "[espm]")

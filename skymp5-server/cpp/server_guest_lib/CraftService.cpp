@@ -86,9 +86,15 @@ namespace {
 */
 uint64_t StackCount(const Inventory& inventory, const Inventory::Entry& stack)
 {
+  // Thornswood #9080: a named stack counts its stolen units too, as
+  // Inventory::ResolveRemoval takes them.
+  Inventory::Entry wanted = stack;
+  wanted.owner.reset();
   uint64_t sum = 0;
   for (const auto& entry : inventory.entries) {
-    if (entry.EqualExceptCount(stack)) {
+    Inventory::Entry held = entry;
+    held.owner.reset();
+    if (held.EqualExceptCount(wanted)) {
       sum += entry.count;
     }
   }
@@ -105,6 +111,9 @@ uint64_t TakeableCount(const Inventory& inventory, uint32_t baseId, bool named)
     }
     Inventory::Entry unnamed = entry;
     unnamed.name.reset();
+    // Thornswood #9080: stolen goods are crafted with as the holder's own
+    // (Inventory::ResolveRemoval takes them after the rest).
+    unnamed.owner.reset();
     if (unnamed.EqualExceptCount(plain)) {
       sum += entry.count;
     }
