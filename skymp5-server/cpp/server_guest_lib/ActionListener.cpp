@@ -10,7 +10,6 @@
 #include "HitData.h"
 #include "KillMoves.h"
 #include "MathUtils.h"
-#include "MoveInterest.h"
 #include "MovementValidation.h"
 #include "MpObjectReference.h"
 #include "MsgType.h"
@@ -199,6 +198,11 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::FlushMoveRelays()
+{
+  partOne.GetMoveRelays().Flush();
+}
+
 void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
                                       const UpdateMovementMessage& msg)
 {
@@ -318,31 +322,13 @@ void ActionListener::RelayMove(MpActor& actor,
     reinterpret_cast<Networking::PacketData>(stream.GetData());
   const auto length = stream.GetNumberOfBytesUsed();
 
-  // Thornswood #9058: a person far from the mover is sent fewer of its moves
-  // (MoveInterest says how many and which). Never the settled one.
-  const NiPoint3 movedTo{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
-  const uint32_t relaySeq = *forwarded.data.moveSeq;
-
-  // Never back to the game that sent it (Thornswood #6251): it knows where
-  // its own character and its own NPCs are, and every move it sent came back
-  // to it once.
-  for (auto listener : actor.GetActorListeners()) {
-    auto targetUserId = partOne.serverState.UserByActor(listener);
-    if (targetUserId == Networking::InvalidUserId ||
-        targetUserId == senderUserId) {
-      continue;
-    }
-    if (!reliable) {
-      const bool armed = msg.data.isWeapDrawn || listener->IsWeaponDrawn();
-      const uint32_t skip = MoveInterest::SkipFactor(
-        (listener->GetPos() - movedTo).SqrLength(), armed);
-      if (!MoveInterest::Transmits(skip, actor.GetFormId(), targetUserId,
-                                   relaySeq)) {
-        continue;
-      }
-    }
-    partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
-  }
+  // To whom, and from which thread, is MoveRelayBatch's: a person far from
+  // the mover is sent fewer of its moves (MoveInterest, Thornswood #9058),
+  // never the settled one, never back to the sender (#6251).
+  partOne.GetMoveRelays().Relay(
+    actor, senderUserId, reliable, msg.data.isWeapDrawn,
+    NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+    *forwarded.data.moveSeq, data, length);
 }
 
 void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
