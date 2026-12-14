@@ -161,12 +161,17 @@ export class ActivationService extends ClientListener {
           (openedLock), since the OpenLock message onLockChanged sent may
           arrive after it; the server opens the lock first if this character
           could have opened it, and otherwise refuses the press.
+
+          A latched half of a load door (ServerLocks) is the one locked
+          reference whose press is sent: it goes through and stays locked,
+          and nothing opened here.
         */
-        if (e.target.isLocked()) {
+        const latched = ServerLocks.latched(e.target.getFormID(), target);
+        if (e.target.isLocked() && !latched) {
             logTrace(this, "Not announcing a locked reference; Skyrim has it until it is open");
             return;
         }
-        const openedLock = ServerLocks.get(e.target.getFormID(), target) === true;
+        const openedLock = !e.target.isLocked() && ServerLocks.get(e.target.getFormID(), target) === true;
 
         this.controller.emitter.emit("sendMessage", {
             message: {

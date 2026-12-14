@@ -459,6 +459,9 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   if (const auto lock = ReadLock(); lock.has) {
     message.props.isLocked = lock.locked;
   }
+  if (HasLockLatch()) {
+    message.props.lockLatch = true;
+  }
 
   if (auto actor = AsActor(); actor && actor->IsDead()) {
     message.props.isDead = true;
@@ -2055,6 +2058,25 @@ void MpObjectReference::SetLockLevel(int32_t level)
     [&](MpChangeFormREFR& changeForm) { changeForm.lockLevel = level; });
 }
 
+void MpObjectReference::SetLockLatch(bool latch)
+{
+  // A door that does not teleport is one door from both sides: no latch.
+  if (GetBaseType() != "DOOR" || ChangeForm().lockLatch == latch ||
+      (latch && ReadTeleportDestination(*this) == 0)) {
+    return;
+  }
+  EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.lockLatch = latch; });
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "lockLatch", HasLockLatch() ? "true" : "false"),
+    true);
+}
+
+bool MpObjectReference::HasLockLatch() const
+{
+  return ChangeForm().lockLatch && ReadTeleportDestination(*this) != 0;
+}
+
 bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
 {
   const auto lock = ReadLock();
@@ -2740,7 +2762,9 @@ void MpObjectReference::ProcessActivateNormal(
     there (activationService.ts): it runs Skyrim's lockpicking game and says
     when the lock opened (OpenLock), so a press that finds the lock shut
     here came from a game that holds it open on its own, and that game is
-    told it is locked.
+    told it is locked. The one press a game sends on a shut lock is on a
+    latched half of a load door (HasLockLatch), which goes through and
+    leaves the lock shut.
   */
   if ((t == espm::DOOR::kType || t == espm::CONT::kType) && actorActivator &&
       actorActivator->GetUserId() != Networking::InvalidUserId) {
@@ -2753,6 +2777,10 @@ void MpObjectReference::ProcessActivateNormal(
         SetLocked(false);
         LockOpenedEvent(GetFormId(), actorActivator->GetFormId(), true)
           .Fire(GetParent());
+      } else if (HasLockLatch()) {
+        spdlog::info("MpObjectReference::ProcessActivate {:x} - {:x} goes "
+                     "out through its latch, and it stays locked",
+                     GetFormId(), actorActivator->GetFormId());
       } else {
         spdlog::info("MpObjectReference::ProcessActivate {:x} - locked, "
                      "refused to {:x}",

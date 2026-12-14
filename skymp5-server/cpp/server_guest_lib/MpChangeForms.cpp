@@ -142,6 +142,9 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
   if (changeForm.lockLevel.has_value()) {
     res["lockLevel"] = *changeForm.lockLevel;
   }
+  if (changeForm.lockLatch) {
+    res["lockLatch"] = true;
+  }
 
   if (changeForm.factions.has_value()) {
     auto factionsJson = nlohmann::json::array();
@@ -227,6 +230,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer destructionDamage("destructionDamage");
   static const JsonPointer isLocked("isLocked");
   static const JsonPointer lockLevel("lockLevel");
+  static const JsonPointer lockLatch("lockLatch");
   static const JsonPointer quest("quest");
 
   MpChangeForm res;
@@ -497,6 +501,11 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
     int32_t level = 0;
     ReadEx(element, lockLevel, &level);
     res.lockLevel = level;
+  }
+
+  if (element.at_pointer(lockLatch.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, lockLatch, &res.lockLatch);
   }
 
   if (element.at_pointer(quest.GetData()).error() ==

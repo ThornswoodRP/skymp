@@ -380,6 +380,73 @@ TEST_CASE("Both halves of a load door share the lock on one of them",
   CHECK_FALSE(basement.IsLocked());
 }
 
+TEST_CASE("A latched way out lets people out and leaves the lock shut",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& basement =
+    p.worldState.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  auto& house = p.worldState.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
+  basement.SetLocked(true);
+  REQUIRE(house.IsLocked());
+  const FormDesc cellDesc = basement.GetCellOrWorld();
+  const uint32_t cell = cellDesc.ToFormId(p.worldState.espmFiles);
+  auto& person = PersonAt(p, 0, 0xff000000, basement, cell, 60);
+
+  SECTION("with no latch the press is refused")
+  {
+    p.Messages().clear();
+    Press(p, 0, kNiranyeBasementDoor);
+    CHECK(LockNews(p, 0, kNiranyeBasementDoor) ==
+          std::vector<std::string>{ "true" });
+    CHECK(person.GetCellOrWorld() == cellDesc);
+  }
+
+  SECTION("with a latch the press goes through, and it stays locked")
+  {
+    p.Messages().clear();
+    basement.SetLockLatch(true);
+    CHECK(basement.HasLockLatch());
+    // Games near it are told, so they send the press.
+    bool told = false;
+    for (auto& m : p.Messages()) {
+      told = told ||
+        (m.j.value("t", -1) == static_cast<int>(MsgType::UpdateProperty) &&
+         m.j.value("propName", "") == "lockLatch" &&
+         m.j.value("refrId", 0u) == kNiranyeBasementDoor &&
+         m.j.value("dataDump", "") == "true");
+    }
+    CHECK(told);
+
+    p.Messages().clear();
+    Press(p, 0, kNiranyeBasementDoor);
+    CHECK_FALSE(person.GetCellOrWorld() == cellDesc);
+    CHECK(basement.IsLocked());
+    CHECK(house.IsLocked());
+    CHECK(LockNews(p, 0, kNiranyeBasementDoor).empty());
+    // The latch is this half's, saved with it; the outside half has none.
+    CHECK_FALSE(house.HasLockLatch());
+    CHECK(ThroughJson(basement.GetChangeForm()).lockLatch);
+    basement.SetLockLatch(false);
+    CHECK_FALSE(basement.HasLockLatch());
+  }
+
+  Leave(p, 0, 0xff000000);
+}
+
+TEST_CASE("A door that does not teleport takes no latch", "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.SetLockLatch(true);
+  CHECK_FALSE(door.HasLockLatch());
+  CHECK_FALSE(door.GetChangeForm().lockLatch);
+  // Nor does a container.
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
+  chest.SetLockLatch(true);
+  CHECK_FALSE(chest.GetChangeForm().lockLatch);
+}
+
 TEST_CASE("The Papyrus lock natives work on the server's lock", "[Lock][espm]")
 {
   auto& p = GetPartOne();

@@ -172,6 +172,12 @@ public:
   std::optional<bool> isLocked;
   std::optional<int32_t> lockLevel;
 
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door: a
+  // press on it goes through while its lock is shut, and leaves the lock
+  // shut, the way a house locked from the street is left from inside.
+  // Saved with the lock. MpObjectReference::HasLockLatch reads it.
+  bool lockLatch = false;
+
   static nlohmann::json PickupExtraToJson(
     const std::optional<Inventory::ExtraData>& extra);
 
@@ -191,7 +197,7 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy, quest, destructionDamage, isLocked, lockLevel);
+      droppedBy, quest, destructionDamage, isLocked, lockLevel, lockLatch);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

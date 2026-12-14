@@ -364,6 +364,15 @@ public:
   // unless tellRefused is false: a press that carried the opening is
   // refused, and told, by the activation that follows it.
   bool OpenLock(MpActor& actor, bool tellRefused = true);
+  // A latch on this half of a load door (Thornswood #9062, Patrick, 14 Dec
+  // 2026: "they can exit the door but it won't unlock it, just locked only
+  // from the outside"). A press on a latched half goes through while the
+  // pair's lock is shut and leaves it shut, so a lock keeps people out and
+  // never shuts them in. Kept on this half, not on the pair, and saved.
+  // HasLockLatch is false for a door that does not teleport, which is one
+  // door from both sides.
+  void SetLockLatch(bool latch);
+  bool HasLockLatch() const;
 
   const std::set<MpObjectReference*>& GetListeners() const;
   const std::set<MpObjectReference*>& GetEmitters() const;

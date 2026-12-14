@@ -19,6 +19,7 @@
 #include "IsGodModeBinding.h"
 #include "IsHarvestedBinding.h"
 #include "IsLockedBinding.h"
+#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
@@ -61,6 +62,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["isOpen"] = std::make_shared<IsOpenBinding>();
   // Thornswood #9062. See MpObjectReference::HasLock.
   result["isLocked"] = std::make_shared<IsLockedBinding>();
+  result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();

@@ -66,7 +66,7 @@ export class ModelApplyUtils {
     (ServerLocks), so that when the lock opens here (the lockpicking game
     was won, or a key opened it) ActivationService can tell the server and
     send the press with it. Null or absent: the server keeps no lock here
-    (none at all, or the gamemode's), and the game's own is left as it is.
+    at all, and the game's own is left as it is.
   */
   static applyModelIsLocked(refr: ObjectReference, remoteId: number, isLocked: boolean | null | undefined): void {
     const id = refr.getFormID();
@@ -84,6 +84,20 @@ export class ModelApplyUtils {
       if (base) {
         ObjectReferenceEx.dealWithRef(refr, base);
       }
+    }
+  }
+
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door
+  // (ServerLocks): its activation is set again, blocked while it is latched.
+  static applyModelLockLatch(refr: ObjectReference, remoteId: number, latch: boolean | undefined): void {
+    const id = refr.getFormID();
+    if (ServerLocks.latched(id, remoteId) === !!latch) {
+      return;
+    }
+    ServerLocks.setLatch(id, remoteId, !!latch);
+    const base = refr.getBaseObject();
+    if (base) {
+      ObjectReferenceEx.dealWithRef(refr, base);
     }
   }
 

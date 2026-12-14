@@ -14,6 +14,8 @@
 // When a lock the server keeps shut opens here (the lockpicking game was
 // won, or a key opened it), the server is told (OpenLock), and a press on it
 // carries the opening (openedLock), since the two may arrive in either order.
+// A latched half of a load door (lockLatch) is the one locked reference
+// whose press is sent: it goes through and the lock stays shut.
 //
 // WHAT THIS RUNS. The real serverLocks.ts, modelApplyUtils.ts,
 // objectReferenceEx.ts and activationService.ts with their types stripped,
@@ -91,6 +93,7 @@ const { ObjectReferenceEx: RealObjectReferenceEx } = load(path.join(SRC, 'extens
   '../view/serverLocks': { ServerLocks: ServerLocks },
 });
 const dealt = [];
+const realDealWithRef = RealObjectReferenceEx.dealWithRef;
 RealObjectReferenceEx.dealWithRef = function (refr) { dealt.push(refr.getFormID()); };
 const ObjectReferenceEx = RealObjectReferenceEx;
 
@@ -174,7 +177,7 @@ const DOOR = 0x0001a6c8;
   const c = ref(CHEST + 1, FormType.Container, true);
   ModelApplyUtils.applyModelIsLocked(c, CHEST + 1, null);
   ModelApplyUtils.applyModelIsLocked(c, CHEST + 1, undefined);
-  yes('A5 no lock from the server (none, or the gamemode\'s) leaves the game\'s own as it is',
+  yes('A5 no lock from the server leaves the game\'s own as it is',
     c.locked === true && c.lockCalls.length === 0 &&
     ServerLocks.get(CHEST + 1, CHEST + 1) === null);
 }
@@ -282,15 +285,52 @@ function loadCell(refs) {
   const told = ref(0x000e0004, FormType.Container, false);
   ModelApplyUtils.applyModelIsLocked(told, told.id, false); // the server opened it
   const held = ref(0x000e0005, FormType.Door, true);
-  ModelApplyUtils.applyModelIsLocked(held, held.id, null); // the gamemode's lock
+  ModelApplyUtils.applyModelIsLocked(held, held.id, null); // no lock on the server
   told.locked = true; // say something locked it here since
   loadCell([told, held]);
   yes('H4 what the server said is not taken back as the cell loads',
     ServerLocks.get(told.id, told.id) === false && ServerLocks.get(held.id, held.id) === null);
   const w = rig();
-  held.locked = false; // the gamemode's lock script opened it here
+  held.locked = false; // something here opened the game's own lock
   w.lockChanged(held);
-  yes('H5 a lock the gamemode holds is never told to the server', w.sent.length === 0);
+  yes('H5 a lock the server keeps nothing of is never told to it', w.sent.length === 0);
+}
+
+// A latch: this half of a load door opens from its side while its lock is
+// shut, and leaves it shut (MpObjectReference::HasLockLatch).
+{
+  const w = rig();
+  const inside = ref(DOOR + 1, FormType.Door, false);
+  dealt.length = 0;
+  ModelApplyUtils.applyModelIsLocked(inside, DOOR + 1, true);
+  ModelApplyUtils.applyModelLockLatch(inside, DOOR + 1, true);
+  yes('L1 a latch the server says is noted, and the activation is set again for it',
+    ServerLocks.latched(DOOR + 1, DOOR + 1) && ServerLocks.latched(DOOR + 1) && dealt.length === 2);
+  ModelApplyUtils.applyModelLockLatch(inside, DOOR + 1, true);
+  yes('L2 said again, nothing is done', dealt.length === 2);
+  w.press(inside);
+  const m = w.sent[0] && w.sent[0].message;
+  yes('L3 a press on the latched half, locked here, goes to the server, carrying no opening',
+    w.sent.length === 1 && !!m && m.t === ACTIVATE && m.data.target === DOOR + 1 && !('openedLock' in m.data));
+  ModelApplyUtils.applyModelLockLatch(inside, DOOR + 1, false);
+  w.press(inside);
+  yes('L4 without its latch, a locked half is Skyrim\'s lockpicking again', w.sent.length === 1 &&
+    !ServerLocks.latched(DOOR + 1));
+  ModelApplyUtils.applyModelLockLatch(inside, DOOR + 1, true);
+  yes('L5 a latch for the server\'s id is not taken for another reference the local id names',
+    !ServerLocks.latched(DOOR + 1, 0xff000999));
+}
+{
+  // The real dealWithRef, which sets the game's activation block.
+  const base = { getType: function () { return FormType.Door; }, getFormID: function () { return 0x0001a6ca; } };
+  const d = ref(DOOR + 2, FormType.Door, true);
+  d.getBaseObject = function () { return base; };
+  d.blockActivation = function (v) { d.blocked = v; };
+  realDealWithRef(d, base);
+  yes('L6 a locked door is left unblocked, so the lockpicking game comes up', d.blocked === false);
+  ServerLocks.setLatch(DOOR + 2, DOOR + 2, true);
+  realDealWithRef(d, base);
+  yes('L7 a latched one stays blocked, so its press is the server\'s', d.blocked === true);
 }
 
 console.log('');

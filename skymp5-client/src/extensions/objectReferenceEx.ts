@@ -189,13 +189,17 @@ export class ObjectReferenceEx {
       THORNSWOOD PATCH (Thornswood #4598). And any base the server names as
       one it answers first (setServerFirstBases): a chopping block, an ore
       vein. A locked reference still comes first, as above.
+
+      THORNSWOOD (Thornswood #9062). Except a latched half of a load door
+      (ServerLocks): it opens from its side while locked, through the
+      server, so it stays blocked and Skyrim's lockpicking stays away.
     */
     const listed = t === FormType.Furniture || t === FormType.Activator;
     const referenceId = self.getFormID();
     if (listed) {
       ObjectReferenceEx.listedRefs.add(referenceId);
     }
-    if (self.isLocked()) {
+    if (self.isLocked() && !ServerLocks.latched(referenceId)) {
       self.blockActivation(false);
     } else if (t === FormType.Container
       || isItem
