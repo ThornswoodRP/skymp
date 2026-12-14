@@ -64,25 +64,25 @@ TEST_CASE("A person who walks away leaves the objects behind, and pairs "
           "[GridPairing]")
 {
   PartOne p;
-  auto& near = PlaceBox(p, 0xff00a001, { 100, 100, 0 });
+  auto& behind = PlaceBox(p, 0xff00a001, { 100, 100, 0 });
   auto& ahead = PlaceBox(p, 0xff00a002, { kFar + 100, 100, 0 });
   auto& person = PlacePerson(p, 0, 0xff00a100, { 0, 0, 0 }, true);
 
-  REQUIRE(Hears(person, near));
+  REQUIRE(Hears(person, behind));
   REQUIRE_FALSE(Hears(person, ahead));
-  REQUIRE(person.GetEmitters().count(&near) == 1);
-  REQUIRE(person.GetListeners().count(&near) == 1);
-  REQUIRE(near.GetListeners() == std::set<MpObjectReference*>{ &person });
+  REQUIRE(person.GetEmitters().count(&behind) == 1);
+  REQUIRE(person.GetListeners().count(&behind) == 1);
+  REQUIRE(behind.GetListeners() == std::set<MpObjectReference*>{ &person });
 
   person.SetPos({ kFar, 0, 0 });
-  REQUIRE_FALSE(Hears(person, near));
+  REQUIRE_FALSE(Hears(person, behind));
   REQUIRE(Hears(person, ahead));
-  REQUIRE(person.GetEmitters().count(&near) == 0);
-  REQUIRE(person.GetListeners().count(&near) == 0);
-  REQUIRE(near.GetListeners().empty());
+  REQUIRE(person.GetEmitters().count(&behind) == 0);
+  REQUIRE(person.GetListeners().count(&behind) == 0);
+  REQUIRE(behind.GetListeners().empty());
 
   person.SetPos({ 0, 0, 0 });
-  REQUIRE(Hears(person, near));
+  REQUIRE(Hears(person, behind));
   REQUIRE_FALSE(Hears(person, ahead));
 }
 
