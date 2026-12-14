@@ -575,10 +575,14 @@ struct WorldFolder
 };
 
 // Stops the server's world the way the server stops: every save it accepted
-// is written before it goes.
+// is written before it goes, within the server's own limit, kSaveTimeoutMs in
+// skymp5-server/ts/serverStop.ts (Thornswood #9095). Restarting every quest
+// that starts with the game leaves 431 change forms to write, each flushed
+// and moved into place on its own: 3.7 s on a quiet Windows runner, over the
+// 10 s this once gave when the unit tests share the runner's disk.
 void StopWorld(PartOne& partOne)
 {
-  const auto result = partOne.worldState.CompleteSavesForShutdown(10000);
+  const auto result = partOne.worldState.CompleteSavesForShutdown(25000);
   REQUIRE(result.phase ==
           WorldState::SaveCompletionResult::Phase::WritesCompleted);
 }
