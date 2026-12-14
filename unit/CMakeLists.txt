@@ -228,7 +228,14 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   endif()
   apply_default_settings(TARGETS crash-reporting-test)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
-  set_tests_properties(crash_reporting PROPERTIES TIMEOUT 120)
+  # The test waits up to this many seconds after its crash for Windows Error
+  # Reporting to log the report (Thornswood #8428), so its time limit is that
+  # window and a minute for the rest, which runs in under a second.
+  set(CRASH_REPORT_WINDOW_SECONDS 120)
+  target_compile_definitions(crash-reporting-test PRIVATE
+    CRASH_REPORT_WINDOW_SECONDS=${CRASH_REPORT_WINDOW_SECONDS})
+  math(EXPR CRASH_REPORTING_TIMEOUT "${CRASH_REPORT_WINDOW_SECONDS} + 60")
+  set_tests_properties(crash_reporting PROPERTIES TIMEOUT ${CRASH_REPORTING_TIMEOUT})
 
   # Hook scripts on the game thread (Thornswood #9057): the same files the
   # game's SkyrimPlatform is built from, with QuickJS, many threads at once.
