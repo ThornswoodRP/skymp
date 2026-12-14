@@ -113,7 +113,7 @@ function rig() {
     skyrimPlatform: sp,
     '../sync/movement': {},
     // Thornswood #9062. The locks are test-lock-sync.js's.
-    '../view/serverLocks': { ServerLocks: { notePlaced: function () { } } },
+    '../view/serverLocks': { ServerLocks: { notePlaced: function () { }, latched: function () { return false; } } },
     './formTypeEx': {
       FormTypeEx: {
         isItem: function (t) {

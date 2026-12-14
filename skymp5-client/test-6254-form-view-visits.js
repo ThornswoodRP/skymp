@@ -213,7 +213,7 @@ function rig() {
     '../logging': { logTrace: function () { }, logError: function () { } },
     '../sync/inventory': { applyInventory: function () { }, getInventory: function () { return { entries: [] }; } },
     // Thornswood #9062. The locks are test-lock-sync.js's.
-    './serverLocks': { ServerLocks: { set: function () { }, get: function () { return undefined; }, notePlaced: function () { } } },
+    './serverLocks': { ServerLocks: { set: function () { }, get: function () { return undefined; }, notePlaced: function () { }, setLatch: function () { }, latched: function () { return false; } } },
   };
   const ModelApplyUtils = load(MODELAPPLY, common).ModelApplyUtils;
   const stubs = Object.assign({}, common, {
