@@ -2464,6 +2464,96 @@ EventResult EventHandler::ProcessEvent(
 
   return EventResult::kContinue;
 }
+// THORNSWOOD PATCH (Thornswood #9059). Which map marker a discovery found.
+//
+// The game's discovery event carries the marker's map data, not its
+// reference, so a plugin could only guess the reference by distance, and a
+// marker it placed itself (a party member's) could be the nearest. The map
+// data belongs to one reference's ExtraMapMarker, and a map marker is a
+// persistent reference, kept in its worldspace's persistent cell, so that
+// cell is searched for the reference holding this very map data.
+// TESObjectCELL::ForEachReference's callback answers bool on older
+// CommonLibSSE and BSContainer::ForEachResult on newer, so its own type is
+// read here rather than named.
+namespace {
+template <class T>
+struct ForEachReferenceCallback;
+template <class C, class A>
+struct ForEachReferenceCallback<void (C::*)(A) const>
+{
+  using type = std::remove_cvref_t<A>;
+};
+template <class C, class A>
+struct ForEachReferenceCallback<void (C::*)(A)>
+{
+  using type = std::remove_cvref_t<A>;
+};
+template <class F>
+struct CallbackResult;
+template <class R, class... A>
+struct CallbackResult<std::function<R(A...)>>
+{
+  using type = R;
+};
+using CellVisitResult =
+  typename CallbackResult<typename ForEachReferenceCallback<
+    decltype(&RE::TESObjectCELL::ForEachReference)>::type>::type;
+
+// Templates, so that only the branch for the callback's own type is compiled.
+template <class R = CellVisitResult>
+R KeepLooking()
+{
+  if constexpr (std::is_same_v<R, bool>) {
+    return true;
+  } else {
+    return R::kContinue;
+  }
+}
+
+template <class R = CellVisitResult>
+R StopLooking()
+{
+  if constexpr (std::is_same_v<R, bool>) {
+    return false;
+  } else {
+    return R::kStop;
+  }
+}
+
+uint32_t FindMapMarkerRef(RE::TESObjectCELL* cell,
+                          const RE::MapMarkerData* mapData)
+{
+  uint32_t found = 0;
+  if (!cell || !mapData) {
+    return found;
+  }
+  cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+    auto marker =
+      ref ? ref->extraList.GetByType<RE::ExtraMapMarker>() : nullptr;
+    if (marker && marker->mapData == mapData) {
+      found = ref->GetFormID();
+      return StopLooking();
+    }
+    return KeepLooking();
+  });
+  return found;
+}
+
+// The reference whose map marker this is, or 0 when none is found: first in
+// the persistent cell of the worldspace the person is in (the event names
+// its worldspace only by editor id), then in the cell they are in.
+uint32_t DiscoveredMapMarkerRef(const RE::MapMarkerData* mapData)
+{
+  auto player = RE::PlayerCharacter::GetSingleton();
+  auto world = player ? player->GetWorldspace() : nullptr;
+  if (auto found =
+        FindMapMarkerRef(world ? world->persistentCell : nullptr, mapData)) {
+    return found;
+  }
+  return FindMapMarkerRef(player ? player->GetParentCell() : nullptr, mapData);
+}
+}
+
 EventResult EventHandler::ProcessEvent(
   const RE::LocationDiscovery::Event* event,
   RE::BSTEventSource<RE::LocationDiscovery::Event>*)
@@ -2481,10 +2571,13 @@ EventResult EventHandler::ProcessEvent(
     event->mapMarkerData->flags.any(RE::MapMarkerData::Flag::kCanTravelTo);
   bool isShowAllHidden =
     event->mapMarkerData->flags.any(RE::MapMarkerData::Flag::kShowAllHidden);
+  // THORNSWOOD PATCH (Thornswood #9059): read here, on the game's thread,
+  // while the map data is the game's.
+  uint32_t markerRefId = DiscoveredMapMarkerRef(event->mapMarkerData);
 
   SkyrimPlatform::GetSingleton()->AddUpdateTask(
-    [worldspaceID, name, type, isVisible, canTravelTo,
-     isShowAllHidden](Napi::Env env) {
+    [worldspaceID, name, type, isVisible, canTravelTo, isShowAllHidden,
+     markerRefId](Napi::Env env) {
       auto obj = Napi::Object::New(env);
 
       AddObjProperty(&obj, "worldSpaceId", worldspaceID);
@@ -2493,6 +2586,7 @@ EventResult EventHandler::ProcessEvent(
       AddObjProperty(&obj, "isVisible", isVisible);
       AddObjProperty(&obj, "canTravelTo", canTravelTo);
       AddObjProperty(&obj, "isShowAllHidden", isShowAllHidden);
+      AddObjProperty(&obj, "markerRefId", markerRefId);
 
       SendEvent("locationDiscovery", obj);
     });
