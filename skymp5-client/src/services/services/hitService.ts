@@ -10,6 +10,30 @@ export class HitService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         controller.on('hit', (e) => this.onHit(e));
+
+        // THORNSWOOD PATCH (Thornswood #9063). The attack each actor last
+        // started, by the event its game played: the race's attack data
+        // names its attacks by these events (RACE ATKE), and the server takes
+        // the blow's damage multiplier and hand from the one the hit names.
+        // The hit event says only whether a blow was a power attack or a
+        // bash, and the animation messages are sent unreliably and only the
+        // latest of each tick, so the hit carries its attack itself.
+        const lastAttackEvents = this.lastAttackEvents;
+        for (const pattern of ["attack*", "Attack*", "bash*"]) {
+            this.sp.hooks.sendAnimationEvent.add({
+                enter: () => { },
+                leave: (ctx) => {
+                    if (!ctx.animationSucceeded) {
+                        return;
+                    }
+                    const event = ctx.animEventName.toLowerCase();
+                    if (event.startsWith("attackstart") || event.startsWith("attackpowerstart") ||
+                        event.startsWith("bashstart") || event.startsWith("bashpowerstart")) {
+                        lastAttackEvents.set(ctx.selfId, ctx.animEventName);
+                    }
+                },
+            }, 0, 0xffffffff, pattern);
+        }
     }
 
     private onHit(e: HitEvent) {
@@ -82,6 +106,10 @@ export class HitService extends ClientListener {
             source: e.source ? e.source.getFormID() : 0,
             target: localIdToRemoteId(e.target.getFormID())
         }
+        const attackEvent = this.lastAttackEvents.get(e.aggressor.getFormID());
+        if (attackEvent !== undefined && this.sp.Weapon.from(e.source)) {
+            hitData.attackEvent = attackEvent;
+        }
         // THORNSWOOD PATCH (Thornswood #4507). The killmoves this game judges
         // fit for the swing, by Skyrim's own condition code. The server plays
         // the first that fits only when the hit's death goes through, on every
@@ -99,6 +127,7 @@ export class HitService extends ClientListener {
     }
 
     private recentMagicHits: Map<number, number> = new Map();
+    private lastAttackEvents: Map<number, string> = new Map();
 }
 
 // Thornswood's Skyrim Platform call (KillMoveApi.cpp in skyrim-platform),

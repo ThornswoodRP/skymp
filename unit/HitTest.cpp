@@ -381,3 +381,49 @@ TEST_CASE("An authoritative active list gates hits from stale equipped spells",
   DoDisconnect(p, 0);
   REQUIRE((health < 1.f) == allowed);
 }
+
+TEST_CASE("A blow whose attack swings no hand holding its weapon is refused "
+          "(Thornswood #9063)",
+          "[Hit]")
+{
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+
+  constexpr uint32_t kHandIronDagger = 0x1397e;
+  ac.AddItem(kHandIronDagger, 1);
+  Equipment eq;
+  eq.inv.entries.push_back(
+    Inventory::Entry(kHandIronDagger, 1, kExtraWornTrue));
+  ac.SetEquipment(eq);
+
+  ActorValues full;
+  full.healthPercentage = 1.f;
+  full.magickaPercentage = 1.f;
+  full.staminaPercentage = 1.f;
+  ac.SetPercentages(full);
+
+  RawMessageData raw;
+  raw.userId = 0;
+  HitMessage hit;
+  hit.data.target = 0x14;
+  hit.data.aggressor = 0x14;
+  hit.data.source = kHandIronDagger;
+
+  // The dagger is in the right hand only: a left-hand swing with it is
+  // refused.
+  hit.data.attackEvent = "attackStartLeftHand";
+  p.Messages().clear();
+  p.GetActionListener().OnHit(raw, hit);
+  REQUIRE(p.Messages().size() == 0);
+
+  // The right hand's swing lands.
+  hit.data.attackEvent = "attackStart";
+  p.GetActionListener().OnHit(raw, hit);
+  REQUIRE(p.Messages().size() == 1);
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
