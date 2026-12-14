@@ -1290,8 +1290,12 @@ TEST_CASE("A script the storage lacks is said once per name, not on every "
     }
     return count;
   };
+  // The names are said as the reference's record gives them: the critter
+  // spawner holds critterSpawn01 and critterspawn.
   INFO("The world said: " << out.str());
-  REQUIRE(said("Script 'CritterSpawn' not found in the script storage") == 1);
+  REQUIRE(said("Script 'critterspawn' not found in the script storage") == 1);
+  REQUIRE(said("Script 'critterSpawn01' not found in the script storage") ==
+          1);
   REQUIRE_THAT(out.str(),
                Catch::Matchers::ContainsSubstring(
                  "first on 77d2f; said once per script"));
