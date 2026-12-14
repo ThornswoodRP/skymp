@@ -1110,7 +1110,8 @@ export class RemoteServer extends ClientListener {
                 }
                 : undefined,
               loadOrder,
-              { minutes: 0, seconds: 0, hours: this.controller.lookupListener(TimeService).getTime().newGameHourValue },
+              // The server's clock comes as the game connects, before any actor (#9083).
+              { minutes: 0, seconds: 0, hours: this.controller.lookupListener(TimeService).getTime()?.newGameHourValue ?? 0 },
               initialInventory,
               lightLoadOrder
             );

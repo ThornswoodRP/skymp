@@ -5,6 +5,7 @@
 #include "WorldState.h"
 #include "libespm/espm.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <iterator>
@@ -488,6 +489,154 @@ std::map<espm::ActorValue, float> AddsFromNames(
     it = it->second == 0.f ? adds.erase(it) : std::next(it);
   }
   return adds;
+}
+
+std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
+                                                  uint32_t raceId)
+{
+  auto& browser = worldState.GetEspm().GetBrowser();
+  auto& cache = worldState.GetEspmCache();
+  const auto lookup = browser.LookupById(raceId);
+  const auto race = espm::Convert<espm::RACE>(lookup.rec);
+  if (!race) {
+    return {};
+  }
+  auto data = race->GetData(cache);
+  if (data.attacks.empty() && data.attackRace) {
+    const auto attackLookup =
+      browser.LookupById(lookup.ToGlobalId(data.attackRace));
+    const auto attackRace = espm::Convert<espm::RACE>(attackLookup.rec);
+    if (!attackRace) {
+      return {};
+    }
+    data = attackRace->GetData(cache);
+  }
+  return data.attacks;
+}
+
+std::optional<espm::RACE::Data::Attack> AttackOf(const MpActor& aggressor,
+                                                 const HitData& hit)
+{
+  WorldState* worldState = aggressor.GetParent();
+  if (!hit.attackEvent || hit.attackEvent->empty() || !worldState ||
+      !worldState->HasEspm() || IsBowOrCrossbowShot(*worldState, hit)) {
+    return std::nullopt;
+  }
+  const auto& named = *hit.attackEvent;
+  for (auto& attack : RaceAttacks(*worldState, aggressor.GetRaceId())) {
+    if (attack.event.size() != named.size() ||
+        !std::equal(attack.event.begin(), attack.event.end(), named.begin(),
+                    [](unsigned char a, unsigned char b) {
+                      return std::tolower(a) == std::tolower(b);
+                    })) {
+      continue;
+    }
+    using Race = espm::RACE::Data;
+    const bool bash = (attack.flags & Race::kAttackBash) != 0;
+    const bool power = (attack.flags & Race::kAttackPower) != 0;
+    if (bash != hit.isBashAttack || power != hit.isPowerAttack) {
+      return std::nullopt;
+    }
+    return attack;
+  }
+  return std::nullopt;
+}
+
+bool AttackSwingsHand(const espm::RACE::Data::Attack& attack, size_t hand)
+{
+  std::string event = attack.event;
+  std::transform(event.begin(), event.end(), event.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  if (event.find("dualwield") != std::string::npos) {
+    return true;
+  }
+  const bool left = (attack.flags & espm::RACE::Data::kAttackLeft) != 0;
+  return hand == (left ? 0 : 1);
+}
+
+bool IsBowOrCrossbowShot(WorldState& worldState, const HitData& hit)
+{
+  if (hit.isBashAttack || !worldState.HasEspm()) {
+    return false;
+  }
+  const auto weapon = espm::Convert<espm::WEAP>(
+    worldState.GetEspm().GetBrowser().LookupById(hit.source).rec);
+  if (!weapon) {
+    return false;
+  }
+  const auto dnam = weapon->GetData(worldState.GetEspmCache()).weapDNAM;
+  return dnam &&
+    (dnam->animType == espm::WEAP::AnimType::Bow ||
+     dnam->animType == espm::WEAP::AnimType::Crossbow);
+}
+
+espm::LookupResult ShotAmmo(const MpActor& aggressor, const HitData& hit)
+{
+  WorldState* worldState = aggressor.GetParent();
+  if (!worldState || !IsBowOrCrossbowShot(*worldState, hit)) {
+    return {};
+  }
+  auto& browser = worldState->GetEspm().GetBrowser();
+  const auto& equipment = aggressor.GetEquipment();
+  for (const auto& entry : equipment.inv.entries) {
+    if (entry.GetWorn() == Inventory::Worn::None) {
+      continue;
+    }
+    auto lookup = browser.LookupById(entry.baseId);
+    if (lookup.rec && lookup.rec->GetType() == espm::AMMO::kType) {
+      return lookup;
+    }
+  }
+  return {};
+}
+
+float ReferenceScale(const MpActor& actor)
+{
+  WorldState* worldState = actor.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return 1.f;
+  }
+  // A reference the plugins place keeps its record's scale; one the server
+  // makes (a person, a spawned NPC) has none.
+  const auto placed = espm::Convert<espm::ACHR>(
+    worldState->GetEspm().GetBrowser().LookupById(actor.GetFormId()).rec);
+  return placed ? placed->GetData(worldState->GetEspmCache()).scale : 1.f;
+}
+
+float Scale(const MpActor& actor)
+{
+  WorldState* worldState = actor.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return 1.f;
+  }
+  auto& browser = worldState->GetEspm().GetBrowser();
+  auto& cache = worldState->GetEspmCache();
+
+  struct Body
+  {
+    bool isFemale = false;
+    float height = 1.f;
+  };
+  const auto body = EvaluateTemplateNoThrow<espm::NPC_::UseTraits>(
+    worldState, actor.GetBaseId(), actor.GetTemplateChain(),
+    [](const auto&, const auto& npcData) {
+      return Body{ npcData.isFemale, npcData.height };
+    },
+    nullptr);
+  bool isFemale = body ? body->isFemale : false;
+  const float height = body ? body->height : 1.f;
+  if (const auto appearance = actor.GetAppearance()) {
+    isFemale = appearance->isFemale;
+  }
+
+  float raceHeight = 1.f;
+  if (const auto race = espm::Convert<espm::RACE>(
+        browser.LookupById(actor.GetRaceId()).rec)) {
+    const auto data = race->GetData(cache);
+    raceHeight = isFemale ? data.femaleHeight : data.maleHeight;
+  }
+
+  return ReferenceScale(actor) * raceHeight * height;
 }
 
 }

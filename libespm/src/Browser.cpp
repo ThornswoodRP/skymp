@@ -3,9 +3,11 @@
 #include "libespm/ARMO.h"
 #include "libespm/CELL.h"
 #include "libespm/COBJ.h"
+#include "libespm/COLL.h"
 #include "libespm/CellOrGridPos.h"
 #include "libespm/CompressedFieldsCache.h"
 #include "libespm/FACT.h"
+#include "libespm/GMST.h"
 #include "libespm/GroupDataInternal.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
@@ -51,6 +53,8 @@ struct Browser::Impl
   std::vector<const RecordHeader*> constructibleObjects;
   std::vector<const RecordHeader*> idles;
   std::vector<const RecordHeader*> keywords;
+  // THORNSWOOD (Thornswood #9077).
+  std::vector<const RecordHeader*> collisionLayers;
   std::vector<const RecordHeader*> locations;
   std::vector<const RecordHeader*> factions;
   std::vector<const RecordHeader*> quests;
@@ -59,6 +63,9 @@ struct Browser::Impl
   std::vector<const RecordHeader*> navmeshRecords;
   // THORNSWOOD (Thornswood #8935). Exterior cells' terrain.
   std::vector<const RecordHeader*> lands;
+  // THORNSWOOD (Thornswood #9063). Game settings, which the server's damage
+  // formula reads by editor id (WorldState::GetGameSetting).
+  std::vector<const RecordHeader*> gameSettings;
   std::array<uint32_t, 256> highestLocalId{};
 
   GroupStack grStack;
@@ -137,6 +144,9 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, espm::IDLE::kType)) {
     return pImpl->idles;
   }
+  if (!std::strcmp(type, espm::COLL::kType)) {
+    return pImpl->collisionLayers;
+  }
   if (!std::strcmp(type, espm::KYWD::kType)) {
     return pImpl->keywords;
   }
@@ -161,10 +171,13 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, "LAND")) {
     return pImpl->lands;
   }
+  if (!std::strcmp(type, espm::GMST::kType)) {
+    return pImpl->gameSettings;
+  }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
-    "COBJ, IDLE, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
-    "NAVM and LAND records");
+    "COBJ, IDLE, COLL, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
+    "NAVM, LAND and GMST records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -294,6 +307,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
       pImpl->keywords.push_back(recHeader);
     }
 
+    if (utils::Is<espm::COLL>(t)) {
+      pImpl->collisionLayers.push_back(recHeader);
+    }
+
     if (utils::Is<espm::LCTN>(t)) {
       pImpl->locations.push_back(recHeader);
     }
@@ -307,6 +324,9 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
     }
     if (t == "LAND") {
       pImpl->lands.push_back(recHeader);
+    }
+    if (utils::Is<espm::GMST>(t)) {
+      pImpl->gameSettings.push_back(recHeader);
     }
     if (utils::Is<espm::NAVM>(t)) {
       auto nvnm = reinterpret_cast<const NAVM*>(recHeader);

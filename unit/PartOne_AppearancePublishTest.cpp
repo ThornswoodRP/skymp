@@ -32,6 +32,7 @@ TEST_CASE("Owner still receives an unpublished actor so the race menu can run",
 {
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
   partOne.CreateActor(0xff000ABC, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
   auto& actor = partOne.worldState.GetFormAt<MpActor>(0xff000ABC);
   REQUIRE_FALSE(actor.HasStoredAppearance());

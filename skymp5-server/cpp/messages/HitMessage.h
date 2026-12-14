@@ -3,6 +3,7 @@
 #include "MsgType.h"
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -30,7 +31,8 @@ struct HitMessage : public MessageBase<HitMessage>
         .Serialize("projectile", projectile)
         .Serialize("source", source)
         .Serialize("target", target)
-        .Serialize("killMoves", killMoves);
+        .Serialize("killMoves", killMoves)
+        .Serialize("attackEvent", attackEvent);
     }
 
     uint32_t aggressor = 0;
@@ -47,6 +49,13 @@ struct HitMessage : public MessageBase<HitMessage>
     // server plays the first that fits only when the hit's death goes
     // through.
     std::optional<std::vector<uint32_t>> killMoves;
+    // Thornswood #9063. The attack the blow was struck with: the event of
+    // the attacker's last attack its game started (attackStart,
+    // attackPowerStartForward, bashStart, attackStart1HMSwipe...), which is
+    // also the attack's name among its race's attacks (RACE ATKE). The
+    // server takes the attack's damage multiplier and hand from that race's
+    // record. A server NPC's swing carries the event the server played.
+    std::optional<std::string> attackEvent;
   };
 
   Data data;

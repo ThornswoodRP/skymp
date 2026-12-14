@@ -1271,6 +1271,7 @@ Inventory MpActor::GetInventoryWithBenchStock()
       // carrying its days left in a chest above all, so it is shown too.
       Inventory::Entry unnamed = entry;
       unnamed.name.reset();
+      unnamed.owner.reset(); // Thornswood #9080, as TakeableCount
       if (!entry.count ||
           !unnamed.EqualExceptCount(Inventory::Entry(entry.baseId, 1))) {
         continue;

@@ -7,6 +7,7 @@
 #include "BOOK.h"
 #include "CELL.h"
 #include "COBJ.h"
+#include "COLL.h"
 #include "CONT.h"
 #include "DOOR.h"
 #include "ENCH.h"

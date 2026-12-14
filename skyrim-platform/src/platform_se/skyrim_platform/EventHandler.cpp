@@ -7,8 +7,12 @@
 #include "GameplayMenuUnpaused.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
+#include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
 #include "TickHandler.h"
+#include <chrono>
+#include <mutex>
+#include <string>
 
 namespace {
 inline void SendEvent(const char* eventName)
@@ -19,6 +23,23 @@ inline void SendEvent(const char* eventName)
 inline void SendEvent(const char* eventName, const Napi::Object& obj)
 {
   EventsApi::SendEvent(eventName, { obj });
+}
+
+// The target's active effect with this unique id, or null. The list is null
+// for an actor with no middle-high process.
+RE::ActiveEffect* FindActiveEffect(RE::Actor* target, uint16_t uniqueId)
+{
+  auto* magicTarget = target ? target->AsMagicTarget() : nullptr;
+  auto* list = magicTarget ? magicTarget->GetActiveEffectList() : nullptr;
+  if (!list || uniqueId == 0) {
+    return nullptr;
+  }
+  for (RE::ActiveEffect* eff : *list) {
+    if (eff && eff->usUniqueID == uniqueId) {
+      return eff;
+    }
+  }
+  return nullptr;
 }
 }
 
@@ -167,6 +188,7 @@ EventResult EventHandler::ProcessEvent(
     uint32_t baseMagicEffectId = 0;
     uint32_t casterRefrId = 0;
     uint32_t targetRefrId = 0;
+    uint16_t uniqueId = 0;
     bool isApplied = false;
   };
 
@@ -175,26 +197,29 @@ EventResult EventHandler::ProcessEvent(
     event->caster.get() ? event->caster.get()->GetFormID() : 0;
   effectData.targetRefrId =
     event->target.get() ? event->target.get()->GetFormID() : 0;
+  effectData.uniqueId = event->activeEffectUniqueID;
   effectData.isApplied = event->isApplied;
 
   RE::Actor* targetActor =
     event->target.get() ? event->target.get()->As<RE::Actor>() : nullptr;
 
-  if (targetActor) {
-    for (RE::ActiveEffect* eff :
-         *targetActor->AsMagicTarget()->GetActiveEffectList()) {
-      if (eff->usUniqueID == event->activeEffectUniqueID) {
-        // THORNSWOOD PATCH (Thornswood #2848): how long it holds, before
-        // it has run (CastDurationsGame.h).
-        if (event->isApplied) {
-          CastDurationsGame::OnEffectStart(targetActor, eff);
-        }
-        auto baseMagicEffect = eff->GetBaseObject();
-        effectData.baseMagicEffectId =
-          baseMagicEffect ? baseMagicEffect->formID : 0;
-        break;
-      }
+  // Thornswood #9073 (upstream SkyMP 763): the game sends both halves of
+  // this event from the effect's own update (SkyrimSE 1.6.1170 id 34092,
+  // reached from ActiveEffect::Dispel id 34061 and the magic target's
+  // update id 34527), after Finish and before the target's update takes
+  // the effect off its list, so the effect is still found here by its
+  // unique id. An actor with no middle-high process has no list at all:
+  // that was a null dereference.
+  RE::ActiveEffect* found = FindActiveEffect(targetActor, effectData.uniqueId);
+  if (found) {
+    // THORNSWOOD PATCH (Thornswood #2848): how long it holds, before
+    // it has run (CastDurationsGame.h).
+    if (event->isApplied) {
+      CastDurationsGame::OnEffectStart(targetActor, found);
     }
+    auto baseMagicEffect = found->GetBaseObject();
+    effectData.baseMagicEffectId =
+      baseMagicEffect ? baseMagicEffect->formID : 0;
   }
 
   if (effectData.baseMagicEffectId == 0) {
@@ -226,6 +251,20 @@ EventResult EventHandler::ProcessEvent(
     AddObjProperty(&obj, "effect", baseMagicEffect, "MagicEffect");
     AddObjProperty(&obj, "caster", casterRefr, "ObjectReference");
     AddObjProperty(&obj, "target", targetRefr, "ObjectReference");
+
+    // Thornswood #9073 (upstream SkyMP 1553): the effect itself, found again
+    // by its unique id now that the event is delivered, so the object never
+    // stands for an effect the target no longer has. Null once it is gone,
+    // which is usual for effectFinish: the target's update drops a finished
+    // effect in the frame it finished.
+    RE::ActiveEffect* activeEffect = FindActiveEffect(
+      targetRefr ? targetRefr->As<RE::Actor>() : nullptr, effectData.uniqueId);
+    if (activeEffect &&
+        activeEffect->GetBaseObject() != baseMagicEffect) {
+      activeEffect = nullptr;
+    }
+    obj.Set("activeEffect",
+            CreateObject(env, "ActiveMagicEffect", activeEffect));
 
     if (effectData.isApplied) {
       SendEvent("effectStart", obj);
@@ -388,11 +427,31 @@ EventResult EventHandler::ProcessEvent(
     return EventResult::kContinue;
   }
 
+  auto oldContainerId = event->oldContainer;
+  auto newContainerId = event->newContainer;
+
+  // Thornswood #9069: only a change of the person's own pack reaches the
+  // scripts. See PersonContainerChanges.h.
+  if (!PersonContainerChanges::Involves(oldContainerId, newContainerId)) {
+    static std::mutex leftOutMutex;
+    static PersonContainerChanges::LeftOut leftOut;
+    std::string line;
+    {
+      std::lock_guard lock(leftOutMutex);
+      line = leftOut.Add(static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count()));
+    }
+    if (!line.empty()) {
+      spdlog::info("{}", line);
+    }
+    return EventResult::kContinue;
+  }
+
   auto refr = event->reference.get().get();
   auto refrId = refr ? refr->GetFormID() : 0;
 
-  auto oldContainerId = event->oldContainer;
-  auto newContainerId = event->newContainer;
   auto baseObjId = event->baseObj;
   auto itemCount = event->itemCount;
   auto uniqueID = event->uniqueID;

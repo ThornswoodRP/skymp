@@ -75,6 +75,9 @@ void PushTintMask(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
 void PushWornState(IVM* vm, StackID stackId, RE::StaticFunctionTag*, bool worn,
                    bool wornLeft);
 
+void PushOwnerState(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
+                    int32_t ownerId);
+
 void AddItemEx(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
                RE::TESObjectREFR* containerRefr, RE::TESForm* item,
                int32_t countDelta, float health,

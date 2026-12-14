@@ -9,6 +9,48 @@
 
 #include <fmt/format.h>
 
+// Thornswood #9073 (upstream SkyMP 413): the selfId a sendPapyrusEvent hook
+// sees, the reference the event's receiver stands for. It was the receiver's
+// own form id only when the receiver was a reference, and 0 for everything
+// else, so an event sent to a script on an alias or an active effect (sleep,
+// menu and other registered events go to such scripts, not to the player)
+// never matched a filter of 0x14: add(handler, 0x14, 0x14, "OnSleepStop")
+// ran nothing while add(handler, 0, 0x14, ...) did. A reference alias stands
+// for the reference it holds now (0 when empty), an active effect for its
+// target; a quest or any other form is no reference and stays 0.
+static uint32_t PapyrusEventSelfId(VM* vm, RE::VMHandle handle)
+{
+  auto policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+  if (!policy) {
+    return 0;
+  }
+
+  for (auto type : { RE::FormType::ActorCharacter, RE::FormType::Reference }) {
+    if (policy->HandleIsType(static_cast<RE::VMTypeID>(type), handle)) {
+      auto refr = policy->GetObjectForHandle(type, handle);
+      return refr ? refr->GetFormID() : 0;
+    }
+  }
+
+  if (policy->HandleIsType(RE::BGSRefAlias::VMTYPEID, handle)) {
+    auto alias = static_cast<RE::BGSRefAlias*>(
+      policy->GetObjectForHandle(RE::BGSRefAlias::VMTYPEID, handle));
+    auto refr = alias ? alias->GetReference() : nullptr;
+    return refr ? refr->GetFormID() : 0;
+  }
+
+  if (policy->HandleIsType(RE::ActiveEffect::VMTYPEID, handle)) {
+    auto effect = static_cast<RE::ActiveEffect*>(
+      policy->GetObjectForHandle(RE::ActiveEffect::VMTYPEID, handle));
+    auto refr = effect && effect->target
+      ? effect->target->GetTargetStatsObject()
+      : nullptr;
+    return refr ? refr->GetFormID() : 0;
+  }
+
+  return 0;
+}
+
 /**
  * Send Event hook
  */
@@ -36,19 +78,7 @@ void OnSendEventEnter(GumInvocationContext* ic)
 
   auto vm = VM::GetSingleton();
 
-  uint32_t selfId = 0;
-
-  auto policy = vm->GetObjectHandlePolicy();
-  if (policy) {
-    if (auto actor =
-          policy->GetObjectForHandle(RE::FormType::ActorCharacter, handle)) {
-      selfId = actor->GetFormID();
-    }
-    if (auto refr =
-          policy->GetObjectForHandle(RE::FormType::Reference, handle)) {
-      selfId = refr->GetFormID();
-    }
-  }
+  uint32_t selfId = PapyrusEventSelfId(vm, handle);
 
   auto eventNameStr = std::string(*eventName);
   *EnterTold(ic) = true;

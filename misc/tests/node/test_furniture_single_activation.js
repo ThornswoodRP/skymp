@@ -90,6 +90,12 @@ function yes(name, condition) { if (condition) { pass++; console.log('PASS ' + n
   const craft = fixture(40, true); craft.press(); craft.answer(); await craft.flush();
   yes('an accepted crafting bench still processes once through the same server answer', craft.calls.length === 1 && craft.calls[0].defaultOnly === true);
   craft.stand(); await craft.flush();
+  // Thornswood #9072 (upstream issue 1609): a bench the server refuses, for
+  // instance one a script blocked, is not used. The server's half is
+  // unit/BlockedFurnitureTest.cpp.
+  const refusedBench = fixture(40, true, false, 0, false, true); refusedBench.press(); await refusedBench.flush();
+  yes('a crafting bench loaded with its cell waits for the server, and a refused press has no native default effect',
+      refusedBench.blocked() && refusedBench.calls.length === 0 && refusedBench.sent.length === 1);
   const lever = fixture(24); lever.press();
   yes('an ordinary activator keeps its existing local default processing', !lever.blocked() && lever.calls.length === 1 && lever.calls[0].defaultOnly === false);
   const locked = fixture(28, false, true); locked.press();

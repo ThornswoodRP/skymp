@@ -195,7 +195,9 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   REQUIRE(ac.GetEquipment().inv.entries.size() == 1);
   REQUIRE(ac.GetEquipment().inv.entries[0].name == std::nullopt);
   // Thornswood #8432: times a Nord person's One-Handed 20, 1 + 20 / 200.
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == Catch::Approx(4.4f));
+  // Thornswood #9063: landing on a person, times Expert's 1.5.
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(4.4f * 1.5f));
 
   // A real masterwork dagger at 85%, reported at 120%: masterwork at its
   // real 85% (Thornswood #8611: 3.75% less), never the 120% it claimed.
@@ -205,7 +207,7 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   REQUIRE(ac.GetEquipment().inv.entries[0].name ==
           "Iron Dagger (Masterwork) (85%)");
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-          Catch::Approx(4.4f * 1.1f * 0.9625f));
+          Catch::Approx(4.4f * 1.1f * 0.9625f * 1.5f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

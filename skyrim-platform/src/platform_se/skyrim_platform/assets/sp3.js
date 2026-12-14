@@ -108,12 +108,34 @@
       sp = {};
     }
 
+    // The class for a type name as Papyrus spells it, or undefined.
+    const classFor = (typeName) => {
+      if (typeof typeName !== "string" || typeName === "") {
+        return undefined;
+      }
+      const ctor = sp[typeName] || sp[prettifyUpperCase(typeName)];
+      return typeof ctor === "function" ? ctor : undefined;
+    };
+
     // Helper: Wraps a raw object with its class prototype
-    const wrapObject = (obj) => {
+    // Thornswood #9073 (upstream SkyMP 2489): an array of objects (Quest's
+    // getAliases, Actor's getFactions) was wrapped as one object of no class
+    // and threw "ctor is not a constructor". Each element is wrapped by its
+    // own type, or by the array's element type when the platform has no class
+    // for its own (a script attached to it). A type with no class at all
+    // leaves the object as it came instead of throwing.
+    const wrapObject = (obj, fallbackType) => {
       if (obj === null || typeof obj !== "object") {
         return obj;
       }
-      const ctor = sp[obj._sp3ObjectType];
+      if (Array.isArray(obj)) {
+        const elementType = obj._sp3ObjectType;
+        return obj.map(element => wrapObject(element, elementType));
+      }
+      const ctor = classFor(obj._sp3ObjectType) || classFor(fallbackType);
+      if (!ctor) {
+        return obj;
+      }
       const resWithClass = Object.create(ctor.prototype);
       assign(resWithClass, obj);
       return resWithClass;
@@ -132,7 +154,8 @@
 
             return new Promise((resolve, reject) => {
               resWithoutClass.then((res) => {
-                if (res !== null && typeof res === "object" && tmp) {
+                if (res !== null && typeof res === "object" && tmp &&
+                    res._sp3ObjectType === undefined) {
                   res._sp3ObjectType = tmp;
                 }
                 resolve(wrapObject(res));
