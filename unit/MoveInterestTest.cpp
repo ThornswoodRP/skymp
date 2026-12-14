@@ -95,11 +95,11 @@ TEST_CASE("A far person is sent a share of the moves, a near one all, and "
   GiveStoredAppearance(partOne.worldState.GetFormAt<MpActor>(0xff00BBBB));
   partOne.SetUserActor(2, 0xff00BBBB);
 
-  auto& far = partOne.worldState.GetFormAt<MpActor>(0xff00BBBB);
-  REQUIRE(std::find(far.GetActorListeners().begin(),
-                    far.GetActorListeners().end(),
+  auto& distant = partOne.worldState.GetFormAt<MpActor>(0xff00BBBB);
+  REQUIRE(std::find(distant.GetActorListeners().begin(),
+                    distant.GetActorListeners().end(),
                     &partOne.worldState.GetFormAt<MpActor>(0xff000ABC)) !=
-          far.GetActorListeners().end());
+          distant.GetActorListeners().end());
   REQUIRE(MoveInterest::SkipFactor(5000.f * 5000.f, false) == 3);
 
   uint32_t clientSeq = 0;
