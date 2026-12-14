@@ -219,6 +219,28 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
   set_tests_properties(crash_reporting PROPERTIES TIMEOUT 120)
 
+  # Hook scripts on the game thread (Thornswood #9057): the same files the
+  # game's SkyrimPlatform is built from, with QuickJS, many threads at once.
+  find_package(qjs CONFIG REQUIRED)
+  set(hook_dir "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+  add_executable(hook-scripts-test
+    "${CMAKE_SOURCE_DIR}/misc/tests/hook_scripts_test.cpp"
+    "${hook_dir}/HookCore.cpp"
+    "${hook_dir}/QuickJSHookEngine.cpp"
+    "${hook_dir}/HooksStorage.cpp"
+    "${hook_dir}/HookFilter.cpp"
+    "${hook_dir}/HookPattern.cpp"
+  )
+  # The folder above the sources, not the sources' own: there ConsoleApi.h
+  # would stand in for the SDK's consoleapi.h that Windows.h reads (Windows
+  # file names ignore case), and it pulls in Node's headers.
+  target_include_directories(hook-scripts-test PRIVATE "${hook_dir}/..")
+  find_package(Threads REQUIRED)
+  target_link_libraries(hook-scripts-test PRIVATE qjs Threads::Threads)
+  apply_default_settings(TARGETS hook-scripts-test)
+  add_test(NAME hook_scripts COMMAND hook-scripts-test)
+  set_tests_properties(hook_scripts PROPERTIES TIMEOUT 120)
+
   # This contract runner must not use unit/main.cpp, which loads game plugins.
   add_executable(save-capability-test "${CMAKE_SOURCE_DIR}/misc/tests/save_capability_test.cpp")
   target_link_libraries(save-capability-test PRIVATE viet)
