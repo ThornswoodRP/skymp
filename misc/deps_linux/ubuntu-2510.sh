@@ -80,3 +80,6 @@ echo Will now run the installation command, please check it and confirm
 set -x  # this will print the list that we're going to install
 sudo apt-get install $APT_ARGS $packages
 npm install -g yarn
+
+# PowerShell, for the tests that run a .ps1 (install-pwsh.sh).
+sudo misc/deps_linux/install-pwsh.sh
