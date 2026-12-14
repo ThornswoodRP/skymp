@@ -13,7 +13,17 @@ void BrowserApiNirnLab::HandleSkseMessage(
 {
   logger::info("skse message type {}", a_msg->type);
   NL::UI::Settings settings{};
+  // THORNSWOOD PATCH. DevTools only in a debug build (Thornswood #9067), as
+  // the Tilted browser already does (MyChromiumApp.cpp, #919). Every client
+  // runs on NirnLab when the collection is installed, and this opened the
+  // game browser's DevTools on 127.0.0.1:9000 in release builds, where any
+  // program on the machine could drive the page. CEF opens no DevTools
+  // server for port 0.
+#ifdef DEBUG
   settings.remoteDebuggingPort = 9000;
+#else
+  settings.remoteDebuggingPort = 0;
+#endif
   // settings....mainmenu = false;
   NL::UI::SKSELoader::ProcessSKSEMessage(a_msg, &settings);
 }
