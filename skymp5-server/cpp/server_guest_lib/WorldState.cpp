@@ -170,6 +170,8 @@ struct WorldState::Impl
   std::unordered_set<uint32_t> npcPlacementExclusions;
   // Thornswood #8886. See SetServerMadeNpcPlacements.
   std::unordered_set<uint32_t> serverMadeNpcPlacements;
+  // Thornswood #9060. See FirstAskForMissingScript.
+  std::unordered_set<CIString, CIHash, CIEqual> missingScriptsSaid;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
   {
@@ -1880,6 +1882,13 @@ espm::Loader& WorldState::GetEspm() const
     throw std::runtime_error("No espm attached");
   }
   return *espm;
+}
+
+bool WorldState::FirstAskForMissingScript(const std::string& scriptName)
+{
+  return pImpl->missingScriptsSaid
+    .insert(CIString{ scriptName.begin(), scriptName.end() })
+    .second;
 }
 
 bool WorldState::HasEspm() const

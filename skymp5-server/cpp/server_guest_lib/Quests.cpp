@@ -617,8 +617,11 @@ void QuestGameObject::AttachQuestScripts()
   for (auto& script : scriptData.scripts) {
     auto missing = FindMissingScript(vm, script.scriptName);
     if (!missing.empty()) {
-      spdlog::warn("{}: script '{}' not found in the script storage",
-                   GetStringID(), missing);
+      if (worldState.FirstAskForMissingScript(missing)) {
+        spdlog::warn("{}: script '{}' not found in the script storage "
+                     "(said once per script)",
+                     GetStringID(), missing);
+      }
       continue;
     }
     infos.push_back(
@@ -644,8 +647,11 @@ void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
     for (auto& script : aliasScripts.scriptData.scripts) {
       auto missing = FindMissingScript(vm, script.scriptName);
       if (!missing.empty()) {
-        spdlog::warn("{}: script '{}' not found in the script storage",
-                     alias.GetStringID(), missing);
+        if (worldState.FirstAskForMissingScript(missing)) {
+          spdlog::warn("{}: script '{}' not found in the script storage "
+                       "(said once per script)",
+                       alias.GetStringID(), missing);
+        }
         continue;
       }
       infos.push_back({ script.scriptName,
