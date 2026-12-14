@@ -8,6 +8,7 @@
 #include "MessageBase.h"
 #include "MpChangeForms.h"
 #include "MpForm.h"
+#include "Primitive.h"
 #include "libespm/Loader.h"
 #include <chrono>
 #include <functional>
@@ -96,10 +97,11 @@ public:
   static const char* Type() { return "ObjectReference"; }
   const char* GetFormType() const override { return "ObjectReference"; }
 
-  MpObjectReference(
-    const LocationalData& locationalData, const FormCallbacks& callbacks,
-    uint32_t baseId, std::string baseType,
-    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt);
+  MpObjectReference(const LocationalData& locationalData,
+                    const FormCallbacks& callbacks, uint32_t baseId,
+                    std::string baseType,
+                    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt,
+                    Primitive::Shape primitiveShape = Primitive::Shape::Box);
 
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
@@ -173,7 +175,7 @@ public:
                                 bool value);
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
-  void SetPrimitive(const NiPoint3& boundsDiv2);
+  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.

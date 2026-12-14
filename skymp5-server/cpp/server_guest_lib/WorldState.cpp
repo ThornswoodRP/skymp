@@ -101,6 +101,9 @@ struct WorldState::Impl
 {
   WorldGround ground;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
+  // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
+  // attached plugins, read once.
+  std::optional<std::set<uint32_t>> personTriggerLayers;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -231,6 +234,7 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   pImpl->placedActorIds.reset();
   pImpl->placedActorsByBase.reset();
   pImpl->spellcastingRobes.reset();
+  pImpl->personTriggerLayers.reset();
 }
 
 const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
@@ -1012,8 +1016,17 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     return false;
   }
 
+  // THORNSWOOD (Thornswood #9077). Only a volume the game fires
+  // OnTriggerEnter for when a person walks in is a trigger here. The rest
+  // (a bookshelf's or a mannequin's click volume on L_NONCOLLIDABLE, a dead
+  // body zone, a primitive on furniture or a container) never was one.
+  if (data.boundsDiv2 && !pImpl->personTriggerLayers) {
+    pImpl->personTriggerLayers = Primitive::PersonTriggerLayers(br);
+  }
   std::optional<NiPoint3> primitiveBoundsDiv2;
-  if (data.boundsDiv2) {
+  if (data.boundsDiv2 &&
+      Primitive::FiresForPeople(t, data.collisionLayer,
+                                *pImpl->personTriggerLayers)) {
     primitiveBoundsDiv2 =
       NiPoint3(data.boundsDiv2[0], data.boundsDiv2[1], data.boundsDiv2[2]);
   }
@@ -1030,7 +1043,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   if (!isNpc) {
     auto placed = std::make_unique<MpObjectReference>(
       formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
-      primitiveBoundsDiv2);
+      primitiveBoundsDiv2, static_cast<Primitive::Shape>(data.primitiveType));
     if (heldDisabled) {
       placed->PrepareInitiallyDisabled();
     }

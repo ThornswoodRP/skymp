@@ -178,12 +178,6 @@ struct ScriptState
   std::map<std::string, std::shared_ptr<ScriptVariablesHolder>> varHolders;
 };
 
-struct PrimitiveData
-{
-  NiPoint3 boundsDiv2;
-  GeoProc::GeoPolygonProc polygonProc;
-};
-
 struct MpObjectReference::Impl
 {
 public:
@@ -191,7 +185,7 @@ public:
   bool scriptsInited = false;
   std::unique_ptr<ScriptState> scriptState;
   AnimGraphHolder animGraphHolder;
-  std::optional<PrimitiveData> primitive;
+  std::optional<Primitive::Volume> primitive;
   bool teleportFlag = false;
   bool setPropertyCalled = false;
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
@@ -243,7 +237,7 @@ MpChangeForm MakeChangeForm(const LocationalData& locationalData)
 MpObjectReference::MpObjectReference(
   const LocationalData& locationalData_, const FormCallbacks& callbacks_,
   uint32_t baseId_, std::string baseType_,
-  std::optional<NiPoint3> primitiveBoundsDiv2)
+  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape)
   : callbacks(new FormCallbacks(callbacks_))
   , baseId(baseId_)
   , baseType(baseType_)
@@ -253,7 +247,7 @@ MpObjectReference::MpObjectReference(
   asObjectReference = this;
 
   if (primitiveBoundsDiv2)
-    SetPrimitive(*primitiveBoundsDiv2);
+    SetPrimitive(*primitiveBoundsDiv2, primitiveShape);
 }
 
 void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
@@ -395,7 +389,7 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
   if (pImpl->primitive && !IsDisabled()) {
-    return Primitive::IsInside(point, pImpl->primitive->polygonProc);
+    return Primitive::IsInside(point, *pImpl->primitive);
   }
   return false;
 }
@@ -996,20 +990,19 @@ void MpObjectReference::ForceSubscriptionsUpdate()
   everSubscribedOrListened = true;
 }
 
-void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2)
+void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
+                                     Primitive::Shape shape)
 {
-  // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the box is
-  // built from radians; passing degrees turned every trigger box by a
+  // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the volume
+  // is built from radians; passing degrees turned every trigger box by a
   // different wrong amount (about 67 degrees on the one upstream measured).
   static const float kDegreesToRadians = std::acos(-1.f) / 180.f;
   const NiPoint3& angle = GetAngle();
-  auto vertices = Primitive::GetVertices(
-    GetPos(),
-    { angle.x * kDegreesToRadians, angle.y * kDegreesToRadians,
-      angle.z * kDegreesToRadians },
-    boundsDiv2);
-  pImpl->primitive =
-    PrimitiveData{ boundsDiv2, Primitive::CreateGeoPolygonProc(vertices) };
+  pImpl->primitive = Primitive::CreateVolume(GetPos(),
+                                             { angle.x * kDegreesToRadians,
+                                               angle.y * kDegreesToRadians,
+                                               angle.z * kDegreesToRadians },
+                                             boundsDiv2, shape);
 }
 
 void MpObjectReference::UpdateHoster(uint32_t newHosterId)
