@@ -709,8 +709,13 @@ void MpActor::SetServerControlled(bool controlled)
       this, "serverNpcHealth", controlled ? "true" : "false");
     SendServerStateToObservers(message, true);
   }
-  if (controlled) {
+  // Thornswood #9055. Server control decides whom it may be paired with
+  // (MayPair): taken, it leaves the other server NPCs around it; given
+  // back, it joins them now, not at its next step into another cell.
+  if (controlled || changedOwnership) {
     ForceSubscriptionsUpdate();
+  }
+  if (controlled) {
     if (changedOwnership) {
       NetSendChangeValues(
         GetActorValues(), std::vector<espm::ActorValue>{ espm::ActorValue::Health });
@@ -1295,11 +1300,10 @@ namespace {
 void UnsubscribeOtherListeners(MpActor& actor)
 {
   std::vector<MpObjectReference*> others;
-  others.reserve(actor.GetListeners().size());
-  for (MpObjectReference* listener : actor.GetListeners()) {
-    // Objects stay on the list. Subscribe records flowers and doors on
-    // purpose so a later refresh does not send a second CreateActor.
-    if (listener != &actor && listener->AsActor()) {
+  // Objects stay paired: they were sent nothing, and a later refresh must
+  // not send them a second CreateActor. Only actor listeners are kept.
+  for (MpActor* listener : actor.GetActorListeners()) {
+    if (listener != &actor) {
       others.push_back(listener);
     }
   }

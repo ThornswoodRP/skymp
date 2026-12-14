@@ -381,8 +381,12 @@ public:
   void SetLockLatch(bool latch);
   bool HasLockLatch() const;
 
-  const std::set<MpObjectReference*>& GetListeners() const;
-  const std::set<MpObjectReference*>& GetEmitters() const;
+  // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
+  // Who hears this reference and whom it hears. Only a pairing with an actor
+  // listener is kept (GetActorListeners); the rest is read off the grid when
+  // asked, so each is a new set and the calls are not for a hot path.
+  std::set<MpObjectReference*> GetListeners() const;
+  std::set<MpObjectReference*> GetEmitters() const;
 
   // uses default reloot time if nullopt passed
   void RequestReloot(
@@ -494,8 +498,13 @@ private:
   void AddContainerObject(const espm::CONT::ContainerObject& containerObject,
                           std::map<uint32_t, uint32_t>* itemsToAdd);
   void InitScripts();
-  void MoveOnGrid(GridImpl<MpObjectReference*>& grid);
-  void InitListenersAndEmitters();
+  // The references in the 3 by 3 cells around the cell this one was last
+  // put in on the grid, as they are now, sorted; empty if it never was.
+  // Loads nothing.
+  std::vector<MpObjectReference*> NeighboursOfGridSpot() const;
+  static bool IsListenerOf(const MpObjectReference* emitter,
+                           const MpObjectReference* listener);
+  static bool MayPair(const MpObjectReference* a, const MpObjectReference* b);
   void SendOpenContainer(uint32_t refId);
   void CheckInteractionAbility(MpObjectReference& ac);
   bool IsLocationSavingNeeded() const;
@@ -512,11 +521,29 @@ private:
                                        float occupationReach);
 
   bool everSubscribedOrListened = false;
-  std::unique_ptr<std::set<MpObjectReference*>> listeners;
+
+  // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
+  // The actors that hear this reference, each once. This is the only record
+  // of a pairing: one with an object listener sends nothing and is kept
+  // nowhere, and whom an actor hears is read off the grid (GetEmitters).
+  // Every reference used to keep a set of its listeners and a set of its
+  // emitters besides, so each pairing of an actor with an object, every
+  // server NPC with every plugin reference near it among them, cost four
+  // set nodes on top of this array.
   std::vector<MpActor*> actorListenerArray;
 
-  // Should be empty for non-actor refs
-  std::unique_ptr<std::set<MpObjectReference*>> emitters;
+  // Where this reference was last put on the grid. It is kept when the
+  // reference leaves the grid (disabled, another cell or world), so the next
+  // subscriptions update knows whom it left, and a reference off the grid
+  // still knows whom it hears.
+  struct GridSpot
+  {
+    uint32_t worldOrCell = 0;
+    int16_t x = 0;
+    int16_t y = 0;
+  };
+  std::optional<GridSpot> gridSpot;
+  bool onGrid = false;
 
   // The following keys were originally formIds, but changed to pointers for
   // the sake of performance. Luckily, the server never releases objects, so

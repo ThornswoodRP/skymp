@@ -48,6 +48,7 @@ import { createScampServer } from "./scampNative";
 import { recordClientScripts } from "./gamemodeClientScripts";
 import { requireUncached } from "./gamemodeLoad";
 import { MetricsSystem, tickDurationHistogram, tickDurationSummary } from "./systems/metricsSystem";
+import { ServerStop } from "./serverStop";
 
 const setupStreams = (scampNative: any) => {
   class LogsStream {
@@ -178,6 +179,22 @@ const main = async () => {
 
   console.log(`Current process ID is ${pid}`);
 
+  // Thornswood #9056: asked to stop, the server writes every save and then
+  // ends (serverStop.ts). Each check runs between two ticks.
+  const stopper = ServerStop.inDataDir(settingsObject.dataDir, pid, {
+    log: console.log,
+    error: console.error,
+    exit: (code) => process.exit(code),
+  });
+  setInterval(() => {
+    if (stopper.askedByFile()) {
+      stopper.stop(server, "stop.json asked");
+    }
+  }, 500);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => stopper.stop(server, signal));
+  }
+
   // Each tick is timed only when /metrics can serve the times (Thornswood
   // #3181). Without metricsAuth nobody can read them, and on 22 Oct 2026 a
   // 120 s profile of the dev server with nobody on found the two timers, the
@@ -185,7 +202,7 @@ const main = async () => {
   // JavaScript thread was busy.
   const timeTicks = ui.metricsServed();
   (async () => {
-    while (1) {
+    while (!stopper.isStopping) {
       const endTimerHistogram = timeTicks ? tickDurationHistogram.startTimer() : null;
       const endTimerSummary = timeTicks ? tickDurationSummary.startTimer() : null;
       try {
@@ -207,7 +224,7 @@ const main = async () => {
     log(`Initialized ${system.systemName}`);
     if (system.updateAsync)
       (async () => {
-        while (1) {
+        while (!stopper.isStopping) {
           await new Promise((r) => setTimeout(r, 1));
           try {
             await system.updateAsync(ctx);

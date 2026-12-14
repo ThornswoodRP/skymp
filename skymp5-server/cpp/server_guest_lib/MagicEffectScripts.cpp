@@ -79,8 +79,11 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
   for (auto& script : scriptData.scripts) {
     auto missing = FindMissingScript(vm, script.scriptName);
     if (!missing.empty()) {
-      spdlog::warn("{}: script '{}' not found in the script storage",
-                   activeEffect->GetStringID(), missing);
+      if (worldState.FirstAskForMissingScript(missing)) {
+        spdlog::warn("{}: script '{}' not found in the script storage "
+                     "(said once per script)",
+                     activeEffect->GetStringID(), missing);
+      }
       continue;
     }
     infos.push_back({ script.scriptName,

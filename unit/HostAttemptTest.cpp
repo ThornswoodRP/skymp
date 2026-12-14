@@ -99,7 +99,14 @@ TEST_CASE("Hosted creature ownership ends with its host session",
       };
       auto emitter=std::make_unique<MpActor>(LocationalData{{1,1,1},{},FormDesc::Tamriel()},callbacks,0x1e7a4);
       p.worldState.AddForm(std::move(emitter),probe);
-      MpObjectReference::Subscribe(&p.worldState.GetFormAt<MpActor>(probe),&p.worldState.GetFormAt<MpActor>(incoming));
+      // Paired the way the server pairs, on the grid: whom an actor hears is
+      // read off the grid since Thornswood #9055.
+      auto& incomingActor=p.worldState.GetFormAt<MpActor>(incoming);
+      auto& probeActor=p.worldState.GetFormAt<MpActor>(probe);
+      incomingActor.ForceSubscriptionsUpdate();
+      probeActor.ForceSubscriptionsUpdate();
+      const auto& heard=probeActor.GetActorListeners();
+      REQUIRE(std::find(heard.begin(),heard.end(),&incomingActor)!=heard.end());
       p.SetUserActor(0,incoming);
       REQUIRE(called);
     }

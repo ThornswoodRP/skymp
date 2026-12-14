@@ -589,6 +589,8 @@ export interface LocationDiscoveryEvent {
   isVisible: boolean
   canTravelTo: boolean
   isShowAllHidden: boolean
+  // Thornswood #9059: the map marker reference that was found, 0 when the game could not be asked.
+  markerRefId: number
 }
 
 export interface ShoutAttackEvent {
@@ -1576,12 +1578,30 @@ export const enum SpriteEffects {
   FlipVertically = 2
 }
 
+// Thornswood #9057. hooks.<name>.add takes a hook script or a handler.
+//
+// A hook script is JavaScript source text that defines enter(ctx) and/or
+// leave(ctx). It runs on the game thread that sent the event, in a small
+// engine of its own, so the game never waits for the script thread. It sees
+// only its ctx, hooksStorage and the variables it declares itself (those keep
+// their values between events). Setting ctx.animEventName in enter changes
+// the event, and '' blanks it.
+//
+// A handler (an object with enter and/or leave) is told about the event after
+// the game has finished it, on the script thread, with the name the game got.
+// It cannot change the event.
 export declare namespace SendAnimationEventHook {
   class Context {
     readonly selfId: number
     animEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only: when the game finished the event, as Date.now() reads.
+    readonly time?: number
+    // Handlers only: the name the game sent, before any hook script changed
+    // or blanked it.
+    readonly originalEventName?: string
   }
 
   class LeaveContext extends Context {
@@ -1589,12 +1609,13 @@ export declare namespace SendAnimationEventHook {
   }
 
   class Handler {
-    enter(ctx: Context): void
-    leave(ctx: LeaveContext): void
+    enter?(ctx: Context): void
+    leave?(ctx: LeaveContext): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1606,14 +1627,20 @@ export declare namespace SendPapyrusEventHook {
     readonly papyrusEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only, as for sendAnimationEvent.
+    readonly time?: number
+    readonly originalEventName?: string
   }
 
   class Handler {
-    enter(ctx: Context): void
+    enter?(ctx: Context): void
+    leave?(ctx: Context): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1625,6 +1652,29 @@ export declare class Hooks {
 }
 
 export declare let hooks: Hooks
+
+// What the client tells its hook scripts and they tell it (Thornswood #9057).
+// Booleans, numbers and strings; setting undefined erases the key. Cleared
+// when the scripts are reloaded.
+export type HooksStorageValue = boolean | number | string
+
+export declare class HooksStorage {
+  get(key: string): HooksStorageValue | undefined
+  set(key: string, value: HooksStorageValue | undefined): void
+  has(key: string): boolean
+  erase(key: string): void
+  // In one step, as the client and a game thread may count the same key:
+  // add puts delta (default 1) on the number there and drops the key at 0 or
+  // below; take uses up one (true when there was one to take).
+  add(key: string, delta?: number): number
+  take(key: string): boolean
+  // append adds text to the end of the string there; pop returns what is
+  // there and erases it, in one step: lines a hook script hands the client.
+  append(key: string, text: string): void
+  pop(key: string): HooksStorageValue | undefined
+}
+
+export declare let hooksStorage: HooksStorage
 
 // status 0 means no answer came: error says why (httplib's error, such as
 // "Read" or "ConnectionTimeout", or the exception's message).
