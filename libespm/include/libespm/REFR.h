@@ -111,6 +111,8 @@ public:
     const LocationalData* loc = nullptr;
     const DoorTeleport* teleport = nullptr;
     const float* boundsDiv2 = nullptr;
+    // THORNSWOOD (Thornswood #9076). XPRM's shape, 1 (box) when absent.
+    uint32_t primitiveType = 1;
     uint32_t count = 0;
     uint8_t isParentActivationOnly = 0;
     std::vector<ActivationParentInfo> activationParents;

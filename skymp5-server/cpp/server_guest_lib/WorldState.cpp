@@ -1030,7 +1030,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   if (!isNpc) {
     auto placed = std::make_unique<MpObjectReference>(
       formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
-      primitiveBoundsDiv2);
+      primitiveBoundsDiv2, static_cast<Primitive::Shape>(data.primitiveType));
     if (heldDisabled) {
       placed->PrepareInitiallyDisabled();
     }
