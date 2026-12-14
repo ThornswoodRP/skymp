@@ -341,6 +341,18 @@ jobs:
             misc/tests/whole_file_write_test.cpp -o "$RUNNER_TEMP/whole-file-write-test"
           mkdir -p "$RUNNER_TEMP/whole-file-write-fixtures"
           "$RUNNER_TEMP/whole-file-write-test" "$RUNNER_TEMP/whole-file-write-fixtures"
+      - name: A save the game cannot write says where and why (Thornswood 9064)
+        shell: bash
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I savefile/include \
+            -c misc/tests/save_writer_error_test.cpp -o "$RUNNER_TEMP/save-writer-error-test.o"
+          g++ -std=c++17 -I savefile/include "$RUNNER_TEMP/save-writer-error-test.o" \
+            savefile/src/SFReader.cpp savefile/src/SFWriter.cpp savefile/src/SFStructure.cpp \
+            savefile/src/SFSeekerOfDifferences.cpp savefile/src/SFChangeFormNPC.cpp \
+            savefile/src/SFChangeFormACHR.cpp -lz -o "$RUNNER_TEMP/save-writer-error-test"
+          "$RUNNER_TEMP/save-writer-error-test" \
+            skyrim-platform/src/platform_se/skyrim_platform/assets/template.ess \
+            "$RUNNER_TEMP/save-writer-error-fixtures"
   # THE LIBRARY CACHE (Thornswood #2760). vcpkg keeps the libraries it
   # built in GitHub Packages, so the next build does not build them all
   # again, and the push build below, the one Thornswood records and ships,

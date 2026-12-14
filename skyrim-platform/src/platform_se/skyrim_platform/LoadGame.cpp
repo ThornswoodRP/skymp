@@ -118,9 +118,17 @@ void LoadGame::Run(std::shared_ptr<SaveFile_::SaveFile> save,
   // nothing, and the game has crashed on such a face (5 Oct 2026).
   save->CheckFormIdArrayPlugins();
 
+  // The path and the system's reason go into the message, so a Saves folder
+  // the game may not write (Controlled Folder Access) or a full disk says
+  // so where it is shown and logged (Thornswood #9064).
   auto name = g_saveFilePrefix + GenerateGuid();
-  if (!SaveFile_::Writer(save).CreateSaveFile(GetSaveFullPath(name))) {
-    throw std::runtime_error("CreateSaveFile failed");
+  const auto path = GetSaveFullPath(name);
+  SaveFile_::Writer writer(save);
+  if (!writer.CreateSaveFile(path)) {
+    const auto shown = path.u8string();
+    throw std::runtime_error("The game could not write its starting save " +
+                             std::string(shown.begin(), shown.end()) + ": " +
+                             writer.Error());
   }
 
   TESModPlatform::BlockMoveRefrToPosition(true);

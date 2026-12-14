@@ -7,15 +7,21 @@
 #include <iostream>
 #include <memory>
 #include <ostream>
+#include <string>
 
 namespace SaveFile_ {
 class Writer
 {
 public:
   Writer(std::shared_ptr<SaveFile> saveStructure);
+  // False when the file could not be opened or written; Error() then says
+  // which, with the system's reason.
   bool CreateSaveFile(const std::filesystem::path& path);
+  const std::string& Error() const { return error; }
 
 private:
+  std::string error;
+
   // The file, or while a compressed body is built, a memory buffer.
   std::ostream* writer = nullptr;
   std::ifstream ifstr;
