@@ -104,6 +104,10 @@ public:
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
   void PrepareFurniturePlacement(const std::string& marker);
+  // Thornswood #8917. A plugin reference placed initially disabled starts
+  // disabled, as every person's own game holds it, until a script enables
+  // it. Before it is added to the world, as PrepareFurniturePlacement.
+  void PrepareInitiallyDisabled();
 
   const NiPoint3& GetPos() const;
   const NiPoint3& GetAngle() const;

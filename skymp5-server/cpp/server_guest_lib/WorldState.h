@@ -513,13 +513,18 @@ private:
   // (forms, the deferred ChangeForms, the attach failures) calls it
   // (Thornswood #8316).
   void ForgetAllFormsOf(uint32_t formId);
+  // askedById: something asked for this one reference by its id
+  // (LookupFormById), not the cell streaming in around a person. Only then,
+  // or when it has a saved change form, is a reference placed initially
+  // disabled made, and it starts disabled (Thornswood #8917).
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,
-                        std::stringstream* optionalOutTrace = nullptr);
+                        std::stringstream* optionalOutTrace = nullptr,
+                        bool askedById = false);
 
-  bool LoadForm(uint32_t formId,
-                std::stringstream* optionalOutTrace = nullptr);
+  bool LoadForm(uint32_t formId, std::stringstream* optionalOutTrace = nullptr,
+                bool askedById = false);
   void TickSaveStorage(const std::chrono::system_clock::time_point& now);
   void TickSaveStorageImpl(const std::chrono::system_clock::time_point& now);
   void CheckSaveCompletionProgress() const;

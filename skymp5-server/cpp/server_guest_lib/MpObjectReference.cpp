@@ -273,6 +273,20 @@ void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
     Mode::NoRequestSave);
 }
 
+void MpObjectReference::PrepareInitiallyDisabled()
+{
+  if (GetParent()) {
+    throw std::logic_error(
+      "An initially disabled reference must be prepared before adding it to "
+      "the world");
+  }
+  // Not saved for this: a reference that is still as its plugin places it
+  // is made the same way after a restart. Enable saves it.
+  EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.isDisabled = true; },
+    Mode::NoRequestSave);
+}
+
 const NiPoint3& MpObjectReference::GetPos() const
 {
   return ChangeForm().position;

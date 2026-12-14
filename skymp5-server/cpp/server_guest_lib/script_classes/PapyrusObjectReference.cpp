@@ -859,9 +859,10 @@ static VarValue GetLinkedRef(VarValue self)
       espm::GetData<espm::REFR>(selfRefr->GetFormId(), selfRefr->GetParent());
     if (data.linkedRefId) {
       // THORNSWOOD (Thornswood #8582). A linked reference the server does
-      // not hold (one placed initially disabled) is no object to the script,
-      // as GetLinkedRef gives for one that is not there, instead of an
-      // exception that stops the script half way.
+      // not hold is no object to the script, as GetLinkedRef gives for one
+      // that is not there, instead of an exception that stops the script
+      // half way. One placed initially disabled is held now: asked for by
+      // id, the server makes it, disabled (Thornswood #8917).
       const auto linked = selfRefr->GetParent()->LookupFormById(
         lookupRes.ToGlobalId(data.linkedRefId));
       if (auto linkedRef = linked ? linked->AsObjectReference() : nullptr) {

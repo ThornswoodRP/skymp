@@ -671,7 +671,7 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   auto it = forms.find(formId);
   if (it == forms.end()) {
     if (formId < 0xff000000) {
-      if (LoadForm(formId, optionalOutTrace)) {
+      if (LoadForm(formId, optionalOutTrace, /*askedById*/ true)) {
         it = forms.find(formId);
         if (it != forms.end()) {
           if (optionalOutTrace) {
@@ -720,7 +720,8 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
 bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
                                   const espm::RecordHeader* record,
                                   const espm::IdMapping& mapping,
-                                  std::stringstream* optionalOutTrace)
+                                  std::stringstream* optionalOutTrace,
+                                  bool askedById)
 {
   auto& cache = GetEspmCache();
   // this place is a hotpath.
@@ -785,7 +786,6 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
   }
 
-  // TODO: Load disabled references
   enum
   {
     InitiallyDisabled = 0x800,
@@ -800,7 +800,20 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   // game switches the placed reference on when the server's copy reaches it.
   const bool serverMade =
     isNpc && pImpl->serverMadeNpcPlacements.count(formId) > 0;
-  if ((refr->GetFlags() & InitiallyDisabled) && !serverMade) {
+
+  // THORNSWOOD (Thornswood #8917). A reference placed initially disabled was
+  // never made, so a script on the server that enables one (the Bleak Falls
+  // oil pool's TrapOilPool enables its torch light 0xb8717 as it burns)
+  // found no object and nobody saw it come on. It is made now, starting
+  // disabled as its plugin places it, when something asks for it by id or
+  // it has a saved change form (one a script enabled before a restart).
+  // Cells streaming in around a person still leave the rest out: every
+  // person's own game already holds them disabled. An actor placed
+  // initially disabled is still made only as a server-made placement.
+  const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0;
+  const bool heldDisabled = initiallyDisabled && !isNpc &&
+    (askedById || pImpl->changeFormsForDeferredLoad.count(formId) > 0);
+  if (initiallyDisabled && !serverMade && !heldDisabled) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips initially disabled references\n");
@@ -1015,9 +1028,13 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
 
   MpChangeFormREFR* changeForm = nullptr;
   if (!isNpc) {
-    form.reset(new MpObjectReference(formLocationalData,
-                                     formCallbacksFactory(), baseId,
-                                     typeStr.data(), primitiveBoundsDiv2));
+    auto placed = std::make_unique<MpObjectReference>(
+      formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
+      primitiveBoundsDiv2);
+    if (heldDisabled) {
+      placed->PrepareInitiallyDisabled();
+    }
+    form = std::move(placed);
   } else {
     form.reset(
       new MpActor(formLocationalData, formCallbacksFactory(), baseId));
@@ -1033,7 +1050,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   return true;
 }
 
-bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
+bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
+                          bool askedById)
 {
   if (pImpl->npcPlacementExclusions.count(formId)) return false;
   // Chunk discovery can revisit preloaded references and plugin overrides.
@@ -1060,7 +1078,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
                            pImpl->changeFormsForDeferredLoad.count(formId) != 0);
 
   bool attached =
-    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace);
+    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace, askedById);
   if (optionalOutTrace) {
     *optionalOutTrace << "AttachEspmRecord " << (attached ? "true" : "false")
                       << std::endl;
@@ -1072,6 +1090,15 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
   }
 
   if (attached) {
+    if (askedById) {
+      // Thornswood #8917. A reference the cells streaming in left out (one
+      // placed initially disabled) is made when asked for by id, and is no
+      // failure any more: GetAllForms lists it again.
+      auto& failures = pImpl->attachEspmRecordFailures;
+      failures.erase(std::remove(failures.begin(), failures.end(), formId),
+                     failures.end());
+      ForgetAllFormsOf(formId);
+    }
     auto& refr = GetFormAt<MpObjectReference>(formId);
     auto it = pImpl->changeFormsForDeferredLoad.find(formId);
     if (it != pImpl->changeFormsForDeferredLoad.end()) {
