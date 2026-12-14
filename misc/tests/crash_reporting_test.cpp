@@ -193,9 +193,10 @@ std::string After(const std::string& event, const std::string& label)
   return event.substr(at, end - at);
 }
 
-// How long WER's 1001 events are looked for after the child ends: the same
-// two minutes PrintWhatWindowsRecorded asks the Application log about.
-constexpr ULONGLONG kReportWindowMs = 120000;
+// How long WER's 1001 events are looked for after the child ends. CMake
+// passes it in and sets the test's time limit from it (unit/CMakeLists.txt),
+// so the two cannot drift apart.
+constexpr ULONGLONG kReportWindowMs = CRASH_REPORT_WINDOW_SECONDS * 1000ULL;
 
 // Thornswood #8428, measuring only: the dump count and its check above are
 // taken the moment the child ends, and on 14 Dec one run counted 0 with the
