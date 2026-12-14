@@ -42,7 +42,7 @@
   So the game's own three checks stay as they are, and a fourth is added
   where all three have passed: is this actor a person's character. A
   person's character is one whose base TESModPlatform's CreateNpc made for
-  an appearance (PickpocketPrompt.cpp keeps those bases). Anybody else goes
+  an appearance (PersonBases.cpp keeps those bases). Anybody else goes
   to +0x307, exactly as an actor of a race that cannot be pickpocketed does.
 
   Since Thornswood #8599 (Patrick) the fourth check answers no for everyone:

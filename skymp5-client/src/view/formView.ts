@@ -739,7 +739,7 @@ export class FormView {
           }
           try {
             applyMovement(refr, model.movement, !!model.isMyClone,
-              !model.serverNpcHealth);
+              !model.serverNpcHealth, !!model.serverNpcHealth);
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);

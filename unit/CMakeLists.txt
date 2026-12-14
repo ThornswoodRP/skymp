@@ -127,6 +127,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS pickpocket-prompt-patch-test)
   add_test(NAME pickpocket_prompt_patch COMMAND pickpocket-prompt-patch-test)
 
+  # A person's character never starts Skyrim's own combat (Thornswood
+  # #8574), run as the patched entry's machine code.
+  add_executable(person-combat-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/person_combat_patch_test.cpp")
+  target_include_directories(person-combat-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS person-combat-patch-test)
+  add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
+
   # A SpeedMult change moves the actor at once (Thornswood #4663), run on the
   # game's own handler bytes.
   add_executable(speed-mult-handler-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/speed_mult_handler_patch_test.cpp")
