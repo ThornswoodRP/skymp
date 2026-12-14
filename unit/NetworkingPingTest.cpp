@@ -11,6 +11,11 @@
 // Its own file, out of the unity build: the relay's socket headers have to
 // come before anything that includes windows.h.
 #ifdef _WIN32
+// windows.h, which winsock2.h brings in, would otherwise make min and max
+// macros, and Catch2's std::numeric_limits<...>::max() stops compiling.
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #else
