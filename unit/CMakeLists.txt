@@ -40,6 +40,10 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS unit)
   # THORNSWOOD: compiled in batches (Thornswood #7247, cmake/thornswood_unity_build.cmake says why)
   thornswood_unity_build(TARGETS unit)
+  # THORNSWOOD (Thornswood #9081): its relay's socket headers have to come
+  # before anything that includes windows.h, so it is not batched.
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/NetworkingPingTest.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
   list(APPEND VCPKG_DEPENDENT unit)
 
   if(SKYRIM_SE)
