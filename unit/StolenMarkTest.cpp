@@ -28,7 +28,7 @@ Inventory::ExtraData OwnedBy(uint32_t owner)
   return extra;
 }
 
-class Heard : public FakeListener
+class TakeArgsHeard : public FakeListener
 {
 public:
   bool OnMpApiEvent(const GameModeEvent& event) override
@@ -44,7 +44,7 @@ public:
   std::map<std::string, std::vector<nlohmann::json>> args;
 };
 
-void Unlisten(PartOne& p, const std::shared_ptr<Heard>& heard)
+void Unlisten(PartOne& p, const std::shared_ptr<TakeArgsHeard>& heard)
 {
   auto& ls = p.worldState.listeners;
   ls.erase(std::remove(ls.begin(), ls.end(), heard), ls.end());
@@ -107,7 +107,7 @@ TEST_CASE("What another person dropped is stolen when picked up",
           "[Thornswood9080][espm]")
 {
   auto& p = GetPartOne();
-  auto heard = std::make_shared<Heard>();
+  auto heard = std::make_shared<TakeArgsHeard>();
   p.AddListener(heard);
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 1, 2, 3 }, 0, 0x3c);
@@ -186,7 +186,7 @@ TEST_CASE("What a pickpocket takes is stolen from the person, until they "
           "[Thornswood9080][espm]")
 {
   auto& p = GetPartOne();
-  auto heard = std::make_shared<Heard>();
+  auto heard = std::make_shared<TakeArgsHeard>();
   p.AddListener(heard);
   constexpr uint32_t kThief = 0xff000b20, kMark = 0xff000b21;
   DoConnect(p, 0);
@@ -230,7 +230,7 @@ TEST_CASE("An owned barrel's goods are stolen, and what a person puts in "
           "[Thornswood9080][espm]")
 {
   auto& p = GetPartOne();
-  auto heard = std::make_shared<Heard>();
+  auto heard = std::make_shared<TakeArgsHeard>();
   p.AddListener(heard);
   const uint32_t refrId = 0x20570; // BarrelFood01 in Whiterun
   auto& ref = p.worldState.GetFormAt<MpObjectReference>(refrId);

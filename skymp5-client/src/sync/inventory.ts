@@ -14,7 +14,7 @@ import {
   ExtraSoul,
   ExtraTextDisplayData,
   ExtraCharge,
-  ExtraOwnership,
+  ExtraData,
   Enchantment,
   Potion,
   Actor,
@@ -451,7 +451,7 @@ const extractExtraData = (
   }
 
   (extraList || []).forEach((extra) => {
-    switch (extra.type) {
+    switch (extra.type as ExtraData["type"] | ExtraOwnership["type"]) {
       case "Health":
         out.health = healthOf({ baseId: out.baseId, count: 0, health: (extra as ExtraHealth).health });
         if (out.health === undefined) {
@@ -492,7 +492,7 @@ const extractExtraData = (
         // is this character's own, so it is no stolen mark. Arrows keep no
         // list of their own here (TESModPlatform.addItemEx), so they carry
         // none on either side.
-        const ownerId = (extra as ExtraOwnership).ownerId;
+        const ownerId = (extra as unknown as ExtraOwnership).ownerId;
         if (ownerId && ownerId !== playerBaseId && ownerId !== playerFactionId &&
             !Ammo.from(item)) {
           out.owner = ownerId;
@@ -502,6 +502,20 @@ const extractExtraData = (
     }
   });
 };
+
+// Thornswood #9080. The client is typed by the npm skyrim-platform, which
+// is older than the fork's platform: it has neither the Ownership extra
+// (InventoryApi.cpp) nor TESModPlatform.pushOwnerState, so both are named
+// here, as clientListener.ts names the fork's other functions.
+interface ExtraOwnership {
+  type: "Ownership";
+  ownerId: number;
+}
+declare module "skyrimPlatform" {
+  namespace TESModPlatform {
+    function pushOwnerState(ownerId: number): void;
+  }
+}
 
 const playerBaseId = 0x7;
 const playerFactionId = 0xdb1;
