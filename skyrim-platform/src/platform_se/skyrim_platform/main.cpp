@@ -17,6 +17,7 @@
 #include "DoorFade.h"
 #include "DrawGroupTrace.h"
 #include "FurnitureLoadClear.h"
+#include "PrecipitationOcclusion.h"
 #include "PersonBases.h"
 #include "PersonCombat.h"
 #include "PickpocketPrompt.h"
@@ -227,6 +228,10 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before anything is drawn: names what fills the game's 512 draw groups
   // when a pass reaches half of them (Thornswood #8967). Measures only.
   DrawGroupTrace::Install();
+  // Before anything is drawn: the snow and rain pass runs only when snow or
+  // rain can fall, so it never culls a whole cave from above and runs out
+  // of the game's 512 draw groups (Thornswood #8967).
+  PrecipitationOcclusion::Install();
   // Before any form is made or destroyed, so the engine can tell a person's
   // character from an NPC (Thornswood #8331, #8574).
   PersonBases::Install();
