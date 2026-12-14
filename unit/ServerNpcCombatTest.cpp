@@ -402,10 +402,13 @@ TEST_CASE("Server NPC attacks enter the normal directional block pipeline",
   REQUIRE(f.damage->calls == 1);
   REQUIRE(f.damage->last.isHitBlocked == facingAttacker);
   // The dagger's 4 times Hulda's One-Handed 22 (an NPC's 1 + 2 x 0.22,
-  // Thornswood #8432), a tenth of it through the block.
+  // Thornswood #8432). Thornswood #9063: the game's block, not a tenth
+  // through: the person blocks with Block 20 and no shield, k = 1.3, so
+  // 1.3 x the dagger's 4 x 0.2% + 0.3 = 0.3104 of it is blocked. What lands
+  // on a person is times Expert's 1.5.
   constexpr float kHuldaOneHandedMult = 1.44f;
-  const float expectedDamage =
-    (facingAttacker ? 0.4f : 4.f) * kHuldaOneHandedMult;
+  const float expectedDamage = (facingAttacker ? 4.f * (1.f - 0.3104f) : 4.f) *
+    kHuldaOneHandedMult * 1.5f;
   const float expectedHealth = 1.f -
     expectedDamage / GetBaseActorValues(&f.p.worldState, f.Human().GetBaseId(),
       f.Human().GetRaceId(), f.Human().GetTemplateChain()).health;

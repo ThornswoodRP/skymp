@@ -81,6 +81,12 @@ public:
     uint16_t templateDataFlags = 0;
     uint32_t deathItem = 0;
 
+    // THORNSWOOD (Thornswood #9063). ACBS's Female flag (0x1), and NAM6,
+    // the record's own height (1 when it has none), which the game's reach
+    // is multiplied by with its race's height for that sex.
+    bool isFemale = false;
+    float height = 1.f;
+
     // THORNSWOOD (Thornswood #8432). ACBS: Auto-calc stats (0x10) and PC
     // Level Mult (0x80), the level (a thousandth of the multiplier when PC
     // Level Mult is set) and the calc range.
