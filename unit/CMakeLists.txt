@@ -172,6 +172,41 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   add_test(NAME background_file_reads COMMAND background-file-reads-test "${CMAKE_BINARY_DIR}/background-file-reads-tests")
   set_tests_properties(background_file_reads PROPERTIES TIMEOUT 60)
 
+  # SkyrimPlatform's HttpClient against a real server on this machine
+  # (Thornswood #9073): every request calls back once, with the reason when no
+  # answer came, and options.timeout ends a request in time. Not on MSVC:
+  # napi.h's inline error helpers name node's own functions, which only a
+  # link that drops unused sections leaves out. Built when the packages the
+  # client uses are there; the configure line says when they are not.
+  if(NOT MSVC)
+    find_package(httplib CONFIG QUIET)
+    find_package(OpenSSL QUIET)
+    find_package(unofficial-node-addon-api QUIET)
+    find_path(BS_THREAD_POOL_INCLUDE_DIR "BS_thread_pool.hpp")
+    if(httplib_FOUND AND OPENSSL_FOUND AND unofficial-node-addon-api_FOUND AND BS_THREAD_POOL_INCLUDE_DIR)
+      add_executable(http-client-test
+        "${CMAKE_SOURCE_DIR}/misc/tests/http_client_test.cpp"
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib/HttpClient.cpp")
+      target_include_directories(http-client-test PRIVATE
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib"
+        "${CMAKE_SOURCE_DIR}/viet/include"
+        "${BS_THREAD_POOL_INCLUDE_DIR}")
+      find_package(Threads REQUIRED)
+      target_link_libraries(http-client-test PRIVATE httplib::httplib
+        OpenSSL::SSL OpenSSL::Crypto
+        unofficial::node-addon-api::node-addon-api Threads::Threads)
+      target_compile_definitions(http-client-test PRIVATE NAPI_DISABLE_CPP_EXCEPTIONS)
+      target_compile_features(http-client-test PRIVATE cxx_std_20)
+      target_compile_options(http-client-test PRIVATE -ffunction-sections -fdata-sections)
+      target_link_options(http-client-test PRIVATE -Wl,--gc-sections)
+      apply_default_settings(TARGETS http-client-test)
+      add_test(NAME http_client COMMAND http-client-test)
+      set_tests_properties(http_client PROPERTIES TIMEOUT 60)
+    else()
+      message(STATUS "http-client-test not built: httplib ${httplib_FOUND}, OpenSSL ${OPENSSL_FOUND}, node-addon-api ${unofficial-node-addon-api_FOUND}, thread pool ${BS_THREAD_POOL_INCLUDE_DIR}")
+    endif()
+  endif()
+
   # scam_native.node has Windows report a native crash of the server
   # (Thornswood #1267): two real crashes with LocalDumps armed, before and
   # after CrashReporting::Allow.

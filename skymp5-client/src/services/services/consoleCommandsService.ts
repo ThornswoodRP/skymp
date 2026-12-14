@@ -21,7 +21,41 @@ export class ConsoleCommandsService extends ClientListener {
         this.schemas = ConsoleCommandsService.createSchemas();
         this.setupMpCommand();
         this.setupVanilaCommands();
+        this.controller.on("update", () => this.onUpdate());
     }
+
+    // Thornswood #9073 (upstream SkyMP 1606): the console names the reference
+    // you click by the id this game gave it, and a reference the server made
+    // has another id there, the one the server's commands and logs use. Your
+    // own character too. So when the selection changes to such a reference,
+    // the console says the server's id under it.
+    private onUpdate() {
+        if (!this.sp.Ui.isMenuOpen("Console")) {
+            this.consoleRefId = 0;
+            return;
+        }
+
+        const ref = this.sp.Game.getCurrentConsoleRef();
+        const localId = ref ? ref.getFormID() : 0;
+        if (localId === this.consoleRefId) {
+            return;
+        }
+        this.consoleRefId = localId;
+        if (!localId) {
+            return;
+        }
+
+        let serverId = localIdToRemoteId(localId, true);
+        // serverside ids are 64bit (worldViewMisc.ts localIdToRemoteId)
+        if (serverId >= 0x100000000) {
+            serverId -= 0x100000000;
+        }
+        if (serverId && serverId !== localId) {
+            this.sp.printConsole(`Server id: ${serverId.toString(16).padStart(8, "0")}`);
+        }
+    }
+
+    private consoleRefId = 0;
 
     private static createSchemas() {
         const schemas = new Map<CmdName, CmdArgument[]>();

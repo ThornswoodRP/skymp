@@ -282,6 +282,10 @@ export interface ActiveEffectApplyRemoveEvent {
   effect: MagicEffect
   caster: ObjectReference
   target: ObjectReference
+  // The effect as the target has it when the event is delivered, found by its
+  // unique id; null once the target no longer has it, which is usual for
+  // effectFinish.
+  activeEffect: ActiveMagicEffect | null
 }
 
 export interface MenuOpenEvent {
@@ -292,8 +296,9 @@ export interface MenuCloseEvent {
   name: string
 }
 
+// The game's own event carries no active effect (like Papyrus's
+// OnMagicEffectApply): use effectStart for the effect itself.
 export interface MagicEffectApplyEvent {
-  activeEffect: ActiveMagicEffect
   effect: MagicEffect
   caster: ObjectReference
   target: ObjectReference
@@ -1612,6 +1617,8 @@ export declare class Hooks {
 
 export declare let hooks: Hooks
 
+// status 0 means no answer came: error says why (httplib's error, such as
+// "Read" or "ConnectionTimeout", or the exception's message).
 export declare class HttpResponse {
     body: string;
     status: number;
@@ -1621,8 +1628,10 @@ export type HttpHeaders = Record<string, string>
 
 export declare class HttpClient {
     constructor(url: string);
-    get(path: string, options?: { headers?: HttpHeaders }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
-    post(path: string, options: { body: string, contentType: string, headers?: HttpHeaders }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
+    // timeout: milliseconds for connecting, sending and each wait for the
+    // answer; left out, cpp-httplib's own 300 seconds each.
+    get(path: string, options?: { headers?: HttpHeaders, timeout?: number }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
+    post(path: string, options: { body: string, contentType: string, headers?: HttpHeaders, timeout?: number }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
 }
 
 export declare function createText(xPos: number, yPos: number, text: string, color: number[], name?: string): number; //default name is Tavern
