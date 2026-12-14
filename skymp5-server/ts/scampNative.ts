@@ -175,6 +175,9 @@ export interface ScampServer {
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
   sheatheNpcWeapon(formId: number): void;
+  /** Thornswood #9034. Plays an idle or a furniture's enter or exit on a
+   * living server NPC, standing still with its weapon away, in every game. */
+  playNpcIdle(formId: number, animEventName: string): void;
   getLoadedFormCount(): number;
   setNpcPlacementExclusions(formIds: number[]): void;
   // Thornswood #8886. Kept placed actors the last plugin switches off in each

@@ -923,6 +923,44 @@ void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
   SendServerStateToObservers(message, true);
 }
 
+// Thornswood #9034. A server NPC's state reached each game only as its
+// movement message, so nothing could show it sitting in a chair, lying in a
+// bed or working at a station. Every game already plays a person's idles and
+// furniture animations on their actor from UpdateAnimationMessage, and a
+// late observer gets the last one in CreateActorMessage, played at once
+// (animation.ts, animOverridesLowerCase), so a server NPC's goes the same way.
+// The gamemode stands it at the furniture's seat before the enter, and plays
+// the exit before it moves on.
+void MpActor::PlayServerIdle(const std::string& animEventName)
+{
+  if (!IsServerControlled() || IsDead() || IsDisabled()) {
+    throw std::invalid_argument("An idle needs a living server NPC");
+  }
+  if (IsWeaponDrawn()) {
+    throw std::invalid_argument("An idle needs the NPC's weapon away");
+  }
+  if (GetServerMovementMessage().data.speed != 0) {
+    throw std::invalid_argument("An idle needs the NPC standing still");
+  }
+  if (animEventName.empty() || animEventName.size() > 64 ||
+      !std::all_of(animEventName.begin(), animEventName.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_';
+      })) {
+    throw std::invalid_argument(
+      "An animation event name is 1 to 64 letters, digits or underscores");
+  }
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = animEventName;
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  SetLastAnimEvent(animation);
+  UpdateAnimationMessage message;
+  message.idx = GetIdx();
+  message.data = animation;
+  SendServerStateToObservers(message, true);
+}
+
 void MpActor::IncreaseBlockCount() noexcept
 {
   ++pImpl->blockActiveCount;
