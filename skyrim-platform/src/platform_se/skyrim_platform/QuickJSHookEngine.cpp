@@ -1,11 +1,61 @@
 #include "QuickJSHookEngine.h"
 #include "HooksStorage.h"
+#include <cstdint>
 #include <map>
 #include <quickjs.h>
 #include <string>
 #include <unordered_map>
 
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <Windows.h>
+#  include <intrin.h>
+#else
+#  include <pthread.h>
+#endif
+
 namespace {
+
+// The lowest address of the calling thread's stack, read once a thread: a
+// thread's stack does not move.
+uintptr_t StackFloor()
+{
+  thread_local const uintptr_t floor = [] {
+#ifdef _WIN32
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    return static_cast<uintptr_t>(low);
+#else
+    pthread_attr_t attr;
+    void* addr = nullptr;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+      pthread_attr_getstack(&attr, &addr, &size);
+      pthread_attr_destroy(&attr);
+    }
+    return reinterpret_cast<uintptr_t>(addr);
+#endif
+  }();
+  return floor;
+}
+
+// Where the calling thread's stack is now, read the way QuickJS reads it
+// (a local's address can be elsewhere when a sanitizer moves locals).
+uintptr_t StackPointer()
+{
+#ifdef _MSC_VER
+  return reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+#else
+  return reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+#endif
+}
+
+// Kept free below the deepest a script may go: the C code a script calls
+// between QuickJS's own checks (a native, a regular expression, JSON) and
+// the system's guard pages run there.
+constexpr uintptr_t kStackKeptFree = 64 * 1024;
 
 std::string TakeException(JSContext* ctx)
 {
@@ -217,8 +267,23 @@ struct QuickJSHookEngine::Impl
   uint64_t nextToken = 1;
 
   // A hook runs on whichever game thread sent the event, and QuickJS checks
-  // its stack against the thread it last saw.
-  void OnThisThread() { JS_UpdateStackTop(rt); }
+  // its stack against the thread it last saw. Its own limit is a size below
+  // where it was last told the stack starts (1 MB by default), which is all
+  // of a Windows thread's stack and more than the rest of it once the game
+  // is some way down: a script that recursed too far ran the thread out of
+  // stack before QuickJS said so. So the limit is this thread's own stack,
+  // down to kStackKeptFree above its floor, wherever this call is on it; a
+  // nested event on the same thread gets the same floor.
+  void OnThisThread()
+  {
+    JS_UpdateStackTop(rt);
+    const uintptr_t sp = StackPointer();
+    const uintptr_t floor = StackFloor();
+    // 1 when there is no room at all: QuickJS reads 0 as no limit.
+    const uintptr_t room =
+      floor && sp > floor + kStackKeptFree ? sp - floor - kStackKeptFree : 1;
+    JS_SetMaxStackSize(rt, room);
+  }
 };
 
 QuickJSHookEngine::QuickJSHookEngine(

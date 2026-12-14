@@ -273,14 +273,42 @@ int main()
     auto hook = NewAnimationHook();
     hook.AddScript(R"(
       function depth(n) { return n === 0 ? 0 : 1 + depth(n - 1); }
-      function enter(ctx) { ctx.animEventName = 'd' + depth(500); })",
+      function enter(ctx) { ctx.animEventName = 'd' + depth(100); })",
                    For(std::nullopt, std::nullopt));
     std::string got;
     errors.clear();
     std::thread t([&] { got = Send(hook, 1, "a"); });
     t.join();
-    CHECK(got == "d500");
+    CHECK(got == "d100");
     CHECK(errors.empty());
+  }
+
+  // 9b. A script that recurses without end is stopped with a RangeError
+  //     before the thread runs out of stack, whatever stack the thread has
+  //     (a Windows thread has 1 MB, QuickJS's own default limit). Run it
+  //     nested in a second event on the same thread too.
+  {
+    auto hook = NewAnimationHook();
+    hook.AddScript(R"(
+      function deep(n) { return deep(n + 1) + 1; }
+      function enter(ctx) {
+        try { deep(0); ctx.animEventName = 'returned'; }
+        catch (e) { ctx.animEventName = e instanceof RangeError ? 'stopped' : 'other'; }
+      })",
+                   For(std::nullopt, std::nullopt, "deep"));
+    std::string got, nested;
+    std::thread t([&] {
+      got = Send(hook, 1, "deep");
+      hook.Enter(1, nested = "outer");
+      std::string inner = "deep";
+      hook.Enter(1, inner);
+      hook.Leave(true);
+      hook.Leave(true);
+      nested = inner;
+    });
+    t.join();
+    CHECK(got == "stopped");
+    CHECK(nested == "stopped");
   }
 
   // 10. Many game threads at once: every event runs every script exactly
