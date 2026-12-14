@@ -563,6 +563,13 @@ bool CraftService::AtBench(const MpActor& me, uint32_t workbenchId)
   return (bench->GetPos() - me.GetPos()).Length() <= kWorkReach;
 }
 
+bool CraftService::IsBenchBlocked(uint32_t workbenchId)
+{
+  auto& form = partOne.worldState.LookupFormById(workbenchId);
+  auto bench = dynamic_cast<MpObjectReference*>(form.get());
+  return bench && bench->IsActivationBlocked();
+}
+
 void CraftService::StopWork(Networking::UserId userId)
 {
   MpActor* me = partOne.serverState.ActorByUser(userId);
@@ -676,6 +683,15 @@ bool CraftService::Disenchant(Networking::UserId userId, uint32_t workbenchId,
     spdlog::warn("CraftService::Disenchant - actor {:#x} is not at an arcane "
                  "enchanter ({:#x}), so the disenchant of {:#x} is refused",
                  me->GetFormId(), workbenchId, baseId);
+    return false;
+  }
+  // THORNSWOOD PATCH (Thornswood #9072). A blocked bench cannot be used,
+  // as in WorkOut.
+  if (IsBenchBlocked(workbenchId)) {
+    spdlog::warn("CraftService::Disenchant - enchanter {:#x} has its "
+                 "activation blocked, so actor {:#x}'s disenchant of {:#x} "
+                 "is refused",
+                 workbenchId, me->GetFormId(), baseId);
     return false;
   }
   auto& br = partOne.worldState.GetEspm().GetBrowser();
@@ -829,6 +845,24 @@ std::optional<CraftService::Craft> CraftService::WorkOut(
   if (!isFurnitureOrActivator) {
     spdlog::error("Unable to use {} as workbench",
                   workbenchBase.rec->GetType().ToString());
+    return std::nullopt;
+  }
+
+  /*
+    THORNSWOOD PATCH (Thornswood #9072, upstream SkyMP issue 1609). A bench
+    whose activation is blocked cannot be used.
+
+    BlockActivation only stopped the press that seats someone at the bench
+    (MpObjectReference::Activate skips ProcessActivateNormal). The craft that
+    is the use of a bench comes in as its own message and never asked, so a
+    client that named a blocked bench still crafted at it. This runs for the
+    craft as it is asked for and again when a timed craft is made, so a bench
+    blocked while somebody is working at it stops that work too.
+  */
+  if (workbench.IsActivationBlocked()) {
+    spdlog::warn("CraftService - bench {:#x} has its activation blocked, so "
+                 "actor {:#x}'s craft of {:#x} is refused",
+                 workbenchId, me->GetFormId(), resultObjectId);
     return std::nullopt;
   }
 

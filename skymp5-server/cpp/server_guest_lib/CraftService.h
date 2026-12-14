@@ -239,6 +239,8 @@ private:
   void StartNextOrder(uint32_t actorId);
   void FinishOrder(uint32_t actorId, uint64_t orderId);
   bool AtBench(const MpActor& me, uint32_t workbenchId);
+  // Thornswood #9072: whether the gamemode blocked the bench's activation.
+  bool IsBenchBlocked(uint32_t workbenchId);
   void SendMade(Networking::UserId userId, const Made& made);
 
   // THORNSWOOD PATCH. Sends the actor's own client the inventory the server
