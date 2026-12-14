@@ -2492,10 +2492,11 @@ uint32_t FindMapMarkerRef(RE::TESObjectCELL* cell,
   if (!cell || !mapData) {
     return found;
   }
-  cell->ForEachReference([&](RE::TESObjectREFR& ref) {
-    auto marker = ref.extraList.GetByType<RE::ExtraMapMarker>();
+  cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+    auto marker =
+      ref ? ref->extraList.GetByType<RE::ExtraMapMarker>() : nullptr;
     if (marker && marker->mapData == mapData) {
-      found = ref.GetFormID();
+      found = ref->GetFormID();
       return StopLooking();
     }
     return KeepLooking();
@@ -2504,16 +2505,16 @@ uint32_t FindMapMarkerRef(RE::TESObjectCELL* cell,
 }
 
 // The reference whose map marker this is, or 0 when none is found: first in
-// the worldspace's persistent cell, then in the cell the person is in.
-uint32_t DiscoveredMapMarkerRef(RE::FormID worldspaceId,
-                                const RE::MapMarkerData* mapData)
+// the persistent cell of the worldspace the person is in (the event names
+// its worldspace only by editor id), then in the cell they are in.
+uint32_t DiscoveredMapMarkerRef(const RE::MapMarkerData* mapData)
 {
-  auto world = RE::TESForm::LookupByID<RE::TESWorldSpace>(worldspaceId);
+  auto player = RE::PlayerCharacter::GetSingleton();
+  auto world = player ? player->GetWorldspace() : nullptr;
   if (auto found =
         FindMapMarkerRef(world ? world->persistentCell : nullptr, mapData)) {
     return found;
   }
-  auto player = RE::PlayerCharacter::GetSingleton();
   return FindMapMarkerRef(player ? player->GetParentCell() : nullptr, mapData);
 }
 }
@@ -2537,8 +2538,7 @@ EventResult EventHandler::ProcessEvent(
     event->mapMarkerData->flags.any(RE::MapMarkerData::Flag::kShowAllHidden);
   // THORNSWOOD PATCH (Thornswood #9059): read here, on the game's thread,
   // while the map data is the game's.
-  uint32_t markerRefId =
-    DiscoveredMapMarkerRef(worldspaceID, event->mapMarkerData);
+  uint32_t markerRefId = DiscoveredMapMarkerRef(event->mapMarkerData);
 
   SkyrimPlatform::GetSingleton()->AddUpdateTask(
     [worldspaceID, name, type, isVisible, canTravelTo, isShowAllHidden,
