@@ -1,8 +1,11 @@
 #pragma once
 #include "NiPoint3.h"
+#include "libespm/CombineBrowser.h"
 #include "libespm/espm.h"
 #include <array>
 #include <cstdint>
+#include <optional>
+#include <set>
 #include <vector>
 
 // THORNSWOOD (Thornswood #9070, #9076). A placed reference's primitive (its
@@ -48,4 +51,26 @@ public:
   static std::vector<NiPoint3> GetVertices(const Volume& volume);
 
   static bool IsInside(const NiPoint3& point, const Volume& volume);
+
+  // THORNSWOOD (Thornswood #9077). The layer TESObjectREFR::InitHavok
+  // (Address Library id 19718, through id 19737) gives an activator's
+  // primitive that has no XTRI: L_ACTORZONE.
+  static constexpr uint32_t kDefaultLayer = 22;
+  // L_CHARCONTROLLER, the layer a person's body is on.
+  static constexpr uint32_t kCharControllerLayer = 30;
+
+  // The collision layers (COLL BNAM) whose volumes fire OnTriggerEnter and
+  // OnTriggerLeave when a person walks in and out: the COLL is a trigger
+  // volume (GNAM 0x1) and collides with L_CHARCONTROLLER, by either layer's
+  // CNAM, as the game's collision filter takes them.
+  static std::set<uint32_t> PersonTriggerLayers(
+    const espm::CombineBrowser& browser);
+
+  // Whether a placed reference's XPRM is a trigger volume people fire. The
+  // game sets one up only for an activator (form type 0x18, id 19718), on
+  // its XTRI layer or kDefaultLayer; a volume on any other layer only takes
+  // clicks (L_NONCOLLIDABLE) or never meets a person at all.
+  static bool FiresForPeople(const espm::Type& baseType,
+                             const std::optional<uint32_t>& xtriLayer,
+                             const std::set<uint32_t>& personTriggerLayers);
 };

@@ -1,5 +1,6 @@
 #pragma once
 #include "RecordHeader.h"
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -113,6 +114,9 @@ public:
     const float* boundsDiv2 = nullptr;
     // THORNSWOOD (Thornswood #9076). XPRM's shape, 1 (box) when absent.
     uint32_t primitiveType = 1;
+    // THORNSWOOD (Thornswood #9077). XTRI, the collision layer (COLL BNAM)
+    // of the reference's primitive, when the record names one.
+    std::optional<uint32_t> collisionLayer;
     uint32_t count = 0;
     uint8_t isParentActivationOnly = 0;
     std::vector<ActivationParentInfo> activationParents;

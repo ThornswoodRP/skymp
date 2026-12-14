@@ -331,4 +331,56 @@ TEST_CASE("Graywinter Watch's sphere trigger is round",
   CHECK_FALSE(trigger.IsPointInsidePrimitive(c + NiPoint3(200, 200, 0)));
   CHECK_FALSE(trigger.IsPointInsidePrimitive(c + NiPoint3(0, 0, 262)));
 }
+// The collision layers whose volumes the game fires for a person, read from
+// the COLL records: L_TRIGGER 12, L_ACTORZONE 22, L_GASTRAP 24,
+// L_LIVING_AND_DEAD_ACTORS 52 and L_TRAP_TRIGGER 54. Not L_NONCOLLIDABLE 15
+// (click volumes), L_PROJECTILEZONE 23, L_DEADACTORZONE 47,
+// L_TRIGGER_FALLINGTRAP 48, L_SPELLTRIGGER 51, nor L_CHARCONTROLLER 30.
+TEST_CASE("Only layers the game fires for people are trigger layers",
+          "[primitive][espm][9077]")
+{
+  auto& p = GetPartOne();
+  const auto layers =
+    Primitive::PersonTriggerLayers(p.worldState.GetEspm().GetBrowser());
+  for (uint32_t layer : { 12u, 22u, 24u, 52u, 54u }) {
+    INFO("layer " << layer);
+    CHECK(layers.count(layer) == 1);
+  }
+  for (uint32_t layer : { 15u, 23u, 30u, 47u, 48u, 51u }) {
+    INFO("layer " << layer);
+    CHECK(layers.count(layer) == 0);
+  }
+
+  const espm::Type acti("ACTI"), furn("FURN"), cont("CONT");
+  CHECK(Primitive::FiresForPeople(acti, std::nullopt, layers));
+  CHECK(Primitive::FiresForPeople(acti, 12u, layers));
+  CHECK_FALSE(Primitive::FiresForPeople(acti, 15u, layers));
+  CHECK_FALSE(Primitive::FiresForPeople(acti, 47u, layers));
+  CHECK_FALSE(Primitive::FiresForPeople(furn, std::nullopt, layers));
+  CHECK_FALSE(Primitive::FiresForPeople(cont, std::nullopt, layers));
+}
+
+// Volumes that were never triggers in the game are not triggers on the
+// server: a click volume (Labyrinthian's bust trigger, L_NONCOLLIDABLE), a
+// dead body zone (DB08HideBodyTrigger, L_DEADACTORZONE) and the primitives
+// of a chopping block and a barrel. Shroud Hearth's, with no XTRI, is one.
+TEST_CASE("Click volumes and furniture primitives are not triggers",
+          "[primitive][espm][9077]")
+{
+  auto& p = GetPartOne();
+  const std::pair<uint32_t, const char*> notTriggers[] = {
+    { 0xf8497, "dunLabyrinthianBustTriggerMaster, layer 15" },
+    { 0x5a9dd, "DB08HideBodyTrigger, layer 47" },
+    { 0xfed09, "WoodChoppingBlock (FURN)" },
+    { 0xc7f2a, "BarrelFood01 (CONT)" },
+  };
+  for (const auto& [id, name] : notTriggers) {
+    INFO(name);
+    auto& ref = p.worldState.GetFormAt<MpObjectReference>(id);
+    CHECK_FALSE(ref.HasPrimitive());
+    CHECK(ref.GetTriggerObjectCount() == 0);
+  }
+  CHECK(p.worldState.GetFormAt<MpObjectReference>(0x6f84f).HasPrimitive());
+  CHECK(p.worldState.GetFormAt<MpObjectReference>(0x71658).HasPrimitive());
+}
 }

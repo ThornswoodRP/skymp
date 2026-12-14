@@ -1,5 +1,7 @@
 #include "Primitive.h"
+#include <algorithm>
 #include <cmath>
+#include <map>
 
 std::array<std::array<float, 3>, 3> Primitive::RotationOf(
   const NiPoint3& rotRad)
@@ -102,4 +104,63 @@ bool Primitive::IsInside(const NiPoint3& point, const Volume& volume)
   }
   return std::abs(local[0]) <= h.x && std::abs(local[1]) <= h.y &&
     std::abs(local[2]) <= h.z;
+}
+
+std::set<uint32_t> Primitive::PersonTriggerLayers(
+  const espm::CombineBrowser& browser)
+{
+  struct Layer
+  {
+    uint32_t index = 0;
+    uint32_t flags = 0;
+    std::vector<uint32_t> collidesWith;
+  };
+  espm::CompressedFieldsCache cache;
+  std::map<uint32_t, Layer> layers; // by global form id
+  for (const auto& lookup : browser.GetDistinctRecordsByType("COLL")) {
+    const auto* coll = espm::Convert<espm::COLL>(lookup.rec);
+    if (!coll) {
+      continue;
+    }
+    const auto data = coll->GetData(cache);
+    Layer layer{ data.index, data.flags, {} };
+    for (auto id : data.collidesWith) {
+      layer.collidesWith.push_back(lookup.ToGlobalId(id));
+    }
+    layers[lookup.ToGlobalId(coll->GetId())] = std::move(layer);
+  }
+
+  const auto charController =
+    std::find_if(layers.begin(), layers.end(), [](const auto& entry) {
+      return entry.second.index == kCharControllerLayer;
+    });
+  if (charController == layers.end()) {
+    return {};
+  }
+  const auto& ccList = charController->second.collidesWith;
+
+  std::set<uint32_t> res;
+  for (const auto& [id, layer] : layers) {
+    if (!(layer.flags & espm::COLL::TriggerVolume)) {
+      continue;
+    }
+    const bool listsCc =
+      std::count(layer.collidesWith.begin(), layer.collidesWith.end(),
+                 charController->first) > 0;
+    const bool ccListsIt = std::count(ccList.begin(), ccList.end(), id) > 0;
+    if (listsCc || ccListsIt) {
+      res.insert(layer.index);
+    }
+  }
+  return res;
+}
+
+bool Primitive::FiresForPeople(const espm::Type& baseType,
+                               const std::optional<uint32_t>& xtriLayer,
+                               const std::set<uint32_t>& personTriggerLayers)
+{
+  if (!(baseType == "ACTI")) {
+    return false;
+  }
+  return personTriggerLayers.count(xtriLayer.value_or(kDefaultLayer)) > 0;
 }
