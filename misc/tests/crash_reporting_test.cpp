@@ -13,11 +13,15 @@
 // afterwards.
 #include "CrashReporting.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -69,6 +73,210 @@ int Dumps(const fs::path& dir)
   return n;
 }
 
+// The time now, or at `when`, in UTC to the millisecond.
+std::string Utc(const FILETIME& when)
+{
+  SYSTEMTIME t{};
+  FileTimeToSystemTime(&when, &t);
+  char text[64];
+  std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u:%02u.%03u UTC",
+                unsigned(t.wYear), unsigned(t.wMonth), unsigned(t.wDay),
+                unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond),
+                unsigned(t.wMilliseconds));
+  return text;
+}
+
+std::string UtcNow()
+{
+  FILETIME now{};
+  GetSystemTimeAsFileTime(&now);
+  return Utc(now);
+}
+
+// Every file in a folder with its size and times, and when it was listed.
+struct Listing
+{
+  std::string at;
+  std::vector<std::string> lines;
+};
+
+Listing List(const fs::path& dir)
+{
+  Listing listing;
+  listing.at = UtcNow();
+  WIN32_FIND_DATAW found{};
+  HANDLE find = FindFirstFileW((dir / L"*").c_str(), &found);
+  if (find == INVALID_HANDLE_VALUE) {
+    listing.lines.push_back("(could not list it, error " +
+                            std::to_string(GetLastError()) + ")");
+    return listing;
+  }
+  do {
+    std::wstring name = found.cFileName;
+    if (name == L"." || name == L"..") {
+      continue;
+    }
+    ULONGLONG size =
+      (static_cast<ULONGLONG>(found.nFileSizeHigh) << 32) | found.nFileSizeLow;
+    listing.lines.push_back(fs::path(name).string() + "  " +
+                            std::to_string(size) + " bytes  created " +
+                            Utc(found.ftCreationTime) + "  written " +
+                            Utc(found.ftLastWriteTime));
+  } while (FindNextFileW(find, &found));
+  FindClose(find);
+  return listing;
+}
+
+void Print(const Listing& listing, const std::string& when)
+{
+  std::cout << "      LocalDumps " << when << ", listed at " << listing.at
+            << ":\n";
+  if (listing.lines.empty()) {
+    std::cout << "        (no files)\n";
+  }
+  for (const auto& line : listing.lines) {
+    std::cout << "        " << line << "\n";
+  }
+}
+
+std::string Run(const std::string& command)
+{
+  std::string text;
+  FILE* out = _popen(command.c_str(), "r");
+  if (!out) {
+    return text;
+  }
+  char buffer[512];
+  while (fgets(buffer, sizeof(buffer), out)) {
+    text += buffer;
+  }
+  _pclose(out);
+  return text;
+}
+
+std::string Lower(std::string text)
+{
+  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return text;
+}
+
+// wevtutil's text output split into its events ("Event[0]:", "Event[1]:"...).
+std::vector<std::string> Events(const std::string& text)
+{
+  std::vector<std::string> events;
+  size_t at = text.find("Event[");
+  while (at != std::string::npos) {
+    size_t next = text.find("Event[", at + 1);
+    events.push_back(text.substr(at, next == std::string::npos
+                                       ? std::string::npos
+                                       : next - at));
+    at = next;
+  }
+  return events;
+}
+
+// The value after "<label>" in an event's text, up to the end of its word.
+std::string After(const std::string& event, const std::string& label)
+{
+  size_t at = Lower(event).find(Lower(label));
+  if (at == std::string::npos) {
+    return "";
+  }
+  at += label.size();
+  size_t end = at;
+  while (end < event.size() && !std::isspace(
+                                 static_cast<unsigned char>(event[end]))) {
+    ++end;
+  }
+  return event.substr(at, end - at);
+}
+
+// How long WER's 1001 events are looked for after the child ends: the same
+// two minutes PrintWhatWindowsRecorded asks the Application log about.
+constexpr ULONGLONG kReportWindowMs = 120000;
+
+// Thornswood #8428, measuring only: the dump count and its check above are
+// taken the moment the child ends, and on 14 Dec one run counted 0 with the
+// crash in the Application log (event 1000, a Report Id) and WerSvc running.
+// This says whether the dump turns up once WER finishes that report: it
+// finds the Report Id in the child's event 1000, looks for the event 1001
+// that names it until it is logged or the window ends, then lists the
+// folder again, and prints both listings. Nothing here changes what the test
+// checks.
+void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
+                     const Listing& atCount)
+{
+  std::ostringstream hex;
+  hex << "0x" << std::hex << pid;
+  std::string faulting = Lower("Faulting process id: " + hex.str());
+
+  std::string reportId;
+  for (const auto& event : Events(
+         Run("wevtutil qe Application /rd:true /c:20 /f:text "
+             "\"/q:*[System[Provider[@Name='Application Error'] and "
+             "(EventID=1000) and TimeCreated[timediff(@SystemTime) <= "
+             "300000]]]\" 2>&1"))) {
+    std::string lower = Lower(event);
+    size_t at = lower.find(faulting);
+    if (at == std::string::npos) {
+      continue;
+    }
+    char next = at + faulting.size() < lower.size()
+      ? lower[at + faulting.size()]
+      : ' ';
+    if (std::isxdigit(static_cast<unsigned char>(next))) {
+      continue;
+    }
+    reportId = After(event, "Report Id: ");
+    break;
+  }
+  std::cout << "      the child's Report Id (event 1000 for process "
+            << hex.str() << "): "
+            << (reportId.empty() ? std::string("not found") : reportId)
+            << "\n";
+
+  std::string report;
+  ULONGLONG deadline = endedTick + kReportWindowMs;
+  for (;;) {
+    if (!reportId.empty()) {
+      for (const auto& event : Events(
+             Run("wevtutil qe Application /rd:true /c:20 /f:text "
+                 "\"/q:*[System[Provider[@Name='Windows Error Reporting'] "
+                 "and (EventID=1001) and TimeCreated[timediff(@SystemTime) "
+                 "<= 300000]]]\" 2>&1"))) {
+        if (Lower(event).find(Lower(reportId)) != std::string::npos) {
+          report = event;
+          break;
+        }
+      }
+    }
+    if (!report.empty() || GetTickCount64() >= deadline) {
+      break;
+    }
+    Sleep(1000);
+  }
+  ULONGLONG waited = GetTickCount64() - endedTick;
+  if (!report.empty()) {
+    std::cout << "      event 1001 for that report was logged, found "
+              << waited << " ms after the child ended:\n";
+    std::istringstream lines(report);
+    std::string line;
+    while (std::getline(lines, line)) {
+      std::cout << "        " << line << "\n";
+    }
+  } else {
+    std::cout << "      no event 1001 for that report by the end of its "
+              << kReportWindowMs / 1000 << " s window (" << waited
+              << " ms after the child ended)\n";
+  }
+
+  Print(atCount, "when the test counted, straight after the child ended");
+  Print(List(dir), report.empty() ? "again at the end of the window"
+                                  : "again after event 1001");
+}
+
 // What Windows recorded about crashes in the last two minutes: the
 // Application log's "Application Error" (1000) and "Windows Error Reporting"
 // (1001) events, newest first, and whether the WER service is running.
@@ -102,9 +310,10 @@ void PrintWhatWindowsRecorded(DWORD pid)
 }
 
 // Runs this program again as `how`, with LocalDumps writing into `dir`, and
-// says what it ended with, how many dumps it left and which process it was.
+// says what it ended with, how many dumps it left and which process it was,
+// when it ended, and what the folder held at the count.
 void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
-               int& dumps, DWORD& pid)
+               int& dumps, DWORD& pid, ULONGLONG& endedTick, Listing& atCount)
 {
   std::error_code ec;
   fs::remove_all(dir, ec);
@@ -139,7 +348,9 @@ void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }
+  endedTick = GetTickCount64();
   dumps = Dumps(dir);
+  atCount = List(dir);
 }
 #endif
 
@@ -203,7 +414,10 @@ int main(int argc, char** argv)
     DWORD code = 0;
     int dumps = 0;
     DWORD pid = 0;
-    CrashOnce(L"crash-as-node", root / "as-node", code, dumps, pid);
+    ULONGLONG ended = 0;
+    Listing atCount;
+    CrashOnce(L"crash-as-node", root / "as-node", code, dumps, pid, ended,
+              atCount);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "with libuv's error mode alone the crash ends the process with "
           "0xC0000005, as the dev server's task did (exit code " +
@@ -212,7 +426,8 @@ int main(int argc, char** argv)
           "and leaves no dump although LocalDumps is armed, as on the box (" +
             std::to_string(dumps) + " dumps)");
 
-    CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps, pid);
+    CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps, pid, ended,
+              atCount);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "after Allow the same crash ends it with 0xC0000005 (exit code " +
             std::to_string(code) + ")");
@@ -221,6 +436,7 @@ int main(int argc, char** argv)
     // Every run, so a run that keeps its dump shows what Windows records
     // when it works, beside the run that misses one.
     PrintWhatWindowsRecorded(pid);
+    FollowTheReport(pid, root / "as-addon", ended, atCount);
 
     RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kLocalDumps, 0, 0);
   }
