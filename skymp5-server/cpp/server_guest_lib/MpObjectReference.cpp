@@ -386,6 +386,16 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
   return pImpl->animGraphHolder.boolVariables[static_cast<size_t>(variable)];
 }
 
+bool MpObjectReference::GetAnimationVariableBool(
+  AnimationVariableBool variable) const
+{
+  if (variable == AnimationVariableBool::kInvalidVariable ||
+      variable >= AnimationVariableBool::kNumVariables) {
+    return false;
+  }
+  return pImpl->animGraphHolder.boolVariables[static_cast<size_t>(variable)];
+}
+
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
   if (pImpl->primitive && !IsDisabled()) {

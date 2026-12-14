@@ -5,6 +5,7 @@
 #include "HitData.h"
 #include "KnownNames.h"
 #include "MpActor.h"
+#include "MoveRelayBatch.h"
 #include "MpChangeForms.h"
 #include "NiPoint3.h"
 #include "PartOneListener.h"
@@ -37,6 +38,11 @@ public:
   void Send(Networking::UserId targetUserId, const IMessageBase& message,
             bool reliable);
 
+  bool IsSendThreadSafe() const override
+  {
+    return underlyingSendTarget.IsSendThreadSafe();
+  }
+
 private:
   Networking::ISendTarget& underlyingSendTarget;
 };
@@ -66,6 +72,10 @@ public:
   void Tick();
   FormCallbacks CreateFormCallbacks();
   ActionListener& GetActionListener();
+
+  // THORNSWOOD (Thornswood #9058): moves relayed per network pump, spread
+  // over the cores when a batch is big enough (MoveRelayBatch.h).
+  MoveRelayBatch& GetMoveRelays();
   const std::vector<std::shared_ptr<Listener>>& GetListeners() const;
   std::vector<Message>& Messages();
 

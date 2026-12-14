@@ -98,6 +98,8 @@ struct PartOne::Impl
   bool enableGamemodeDataUpdatesBroadcast = false;
 
   PartOne::OnActorStreamIn onActorStreamIn;
+
+  std::unique_ptr<MoveRelayBatch> moveRelays;
 };
 
 PartOne::PartOne(Networking::ISendTarget* sendTarget)
@@ -466,6 +468,12 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
 {
   auto this_ = reinterpret_cast<PartOne*>(partOneInstance);
 
+  // Moves queued in this pump go out before somebody joins or leaves
+  // (Thornswood #9058). A message is sorted by its type in PacketParser.
+  if (packetType != Networking::PacketType::Message) {
+    this_->GetMoveRelays().Flush();
+  }
+
   constexpr size_t kMaxSafeGuid = 1024;
 
   switch (packetType) {
@@ -776,6 +784,11 @@ FormCallbacks PartOne::CreateFormCallbacks()
   return { subscribe, unsubscribe, sendToUser, sendToUserDeferred, getUserId };
 }
 
+MoveRelayBatch& PartOne::GetMoveRelays()
+{
+  return *pImpl->moveRelays;
+}
+
 ActionListener& PartOne::GetActionListener()
 {
   InitActionListener();
@@ -797,6 +810,7 @@ void PartOne::Init()
 {
   pImpl.reset(new Impl);
   pImpl->logger.reset(new spdlog::logger{ "empty logger" });
+  pImpl->moveRelays = std::make_unique<MoveRelayBatch>(*this);
 
   pImpl->onSubscribe = [this](PartOneSendTargetWrapper* sendTarget,
                               MpObjectReference* emitter,

@@ -198,6 +198,11 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::FlushMoveRelays()
+{
+  partOne.GetMoveRelays().Flush();
+}
+
 void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
                                       const UpdateMovementMessage& msg)
 {
@@ -317,16 +322,13 @@ void ActionListener::RelayMove(MpActor& actor,
     reinterpret_cast<Networking::PacketData>(stream.GetData());
   const auto length = stream.GetNumberOfBytesUsed();
 
-  // Never back to the game that sent it (Thornswood #6251): it knows where
-  // its own character and its own NPCs are, and every move it sent came back
-  // to it once.
-  for (auto listener : actor.GetActorListeners()) {
-    auto targetUserId = partOne.serverState.UserByActor(listener);
-    if (targetUserId != Networking::InvalidUserId &&
-        targetUserId != senderUserId) {
-      partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
-    }
-  }
+  // To whom, and from which thread, is MoveRelayBatch's: a person far from
+  // the mover is sent fewer of its moves (MoveInterest, Thornswood #9058),
+  // never the settled one, never back to the sender (#6251).
+  partOne.GetMoveRelays().Relay(
+    actor, senderUserId, reliable, msg.data.isWeapDrawn,
+    NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+    *forwarded.data.moveSeq, data, length);
 }
 
 void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,

@@ -47,6 +47,13 @@ public:
 
   virtual void Send(UserId targetUserId, PacketData data, size_t length,
                     bool reliable) = 0;
+
+  // THORNSWOOD (Thornswood #9058). Whether Send may be called from several
+  // threads at once while the thread that ticks the target is waiting for
+  // them (it neither ticks, connects nor disconnects anybody meanwhile). The
+  // movement relay batch (MoveRelayBatch) sends from its workers only when
+  // this says so, and otherwise sends everything from the calling thread.
+  virtual bool IsSendThreadSafe() const { return false; }
 };
 
 // How one connection is doing, as the transport sees it (Thornswood #5053:

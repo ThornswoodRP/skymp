@@ -510,6 +510,18 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
 
     partOne->SetSendTarget(server.get());
 
+    // THORNSWOOD (Thornswood #9058): moves relayed per network pump, spread
+    // over the cores once a batch is big enough to pay for it. On unless
+    // server-settings.json's "moveRelays" says otherwise.
+    partOne->GetMoveRelays().Configure(
+      MoveRelayConfig::FromServerSettings(serverSettings));
+    logger->info("Move relays: {}, {} worker threads, at least {} relays a "
+                 "batch before a worker is woken",
+                 partOne->GetMoveRelays().GetConfig().enabled ? "batched"
+                                                              : "at once",
+                 partOne->GetMoveRelays().GetWorkerCount(),
+                 partOne->GetMoveRelays().GetConfig().minRelaysToOffload);
+
     const auto conditionFunctionMap =
       ConditionFunctionFactory::CreateConditionFunctions();
     partOne->worldState.conditionFunctionMap = conditionFunctionMap;
@@ -1170,6 +1182,10 @@ Napi::Value ScampServer::Tick(const Napi::CallbackInfo& info)
     partOne->worldState.EnsureTickAllowed();
     tickEnv = info.Env();
 
+    // The moves of one pump are relayed together (MoveRelayBatch.h,
+    // Thornswood #9058); End sends what is left once the pump is empty.
+    auto& moveRelays = partOne->GetMoveRelays();
+    moveRelays.Begin();
     bool tickFinished = false;
     while (!tickFinished) {
       try {
@@ -1182,6 +1198,11 @@ Napi::Value ScampServer::Tick(const Napi::CallbackInfo& info)
           logger->error(w.ToString());
         }
       }
+    }
+    try {
+      moveRelays.End();
+    } catch (const std::exception& e) {
+      logger->error("{}", e.what());
     }
 
     partOne->Tick();

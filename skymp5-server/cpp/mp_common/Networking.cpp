@@ -204,6 +204,11 @@ public:
                reliable ? RELIABLE_ORDERED : UNRELIABLE, 0, guid, false);
   }
 
+  // RakPeer::Send only queues the message for the peer's own thread, under
+  // RakNet's locks, and idManager is written only by Tick, on the thread
+  // that is waiting (Thornswood #9058).
+  bool IsSendThreadSafe() const override { return true; }
+
   void Tick(OnPacket onPacket, void* state) override
   {
     while (1) {
