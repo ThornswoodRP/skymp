@@ -51,6 +51,12 @@ REFR::Data REFR::GetData(
         result.mapMarkerName = *reinterpret_cast<const lstring*>(data);
       } else if (!std::memcmp(type, "FNAM", 4)) {
         result.mapMarkerFlags = *reinterpret_cast<const MapMarkerFlags*>(data);
+      } else if (!std::memcmp(type, "XLOC", 4) && dataSize >= 1) {
+        result.hasLock = true;
+        result.lockLevel = *reinterpret_cast<const uint8_t*>(data);
+        if (dataSize >= 8) {
+          result.lockKeyId = *reinterpret_cast<const uint32_t*>(data + 4);
+        }
       } else if (!std::memcmp(type, "TNAM", 4)) {
         result.mapMarkerType = *reinterpret_cast<const MapMarkerType*>(data);
       }

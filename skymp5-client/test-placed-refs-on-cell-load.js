@@ -112,6 +112,8 @@ function rig() {
   const stubs = {
     skyrimPlatform: sp,
     '../sync/movement': {},
+    // Thornswood #9062. The locks are test-lock-sync.js's.
+    '../view/serverLocks': { ServerLocks: { notePlaced: function () { } } },
     './formTypeEx': {
       FormTypeEx: {
         isItem: function (t) {

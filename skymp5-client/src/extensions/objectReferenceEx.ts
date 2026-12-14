@@ -2,6 +2,7 @@ import { Cell, Flora, Form, FormType, MotionType, ObjectReference, TreeObject } 
 import * as sp from "skyrimPlatform";
 import { NiPoint3 } from "../sync/movement";
 import { FormTypeEx } from "./formTypeEx";
+import { ServerLocks } from "../view/serverLocks";
 
 export class ObjectReferenceEx {
   static getWorldOrCell(self: ObjectReference): number {
@@ -129,6 +130,10 @@ export class ObjectReferenceEx {
         }
         if (type === FormType.Tree && !TreeObject.from(base)?.getIngredient()) {
           continue;
+        }
+        // THORNSWOOD (Thornswood #9062). See ServerLocks.notePlaced.
+        if (type === FormType.Door || type === FormType.Container) {
+          ServerLocks.notePlaced(refr);
         }
         ObjectReferenceEx.dealWithRef(refr, base);
       }

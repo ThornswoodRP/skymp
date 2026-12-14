@@ -331,6 +331,49 @@ public:
   void SetActorCause(uint32_t actorId);
   uint32_t GetActorCause() const;
 
+  // THORNSWOOD (Thornswood #9062). Locks on the server. Every person's game
+  // used to keep its own copy of each lock: two people at one locked chest
+  // each found it locked, a lock one of them picked stayed shut for the
+  // other, and nothing was kept over a restart. Now the server keeps each
+  // lock (MpChangeFormREFR::isLocked), starting from the one the plugin
+  // places (REFR XLOC), and tells every game near it.
+  //
+  // The two halves of a load door share one lock in the game, and the
+  // plugins put it on one half only (239 locked pairs in Skyrim.esm, never
+  // both halves), so a door half with no lock of its own answers with its
+  // other half's, and a change to the pair is kept on the half that holds
+  // the lock (LockHolder) and told about both.
+  //
+  // HasLock: whether there is a lock here at all. IsLocked: whether it is
+  // shut. GetLockLevel: the game's level (255 is Requires Key). GetLockKey:
+  // the key that opens it, by global form id, or 0.
+  bool HasLock() const;
+  bool IsLocked() const;
+  int32_t GetLockLevel() const;
+  uint32_t GetLockKey() const;
+  // A script's Lock and Unlock (Papyrus Lock), or the gamemode: shuts or
+  // opens the lock for everybody, putting one on a reference that had none
+  // when it shuts.
+  void SetLocked(bool locked);
+  void SetLockLevel(int32_t level);
+  // A person's game says the lock opened there: they won the lockpicking
+  // game, or their key opened it. The lock opens for everybody when they
+  // could have opened it: they are near it in its cell or world, and they
+  // carry its key, or a lockpick when the lock is not Requires Key. True
+  // when it is open now. Otherwise their game is told it is still locked,
+  // unless tellRefused is false: a press that carried the opening is
+  // refused, and told, by the activation that follows it.
+  bool OpenLock(MpActor& actor, bool tellRefused = true);
+  // While the gamemode holds a reference's lock it is the gamemode's alone:
+  // the server tells no game about it, refuses nothing for it and opens it
+  // for nobody, and what it keeps of the lock is left as it was for when
+  // the gamemode lets it go. Thornswood's claimed buildings and jail cells
+  // lock their doors per person (property.ts in the gamemode), which one
+  // shared lock cannot do. Both halves of a load door are held together.
+  // Not saved: the gamemode says it again at start.
+  void SetLockHeldByGamemode(bool held);
+  bool IsLockHeldByGamemode() const;
+
   const std::set<MpObjectReference*>& GetListeners() const;
   const std::set<MpObjectReference*>& GetEmitters() const;
 
@@ -445,6 +488,24 @@ private:
   // the stage has any (Destruction.h).
   void ArmDestructionSelfDamage();
   void SendDestructionProperty();
+
+  // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
+  struct LockState
+  {
+    bool has = false;
+    bool locked = false;
+    int32_t level = 0;
+    uint32_t key = 0;
+    uint32_t holderId = 0;
+  };
+  LockState OwnLock() const;
+  LockState PartnerLock() const;
+  LockState ReadLock() const;
+  MpObjectReference& LockHolder();
+  MpObjectReference* LoadedLockPartner() const;
+  void SendLockProperty();
+  void SendLockPropertyTo(MpActor& actor);
+  std::string LockPropertyDump() const;
 
   struct Impl;
   std::shared_ptr<Impl> pImpl;

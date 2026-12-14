@@ -203,6 +203,8 @@ public:
   // ArmDestructionSelfDamage.
   uint32_t actorCause = 0;
   bool destructionSelfDamageArmed = false;
+  // THORNSWOOD (Thornswood #9062). See SetLockHeldByGamemode.
+  bool lockHeldByGamemode = false;
 };
 
 ChangeFormGuard::Mode MpObjectReference::SaveModeFor(bool isLocationSaveNeeded,
@@ -452,6 +454,13 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
 
   if (IsOpen()) {
     message.props.isOpen = true;
+  }
+
+  // THORNSWOOD (Thornswood #9062). See HasLock.
+  if (!IsLockHeldByGamemode()) {
+    if (const auto lock = ReadLock(); lock.has) {
+      message.props.isLocked = lock.locked;
+    }
   }
 
   if (auto actor = AsActor(); actor && actor->IsDead()) {
@@ -1841,6 +1850,312 @@ uint32_t MpObjectReference::GetActorCause() const
   return pImpl->actorCause;
 }
 
+// ---------------------------------------------------------------- locks --
+// THORNSWOOD (Thornswood #9062). See HasLock in MpObjectReference.h.
+
+namespace {
+// Lockpick, Skyrim.esm.
+constexpr uint32_t kLockpick = 0x0000000A;
+// The game's level for a lock no pick opens.
+constexpr int32_t kLockRequiresKey = 255;
+// How near a person stands to a lock they opened: a container's reach.
+constexpr float kLockReach = 512.f;
+
+struct PluginLock
+{
+  bool present = false;
+  uint8_t level = 0;
+  uint32_t key = 0; // global form id, or 0
+};
+
+// The lock the plugin puts on a placed reference (REFR XLOC).
+PluginLock ReadPluginLock(WorldState* world, uint32_t formId)
+{
+  PluginLock res;
+  if (!world || !world->HasEspm() || formId >= 0xff000000) {
+    return res;
+  }
+  auto lookupRes = world->GetEspm().GetBrowser().LookupById(formId);
+  auto* record = espm::Convert<espm::REFR>(lookupRes.rec);
+  if (!record) {
+    return res;
+  }
+  auto data = record->GetData(world->GetEspmCache());
+  if (!data.hasLock) {
+    return res;
+  }
+  res.present = true;
+  res.level = data.lockLevel;
+  res.key = data.lockKeyId ? lookupRes.ToGlobalId(data.lockKeyId) : 0;
+  return res;
+}
+
+// Only doors and containers carry locks; nothing else is read for one.
+bool MayHaveLock(const MpObjectReference& refr)
+{
+  const auto& type = refr.GetBaseType();
+  return type == "DOOR" || type == "CONT";
+}
+
+// The other half of a load door, by global form id, or 0.
+uint32_t ReadTeleportDestination(const MpObjectReference& refr)
+{
+  auto* world = refr.GetParent();
+  if (!world || !world->HasEspm() || !refr.IsEspmForm() ||
+      refr.GetBaseType() != "DOOR") {
+    return 0;
+  }
+  auto lookupRes = world->GetEspm().GetBrowser().LookupById(refr.GetFormId());
+  auto* record = espm::Convert<espm::REFR>(lookupRes.rec);
+  if (!record) {
+    return 0;
+  }
+  auto data = record->GetData(world->GetEspmCache());
+  if (!data.teleport || !data.teleport->destinationDoor) {
+    return 0;
+  }
+  return lookupRes.ToGlobalId(data.teleport->destinationDoor);
+}
+}
+
+MpObjectReference::LockState MpObjectReference::OwnLock() const
+{
+  LockState res;
+  if (!MayHaveLock(*this)) {
+    return res;
+  }
+  const auto plugin = ReadPluginLock(GetParent(), GetFormId());
+  const auto& changeForm = ChangeForm();
+  res.has = plugin.present || changeForm.isLocked.has_value();
+  res.locked = changeForm.isLocked.value_or(plugin.present);
+  res.level = changeForm.lockLevel.value_or(plugin.level);
+  res.key = plugin.key;
+  res.holderId = GetFormId();
+  return res;
+}
+
+/*
+  The lock of the far half of this load door, read without making it: from
+  the reference when it is made, otherwise from its plugin and its saved
+  change form. Streaming a door in must not load the far side of it.
+*/
+MpObjectReference::LockState MpObjectReference::PartnerLock() const
+{
+  LockState res;
+  const uint32_t destination = ReadTeleportDestination(*this);
+  auto* world = GetParent();
+  if (!destination || !world) {
+    return res;
+  }
+  if (const auto& loaded = world->LookupFormByIdNoLoad(destination)) {
+    if (auto* partner = loaded->AsObjectReference()) {
+      return partner->OwnLock();
+    }
+    return res;
+  }
+  const auto plugin = ReadPluginLock(world, destination);
+  const MpChangeForm* saved = world->FindDeferredChangeForm(destination);
+  std::optional<bool> savedLocked;
+  std::optional<int32_t> savedLevel;
+  if (saved) {
+    savedLocked = saved->isLocked;
+    savedLevel = saved->lockLevel;
+  }
+  res.has = plugin.present || savedLocked.has_value();
+  res.locked = savedLocked.value_or(plugin.present);
+  res.level = savedLevel.value_or(plugin.level);
+  res.key = plugin.key;
+  res.holderId = destination;
+  return res;
+}
+
+MpObjectReference::LockState MpObjectReference::ReadLock() const
+{
+  auto own = OwnLock();
+  if (own.has || !MayHaveLock(*this)) {
+    return own;
+  }
+  auto partner = PartnerLock();
+  return partner.has ? partner : own;
+}
+
+/*
+  The half that keeps the pair's lock, made if it is not yet, for a change
+  to the lock. A lock put on a pair that had none is kept on this half.
+*/
+MpObjectReference& MpObjectReference::LockHolder()
+{
+  const auto lock = ReadLock();
+  if (!lock.has || lock.holderId == GetFormId()) {
+    return *this;
+  }
+  const auto& form = GetParent()->LookupFormById(lock.holderId);
+  auto* holder = form ? form->AsObjectReference() : nullptr;
+  return holder ? *holder : *this;
+}
+
+// The other half of this load door when it is made, or null.
+MpObjectReference* MpObjectReference::LoadedLockPartner() const
+{
+  const uint32_t destination = ReadTeleportDestination(*this);
+  if (!destination || !GetParent()) {
+    return nullptr;
+  }
+  const auto& form = GetParent()->LookupFormByIdNoLoad(destination);
+  return form ? form->AsObjectReference() : nullptr;
+}
+
+bool MpObjectReference::HasLock() const
+{
+  return ReadLock().has;
+}
+
+bool MpObjectReference::IsLocked() const
+{
+  const auto lock = ReadLock();
+  return lock.has && lock.locked;
+}
+
+int32_t MpObjectReference::GetLockLevel() const
+{
+  return ReadLock().level;
+}
+
+uint32_t MpObjectReference::GetLockKey() const
+{
+  return ReadLock().key;
+}
+
+void MpObjectReference::SetLocked(bool locked)
+{
+  if (!MayHaveLock(*this)) {
+    return;
+  }
+  const auto lock = ReadLock();
+  if (lock.has ? lock.locked == locked : !locked) {
+    return; // already so, or no lock to open
+  }
+  auto& holder = LockHolder();
+  holder.EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.isLocked = locked; });
+  holder.SendLockProperty();
+  if (auto* partner = holder.LoadedLockPartner();
+      partner && partner != &holder) {
+    partner->SendLockProperty();
+  }
+}
+
+void MpObjectReference::SetLockLevel(int32_t level)
+{
+  if (!MayHaveLock(*this)) {
+    return;
+  }
+  auto& holder = LockHolder();
+  if (holder.ChangeForm().lockLevel == std::optional<int32_t>(level)) {
+    return;
+  }
+  holder.EditChangeForm(
+    [&](MpChangeFormREFR& changeForm) { changeForm.lockLevel = level; });
+}
+
+bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
+{
+  if (IsLockHeldByGamemode()) {
+    return false; // the gamemode's: its own pick report decides (property.ts)
+  }
+  const auto lock = ReadLock();
+  if (!lock.has || !lock.locked) {
+    return true;
+  }
+
+  const char* refused = nullptr;
+  const bool hasKey =
+    lock.key && actor.GetInventory().GetItemCount(lock.key) > 0;
+  if (actor.IsDisabled() || actor.IsDead()) {
+    refused = "they are not in the world";
+  } else if (!(actor.GetCellOrWorld() == GetCellOrWorld()) ||
+             (actor.GetPos() - GetPos()).SqrLength() >
+               kLockReach * kLockReach) {
+    refused = "they are not at it";
+  } else if (!hasKey && lock.level >= kLockRequiresKey) {
+    refused = "it needs its key and they do not carry it";
+  } else if (!hasKey && actor.GetInventory().GetItemCount(kLockpick) == 0) {
+    refused = "they carry no lockpick and not its key";
+  }
+
+  if (refused) {
+    spdlog::info("MpObjectReference::OpenLock {:x} - the lock stays shut for "
+                 "{:x}: {}",
+                 GetFormId(), actor.GetFormId(), refused);
+    if (tellRefused) {
+      SendLockPropertyTo(actor);
+    }
+    return false;
+  }
+
+  spdlog::info("MpObjectReference::OpenLock {:x} - opened by {:x} with {}",
+               GetFormId(), actor.GetFormId(),
+               hasKey ? "its key" : "a lockpick");
+  SetLocked(false);
+  return true;
+}
+
+/*
+  The pair's lock is one lock, so the gamemode holds both halves of a load
+  door together: a half it did not name would otherwise still be told, and
+  refuse, the lock kept on the half it did.
+*/
+void MpObjectReference::SetLockHeldByGamemode(bool held)
+{
+  MpObjectReference* partner = nullptr;
+  if (const uint32_t destination = ReadTeleportDestination(*this);
+      destination && GetParent()) {
+    const auto& form = GetParent()->LookupFormById(destination);
+    partner = form ? form->AsObjectReference() : nullptr;
+  }
+  for (auto* half : { this, partner }) {
+    if (half && half->pImpl->lockHeldByGamemode != held) {
+      half->pImpl->lockHeldByGamemode = held;
+      half->SendLockProperty();
+    }
+  }
+}
+
+bool MpObjectReference::IsLockHeldByGamemode() const
+{
+  return pImpl->lockHeldByGamemode;
+}
+
+// What a game is told of this reference's lock: true or false, or null for
+// one with no lock or whose lock the gamemode holds (the game then leaves
+// its own copy as it is).
+std::string MpObjectReference::LockPropertyDump() const
+{
+  if (IsLockHeldByGamemode()) {
+    return "null";
+  }
+  const auto lock = ReadLock();
+  if (!lock.has) {
+    return "null";
+  }
+  return lock.locked ? "true" : "false";
+}
+
+void MpObjectReference::SendLockProperty()
+{
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "isLocked", LockPropertyDump()), true);
+}
+
+void MpObjectReference::SendLockPropertyTo(MpActor& actor)
+{
+  if (actor.GetUserId() == Networking::InvalidUserId) {
+    return;
+  }
+  actor.SendToUser(
+    CreatePropertyMessage_(this, "isLocked", LockPropertyDump()), true);
+}
+
 void MpObjectReference::SendDestructionProperty()
 {
   const nlohmann::json value = { { "stage", GetDestructionStage() },
@@ -2452,6 +2767,35 @@ void MpObjectReference::ProcessActivateNormal(
   }
 
   auto t = base.rec->GetType();
+
+  /*
+    THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container
+    shut for a person, unless they carry its key, which opens it as the
+    game's own does. A person's game sends no press on a lock that is shut
+    there (activationService.ts): it runs Skyrim's lockpicking game and says
+    when the lock opened (OpenLock), so a press that finds the lock shut
+    here came from a game that holds it open on its own, and that game is
+    told it is locked. A lock the gamemode holds is the gamemode's to refuse.
+  */
+  if ((t == espm::DOOR::kType || t == espm::CONT::kType) && actorActivator &&
+      actorActivator->GetUserId() != Networking::InvalidUserId &&
+      !IsLockHeldByGamemode()) {
+    if (const auto lock = ReadLock(); lock.has && lock.locked) {
+      if (lock.key &&
+          actorActivator->GetInventory().GetItemCount(lock.key) > 0) {
+        spdlog::info("MpObjectReference::ProcessActivate {:x} - {:x} opens "
+                     "the lock with its key",
+                     GetFormId(), actorActivator->GetFormId());
+        SetLocked(false);
+      } else {
+        spdlog::info("MpObjectReference::ProcessActivate {:x} - locked, "
+                     "refused to {:x}",
+                     GetFormId(), actorActivator->GetFormId());
+        SendLockPropertyTo(*actorActivator);
+        return;
+      }
+    }
+  }
 
   bool pickable = espm::utils::Is<espm::TREE>(t) ||
     espm::utils::Is<espm::FLOR>(t) || espm::utils::IsItem(t);

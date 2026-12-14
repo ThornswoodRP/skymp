@@ -1,0 +1,46 @@
+import { ObjectReference } from "skyrimPlatform";
+
+/*
+  THORNSWOOD (Thornswood #9062). What the server keeps of each lock, by this
+  game's id for the reference, with the server's id beside it, since this
+  game uses a local id again for another reference.
+
+  true or false: the lock the server keeps (MpObjectReference::IsLocked),
+  told by its CreateActor or by an isLocked update
+  (ModelApplyUtils.applyModelIsLocked). null: the server keeps no lock here,
+  none at all or the gamemode's. A reference the server holds as the plugins
+  place it is not sent at all (PartOne, IsAsThePluginsPlaceIt), and its lock
+  on the server is the plugins' own, the lock this game loaded it with: a
+  placed reference that loads locked with nothing told of it is noted as
+  locked (notePlaced).
+
+  ActivationService reads it: a lock the server keeps shut that opens here
+  is told to the server.
+*/
+export class ServerLocks {
+  private static entries = new Map<number, { remoteId: number; lock: boolean | null }>();
+
+  static set(localId: number, remoteId: number, lock: boolean | null): void {
+    ServerLocks.entries.set(localId, { remoteId, lock });
+  }
+
+  // A plugin reference as its cell loads (ObjectReferenceEx.dealWithPlacedRefs).
+  static notePlaced(refr: ObjectReference): void {
+    const id = refr.getFormID();
+    const entry = ServerLocks.entries.get(id);
+    if (entry && entry.remoteId === id) {
+      return; // the server said
+    }
+    if (refr.isLocked()) {
+      ServerLocks.entries.set(id, { remoteId: id, lock: true });
+    } else {
+      ServerLocks.entries.delete(id);
+    }
+  }
+
+  // undefined: nothing known of it, or the local id now names another one.
+  static get(localId: number, remoteId: number): boolean | null | undefined {
+    const entry = ServerLocks.entries.get(localId);
+    return entry && entry.remoteId === remoteId ? entry.lock : undefined;
+  }
+}

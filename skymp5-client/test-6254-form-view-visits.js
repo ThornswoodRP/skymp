@@ -212,6 +212,8 @@ function rig() {
     skyrimPlatform: sp,
     '../logging': { logTrace: function () { }, logError: function () { } },
     '../sync/inventory': { applyInventory: function () { }, getInventory: function () { return { entries: [] }; } },
+    // Thornswood #9062. The locks are test-lock-sync.js's.
+    './serverLocks': { ServerLocks: { set: function () { }, get: function () { return undefined; }, notePlaced: function () { } } },
   };
   const ModelApplyUtils = load(MODELAPPLY, common).ModelApplyUtils;
   const stubs = Object.assign({}, common, {

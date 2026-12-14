@@ -942,6 +942,53 @@ VarValue PapyrusObjectReference::GetOpenState(VarValue self,
   return VarValue(0);
 }
 
+// THORNSWOOD (Thornswood #9062). Lock(abLock = true, abAsOwner = false):
+// shuts or opens the reference's lock for everybody. abAsOwner is the
+// game's way to keep the owner's crime out of it; the server has no lock
+// crime, so it changes nothing here.
+VarValue PapyrusObjectReference::Lock(VarValue self,
+                                      const std::vector<VarValue>& arguments)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    const bool lock =
+      arguments.empty() ? true : static_cast<bool>(arguments[0].CastToBool());
+    selfRefr->SetLocked(lock);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::IsLocked(VarValue self,
+                                          const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->IsLocked());
+  }
+  return VarValue(false);
+}
+
+VarValue PapyrusObjectReference::GetLockLevel(VarValue self,
+                                              const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(static_cast<int32_t>(selfRefr->GetLockLevel()));
+  }
+  return VarValue(0);
+}
+
+VarValue PapyrusObjectReference::SetLockLevel(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    spdlog::error("SetLockLevel: not enough arguments");
+    return VarValue::None();
+  }
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    selfRefr->SetLockLevel(
+      static_cast<int32_t>(static_cast<int>(arguments[0])));
+  }
+  return VarValue::None();
+}
+
 // THORNSWOOD (Thornswood #9022). A pressure plate's script counts what
 // stands on it (dunSerpentsBluffPressurePlate, once a second).
 VarValue PapyrusObjectReference::GetTriggerObjectCount(
@@ -1073,6 +1120,10 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetNthLinkedRef", &PapyrusObjectReference::GetNthLinkedRef);
   AddMethod(vm, "GetParentCell", &PapyrusObjectReference::GetParentCell);
   AddMethod(vm, "GetOpenState", &PapyrusObjectReference::GetOpenState);
+  AddMethod(vm, "Lock", &PapyrusObjectReference::Lock);
+  AddMethod(vm, "IsLocked", &PapyrusObjectReference::IsLocked);
+  AddMethod(vm, "GetLockLevel", &PapyrusObjectReference::GetLockLevel);
+  AddMethod(vm, "SetLockLevel", &PapyrusObjectReference::SetLockLevel);
   AddMethod(vm, "GetTriggerObjectCount",
             &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);

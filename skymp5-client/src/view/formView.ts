@@ -654,6 +654,14 @@ export class FormView {
       this.openSet = open;
       this.openSetOn = this.refrId;
     }
+    // THORNSWOOD (Thornswood #9062). The lock as the server keeps it, when
+    // this view takes a reference and each time the server says it.
+    const lockNews = model.numLockChanges || 0;
+    if (this.opens && (this.lockSetOn !== this.refrId || this.lockSeen !== lockNews)) {
+      this.lockSetOn = this.refrId;
+      this.lockSeen = lockNews;
+      ModelApplyUtils.applyModelIsLocked(refr, model.refrId || 0, model.isLocked);
+    }
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -1207,6 +1215,10 @@ export class FormView {
   private harvestedSetOn = 0;
   private openSet: boolean | undefined = undefined;
   private openSetOn = 0;
+  // THORNSWOOD (Thornswood #9062). The reference and FormModel.numLockChanges
+  // the lock was last set for.
+  private lockSetOn = 0;
+  private lockSeen = -1;
   private noted = new Set<string>();
   private wasHostedHere = false;
   private static readonly openEveryMs = 133;

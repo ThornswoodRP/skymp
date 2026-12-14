@@ -172,6 +172,11 @@ public:
   // No loading version of LookupFormById
   const std::shared_ptr<MpForm>& LookupFormByIdNoLoad(uint32_t formId);
 
+  // THORNSWOOD (Thornswood #9062). The saved change form of a plugin's
+  // reference that has not been made yet (it is applied when the reference
+  // is loaded), or null. Read without loading the reference.
+  const MpChangeForm* FindDeferredChangeForm(uint32_t formId) const;
+
   // eventActor (Thornswood #8192): the person the event happens for when
   // its arguments don't name one. The event also reaches the scripts of the
   // quest aliases that hold the form (Thornswood #8191).

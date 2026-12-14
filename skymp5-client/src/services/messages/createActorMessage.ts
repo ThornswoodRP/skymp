@@ -42,6 +42,9 @@ export interface CreateActorMessageMainProps {
 
 export interface CreateActorMessageAdditionalProps {
     isOpen?: boolean;
+    // Thornswood #9062: the lock as the server keeps it. Absent, or null in
+    // an update, when the server keeps none here (no lock, or the gamemode's).
+    isLocked?: boolean | null;
     isHarvested?: boolean;
     // Thornswood #8582: a damaged destructible reference's stage and damage.
     destructionStage?: number;

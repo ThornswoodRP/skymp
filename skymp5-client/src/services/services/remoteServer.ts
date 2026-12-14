@@ -497,6 +497,9 @@ export class RemoteServer extends ClientListener {
             }
             ModelApplyUtils.applyModelIsOpen(refr, !!msg.props['isOpen']);
 
+            // THORNSWOOD (Thornswood #9062). See ModelApplyUtils.applyModelIsLocked.
+            ModelApplyUtils.applyModelIsLocked(refr, refrId, msg.props.isLocked);
+
             ModelApplyUtils.applyModelNodeScale(refr, msg.props.setNodeScale);
 
             ModelApplyUtils.applyModelNodeTextureSet(refr, msg.props.setNodeTextureSet);
@@ -1284,6 +1287,9 @@ export class RemoteServer extends ClientListener {
           ModelApplyUtils.applyModelIsOpen(refr, !!msgData);
         } else if (msg.propName === 'destruction') {
           ModelApplyUtils.applyModelDestruction(refr, msgData as DestructionModel);
+        } else if (msg.propName === 'isLocked') {
+          // THORNSWOOD (Thornswood #9062). See ModelApplyUtils.applyModelIsLocked.
+          ModelApplyUtils.applyModelIsLocked(refr, refrId, msgData as boolean | null);
         } else if (msg.propName === 'isHarvested' || msg.propName === 'disabled' || msg.propName === 'isDisabled') {
           // THORNSWOOD PATCH (Thornswood #2328): with the other flag as the
           // server last sent it, so neither undoes the other.
@@ -1320,6 +1326,10 @@ export class RemoteServer extends ClientListener {
     // THORNSWOOD (Thornswood #6247). See FormModel.numHostedByOtherChanges.
     if (form && msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;
+    }
+    // THORNSWOOD (Thornswood #9062). See FormModel.numLockChanges.
+    if (form && msg.propName === 'isLocked') {
+      form.numLockChanges = (form.numLockChanges || 0) + 1;
     }
     if (form) {
       this.changed(form);

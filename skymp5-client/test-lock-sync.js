@@ -1,0 +1,298 @@
+// test-lock-sync.js
+//
+//     node skymp5-client/test-lock-sync.js
+//
+// Thornswood #9062. Every game kept its own copy of each lock: two people at
+// one locked chest each found it locked, a lock one of them picked stayed
+// shut for the other, and nothing was kept over a restart.
+//
+// The fix: the server keeps each lock (MpObjectReference::HasLock,
+// unit/LockTest.cpp) and sends it as the isLocked property. This game shows
+// it with the game's own Lock (ModelApplyUtils.applyModelIsLocked). A placed
+// reference the server holds as the plugins place it is not sent, and its
+// lock there is the one this game loaded it with (ServerLocks.notePlaced).
+// When a lock the server keeps shut opens here (the lockpicking game was
+// won, or a key opened it), the server is told (OpenLock), and a press on it
+// carries the opening (openedLock), since the two may arrive in either order.
+//
+// WHAT THIS RUNS. The real serverLocks.ts, modelApplyUtils.ts,
+// objectReferenceEx.ts and activationService.ts with their types stripped,
+// over stand-ins for skyrimPlatform and the client's other modules.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const SRC = path.join(__dirname, 'src');
+
+let pass = 0;
+let fail = 0;
+function yes(what, cond) {
+  if (cond) { pass++; console.log('PASS  ' + what); } else { fail++; console.log('FAIL  ' + what); }
+}
+
+function stripTypes(src) {
+  const mod = require('module');
+  if (typeof mod.stripTypeScriptTypes === 'function') {
+    const warn = process.emitWarning;
+    process.emitWarning = function () { };
+    try { return mod.stripTypeScriptTypes(src, { mode: 'transform' }); } finally { process.emitWarning = warn; }
+  }
+  let ts = null;
+  try { ts = require('typescript'); } catch (e) { ts = null; }
+  if (ts && typeof ts.transpileModule === 'function') {
+    return ts.transpileModule(src, {
+      compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.ESNext },
+    }).outputText;
+  }
+  throw new Error('needs Node 22.13 or newer, or the typescript package (yarn install here)');
+}
+
+function load(file, stubs) {
+  let js = stripTypes(fs.readFileSync(file, 'utf8').split('\r').join(''));
+  js = js.replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?/gm, function (m, names, from) {
+    const list = names.split(',').map(function (n) { return n.trim(); }).filter(Boolean)
+      .map(function (n) { return n.replace(/^type\s+/, '').replace(/\s+as\s+/, ': '); });
+    return 'const { ' + list.join(', ') + ' } = __stub(' + JSON.stringify(from) + ');';
+  });
+  js = js.replace(/^import\s+\*\s+as\s+(\w+)\s+from\s+["']([^"']+)["'];?/gm, function (m, name, from) {
+    return 'const ' + name + ' = __stub(' + JSON.stringify(from) + ');';
+  });
+  const exported = [];
+  js = js.replace(/^export\s+(class|const|let|function)\s+(\w+)/gm, function (m, kind, name) {
+    exported.push(name);
+    return kind + ' ' + name;
+  });
+  js += '\nreturn { ' + exported.join(', ') + ' };';
+  return new Function('__stub', js)(function (from) {
+    if (!(from in stubs)) {
+      throw new Error('no stand-in for ' + from);
+    }
+    return stubs[from];
+  });
+}
+
+const FormType = { Activator: 24, Container: 28, Door: 29, Furniture: 40, Flora: 39, Tree: 38, Ammo: 42, Armor: 26,
+  Book: 27, Ingredient: 30, Light: 31, Potion: 46, ScrollItem: 23, SoulGem: 52, Weapon: 41, Misc: 32, Key: 45, NPC: 43 };
+const OPEN_LOCK = 36;
+const ACTIVATE = 2;
+
+const { ServerLocks } = load(path.join(SRC, 'view', 'serverLocks.ts'), {
+  'skyrimPlatform': { ObjectReference: {} },
+});
+
+// The real dealWithPlacedRefs, with dealWithRef counted in place of the
+// real one (which sets the game's activation block, not looked at here).
+const { ObjectReferenceEx: RealObjectReferenceEx } = load(path.join(SRC, 'extensions', 'objectReferenceEx.ts'), {
+  'skyrimPlatform': { FormType: FormType, Flora: { from: function () { return null; } },
+    TreeObject: { from: function () { return null; } }, MotionType: {}, Form: {}, ObjectReference: {}, Cell: {} },
+  '../sync/movement': {},
+  './formTypeEx': { FormTypeEx: { isItem: function () { return false; } } },
+  '../view/serverLocks': { ServerLocks: ServerLocks },
+});
+const dealt = [];
+RealObjectReferenceEx.dealWithRef = function (refr) { dealt.push(refr.getFormID()); };
+const ObjectReferenceEx = RealObjectReferenceEx;
+
+const { ModelApplyUtils } = load(path.join(SRC, 'view', 'modelApplyUtils.ts'), {
+  'skyrimPlatform': { FormType: FormType, ObjectReference: {}, Game: {}, TextureSet: {}, NetImmerse: {} },
+  '../sync/inventory': { applyInventory: function () { } },
+  '../extensions/objectReferenceEx': { ObjectReferenceEx: ObjectReferenceEx },
+  './serverLocks': { ServerLocks: ServerLocks },
+  '../logging': { logError: function () { }, logTrace: function () { } },
+  'src/services/messages/createActorMessage': {},
+});
+
+// Local ids at or past 0xff000000 are this game's own copies of the server's
+// references; the rest are the load order's, the same here and there.
+const remoteOf = { 0xff000a01: 0xff000123, 0xff000a02: 0xff000456 };
+function localIdToRemoteId(id) { return id < 0xff000000 ? id : (remoteOf[id] || 0); }
+
+const { ActivationService } = load(path.join(SRC, 'services', 'services', 'activationService.ts'), {
+  'skyrimPlatform': { FormType: FormType, Actor: {}, Form: {} },
+  './clientListener': { ClientListener: function () { } },
+  '../../messages': { MsgType: { Activate: ACTIVATE, OpenLock: OPEN_LOCK } },
+  '../../sync/inventory': { getInventory: function () { return { entries: [] }; } },
+  '../../view/worldViewMisc': { localIdToRemoteId: localIdToRemoteId },
+  './lastInvService': { LastInvService: function () { } },
+  '../../logging': { logError: function () { }, logTrace: function () { } },
+  '../events/connectionMessage': {},
+  '../messages/customPacketMessage': {},
+  '../../extensions/objectReferenceEx': { ObjectReferenceEx: ObjectReferenceEx },
+  '../../view/serverLocks': { ServerLocks: ServerLocks },
+});
+
+function ref(id, type, locked) {
+  const r = { id: id, type: type, locked: locked, lockCalls: [] };
+  r.getFormID = function () { return r.id; };
+  r.getBaseObject = function () { return { getType: function () { return r.type; } }; };
+  r.isLocked = function () { return r.locked; };
+  r.lock = function (v, asOwner) { r.lockCalls.push([v, asOwner]); r.locked = v; };
+  r.getOpenState = function () { return 3; };
+  r.isDisabled = function () { return false; };
+  return r;
+}
+
+function rig() {
+  const w = { handlers: {}, sent: [] };
+  const me = { getFormID: function () { return 0x14; } };
+  const sp = { Game: { getPlayer: function () { return me; } } };
+  const controller = {
+    on: function (ev, fn) { w.handlers[ev] = fn; },
+    lookupListener: function () { return { lastInv: null }; },
+    emitter: {
+      on: function () { },
+      emit: function (ev, arg) { if (ev === 'sendMessage') w.sent.push(arg); },
+    },
+  };
+  new ActivationService(sp, controller);
+  w.press = function (target) {
+    w.handlers['activate']({ caster: me, target: target });
+  };
+  w.lockChanged = function (refr) { w.handlers['lockChanged']({ lockedObject: refr }); };
+  return w;
+}
+
+const CHEST = 0x000e5f4d;
+const DOOR = 0x0001a6c8;
+
+// What the server says is shown here.
+{
+  const c = ref(CHEST, FormType.Container, false);
+  dealt.length = 0;
+  ModelApplyUtils.applyModelIsLocked(c, CHEST, true);
+  yes('A1 a lock the server keeps shut is locked here with the game\'s own Lock',
+    c.locked === true && c.lockCalls.length === 1 && c.lockCalls[0][1] === false);
+  yes('A2 and its activation is set again for the lock, so the lockpicking game can come up',
+    dealt.length === 1 && dealt[0] === CHEST);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST, true);
+  yes('A3 said again while it is already locked here, nothing is done', c.lockCalls.length === 1 && dealt.length === 1);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST, false);
+  yes('A4 a lock the server opened is opened here', c.locked === false && c.lockCalls.length === 2 && dealt.length === 2);
+}
+{
+  const c = ref(CHEST + 1, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 1, null);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 1, undefined);
+  yes('A5 no lock from the server (none, or the gamemode\'s) leaves the game\'s own as it is',
+    c.locked === true && c.lockCalls.length === 0 &&
+    ServerLocks.get(CHEST + 1, CHEST + 1) === null);
+}
+
+// A lock that opens here is told to the server.
+{
+  const w = rig();
+  const c = ref(CHEST + 2, FormType.Container, false);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 2, true);
+  c.locked = false; // the lockpicking game was won
+  dealt.length = 0;
+  w.lockChanged(c);
+  yes('B1 a lock the server keeps shut that opened here is told to the server once',
+    w.sent.length === 1 && w.sent[0].message.t === OPEN_LOCK && w.sent[0].message.refrId === CHEST + 2);
+  yes('B2 reliably', w.sent[0] && w.sent[0].reliability === 'reliable');
+  yes('B3 and the chest waits for the server again, now that it is open here', dealt.length === 1);
+
+  w.press(c);
+  const m = w.sent[1] && w.sent[1].message;
+  yes('B4 a press on it carries the opening, in case it arrives before the OpenLock',
+    !!m && m.t === ACTIVATE && m.data.target === CHEST + 2 && m.data.openedLock === true);
+}
+{
+  const w = rig();
+  const c = ref(CHEST + 3, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 3, false); // the server opened it
+  w.lockChanged(c);
+  yes('C1 a lock the server opened itself is not told back to it', w.sent.length === 0);
+  w.press(c);
+  const m = w.sent[0] && w.sent[0].message;
+  yes('C2 and a press on it is a plain press', !!m && m.t === ACTIVATE && !('openedLock' in m.data));
+}
+{
+  const w = rig();
+  const c = ref(CHEST + 4, FormType.Container, false);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 4, true);
+  dealt.length = 0;
+  w.lockChanged(c); // the Lock above raised it; still locked here
+  yes('D1 a lock that shut here is not told to the server', w.sent.length === 0);
+  yes('D2 but its activation is set again for it', dealt.length === 1);
+  w.press(c);
+  yes('D3 a press on a lock shut here is Skyrim\'s lockpicking, and the server is told nothing', w.sent.length === 0);
+}
+{
+  const w = rig();
+  const lever = ref(0x000aaaaa, FormType.Activator, false);
+  dealt.length = 0;
+  w.lockChanged(lever);
+  yes('E1 a reference that is not a door or a container is left alone', w.sent.length === 0 && dealt.length === 0);
+  const plain = ref(CHEST + 5, FormType.Container, false);
+  w.lockChanged(plain);
+  yes('E2 a lock the server keeps nothing of is not told to it', w.sent.length === 0);
+}
+
+// The server's copy of a reference this game drew has a local id that is
+// used again for another one.
+{
+  const w = rig();
+  const d = ref(0xff000a01, FormType.Door, false);
+  ModelApplyUtils.applyModelIsLocked(d, 0xff000123, true);
+  d.locked = false;
+  w.lockChanged(d);
+  yes('F1 a lock on the server\'s own reference is told by the server\'s id',
+    w.sent.length === 1 && w.sent[0].message.refrId === 0xff000123);
+  remoteOf[0xff000a01] = 0xff000789; // that local id now draws another one
+  w.lockChanged(d);
+  w.press(d);
+  const m = w.sent[1] && w.sent[1].message;
+  yes('F2 a local id used again for another reference is not taken for the old one\'s lock',
+    w.sent.length === 2 && !!m && m.t === ACTIVATE && !('openedLock' in m.data));
+}
+{
+  const w = rig();
+  const door = ref(DOOR, FormType.Door, false);
+  ModelApplyUtils.applyModelIsLocked(door, DOOR, true);
+  door.locked = false; // a key opened it
+  w.lockChanged(door);
+  yes('G1 a door opened with its key here is told to the server too',
+    w.sent.length === 1 && w.sent[0].message.refrId === DOOR);
+}
+
+// A placed reference the server holds as the plugins place it is not sent.
+function loadCell(refs) {
+  const cell = {
+    getNumRefs: function (type) { return refs.filter(function (r) { return r.type === type; }).length; },
+    getNthRef: function (i, type) { return refs.filter(function (r) { return r.type === type; })[i]; },
+  };
+  ObjectReferenceEx.dealWithPlacedRefs(cell);
+}
+{
+  const w = rig();
+  const chest = ref(0x000e0001, FormType.Container, true);
+  const open = ref(0x000e0002, FormType.Container, false);
+  const lever = ref(0x000e0003, FormType.Activator, true);
+  loadCell([chest, open, lever]);
+  yes('H1 a placed chest the server never sent, loaded locked, is noted as locked on the server',
+    ServerLocks.get(chest.id, chest.id) === true);
+  yes('H2 one loaded open, and anything that is not a door or a container, is not noted',
+    ServerLocks.get(open.id, open.id) === undefined && ServerLocks.get(lever.id, lever.id) === undefined);
+  chest.locked = false; // picked
+  w.lockChanged(chest);
+  yes('H3 so picking it tells the server', w.sent.length === 1 && w.sent[0].message.refrId === chest.id);
+}
+{
+  const told = ref(0x000e0004, FormType.Container, false);
+  ModelApplyUtils.applyModelIsLocked(told, told.id, false); // the server opened it
+  const held = ref(0x000e0005, FormType.Door, true);
+  ModelApplyUtils.applyModelIsLocked(held, held.id, null); // the gamemode's lock
+  told.locked = true; // say something locked it here since
+  loadCell([told, held]);
+  yes('H4 what the server said is not taken back as the cell loads',
+    ServerLocks.get(told.id, told.id) === false && ServerLocks.get(held.id, held.id) === null);
+  const w = rig();
+  held.locked = false; // the gamemode's lock script opened it here
+  w.lockChanged(held);
+  yes('H5 a lock the gamemode holds is never told to the server', w.sent.length === 0);
+}
+
+console.log('');
+console.log(pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);

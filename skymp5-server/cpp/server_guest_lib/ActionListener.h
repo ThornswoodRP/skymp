@@ -57,6 +57,11 @@ public:
   virtual void OnArrowLanded(const RawMessageData& rawMsgData,
                              const ArrowLandedMessage& msg);
 
+  // THORNSWOOD (Thornswood #9062). A lock the server keeps shut opened in
+  // the person's game; the server opens it for everybody if they could have.
+  virtual void OnOpenLock(const RawMessageData& rawMsgData,
+                          const OpenLockMessage& msg);
+
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);
 

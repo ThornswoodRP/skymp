@@ -94,7 +94,8 @@ struct CreateActorMessageAdditionalProps
       .Serialize("isDead", isDead)
       .Serialize("droppedByMe", droppedByMe)
       .Serialize("destructionStage", destructionStage)
-      .Serialize("destructionDamage", destructionDamage);
+      .Serialize("destructionDamage", destructionDamage)
+      .Serialize("isLocked", isLocked);
   }
 
   std::optional<bool> isOpen;
@@ -139,6 +140,13 @@ struct CreateActorMessageAdditionalProps
   // shows with the game's own destruction (MpObjectReference::DamageObject).
   std::optional<uint32_t> destructionStage;
   std::optional<float> destructionDamage;
+
+  // THORNSWOOD (Thornswood #9062). Whether the reference's lock is shut, as
+  // the server keeps it (MpObjectReference::IsLocked), for a reference that
+  // has a lock the server keeps. The client locks or opens its own copy to
+  // match. Absent for a reference with no lock, and for one whose lock the
+  // gamemode holds (MpObjectReference::SetLockHeldByGamemode).
+  std::optional<bool> isLocked;
 };
 
 struct CreateActorMessageMainProps
