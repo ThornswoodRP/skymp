@@ -401,11 +401,12 @@ bool MpObjectReference::HasPrimitive() const
 
 int MpObjectReference::GetTriggerObjectCount() const
 {
-  if (!HasPrimitive() || IsDisabled() || !listeners) {
+  if (!HasPrimitive() || IsDisabled()) {
     return 0;
   }
   int count = 0;
-  for (auto* listener : *listeners) {
+  // A trigger is an object, so only actors hear it.
+  for (MpObjectReference* listener : actorListenerArray) {
     if (listener->primitivesWeAreInside &&
         listener->primitivesWeAreInside->count(
           const_cast<MpObjectReference*>(this))) {
@@ -943,52 +944,126 @@ void MpObjectReference::ForceSubscriptionsUpdate()
   if (!worldState || IsDisabled()) {
     return;
   }
-  InitListenersAndEmitters();
 
   auto worldOrCell = GetCellOrWorld().ToFormId(worldState->espmFiles);
-
-  auto& gridInfo = worldState->grids[worldOrCell];
-  MoveOnGrid(*gridInfo.grid);
-
-  auto& was = *this->listeners;
   auto pos = GetGridPos(GetPos());
+
+  // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
+  // Pairings are worked out from the grid: whom this reference left is who
+  // was around the cell it was last in and is not around the new one, and
+  // only who came into range is paired. No reference keeps a set of its
+  // listeners or emitters to compare with any more (see actorListenerArray).
+  //
+  // A step from one cell to the next on the grid changes only who came and
+  // went. Every other call is a refresh: the reference comes back on the
+  // grid (enabled, another cell or world, a new connection, a load) or what
+  // it may be paired with changed where it stands (a face stored, server
+  // control taken or given back). A refresh weighs everyone around it again
+  // and pairs or unpairs each as the rules now say, as the comparison with
+  // the kept sets did.
+  const bool movesCell = onGrid && gridSpot &&
+    gridSpot->worldOrCell == worldOrCell &&
+    (gridSpot->x != pos.first || gridSpot->y != pos.second);
+  const bool stays = onGrid && gridSpot &&
+    gridSpot->worldOrCell == worldOrCell && gridSpot->x == pos.first &&
+    gridSpot->y == pos.second;
+  const std::vector<MpObjectReference*> was =
+    stays ? std::vector<MpObjectReference*>{} : NeighboursOfGridSpot();
+
+  worldState->grids[worldOrCell].grid->Move(this, pos.first, pos.second);
+  gridSpot = GridSpot{ worldOrCell, pos.first, pos.second };
+  onGrid = true;
+
+  // A server NPC does not stream the world in (#6253): it is paired only
+  // with what is loaded already.
   const auto actor = AsActor();
   const bool serverNpc = actor && actor->IsServerControlled();
-  auto& now =
-    serverNpc ? worldState->GetLoadedNeighborsByPosition(worldOrCell, pos.first, pos.second) :
-    worldState->GetNeighborsByPosition(worldOrCell, pos.first, pos.second);
-  std::set<MpObjectReference*> observed;
-  if (serverNpc) {
-    for (auto listener : now) {
-      const auto other = listener->AsActor();
-      if (listener == this || !other || !other->IsServerControlled()) observed.insert(listener);
+  const auto& around = serverNpc
+    ? worldState->GetLoadedNeighborsByPosition(worldOrCell, pos.first,
+                                               pos.second)
+    : worldState->GetNeighborsByPosition(worldOrCell, pos.first, pos.second);
+  // Copied: pairing sends Papyrus events, whose scripts may move references
+  // and so change the grid's sets while this goes through them.
+  const std::vector<MpObjectReference*> now(around.begin(), around.end());
+
+  const std::less<MpObjectReference*> order;
+  auto isNow = [&](MpObjectReference* ref) {
+    return std::binary_search(now.begin(), now.end(), ref, order);
+  };
+
+  std::vector<MpObjectReference*> left;
+  std::set_difference(was.begin(), was.end(), now.begin(), now.end(),
+                      std::back_inserter(left), order);
+  // An actor that hears this one from outside the cells around it: it was
+  // paired while it was off the grid, or it left the grid since.
+  for (MpActor* listener : actorListenerArray) {
+    if (!isNow(listener)) {
+      left.push_back(listener);
     }
   }
-  const auto& current = serverNpc ? observed : now;
-
-  std::vector<MpObjectReference*> toRemove;
-  std::set_difference(was.begin(), was.end(), current.begin(), current.end(),
-                      std::inserter(toRemove, toRemove.begin()));
-  for (auto listener : toRemove) {
-    Unsubscribe(this, listener);
+  for (auto other : left) {
+    Unsubscribe(this, other);
     // Unsubscribe from self is NEEDED. See comment below
-    if (this != listener)
-      Unsubscribe(listener, this);
+    if (this != other)
+      Unsubscribe(other, this);
   }
 
-  std::vector<MpObjectReference*> toAdd;
-  std::set_difference(current.begin(), current.end(), was.begin(), was.end(),
-                      std::inserter(toAdd, toAdd.begin()));
-  for (auto listener : toAdd) {
-    Subscribe(this, listener);
-    // Note: Self-subscription is OK this check is performed as we don't want
-    // to self-subscribe twice! We have already been subscribed to self in
-    // the last line of code
-    if (this != listener)
-      Subscribe(listener, this);
+  for (auto other : now) {
+    if (movesCell && std::binary_search(was.begin(), was.end(), other, order)) {
+      continue;
+    }
+    if (MayPair(this, other)) {
+      Subscribe(this, other);
+      // Note: Self-subscription is OK this check is performed as we don't
+      // want to self-subscribe twice! We have already been subscribed to
+      // self in the last line of code
+      if (this != other)
+        Subscribe(other, this);
+    } else {
+      Unsubscribe(this, other);
+      if (this != other)
+        Unsubscribe(other, this);
+    }
   }
 
   everSubscribedOrListened = true;
+}
+
+std::vector<MpObjectReference*> MpObjectReference::NeighboursOfGridSpot()
+  const
+{
+  auto worldState = GetParent();
+  if (!worldState || !gridSpot) {
+    return {};
+  }
+  auto it = worldState->grids.find(gridSpot->worldOrCell);
+  if (it == worldState->grids.end()) {
+    return {};
+  }
+  const auto& around =
+    it->second.grid->GetNeighboursByPosition(gridSpot->x, gridSpot->y);
+  return std::vector<MpObjectReference*>(around.begin(), around.end());
+}
+
+bool MpObjectReference::IsListenerOf(const MpObjectReference* emitter,
+                                     const MpObjectReference* listener)
+{
+  const auto& array = emitter->actorListenerArray;
+  return std::find(array.begin(), array.end(), listener) != array.end();
+}
+
+bool MpObjectReference::MayPair(const MpObjectReference* a,
+                                const MpObjectReference* b)
+{
+  // Thornswood #6253. Two server NPCs are not paired: neither has a client
+  // to be told of the other.
+  if (a == b) {
+    return true;
+  }
+  const auto actorA = a->AsActor();
+  const auto actorB = b->AsActor();
+  return !(actorA && actorB && actorA->IsServerControlled() &&
+           actorB->IsServerControlled());
 }
 
 void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
@@ -1662,21 +1737,18 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
 
   const bool hasPrimitive = emitter->HasPrimitive();
 
-  emitter->InitListenersAndEmitters();
-  listener->InitListenersAndEmitters();
-
-  // Already paired. Do not send CreateActor again.
-  if (emitter->listeners->find(listener) != emitter->listeners->end()) {
+  // THORNSWOOD (Thornswood #9055). An object listener is sent nothing and
+  // kept nowhere (actorListenerArray).
+  if (!actorListener) {
     return;
   }
 
-  auto [it, inserted] = emitter->listeners->insert(listener);
-
-  if (actorListener && inserted) {
-    emitter->actorListenerArray.push_back(actorListener);
+  // Already paired. Do not send CreateActor again.
+  if (IsListenerOf(emitter, listener)) {
+    return;
   }
 
-  listener->emitters->insert(emitter);
+  emitter->actorListenerArray.push_back(actorListener);
 
   if (!hasPrimitive) {
     emitter->callbacks->subscribe(emitter, listener);
@@ -1701,22 +1773,22 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
     return;
   }
 
+  // THORNSWOOD (Thornswood #9055). Only an actor listener was ever paired
+  // (Subscribe); one that is not paired was sent nothing to take back.
+  if (!actorListener || !IsListenerOf(emitter, listener)) {
+    return;
+  }
+
   const bool hasPrimitive = emitter->HasPrimitive();
 
   if (!hasPrimitive) {
     emitter->callbacks->unsubscribe(emitter, listener);
   }
 
-  size_t numElementsErased = emitter->listeners->erase(listener);
-
-  if (actorListener && numElementsErased > 0) {
-    emitter->actorListenerArray.erase(
-      std::remove(emitter->actorListenerArray.begin(),
-                  emitter->actorListenerArray.end(), actorListener),
-      emitter->actorListenerArray.end());
-  }
-
-  listener->emitters->erase(emitter);
+  emitter->actorListenerArray.erase(
+    std::remove(emitter->actorListenerArray.begin(),
+                emitter->actorListenerArray.end(), actorListener),
+    emitter->actorListenerArray.end());
 
   if (listener->emittersWithPrimitives && hasPrimitive) {
     listener->emittersWithPrimitives->erase(emitter);
@@ -1760,7 +1832,8 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
   // them asks (ActionListener::OnHostAttempt). This used to wait for the
   // NPC's moves to go quiet for 2 s, which is why every game sent every
   // NPC's place every 130 ms whether it moved or not.
-  if (actorEmitter && actorListener && numElementsErased > 0) {
+  // Only a pairing that was made gets here (see above).
+  if (actorEmitter) {
     if (auto world = emitter->GetParent()) {
       auto it = world->hosters.find(emitter->GetFormId());
       if (it != world->hosters.end() &&
@@ -2006,10 +2079,20 @@ void MpObjectReference::ArmDestructionSelfDamage()
     });
 }
 
-const std::set<MpObjectReference*>& MpObjectReference::GetListeners() const
+std::set<MpObjectReference*> MpObjectReference::GetListeners() const
 {
-  static const std::set<MpObjectReference*> kEmptyListeners;
-  return listeners ? *listeners : kEmptyListeners;
+  std::set<MpObjectReference*> listeners(actorListenerArray.begin(),
+                                         actorListenerArray.end());
+  // An actor on the grid is heard by every object around it; that pairing
+  // sends nothing and is kept nowhere (Subscribe).
+  if (AsActor() && onGrid) {
+    for (auto neighbour : NeighboursOfGridSpot()) {
+      if (!neighbour->AsActor()) {
+        listeners.insert(neighbour);
+      }
+    }
+  }
+  return listeners;
 }
 
 const std::vector<MpActor*>& MpObjectReference::GetActorListeners()
@@ -2018,10 +2101,20 @@ const std::vector<MpActor*>& MpObjectReference::GetActorListeners()
   return actorListenerArray;
 }
 
-const std::set<MpObjectReference*>& MpObjectReference::GetEmitters() const
+std::set<MpObjectReference*> MpObjectReference::GetEmitters() const
 {
-  static const std::set<MpObjectReference*> kEmptyEmitters;
-  return emitters ? *emitters : kEmptyEmitters;
+  // Pairings are only ever made, and kept, between references in the cells
+  // around each other, so whom this one hears is around where it was last
+  // put on the grid, also while it is off the grid (disabled).
+  std::set<MpObjectReference*> emitters;
+  const bool isActor = AsActor() != nullptr;
+  for (auto neighbour : NeighboursOfGridSpot()) {
+    if (isActor ? IsListenerOf(neighbour, this)
+                : onGrid && neighbour->AsActor() != nullptr) {
+      emitters.insert(neighbour);
+    }
+  }
+  return emitters;
 }
 
 void MpObjectReference::RequestReloot(
@@ -2186,6 +2279,8 @@ void MpObjectReference::SetCellOrWorldObsolete(const FormDesc& newWorldOrCell)
   if (gridIterator != worldState->grids.end()) {
     gridIterator->second.grid->Forget(this);
   }
+  // gridSpot stays: the next subscriptions update unpairs who was around it.
+  onGrid = false;
 
   EditChangeForm([&](MpChangeFormREFR& changeForm) {
     changeForm.worldOrCellDesc = newWorldOrCell;
@@ -2919,8 +3014,10 @@ void MpObjectReference::RemoveFromGridAndUnsubscribeAll()
   if (gridIterator != GetParent()->grids.end()) {
     gridIterator->second.grid->Forget(this);
   }
+  onGrid = false;
 
-  auto listenersCopy = GetListeners();
+  // Only actors were paired as listeners (Subscribe).
+  const std::vector<MpActor*> listenersCopy = actorListenerArray;
   for (auto listener : listenersCopy) {
     Unsubscribe(this, listener);
   }
@@ -3019,21 +3116,6 @@ void MpObjectReference::InitScripts()
     }
 
     GetParent()->GetPapyrusVm().AddObject(ToGameObject(), scriptInfo);
-  }
-}
-
-void MpObjectReference::MoveOnGrid(GridImpl<MpObjectReference*>& grid)
-{
-  auto newGridPos = GetGridPos(GetPos());
-  grid.Move(this, newGridPos.first, newGridPos.second);
-}
-
-void MpObjectReference::InitListenersAndEmitters()
-{
-  if (!listeners) {
-    listeners.reset(new std::set<MpObjectReference*>);
-    emitters.reset(new std::set<MpObjectReference*>);
-    actorListenerArray.clear();
   }
 }
 
