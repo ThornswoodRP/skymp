@@ -1,4 +1,7 @@
+#include "GameClockMessage.h"
+#include "MsgType.h"
 #include "TestUtils.hpp"
+#include <chrono>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 #include <sstream>
@@ -142,6 +145,7 @@ TEST_CASE("Server custom packet", "[PartOne]")
   PartOne partOne;
 
   DoConnect(partOne, 1);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.SendCustomPacket(1, nlohmann::json({ { "x", "y" } }).dump());
   REQUIRE(partOne.Messages().size() == 1);
@@ -152,4 +156,34 @@ TEST_CASE("Server custom packet", "[PartOne]")
             .dump());
   REQUIRE(partOne.Messages()[0].userId == 1);
   REQUIRE(partOne.Messages()[0].reliable);
+}
+
+TEST_CASE("Connecting sends the server's clock before anything else",
+          "[PartOne]")
+{
+  // Thornswood #9083: each game takes its hour from this clock, not from
+  // its own PC clock.
+  PartOne partOne;
+  auto nowMs = [] {
+    return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch())
+        .count());
+  };
+
+  const auto before = nowMs();
+  DoConnect(partOne, 4);
+  const auto after = nowMs();
+
+  REQUIRE(partOne.Messages().size() == 1);
+  const auto& sent = partOne.Messages()[0];
+  REQUIRE(sent.userId == 4);
+  REQUIRE(sent.reliable);
+  REQUIRE(sent.j.at("t") == static_cast<int>(MsgType::GameClock));
+  auto* clock = dynamic_cast<GameClockMessage*>(sent.message.get());
+  REQUIRE(clock);
+  REQUIRE(clock->unixMs >= before);
+  REQUIRE(clock->unixMs <= after);
+
+  DoDisconnect(partOne, 4);
 }

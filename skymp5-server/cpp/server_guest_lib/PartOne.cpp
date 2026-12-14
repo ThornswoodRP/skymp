@@ -8,6 +8,7 @@
 #include "CreateActorMessage.h"
 #include "CustomPacketMessage.h"
 #include "DestroyActorMessage.h"
+#include "GameClockMessage.h"
 #include "HostStopMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "UpdateGameModeDataMessage.h"
@@ -1042,6 +1043,18 @@ void PartOne::AddUser(Networking::UserId userId, UserType type,
                       const std::string& guid)
 {
   serverState.Connect(userId, guid);
+
+  // THORNSWOOD PATCH (Thornswood #9083). The game's hour comes from the
+  // server's clock, not the person's PC clock: it is sent first, before
+  // anything that loads the world, and the game counts on from it by
+  // elapsed time only (timeService.ts in skymp5-client).
+  GameClockMessage clock;
+  clock.unixMs = static_cast<uint64_t>(
+    std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch())
+      .count());
+  GetSendTarget().Send(userId, clock, true);
+
   for (auto& listener : worldState.listeners)
     listener->OnConnect(userId);
 

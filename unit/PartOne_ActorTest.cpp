@@ -34,6 +34,7 @@ TEST_CASE("SetUserActor", "[PartOne]")
   PartOne partOne;
   partOne.CreateActor(0xff000ABC, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   REQUIRE(!partOne.GetUserActor(0));
   partOne.SetUserActor(0, 0xff000ABC);
@@ -201,6 +202,7 @@ TEST_CASE("Bug with subscription", "[PartOne]")
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.SetEnabled(0xff000000, true);
@@ -231,6 +233,7 @@ TEST_CASE("Actor should see its inventory in 'createActor' message",
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.worldState.GetFormAt<MpActor>(0xff000000).AddItem(0x12eb7, 3);
@@ -285,6 +288,7 @@ TEST_CASE(
   }
 
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
   partOne.SetUserActor(0, actorId);
   REQUIRE(partOne.Messages().size() == 1);
   auto& sent = partOne.Messages().front();
@@ -341,6 +345,7 @@ TEST_CASE("'isRaceMenuOpen' property should present in 'createActor'",
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.worldState.GetFormAt<MpActor>(0xff000000).SetRaceMenuOpen(true);
