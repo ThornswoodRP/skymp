@@ -46,25 +46,29 @@ void AddImpact(RE::ArrowProjectile* self, RE::TESObjectREFR* ref,
   if (!self) {
     return;
   }
-  const auto result = self->impactResult;
+  // CommonLibSSE NG keeps these behind accessors, since their offsets moved
+  // between game versions.
+  const auto result = self->GetMissileRuntimeData().impactResult;
+  const auto& runtime = self->GetProjectileRuntimeData();
   const bool inBody = ref && ref->Is(RE::FormType::ActorCharacter);
-  logger::info(
-    "arrow {:x} of ammo {:x} struck {:x}{} at {:.0f} {:.0f} "
-    "{:.0f}: impact result {}",
-    self->GetFormID(), self->ammoSource ? self->ammoSource->GetFormID() : 0,
-    ref ? ref->GetFormID() : 0, inBody ? " (a body)" : "", targetLoc.x,
-    targetLoc.y, targetLoc.z, static_cast<int>(result));
-  if (result != RE::ImpactResult::kStick || inBody || !self->ammoSource) {
+  logger::info("arrow {:x} of ammo {:x} struck {:x}{} at {:.0f} {:.0f} "
+               "{:.0f}: impact result {}",
+               self->GetFormID(),
+               runtime.ammoSource ? runtime.ammoSource->GetFormID() : 0,
+               ref ? ref->GetFormID() : 0, inBody ? " (a body)" : "",
+               targetLoc.x, targetLoc.y, targetLoc.z,
+               static_cast<int>(result));
+  if (result != RE::ImpactResult::kStick || inBody || !runtime.ammoSource) {
     return;
   }
 
   Landing landing;
   landing.projectileId = self->GetFormID();
-  landing.shooter = self->shooter;
-  landing.ammoId = self->ammoSource->GetFormID();
+  landing.shooter = runtime.shooter;
+  landing.ammoId = runtime.ammoSource->GetFormID();
   landing.stuckInId = ref ? ref->GetFormID() : 0;
   landing.pos = targetLoc;
-  landing.angle = self->data.angle;
+  landing.angle = self->GetAngle();
   std::lock_guard lock(g_mutex);
   g_landings.push_back(landing);
 }
