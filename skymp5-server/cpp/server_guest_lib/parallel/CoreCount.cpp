@@ -4,10 +4,18 @@
 #include <vector>
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// THORNSWOOD (Thornswood #7444): without WIN32_LEAN_AND_MEAN, Windows.h
+// declares Winsock 1, which cannot share a file with the Winsock 2 that
+// SLikeNet includes, and without NOMINMAX it defines min and max.
+// server_guest_lib compiles in batches (Thornswood #7247), so this file shares
+// one with the Papyrus classes, which reach SLikeNet.
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <Windows.h>
 #elif defined(__linux__)
 #include <fstream>
 #include <string>
