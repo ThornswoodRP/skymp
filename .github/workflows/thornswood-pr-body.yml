@@ -138,7 +138,7 @@ jobs:
           ref: main
           persist-credentials: false
           sparse-checkout: bot
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c # v4.9.1
         with:
           python-version: '3.12'
       - name: Install the bot's libraries
