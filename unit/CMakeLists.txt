@@ -189,7 +189,10 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
     "${hook_dir}/HookFilter.cpp"
     "${hook_dir}/HookPattern.cpp"
   )
-  target_include_directories(hook-scripts-test PRIVATE "${hook_dir}")
+  # The folder above the sources, not the sources' own: there ConsoleApi.h
+  # would stand in for the SDK's consoleapi.h that Windows.h reads (Windows
+  # file names ignore case), and it pulls in Node's headers.
+  target_include_directories(hook-scripts-test PRIVATE "${hook_dir}/..")
   find_package(Threads REQUIRED)
   target_link_libraries(hook-scripts-test PRIVATE qjs Threads::Threads)
   apply_default_settings(TARGETS hook-scripts-test)

@@ -5,8 +5,8 @@
 // and HooksStorage are the same files the game's SkyrimPlatform is built from.
 //
 //     hook-scripts-test
-#include "HookCore.h"
-#include "HooksStorage.h"
+#include "skyrim_platform/HookCore.h"
+#include "skyrim_platform/HooksStorage.h"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
