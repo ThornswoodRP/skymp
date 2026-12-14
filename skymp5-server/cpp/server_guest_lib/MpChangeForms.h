@@ -169,6 +169,21 @@ public:
   // fallen lamp or a burnt oil pool stays so until something resets it.
   float destructionDamage = 0.f;
 
+  // THORNSWOOD (Thornswood #9062). The reference's lock as the server keeps
+  // it: locked or open, or nullopt while it is as its plugin places it (a
+  // reference with a plugin lock, REFR XLOC, starts locked). Saved, so a
+  // lock somebody picked stays open after a restart and one a script locked
+  // stays locked. lockLevel is a level a script set (SetLockLevel), or
+  // nullopt for the plugin's. MpObjectReference::IsLocked reads them.
+  std::optional<bool> isLocked;
+  std::optional<int32_t> lockLevel;
+
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door: a
+  // press on it goes through while its lock is shut, and leaves the lock
+  // shut, the way a house locked from the street is left from inside.
+  // Saved with the lock. MpObjectReference::HasLockLatch reads it.
+  bool lockLatch = false;
+
   static nlohmann::json PickupExtraToJson(
     const std::optional<Inventory::ExtraData>& extra);
 
@@ -188,7 +203,8 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy, quest, destructionDamage, owner);
+      droppedBy, quest, destructionDamage, owner, isLocked, lockLevel,
+      lockLatch);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

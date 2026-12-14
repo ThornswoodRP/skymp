@@ -21,6 +21,10 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // time it is freed, however quickly the news came.
   numHostedByOtherChanges?: number;
   numAppearanceChanges?: number;
+  // THORNSWOOD (Thornswood #9062). One more each time the server says this
+  // reference's lock or its latch, so FormView sets it again even when the server says
+  // the same as before (a lock this game opened that the server keeps shut).
+  numLockChanges?: number;
   isMyClone?: boolean;
   // THORNSWOOD (Thornswood #6254). One more each time the server says
   // anything about this form (RemoteServer.changed). FormView looks at a

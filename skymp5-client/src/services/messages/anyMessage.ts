@@ -20,6 +20,7 @@ import { OnEquipMessage } from "./onEquipMessage";
 import { OpenContainerMessage } from "./openContainerMessage";
 import { PlayerBowShotMessage } from "./playerBowShotMessage";
 import { ArrowLandedMessage } from "./arrowLandedMessage";
+import { OpenLockMessage } from "./openLockMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
 import { KillMoveMessage } from "./killMoveMessage";
@@ -72,3 +73,4 @@ export type AnyMessage = ActivateMessage
     | TeleportMessage2
     | PlayerBowShotMessage
     | ArrowLandedMessage
+    | OpenLockMessage

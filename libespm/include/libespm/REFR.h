@@ -143,6 +143,19 @@ public:
 
     // TNAM: icon type for the map marker.
     MapMarkerType mapMarkerType = MapMarkerType::None;
+
+    // THORNSWOOD (Thornswood #9062). XLOC, the lock the plugin puts on the
+    // reference: present on every locked door and chest, and a reference
+    // with it starts locked. Measured over Skyrim.esm on 14 Dec 2026: 1,277
+    // references carry one, every one 20 bytes (level, three unused bytes,
+    // the key, flags), and none has a flag saying locked, so having the
+    // record is what makes it locked. The level is the game's: 1 Novice,
+    // 25 Apprentice, 50 Adept, 75 Expert, 100 Master, 255 Requires Key
+    // (278 locks say 0, which the game treats as the easiest). The key is a
+    // KEYM's form id as this plugin numbers it, or 0.
+    bool hasLock = false;
+    uint8_t lockLevel = 0;
+    uint32_t lockKeyId = 0;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

@@ -1,4 +1,4 @@
-import { ActivateEvent, Actor } from "skyrimPlatform";
+import { ActivateEvent, Actor, Form, FormType, LockChangedEvent } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { MsgType } from "../../messages";
 import { getInventory } from "../../sync/inventory";
@@ -11,11 +11,13 @@ import { logError, logTrace } from "../../logging";
 import { ConnectionMessage } from "../events/connectionMessage";
 import { CustomPacketMessage } from "../messages/customPacketMessage";
 import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
+import { ServerLocks } from "../../view/serverLocks";
 
 export class ActivationService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         this.controller.on("activate", (e) => this.onActivate(e));
+        this.controller.on("lockChanged", (e) => this.onLockChanged(e));
         this.controller.emitter.on("customPacketMessage", (e) => this.onCustomPacketMessage(e));
     }
 
@@ -57,6 +59,40 @@ export class ActivationService extends ClientListener {
         }
         ObjectReferenceEx.setServerFirstBases(bases, references);
         logTrace(this, "The server answers presses on", bases.length, "bases and", references?.length || 0, "placed references first");
+    }
+
+    /*
+      THORNSWOOD (Thornswood #9062). The server keeps each lock
+      (ServerLocks). When a lock it keeps shut opens in this game, Skyrim's
+      lockpicking game was won or a key opened it, and the server is told,
+      which opens it for everybody or says it is still locked. Either way the reference's activation is set again for
+      its new lock: a locked one is Skyrim's until it opens, an open one
+      waits for the server (ObjectReferenceEx.dealWithRef).
+    */
+    private onLockChanged(e: LockChangedEvent) {
+        const refr = e.lockedObject;
+        const base = refr ? refr.getBaseObject() : null;
+        if (!refr || !base) {
+            return;
+        }
+        const type = base.getType();
+        if (type !== FormType.Door && type !== FormType.Container) {
+            return;
+        }
+        ObjectReferenceEx.dealWithRef(refr, base as Form);
+        if (refr.isLocked()) {
+            return;
+        }
+        const localId = refr.getFormID();
+        const refrId = localIdToRemoteId(localId);
+        if (!refrId || ServerLocks.get(localId, refrId) !== true) {
+            return;
+        }
+        this.controller.emitter.emit("sendMessage", {
+            message: { t: MsgType.OpenLock, refrId },
+            reliability: "reliable"
+        });
+        logTrace(this, `Told the server the lock on`, refrId.toString(16), `opened here`);
     }
 
     private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
@@ -119,18 +155,30 @@ export class ActivationService extends ClientListener {
 
           While it is locked the server is told nothing. The moment it is not,
           this sends as it always did and the server owns it again.
+
+          THORNSWOOD (Thornswood #9062). The server keeps the lock now. A press
+          on a reference it keeps locked that is open here carries the opening
+          (openedLock), since the OpenLock message onLockChanged sent may
+          arrive after it; the server opens the lock first if this character
+          could have opened it, and otherwise refuses the press.
+
+          A latched half of a load door (ServerLocks) is the one locked
+          reference whose press is sent: it goes through and stays locked,
+          and nothing opened here.
         */
-        try {
-            if (e.target.isLocked()) {
-                logTrace(this, "Not announcing a locked reference; Skyrim has it until it is open");
-                return;
-            }
-        } catch (_thornswoodLock) { }
+        const latched = ServerLocks.latched(e.target.getFormID(), target);
+        if (e.target.isLocked() && !latched) {
+            logTrace(this, "Not announcing a locked reference; Skyrim has it until it is open");
+            return;
+        }
+        const openedLock = !e.target.isLocked() && ServerLocks.get(e.target.getFormID(), target) === true;
 
         this.controller.emitter.emit("sendMessage", {
             message: {
                 t: MsgType.Activate,
-                data: { caster, target, isSecondActivation: false }
+                data: openedLock
+                    ? { caster, target, isSecondActivation: false, openedLock }
+                    : { caster, target, isSecondActivation: false }
             },
             reliability: "reliable"
         });

@@ -30,9 +30,10 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
     Ui: { isMenuOpen: () => seated }
   };
   const inventoryApi = { getInventory: () => inventory, getDiff: () => ({ entries: [] }), applyInventory() { throw Error('unchanged pack must not be rewritten'); } };
-  let Ex;
+  let Ex, Locks;
   function stub(name) {
     if (name === 'skyrimPlatform') return sp;
+    if (name.endsWith('/serverLocks')) return Locks;
     if (name.endsWith('/clientListener')) return { ClientListener: class {} };
     if (name.endsWith('/formTypeEx')) return { FormTypeEx: { isItem: () => false } };
     if (name.endsWith('/objectReferenceEx')) return { ObjectReferenceEx: Ex };
@@ -43,6 +44,8 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
     if (name.endsWith('/logging')) return { logTrace() {}, logError() {} };
     return {};
   }
+  // The client's record of the server's locks (Thornswood #9062), the real one.
+  Locks = load('skymp5-client/src/view/serverLocks.ts', stub);
   Ex = load('skymp5-client/src/extensions/objectReferenceEx.ts', stub).ObjectReferenceEx;
   const Act = load('skymp5-client/src/services/services/activationService.ts', stub).ActivationService;
   const Remote = load('skymp5-client/src/services/services/remoteServer.ts', stub).RemoteServer;

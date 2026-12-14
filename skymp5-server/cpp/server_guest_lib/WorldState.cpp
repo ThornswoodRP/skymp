@@ -750,6 +750,12 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   return it->second;
 }
 
+const MpChangeForm* WorldState::FindDeferredChangeForm(uint32_t formId) const
+{
+  auto it = pImpl->changeFormsForDeferredLoad.find(formId);
+  return it == pImpl->changeFormsForDeferredLoad.end() ? nullptr : &it->second;
+}
+
 const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
   uint32_t formId)
 {

@@ -879,6 +879,15 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  // THORNSWOOD (Thornswood #9062). The lock first, when the person's game
+  // says it opened there, so the press below finds it open if it may. A
+  // refusal is told by the OpenLock message the game sent for the same
+  // opening, and by the press when the lock refuses it.
+  if (msg.data.caster == 0x14 && msg.data.openedLock.value_or(false)) {
+    constexpr bool kTellRefused = false;
+    targetPtr->OpenLock(*ac, kTellRefused);
+  }
+
   constexpr bool kDefaultProcessingOnlyFalse = false;
   targetPtr->Activate(
     msg.data.caster == 0x14 ? *ac
@@ -1112,6 +1121,24 @@ void ActionListener::OnArrowLanded(const RawMessageData& rawMsgData,
   const NiPoint3 pos = { msg.pos[0], msg.pos[1], msg.pos[2] };
   const NiPoint3 rot = { msg.rot[0], msg.rot[1], msg.rot[2] };
   ac->PlaceLandedArrow(msg.ammoId, pos, rot);
+}
+
+void ActionListener::OnOpenLock(const RawMessageData& rawMsgData,
+                                const OpenLockMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnOpenLock - no actor for user {}",
+                         rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnOpenLock {:x} - no reference "
+                        "{:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->OpenLock(*ac);
 }
 
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,

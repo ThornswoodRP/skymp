@@ -338,6 +338,49 @@ public:
   void SetActorCause(uint32_t actorId);
   uint32_t GetActorCause() const;
 
+  // THORNSWOOD (Thornswood #9062). Locks on the server. Every person's game
+  // used to keep its own copy of each lock: two people at one locked chest
+  // each found it locked, a lock one of them picked stayed shut for the
+  // other, and nothing was kept over a restart. Now the server keeps each
+  // lock (MpChangeFormREFR::isLocked), starting from the one the plugin
+  // places (REFR XLOC), and tells every game near it.
+  //
+  // The two halves of a load door share one lock in the game, and the
+  // plugins put it on one half only (239 locked pairs in Skyrim.esm, never
+  // both halves), so a door half with no lock of its own answers with its
+  // other half's, and a change to the pair is kept on the half that holds
+  // the lock (LockHolder) and told about both.
+  //
+  // HasLock: whether there is a lock here at all. IsLocked: whether it is
+  // shut. GetLockLevel: the game's level (255 is Requires Key). GetLockKey:
+  // the key that opens it, by global form id, or 0.
+  bool HasLock() const;
+  bool IsLocked() const;
+  int32_t GetLockLevel() const;
+  uint32_t GetLockKey() const;
+  // A script's Lock and Unlock (Papyrus Lock), or the gamemode: shuts or
+  // opens the lock for everybody, putting one on a reference that had none
+  // when it shuts.
+  void SetLocked(bool locked);
+  void SetLockLevel(int32_t level);
+  // A person's game says the lock opened there: they won the lockpicking
+  // game, or their key opened it. The lock opens for everybody when they
+  // could have opened it: they are near it in its cell or world, and they
+  // carry its key, or a lockpick when the lock is not Requires Key. True
+  // when it is open now. Otherwise their game is told it is still locked,
+  // unless tellRefused is false: a press that carried the opening is
+  // refused, and told, by the activation that follows it.
+  bool OpenLock(MpActor& actor, bool tellRefused = true);
+  // A latch on this half of a load door (Thornswood #9062, Patrick, 14 Dec
+  // 2026: "they can exit the door but it won't unlock it, just locked only
+  // from the outside"). A press on a latched half goes through while the
+  // pair's lock is shut and leaves it shut, so a lock keeps people out and
+  // never shuts them in. Kept on this half, not on the pair, and saved.
+  // HasLockLatch is false for a door that does not teleport, which is one
+  // door from both sides.
+  void SetLockLatch(bool latch);
+  bool HasLockLatch() const;
+
   // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
   // Who hears this reference and whom it hears. Only a pairing with an actor
   // listener is kept (GetActorListeners); the rest is read off the grid when
@@ -465,6 +508,7 @@ private:
   void SendOpenContainer(uint32_t refId);
   void CheckInteractionAbility(MpObjectReference& ac);
   bool IsLocationSavingNeeded() const;
+  bool LockLetsPress(MpObjectReference& activationSource);
   void ProcessActivateNormal(MpObjectReference& activationSource);
   bool ProcessActivateSecond(MpObjectReference& activationSource);
   void GivePickupItemsToActivationSource(MpObjectReference& activationSource,
@@ -523,6 +567,24 @@ private:
   // the stage has any (Destruction.h).
   void ArmDestructionSelfDamage();
   void SendDestructionProperty();
+
+  // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
+  struct LockState
+  {
+    bool has = false;
+    bool locked = false;
+    int32_t level = 0;
+    uint32_t key = 0;
+    uint32_t holderId = 0;
+  };
+  LockState OwnLock() const;
+  LockState PartnerLock() const;
+  LockState ReadLock() const;
+  MpObjectReference& LockHolder();
+  MpObjectReference* LoadedLockPartner() const;
+  void SendLockProperty();
+  void SendLockPropertyTo(MpActor& actor);
+  std::string LockPropertyDump() const;
 
   struct Impl;
   std::shared_ptr<Impl> pImpl;
