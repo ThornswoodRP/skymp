@@ -120,6 +120,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS draw-group-count-test)
   add_test(NAME draw_group_count COMMAND draw-group-count-test)
 
+  # The snow and rain pass runs only when snow or rain can fall (Thornswood
+  # #8967), checked against the game's own sky test.
+  add_executable(precipitation-occlusion-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/precipitation_occlusion_patch_test.cpp")
+  target_include_directories(precipitation-occlusion-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS precipitation-occlusion-patch-test)
+  add_test(NAME precipitation_occlusion_patch COMMAND precipitation-occlusion-patch-test)
+
   # Only a person's character offers Pickpocket (Thornswood #8331), run on
   # the game's own bytes.
   add_executable(pickpocket-prompt-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/pickpocket_prompt_patch_test.cpp")
