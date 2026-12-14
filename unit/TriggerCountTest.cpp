@@ -73,7 +73,14 @@ TEST_CASE("GetTriggerObjectCount counts who stands inside a trigger",
   plate.Disable();
   CHECK(plate.GetTriggerObjectCount() == 0);
 
+  // A disabled trigger that is destroyed leaves no neighbour listing it.
+  MpObjectReference* platePointer = &plate;
   p.worldState.DestroyForm(0xff00b001);
+  CHECK(actor.GetListeners().count(platePointer) == 0);
+  CHECK(actor.GetEmitters().count(platePointer) == 0);
+  actor.SetPos({ 1200, 1000, 0 });
+  p.worldState.Tick();
+
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
 }

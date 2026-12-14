@@ -3199,6 +3199,14 @@ void MpObjectReference::BeforeDestroy()
 
   RemoveFromGridAndUnsubscribeAll();
 
+  // THORNSWOOD (Thornswood #9022). It also stops listening to what is near
+  // it, so no neighbour keeps a pointer to it once it is gone. The move
+  // above does that only for a reference that is enabled: a disabled one
+  // left the grid at Disable, its move updates no subscriptions, and each
+  // neighbour still listed it as a listener and reached through the freed
+  // pointer at its own next move.
+  UnsubscribeFromAll();
+
   // THORNSWOOD (Thornswood #8379). The script machine was given this
   // reference's object in InitScripts; it lets go of it with the reference.
   if (pImpl->scriptState) {
