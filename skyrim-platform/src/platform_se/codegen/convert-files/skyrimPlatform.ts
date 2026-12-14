@@ -575,6 +575,8 @@ export interface LocationDiscoveryEvent {
   isVisible: boolean
   canTravelTo: boolean
   isShowAllHidden: boolean
+  // Thornswood #9059: the map marker reference that was found, 0 when the game could not be asked.
+  markerRefId: number
 }
 
 export interface ShoutAttackEvent {
