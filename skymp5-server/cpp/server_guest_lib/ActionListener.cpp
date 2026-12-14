@@ -10,6 +10,7 @@
 #include "HitData.h"
 #include "KillMoves.h"
 #include "MathUtils.h"
+#include "MoveInterest.h"
 #include "MovementValidation.h"
 #include "MpObjectReference.h"
 #include "MsgType.h"
@@ -317,15 +318,30 @@ void ActionListener::RelayMove(MpActor& actor,
     reinterpret_cast<Networking::PacketData>(stream.GetData());
   const auto length = stream.GetNumberOfBytesUsed();
 
+  // Thornswood #9058: a person far from the mover is sent fewer of its moves
+  // (MoveInterest says how many and which). Never the settled one.
+  const NiPoint3 movedTo{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
+  const uint32_t relaySeq = *forwarded.data.moveSeq;
+
   // Never back to the game that sent it (Thornswood #6251): it knows where
   // its own character and its own NPCs are, and every move it sent came back
   // to it once.
   for (auto listener : actor.GetActorListeners()) {
     auto targetUserId = partOne.serverState.UserByActor(listener);
-    if (targetUserId != Networking::InvalidUserId &&
-        targetUserId != senderUserId) {
-      partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
+    if (targetUserId == Networking::InvalidUserId ||
+        targetUserId == senderUserId) {
+      continue;
     }
+    if (!reliable) {
+      const bool armed = msg.data.isWeapDrawn || listener->IsWeaponDrawn();
+      const uint32_t skip = MoveInterest::SkipFactor(
+        (listener->GetPos() - movedTo).SqrLength(), armed);
+      if (!MoveInterest::Transmits(skip, actor.GetFormId(), targetUserId,
+                                   relaySeq)) {
+        continue;
+      }
+    }
+    partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
   }
 }
 
