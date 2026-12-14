@@ -183,6 +183,10 @@ export interface InventoryEntry {
   baseId: number
 }
 export declare let getContainer: (baseId: number) => InventoryEntry[]
+// Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
+export declare function getFavorites(): number[]
+// Thornswood #9059: marks the item, spell or shout `formId` a favourite of the player, or takes the mark off, as the inventory and magic menus do, after the frame's inventory work. False, doing nothing, when the player holds no such item and knows no such spell or shout.
+export declare function setFavorited(formId: number, favorited: boolean): boolean
 
 export interface ActivateEvent {
   target: ObjectReference
