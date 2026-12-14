@@ -412,6 +412,39 @@ export class RemoteServer extends ClientListener {
     await this.inventoryQueueRan();
   }
 
+  /*
+    THORNSWOOD PATCH (Thornswood #6723). An owner spawn that gives up ends
+    the pack hold, as one that settles does.
+
+    ownerInventorySettling holds back the 5 second pack apply, the bench's
+    apply and the game's equipment sends while the owner's pack and outfit
+    are rebuilt at a spawn, so none of them works on a half built pack. A
+    spawn that gave up (the outfit check out of tries, the arrival never
+    made, the creation pack never taken) used to leave the hold set for the
+    rest of the session, on the reading that a reconnect brings a fresh
+    snapshot. Nothing reconnects, though: the session goes on, and every
+    pack the server sends after that stays out of the game. That is #6723,
+    measured on Main on 24 Nov (Thornswood-Ops issues/6723.md): the giver's
+    check failed, the server took the traded ebony set and half the potions
+    out of the pack, and the giver's game kept wearing the set the receiver
+    now held (the "duplicate") and never showed the potions given back (the
+    "vanished" remainder). The held equipment sends kept the record stale
+    as well, so the next login failed the same way (#6717).
+
+    So a spawn that gives up records why, lets the game's inventory queue
+    finish what it already holds (the same fence that orders a settling
+    spawn), and then ends the hold. The face menu stays closed, which is
+    what a failed check says. While a creation is under way the face menu's
+    own wait owns the hold, as it does after a settled spawn.
+  */
+  private async endFailedOwnerSpawn(stage: string, isCurrent: () => boolean): Promise<void> {
+    this.finishOwnerSpawn?.(false);
+    this.recordOwnerOutfit(stage);
+    await this.inventoryQueueRan();
+    if (!isCurrent() || this.raceMenuRequested) { return; }
+    delete storage['ownerInventorySettling'];
+  }
+
   private async inventoryQueueRan(): Promise<void> {
     const ran = this.sp.getInventoryQueueFence();
     while (!ran()) {
@@ -865,11 +898,8 @@ export class RemoteServer extends ClientListener {
         }
       } catch (e) { logError(this, 'Owner outfit loading failed', e); }
       if (ownerIsCurrent()) {
-        this.finishOwnerSpawn?.(false);
-        // Keep background inventory writes blocked after failed settlement.
-        // Reconnection supplies a fresh authoritative owner snapshot.
         logError(this, 'Owner inventory or outfit did not finish loading; face menu stays closed');
-        this.recordOwnerOutfit('outfit-failed');
+        await this.endFailedOwnerSpawn('outfit-failed', ownerIsCurrent);
       }
     };
 
@@ -941,7 +971,7 @@ export class RemoteServer extends ClientListener {
                   await Utility.wait(0.1);
                 }
                 if (!prepared || !ownerIsCurrent()) {
-                  if (ownerIsCurrent()) { this.finishOwnerSpawn?.(false); }
+                  if (ownerIsCurrent()) { await this.endFailedOwnerSpawn('creation-failed', ownerIsCurrent); }
                   return;
                 }
               }
@@ -964,7 +994,10 @@ export class RemoteServer extends ClientListener {
                 if (ownerIsLoaded()) { await settleOwner(); return; }
               }
             } catch (e) { logError(this, 'Owner movement failed', e); }
-            if (ownerIsCurrent()) { this.finishOwnerSpawn?.(false); }
+            if (ownerIsCurrent()) {
+              logError(this, 'Owner never arrived at the spawn position');
+              await this.endFailedOwnerSpawn('arrival-failed', ownerIsCurrent);
+            }
           })();
         }
 
