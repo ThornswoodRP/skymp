@@ -151,13 +151,16 @@ function Get-ForkLibraryText([string]$Name) {
 
 # The npm packages in a webpack development build, as their folders under
 # the folder it was built in. That build names each module it holds on a
-# line of its own, /***/ "<loaders>!<path>":, and a production build names
-# none, so a bundle that names no module at all stops this.
+# line of its own, /***/ "<loaders>!<path>", and a production build names
+# none, so a bundle that names no module at all stops this. The colon after
+# the name is there only where the target has no object method shorthand:
+# webpack 5.94 always wrote it, and 5.113 leaves it out for the client's
+# target, which has shorthand (Thornswood #5015).
 function Get-BundlePackages([string]$Bundle) {
   $dirs = New-Object System.Collections.Generic.SortedSet[string] ([StringComparer]::Ordinal)
   $modules = 0
   foreach ($line in [IO.File]::ReadLines($Bundle)) {
-    if ($line -notmatch '^/\*\*\*/ "(.+)":\s*$') { continue }
+    if ($line -notmatch '^/\*\*\*/ "(.+)":?\s*$') { continue }
     $modules++
     $id = $Matches[1]
     $res = $id.Substring($id.LastIndexOf('!') + 1)

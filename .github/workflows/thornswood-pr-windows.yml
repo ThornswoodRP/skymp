@@ -233,6 +233,11 @@ jobs:
   # #7100): until 27 Nov ten of the twelve client tests and every server test
   # ran nowhere. Some of them load the
   # TypeScript compiler or the server's packages, so both are installed.
+  # The interface (skymp5-front) installs from its own lockfile and builds
+  # here too, as Thornswood's Build-Front.ps1 builds it for a release: until
+  # 14 Dec nothing on this branch installed that lockfile, and it carried
+  # storybook 6, webpack-dev-server 4 and eslint 8 with open advisories
+  # that no build used (Thornswood #5015).
   client-view-tests:
     # The header, THE MERGE QUEUE: no required check, so not in the queue.
     if: github.event_name != 'merge_group'
@@ -257,6 +262,13 @@ jobs:
         run: |
           yarn --cwd skymp5-client install --frozen-lockfile --ignore-scripts
           yarn --cwd skymp5-server install --frozen-lockfile --ignore-scripts
+      - name: The interface installs from its lockfile and builds (Thornswood 5015)
+        run: |
+          yarn --cwd skymp5-front install --frozen-lockfile --ignore-scripts
+          echo 'module.exports = { outputPath: "./dist" };' > skymp5-front/config.js
+          yarn --cwd skymp5-front build
+          test -s skymp5-front/dist/build.js
+          grep -q '<script defer src="build.js"></script>' skymp5-front/dist/index.html
       - name: Every client test and server test
         run: node misc/thornswood/run-js-tests.js
       - name: The browser is shown at start, focused only by a plugin
