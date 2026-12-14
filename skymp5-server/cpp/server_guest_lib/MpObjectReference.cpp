@@ -2992,9 +2992,11 @@ void MpObjectReference::InitScripts()
                        script.scriptName) == 0) {
           scriptNames.push_back(script.scriptName);
         }
-      } else if (auto wst = GetParent())
-        wst->logger->warn("Script '{}' not found in the script storage",
-                          script.scriptName);
+      } else if (auto wst = GetParent();
+                 wst && wst->FirstAskForMissingScript(script.scriptName))
+        wst->logger->warn("Script '{}' not found in the script storage "
+                          "(first on {:x}; said once per script)",
+                          script.scriptName, GetFormId());
     }
   }
 

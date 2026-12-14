@@ -373,6 +373,11 @@ public:
   // Reads that ground from the plugins now instead of on the first question.
   void ReadWorldGround();
   IScriptStorage* GetScriptStorage() const;
+  // THORNSWOOD (Thornswood #9060). True the first time this world is asked
+  // about a script the script storage does not have, by name, case blind;
+  // false every time after. A reference asks on every load, so the warning
+  // that names a missing script is said once per name, not once per load.
+  bool FirstAskForMissingScript(const std::string& scriptName);
   VirtualMachine& GetPapyrusVm();
   const std::set<uint32_t>& GetActorsByProfileId(int32_t profileId) const;
   const std::set<uint32_t>& GetActorsByPrivateIndexedProperty(
