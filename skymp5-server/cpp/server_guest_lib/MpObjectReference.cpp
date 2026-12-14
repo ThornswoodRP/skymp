@@ -14,6 +14,7 @@
 #include "MsgType.h"
 #include "Primitive.h"
 #include "ScriptVariablesHolder.h"
+#include "SpSnippet.h"
 #include "UpdatePropertyMessage.h"
 #include "WorldState.h"
 #include "gamemode_events/ActivateEvent.h"
@@ -1956,6 +1957,14 @@ bool MpObjectReference::DamageObject(float damage,
 
   if (worldState->LookupFormById(GetFormId()).get() == this) {
     ArmDestructionSelfDamage();
+    // THORNSWOOD (Thornswood #8918). The gamemode answers the first
+    // OnDestructionStageChanged with this reference's reloot time; from now
+    // the reference comes back when it has passed (DoReloot). RequestReloot
+    // asks once: a reloot already on its way is left as it is.
+    if (relootTimeOverride &&
+        *relootTimeOverride > std::chrono::system_clock::duration::zero()) {
+      RequestReloot(*relootTimeOverride);
+    }
   }
   return true;
 }
@@ -1983,27 +1992,105 @@ void MpObjectReference::ArmDestructionSelfDamage()
   if (!rules) {
     return;
   }
-  const auto* entry = Destruction::StageData(
-    rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
-  if (!entry || entry->selfDamagePerSecond <= 0) {
+  if (DestructionSelfDamagePerSecond() <= 0.f) {
     return;
   }
   pImpl->destructionSelfDamageArmed = true;
-  const float perSecond = static_cast<float>(entry->selfDamagePerSecond);
   worldState->SetTimer(std::chrono::seconds(1))
-    .Then([worldState, formId = GetFormId(), self = this,
-           perSecond](Viet::Void) {
+    .Then([worldState, formId = GetFormId(), self = this](Viet::Void) {
       // The same reference, not one made again with its id since.
       auto form = worldState->LookupFormById(formId);
       if (form.get() != self) {
         return;
       }
       self->pImpl->destructionSelfDamageArmed = false;
-      self->DamageObject(perSecond, Destruction::DamageKind::Self);
+      // The rate of the stage it is in now (Thornswood #8918): a reference
+      // mended in the second since (ClearDestruction, a reloot) is undamaged
+      // and takes none.
+      const float perSecond = self->DestructionSelfDamagePerSecond();
+      if (perSecond > 0.f) {
+        self->DamageObject(perSecond, Destruction::DamageKind::Self);
+      }
       if (worldState->LookupFormById(formId).get() == self) {
         self->ArmDestructionSelfDamage();
       }
     });
+}
+
+float MpObjectReference::DestructionSelfDamagePerSecond() const
+{
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm() ||
+      !(GetDestructionDamage() > 0.f)) {
+    return 0.f;
+  }
+  const auto rules = Destruction::RulesFor(worldState->GetEspm(), GetBaseId());
+  if (!rules) {
+    return 0.f;
+  }
+  const auto* entry = Destruction::StageData(
+    rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
+  return entry && entry->selfDamagePerSecond > 0
+    ? static_cast<float>(entry->selfDamagePerSecond)
+    : 0.f;
+}
+
+void MpObjectReference::PutDestructionBack()
+{
+  if (!(GetDestructionDamage() > 0.f)) {
+    return;
+  }
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return;
+  }
+
+  // Whether a stage it reached disabled it, read before it is mended.
+  bool disabledByDestruction = false;
+  if (const auto rules =
+        Destruction::RulesFor(worldState->GetEspm(), GetBaseId())) {
+    const int reached = GetDestructionStage();
+    for (int stage = 1; stage <= reached; ++stage) {
+      const auto* entry = Destruction::StageData(rules->data, stage);
+      if (entry && (entry->flags & espm::DestructionStage::Disable)) {
+        disabledByDestruction = true;
+      }
+    }
+  }
+
+  spdlog::info("MpObjectReference::PutDestructionBack {:x} - stage {} "
+               "mended{}",
+               GetFormId(), GetDestructionStage(),
+               disabledByDestruction ? ", shown again" : "");
+  pImpl->actorCause = 0;
+  ClearDestruction();
+
+  // Back as its plugin places it: shown, unless the plugin places it
+  // disabled. Every game near it is told, as Papyrus Enable tells them.
+  bool placedDisabled = false;
+  if (IsEspmForm()) {
+    constexpr uint32_t kInitiallyDisabled = 0x800;
+    const auto placed =
+      worldState->GetEspm().GetBrowser().LookupById(GetFormId());
+    placedDisabled =
+      placed.rec && (placed.rec->GetFlags() & kInitiallyDisabled) != 0;
+  }
+  if (disabledByDestruction && IsDisabled() && !placedDisabled) {
+    Enable();
+    if (IsEspmForm() && !AsActor()) {
+      const std::vector<std::optional<
+        std::variant<bool, double, std::string, SpSnippetObjectArgument>>>
+        noArguments;
+      for (auto listener : GetActorListeners()) {
+        SpSnippet("ObjectReference", "Enable", noArguments, GetFormId())
+          .Execute(listener, SpSnippetMode::kNoReturnResult);
+      }
+    }
+  }
+
+  if (worldState->LookupFormById(GetFormId()).get() == this) {
+    SendPapyrusEvent("OnReset");
+  }
 }
 
 const std::set<MpObjectReference*>& MpObjectReference::GetListeners() const
@@ -2040,8 +2127,12 @@ void MpObjectReference::RequestReloot(
 
   if (!ChangeForm().nextRelootDatetime) {
     EditChangeForm([&](MpChangeFormREFR& changeForm) {
+      // The time asked for (Thornswood #8918). This wrote the type's
+      // default instead, so a reloot asked for with its own time (one put
+      // back after a restart, one the gamemode timed) was saved for another
+      // moment than the one it was armed for.
       changeForm.nextRelootDatetime = std::chrono::system_clock::to_time_t(
-        std::chrono::system_clock::now() + GetRelootTime());
+        std::chrono::system_clock::now() + *time);
     });
 
     GetParent()->RequestReloot(*this, *time);
@@ -2057,6 +2148,7 @@ void MpObjectReference::DoReloot()
     SetOpen(false);
     SetHarvested(false);
     RelootContainer();
+    PutDestructionBack();
   }
 }
 

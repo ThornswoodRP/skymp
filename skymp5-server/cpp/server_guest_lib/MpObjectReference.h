@@ -333,6 +333,12 @@ public:
   float GetDestructionDamage() const;
   bool DamageObject(float damage, Destruction::DamageKind kind);
   void ClearDestruction();
+  // THORNSWOOD (Thornswood #8918). A reference the gamemode gave a reloot
+  // time (the "relootTime" property) comes back when it has passed since
+  // destruction first took it to a stage, as Skyrim brings it back when its
+  // cell resets: DoReloot mends it, shows it again where a stage disabled it,
+  // and sends it OnReset. One with no reloot time of its own stays as
+  // destruction left it.
   // The actor a script names as the cause of what this reference does
   // (SetActorCause): its explosions are that actor's. 0 for none.
   void SetActorCause(uint32_t actorId);
@@ -495,7 +501,10 @@ private:
   // Thornswood #8582: the current stage's own damage, once a second while
   // the stage has any (Destruction.h).
   void ArmDestructionSelfDamage();
+  float DestructionSelfDamagePerSecond() const;
   void SendDestructionProperty();
+  // Thornswood #8918: what a reloot does to a reference destruction used.
+  void PutDestructionBack();
 
   struct Impl;
   std::shared_ptr<Impl> pImpl;
