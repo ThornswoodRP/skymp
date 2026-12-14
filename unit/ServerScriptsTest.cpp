@@ -1290,6 +1290,7 @@ TEST_CASE("A script the storage lacks is said once per name, not on every "
     }
     return count;
   };
+  INFO("The world said: " << out.str());
   REQUIRE(said("Script 'CritterSpawn' not found in the script storage") == 1);
   REQUIRE_THAT(out.str(),
                Catch::Matchers::ContainsSubstring(
