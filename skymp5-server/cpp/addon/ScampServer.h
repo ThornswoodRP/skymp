@@ -90,6 +90,20 @@ public:
   Napi::Value PrepareNpcLoad(const Napi::CallbackInfo& info);
   Napi::Value SetNpcServerControlled(const Napi::CallbackInfo& info);
   Napi::Value SetNpcDifficultyTier(const Napi::CallbackInfo& info);
+  // THORNSWOOD: the Server Mechanics package's natives (MechanicsApi.cpp,
+  // CraftingEditorApi.cpp).
+  Napi::Value GetSpellDamageCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetSpellDamageOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetEquipmentBaseCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetEquipmentBaseOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetCraftingEditorCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetCraftingEditorOverrides(const Napi::CallbackInfo& info);
+  Napi::Value ConfigureDungeonReward(const Napi::CallbackInfo& info);
+  Napi::Value SetNpcCombatStats(const Napi::CallbackInfo& info);
+  Napi::Value GetPersistenceCapabilities(const Napi::CallbackInfo& info);
+  Napi::Value BeginPersistenceFence(const Napi::CallbackInfo& info);
+  Napi::Value PollPersistenceFence(const Napi::CallbackInfo& info);
+  Napi::Value CancelPersistenceFence(const Napi::CallbackInfo& info);
   Napi::Value UpdateNpcMovement(const Napi::CallbackInfo& info);
   Napi::Value StopNpcMovement(const Napi::CallbackInfo& info);
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);

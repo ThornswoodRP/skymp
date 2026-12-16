@@ -1,4 +1,5 @@
 #pragma once
+#include "RuntimeCrafting.h"
 #include "Inventory.h"
 #include "NetworkingInterface.h"
 #include "libespm/Loader.h"
@@ -262,6 +263,22 @@ private:
 
   bool EvaluateCraftRecipeConditions(MpActor* me,
                                      const espm::COBJ::Data& recipeData);
+
+  // THORNSWOOD (the package's recipe editor). The edited recipe of this
+  // COBJ, or null when it is as its record has it.
+  const RuntimeCrafting::Recipe* EditedRecipeOf(
+    const espm::LookupResult& lookupRes) const;
+  // Whether every gate (a GLOB id) of an edited recipe is open for this
+  // person, read from the property below.
+  bool EditedRecipeGatesOpen(MpActor* me, const std::vector<uint32_t>& gates);
+
+public:
+  // The gamemode's professions state the gates read:
+  // {"<profession>": {"unlockedPerks": ["<perk>", ...]}, ...}.
+  static constexpr const char* kCraftingProfessionsProperty =
+    "private.craftingProfessions";
+
+private:
 
   PartOne& partOne;
   // THORNSWOOD PATCH (Thornswood #3161). The crafts being worked, by actor.

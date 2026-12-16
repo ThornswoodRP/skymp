@@ -8,6 +8,7 @@
 #include "MadePotion.h"
 #include "NullPointerException.h"
 #include <algorithm>
+#include <cmath>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -1003,4 +1004,20 @@ void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
   exports.Set(
     "setInventory",
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetInventory)));
+  // THORNSWOOD: the Server Mechanics package's equipment panel. An arrow's
+  // or bolt's base damage, as the server's equipment overrides say, so what
+  // the game shows is what the server deals. Plugin records are untouched.
+  exports.Set(
+    "setAmmoBaseDamage",
+    Napi::Function::New(
+      env, NapiHelper::WrapCppExceptions([](const Napi::CallbackInfo& info) {
+        const auto id = NapiHelper::ExtractUInt32(info[0], "ammoId");
+        auto* ammo = RE::TESForm::LookupByID<RE::TESAmmo>(id);
+        const auto damage = NapiHelper::ExtractFloat(info[1], "damage");
+        if (!ammo || !std::isfinite(damage) || damage < 0.f) {
+          throw std::runtime_error("Invalid ammo damage");
+        }
+        ammo->GetRuntimeData().data.damage = damage;
+        return info.Env().Undefined();
+      })));
 }

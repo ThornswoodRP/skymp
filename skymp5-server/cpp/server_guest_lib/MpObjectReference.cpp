@@ -638,6 +638,16 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
     return;
   }
 
+  // THORNSWOOD (the package's dungeon reward containers): shut until its
+  // run's grant is opened, whatever the gamemode would answer.
+  if (!isSecondActivation && IsDungeonRewardContainer() &&
+      !IsDungeonRewardReady()) {
+    spdlog::info("MpObjectReference::Activate {:x} - a dungeon reward chest "
+                 "not yet opened, refused to {:x}",
+                 GetFormId(), activationSource.GetFormId());
+    return;
+  }
+
   if (isSecondActivation) {
     bool processed = ProcessActivateSecond(activationSource);
     if (processed) {
@@ -3845,4 +3855,134 @@ float MpObjectReference::GetTotalItemWeight() const
   };
 
   return std::accumulate(entries.begin(), entries.end(), 0.f, calculateWeight);
+}
+
+namespace {
+nlohmann::json DungeonRewardState(const DynamicFields& fields)
+{
+  const auto dump =
+    fields.GetValueDump(MpObjectReference::kDungeonRewardProperty);
+  if (dump.empty()) {
+    return nlohmann::json();
+  }
+  return nlohmann::json::parse(dump, nullptr, false);
+}
+}
+
+bool MpObjectReference::IsDungeonRewardContainer() const
+{
+  return DungeonRewardState(GetDynamicFields()).is_object();
+}
+
+bool MpObjectReference::IsDungeonRewardReady() const
+{
+  const auto state = DungeonRewardState(GetDynamicFields());
+  return state.is_object() && state.contains("ready") &&
+    state["ready"].is_boolean() && state["ready"].get<bool>();
+}
+
+void MpObjectReference::ConfigureDungeonReward(const std::string& commandJson)
+{
+  if (AsActor() || GetBaseType() != "CONT" || !GetParent()) {
+    throw std::runtime_error("Dungeon reward target must be a container");
+  }
+  if (GetFormId() < 0xff000000) {
+    const auto reference = espm::GetData<espm::REFR>(GetFormId(), GetParent());
+    if (reference.ownerFaction) {
+      throw std::runtime_error(
+        "Plugin-owned chest cannot become a dungeon reward");
+    }
+  }
+  const auto command = nlohmann::json::parse(commandJson);
+  const auto run = command.at("runId").get<std::string>();
+  const auto operation = command.at("operation").get<std::string>();
+  if (run.empty() || run.size() > 240) {
+    throw std::runtime_error("Invalid dungeon run identity");
+  }
+  auto state = DungeonRewardState(GetDynamicFields());
+  if (!state.is_object()) {
+    state = nlohmann::json::object();
+  }
+  const auto currentRun = state.value("runId", std::string());
+  const auto heldBefore = GetInventory().References();
+  const auto changed = [&] {
+    NoteGainedItems(heldBefore);
+    NoteLostItems(heldBefore);
+    SendInventoryUpdate();
+  };
+  if (operation == "prepare") {
+    if (currentRun == run) {
+      return; // Sent again: never clears a grant already put in.
+    }
+    if (occupant) {
+      throw std::runtime_error("Dungeon chest is still occupied");
+    }
+    EditChangeForm([&](MpChangeFormREFR& change) {
+      change.inv = Inventory();
+      change.baseContainerAdded = true;
+      change.nextRelootDatetime = 0;
+      change.dynamicFields.SetValueDump(
+        kDungeonRewardProperty,
+        nlohmann::json{ { "runId", run }, { "grantId", "" }, { "ready", false } }
+          .dump());
+    });
+    changed();
+    return;
+  }
+  if (currentRun != run) {
+    throw std::runtime_error("Dungeon reward run mismatch");
+  }
+  const auto grant = command.at("grantId").get<std::string>();
+  if (grant.empty() || grant.size() > 512) {
+    throw std::runtime_error("Invalid dungeon grant identity");
+  }
+  const auto currentGrant = state.value("grantId", std::string());
+  if (operation == "apply") {
+    if (currentGrant == grant) {
+      return;
+    }
+    if (!currentGrant.empty()) {
+      throw std::runtime_error("Dungeon chest already has a different grant");
+    }
+    const auto& items = command.at("entries");
+    if (!items.is_array() || items.size() > 64) {
+      throw std::runtime_error("Dungeon reward exceeds entry limit");
+    }
+    nlohmann::json entries = nlohmann::json::array();
+    for (const auto& item : items) {
+      const auto& baseId = item.at("baseId");
+      const auto& count = item.at("count");
+      if (!baseId.is_number_unsigned() || !count.is_number_unsigned() ||
+          baseId.get<uint64_t>() == 0 ||
+          baseId.get<uint64_t>() > UINT32_MAX ||
+          count.get<uint64_t>() == 0 || count.get<uint64_t>() > 1000000) {
+        throw std::runtime_error("Invalid dungeon reward item");
+      }
+      entries.push_back({ { "baseId", baseId }, { "count", count } });
+    }
+    const auto inventory =
+      Inventory::FromGamemodeJson(nlohmann::json{ { "entries", entries } });
+    EditChangeForm([&](MpChangeFormREFR& change) {
+      change.inv = inventory;
+      change.baseContainerAdded = true;
+      change.dynamicFields.SetValueDump(
+        kDungeonRewardProperty,
+        nlohmann::json{ { "runId", run }, { "grantId", grant }, { "ready", false } }
+          .dump());
+    });
+    changed();
+  } else if (operation == "open") {
+    if (currentGrant != grant) {
+      throw std::runtime_error("Dungeon grant mismatch");
+    }
+    if (state.value("ready", false)) {
+      return;
+    }
+    state["ready"] = true;
+    EditChangeForm([&](MpChangeFormREFR& change) {
+      change.dynamicFields.SetValueDump(kDungeonRewardProperty, state.dump());
+    });
+  } else {
+    throw std::runtime_error("Unknown dungeon reward operation");
+  }
 }

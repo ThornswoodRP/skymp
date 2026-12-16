@@ -1,5 +1,7 @@
 #pragma once
 #include "ConditionsEvaluator.h" // ConditionsEvaluatorSettings
+#include "EquipmentBaseOverrides.h"
+#include "RuntimeCrafting.h"
 #include "FormIndex.h"
 #include "Grid.h"
 #include "GridElement.h"
@@ -518,6 +520,28 @@ public:
 
   ConditionsEvaluatorSettings conditionsEvaluatorSettings;
   ConditionFunctionMap conditionFunctionMap;
+
+  // THORNSWOOD (the Server Mechanics package's admin panels). Runtime
+  // values the gamemode sets from its saved settings: a spell's base damage
+  // by spell id, a weapon's or an arrow's base damage by form id, and the
+  // recipe editor's recipes by COBJ id. The plugins are never changed; each
+  // replaces the record's own number where the damage formula and the craft
+  // read it (TES5DamageFormula, CraftService), and is set whole each time.
+  std::unordered_map<uint32_t, float> spellDamageOverrides;
+  EquipmentBaseOverrides equipmentBaseOverrides;
+  RuntimeCrafting runtimeCrafting;
+
+  // THORNSWOOD (the package's persistence fences). A fence asks for a save
+  // of 1 to 64 references now and says when the save batch that carries all
+  // of them has been acknowledged by storage. Begin throws when the storage
+  // cannot say a save is durable; Poll is false while waiting, true once
+  // every reference's save is acknowledged, and throws once the fence is
+  // invalidated (the world cleared, or one of its ids reused). Cancel only
+  // stops tracking.
+  bool SupportsPersistenceFences() const;
+  uint32_t BeginPersistenceFence(const std::vector<uint32_t>& formIds);
+  bool PollPersistenceFence(uint32_t ticket) const;
+  void CancelPersistenceFence(uint32_t ticket);
   std::vector<GameModeEvent*> currentGameModeEventsStack;
 
 private:

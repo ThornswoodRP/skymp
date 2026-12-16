@@ -277,8 +277,34 @@ const main = async () => {
     }
   });
 
-  server.on("customPacket", (userId: number, content: string) => {
-    // At this moment we don't have any custom packets
+  // THORNSWOOD (the Server Mechanics package's panels). A custom packet also
+  // reaches the gamemode when it has set mp.onCustomPacket(userId, type,
+  // content): the package's panels and services speak custom packets
+  // (ownerPanel*, equipmentBalanceSync, craftingEditorSync, fishing*), and
+  // their server half is the gamemode. Each gets its own parse of the packet,
+  // so nothing one system does to it reaches the other. A packet that does
+  // not parse reaches neither; the systems' handler above has said so.
+  server.on("customPacket", (userId: number, rawContent: string) => {
+    const handler = (server as unknown as Record<string, unknown>)["onCustomPacket"];
+    if (typeof handler !== "function") {
+      return;
+    }
+    let content: Record<string, unknown>;
+    try {
+      content = JSON.parse(rawContent);
+    } catch (e) {
+      return;
+    }
+    if (!content || typeof content !== "object" || Array.isArray(content)) {
+      return;
+    }
+    const type = `${content.customPacketType}`;
+    delete content.customPacketType;
+    try {
+      handler.call(server, userId, type, content);
+    } catch (e) {
+      console.error(`[gamemode] onCustomPacket ${type} from user ${userId}:`, e);
+    }
   });
 
   // It's important to call this before gamemode

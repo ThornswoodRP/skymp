@@ -3273,7 +3273,7 @@ float MpActor::GetNpcHealthMultiplier() const
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f
   };
-  return values[GetNpcDifficultyTier()];
+  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().first;
 }
 
 float MpActor::GetNpcDamageMultiplier() const
@@ -3281,7 +3281,65 @@ float MpActor::GetNpcDamageMultiplier() const
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.1f, 1.2f, 1.35f, 1.5f
   };
-  return values[GetNpcDifficultyTier()];
+  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().second;
+}
+
+namespace {
+constexpr const char* kNpcCombatStatsProperty = "_skympNpcCombatStats";
+
+float NpcCombatMultiplierOf(const nlohmann::json& stats, const char* key)
+{
+  if (!stats.contains(key)) {
+    return 1.f;
+  }
+  const auto& value = stats.at(key);
+  if (!value.is_number()) {
+    throw std::invalid_argument(std::string(key) + " must be a number");
+  }
+  const float number = value.get<float>();
+  if (!std::isfinite(number) ||
+      number < MpActor::kMinNpcCombatMultiplier ||
+      number > MpActor::kMaxNpcCombatMultiplier) {
+    throw std::invalid_argument(std::string(key) +
+                                " must be from 0.1 to 100");
+  }
+  return number;
+}
+}
+
+void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
+{
+  if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
+      GetUserId() != Networking::InvalidUserId) {
+    throw std::invalid_argument("Combat stats require a server owned NPC");
+  }
+  if (stats.is_null()) {
+    SetPropertyValueDump(kNpcCombatStatsProperty, "null", false, false);
+    return;
+  }
+  if (!stats.is_object()) {
+    throw std::invalid_argument("Combat stats must be an object or null");
+  }
+  for (const auto& [key, value] : stats.items()) {
+    if (key != "healthMultiplier" && key != "damageMultiplier") {
+      throw std::invalid_argument("Unknown combat stat " + key);
+    }
+  }
+  const nlohmann::json saved = {
+    { "healthMultiplier", NpcCombatMultiplierOf(stats, "healthMultiplier") },
+    { "damageMultiplier", NpcCombatMultiplierOf(stats, "damageMultiplier") }
+  };
+  SetPropertyValueDump(kNpcCombatStatsProperty, saved.dump(), false, false);
+}
+
+std::pair<float, float> MpActor::GetNpcCombatStats() const
+{
+  if (!IsServerControlled()) return { 1.f, 1.f };
+  const auto saved = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump(kNpcCombatStatsProperty), nullptr, false);
+  if (!saved.is_object()) return { 1.f, 1.f };
+  return { NpcCombatMultiplierOf(saved, "healthMultiplier"),
+           NpcCombatMultiplierOf(saved, "damageMultiplier") };
 }
 
 BaseActorValues MpActor::GetMaximumValues()

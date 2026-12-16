@@ -157,6 +157,22 @@ public:
   virtual void Disable();
   virtual void Enable();
 
+  // THORNSWOOD (the Server Mechanics package's dungeon reward containers).
+  // A chest a built dungeon pays out of: its state is the private property
+  // below, {"runId", "grantId", "ready"}, the same the gamemode's dungeon
+  // block writes, so a chest it prepared before this engine reads the same.
+  // ConfigureDungeonReward takes the gamemode's command as JSON:
+  //   {"operation":"prepare","runId"}            empties it for a run
+  //   {"operation":"apply","runId","grantId","entries":[{baseId,count}]}
+  //   {"operation":"open","runId","grantId"}     lets it be opened
+  // each one change form edit, each safe to send again. A reward chest that
+  // is not ready refuses every activation before the gamemode hears of it.
+  static constexpr const char* kDungeonRewardProperty =
+    "private.thornswoodDungeonReward";
+  bool IsDungeonRewardContainer() const;
+  bool IsDungeonRewardReady() const;
+  void ConfigureDungeonReward(const std::string& commandJson);
+
   void SetPos(const NiPoint3& newPos,
               SetPosMode setPosMode = SetPosMode::Other);
   void SetAngle(const NiPoint3& newAngle,

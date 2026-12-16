@@ -1684,3 +1684,53 @@ TEST_CASE("The server's own NPC movement never asks for a save on a timer",
   CHECK(MpObjectReference::SaveModeFor(false, SetPosMode::Other) ==
         Mode::RequestSave);
 }
+
+// THORNSWOOD (Thornswood #9179, the dungeon port): a dungeon's own health
+// and damage multipliers on one of its NPCs, on top of its difficulty tier.
+TEST_CASE("NPC combat stats multiply the tier's health and damage and clear "
+          "with null",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage][espm]")
+{
+  CombatFixture f;
+  HitData weapon;
+  weapon.aggressor = kCombatNpc;
+  weapon.target = kCombatHuman;
+  weapon.source = kDagger;
+  f.Npc().SetNpcDifficultyTier(3);
+  const auto health = f.Npc().GetBaseValues().health;
+  const auto blow = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  REQUIRE(blow > 0);
+  f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "healthMultiplier", 2 }, { "damageMultiplier", 0.5 } });
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 2.f, 0.5f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health * 2, 0.001));
+  REQUIRE_THAT(f.p.CalculateDamage(f.Npc(), f.Human(), weapon),
+               Catch::Matchers::WithinAbs(blow * 0.5, 0.001));
+  f.Npc().SetNpcCombatStats(nullptr);
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 1.f, 1.f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health, 0.001));
+  f.Npc().SetNpcDifficultyTier(0);
+}
+
+TEST_CASE("NPC combat stats refuse people, unknown keys and values out of "
+          "range without a change",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage]")
+{
+  CombatFixture f;
+  f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 3 } });
+  const auto saved =
+    f.Npc().GetDynamicFields().GetValueDump("_skympNpcCombatStats");
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json{ { "speed", 2 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 1000 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "damageMultiplier", 0 } }));
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json::array()));
+  REQUIRE(f.Npc().GetDynamicFields().GetValueDump(
+            "_skympNpcCombatStats") == saved);
+  REQUIRE_THROWS(
+    f.Human().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 2 } }));
+  f.Npc().SetNpcCombatStats(nullptr);
+}
