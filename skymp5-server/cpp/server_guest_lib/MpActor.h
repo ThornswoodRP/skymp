@@ -75,6 +75,15 @@ public:
   int GetNpcDifficultyTier() const;
   float GetNpcHealthMultiplier() const;
   float GetNpcDamageMultiplier() const;
+  // THORNSWOOD (the Server Mechanics package's dungeon combat stats, for the
+  // dungeon port of Thornswood #9179). A spawn's own health and damage, as
+  // multipliers over its record and on top of its tier:
+  // {"healthMultiplier": 0.1..100, "damageMultiplier": 0.1..100}, or null to
+  // take them off. Server owned NPCs only, as the tier.
+  static constexpr float kMinNpcCombatMultiplier = 0.1f;
+  static constexpr float kMaxNpcCombatMultiplier = 100.f;
+  void SetNpcCombatStats(const nlohmann::json& stats);
+  std::pair<float, float> GetNpcCombatStats() const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
   // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,

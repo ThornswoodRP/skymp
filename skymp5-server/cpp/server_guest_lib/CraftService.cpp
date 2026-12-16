@@ -1,5 +1,7 @@
 #include "CraftService.h"
 
+#include "ProfessionCraftingGates.h"
+
 #include "ConditionsEvaluator.h"
 #include "MpActor.h"
 #include "PartOne.h"
@@ -1155,10 +1157,38 @@ std::optional<Inventory::Made> CraftService::MadePotion(
   return made;
 }
 
+/*
+  THORNSWOOD (the Server Mechanics package's recipe editor). A recipe the
+  gamemode edited (WorldState::runtimeCrafting, ScampServer's
+  setCraftingEditorOverrides) is matched, placed at its bench and worked as
+  edited: its inputs, its output and count, its bench keyword, and whether
+  it is made at all. Its record is never changed. Ids in an edited recipe
+  are global already.
+*/
+const RuntimeCrafting::Recipe* CraftService::EditedRecipeOf(
+  const espm::LookupResult& lookupRes) const
+{
+  if (!lookupRes.rec) return nullptr;
+  return partOne.worldState.runtimeCrafting.Find(
+    lookupRes.ToGlobalId(lookupRes.rec->GetId()));
+}
+
 bool CraftService::RecipeItemsMatch(const espm::LookupResult& lookupRes,
                                     const Inventory& inputObjects,
                                     uint32_t resultObjectId)
 {
+  if (const auto* edited = EditedRecipeOf(lookupRes)) {
+    if (!edited->enabled || edited->output != resultObjectId) {
+      return false;
+    }
+    for (const auto& entry : edited->inputs) {
+      if (inputObjects.GetItemCount(entry.formId) != entry.count) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   auto recipe = reinterpret_cast<const espm::COBJ*>(lookupRes.rec);
 
   espm::CompressedFieldsCache dummyCache;
@@ -1232,7 +1262,15 @@ bool CraftService::ConsiderRecipeCandidate(
 
   bool finalConsiderationResult = true;
 
-  if (me.has_value()) {
+  const auto* edited = EditedRecipeOf(lookupRes);
+  if (me.has_value() && edited && edited->gates) {
+    // An edited recipe's gates stand in for the record's conditions.
+    if (!EditedRecipeGatesOpen(*me, *edited->gates)) {
+      spdlog::info("CraftService::ConsiderRecipeCandidate - Edited recipe "
+                   "gates are not open");
+      finalConsiderationResult = false;
+    }
+  } else if (me.has_value()) {
     bool evalRes = EvaluateCraftRecipeConditions(*me, cobjData);
     if (!evalRes) {
       spdlog::info("CraftService::ConsiderRecipeCandidate - Craft recipe "
@@ -1245,7 +1283,9 @@ bool CraftService::ConsiderRecipeCandidate(
   }
 
   if (workbenchKeywordIds.has_value()) {
-    auto recipeBenchKeywordId = lookupRes.ToGlobalId(cobjData.benchKeywordId);
+    auto recipeBenchKeywordId = edited
+      ? edited->station
+      : lookupRes.ToGlobalId(cobjData.benchKeywordId);
 
     // Note: In the original game, setting the benchmark keyword to NONE
     // removes the recipe from all crafting stations.
@@ -1286,6 +1326,21 @@ CraftService::Craft CraftService::CraftFromRecipe(
 
   spdlog::info("Using craft recipe with EDID {} from espm file with index {}",
                recipeUsed->GetEditorId(cache), espmIdx);
+
+  const auto recipeId = espm::utils::GetMappedId(recipeUsed->GetId(), *mapping);
+  if (const auto* edited = partOne.worldState.runtimeCrafting.Find(recipeId)) {
+    Craft craft;
+    for (const auto& entry : edited->inputs) {
+      craft.entries.push_back({ entry.formId, entry.count });
+    }
+    craft.outputBaseId = edited->output;
+    craft.outputCount = edited->count;
+    craft.recipeId = recipeId;
+    spdlog::info("User formId={:#x} crafted {:#x} x{} by the edited recipe {:#x}",
+                 me->GetFormId(), craft.outputBaseId, craft.outputCount,
+                 recipeId);
+    return craft;
+  }
 
   Craft craft;
   for (auto& entry : recipeData.inputObjects) {
@@ -1423,4 +1478,24 @@ std::optional<Inventory::MadeEnchantment> CraftService::MadeEnchantment(
 
   Inventory::Round(enchantment);
   return enchantment;
+}
+
+bool CraftService::EditedRecipeGatesOpen(MpActor* me,
+                                         const std::vector<uint32_t>& gates)
+{
+  // The professions state the gamemode keeps on the person
+  // (ProfessionCraftingGates.h). A gate nobody knows, or a person with no
+  // such state, stays shut.
+  const auto professions = nlohmann::json::parse(
+    me->GetDynamicFields().GetValueDump(kCraftingProfessionsProperty), nullptr,
+    false);
+  auto& browser = partOne.GetEspm().GetBrowser();
+  for (const auto gate : gates) {
+    const auto lookup = browser.LookupById(gate);
+    if (!lookup.rec || lookup.rec->GetType() != "GLOB") return false;
+    const auto value = ProfessionCraftingGateValue(
+      lookup.rec->GetEditorId(cache), professions);
+    if (!value || *value != 1.f) return false;
+  }
+  return true;
 }

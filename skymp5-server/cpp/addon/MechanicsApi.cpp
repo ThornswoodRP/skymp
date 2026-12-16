@@ -1,0 +1,346 @@
+/*
+  THORNSWOOD: THE SERVER MECHANICS PACKAGE'S SERVER NATIVES.
+
+  The package Patrick bought on 14 Dec 2026 ("SkyMP Server Mechanics") ships
+  the native half of its admin panels and dungeons as excerpts to merge into
+  a host's ScampServer (integration/Damage-ScampServer.cpp.txt,
+  Dungeon-ScampServer.cpp.txt, Furniture-ScampServer.cpp.txt and the
+  addendum's Persistence-ScampServer.cpp.txt). These are those methods,
+  adapted to this fork: the gamemode reaches each as mp.<name>.
+
+    getSpellDamageCatalog()            [{id, desc, editorId?, name?, original}]
+    setSpellDamageOverrides([{id, value}])       replaces the whole set
+    getEquipmentBaseCatalog()          [{id, desc, kind: WEAP|AMMO, editorId,
+                                         name?, original}]
+    setEquipmentBaseOverrides([{id, kind, value}])  replaces the whole set
+    configureDungeonReward(refrId, commandJson)
+                                       MpObjectReference::ConfigureDungeonReward
+    setNpcCombatStats(actorId, statsJson | null)  MpActor::SetNpcCombatStats
+    getPersistenceCapabilities()       what this build supports, see below
+    beginPersistenceFence([formId...]) -> ticket
+    pollPersistenceFence(ticket)       -> bool, throws once invalidated
+    cancelPersistenceFence(ticket)
+
+  The recipe editor's two (getCraftingEditorCatalog and
+  setCraftingEditorOverrides) are in CraftingEditorApi.cpp.
+
+  Every catalog is read from the plugins as they are loaded; nothing here
+  writes a plugin. An override set is checked whole before any of it is
+  used, so a bad row leaves the previous set in place.
+*/
+#include "ScampServer.h"
+
+#include "FormDesc.h"
+#include "MpActor.h"
+#include "NapiHelper.h"
+#include "PartOne.h"
+#include "WorldState.h"
+#include "formulas/TES5DamageFormula.h"
+#include "libespm/IterateFields.h"
+#include "libespm/espm.h"
+
+#include <cmath>
+#include <cstring>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+namespace MechanicsApi {
+constexpr uint32_t kDeletedRecordFlag = 0x20;
+constexpr uint32_t kNonPlayableAmmoFlag = 0x4;
+constexpr uint32_t kMaxOverrides = 20000;
+
+// FULL as text, when the plugin holds it as text. A localized plugin holds
+// a four byte string id there instead; the gamemode reads that one through
+// getLocalizedString.
+std::optional<std::string> FullNameOf(const espm::RecordHeader* rec,
+                                      espm::CompressedFieldsCache& cache)
+{
+  std::optional<std::string> name;
+  espm::IterateFields_(
+    rec,
+    [&](const char* field, uint32_t size, const char* data) {
+      if (std::memcmp(field, "FULL", 4) == 0 && size > 4 &&
+          data[size - 1] == '\0') {
+        name = std::string(data, size - 1);
+      }
+    },
+    cache);
+  return name;
+}
+
+void SetCommonRow(Napi::Env env, Napi::Object& row, uint32_t id,
+                  const espm::RecordHeader* rec, WorldState& world)
+{
+  auto& cache = world.GetEspmCache();
+  row.Set("id", Napi::Number::New(env, id));
+  row.Set("desc", FormDesc::FromFormId(id, world.espmFiles).ToString());
+  if (const char* editorId = rec->GetEditorId(cache)) {
+    row.Set("editorId", editorId);
+  }
+  if (auto name = FullNameOf(rec, cache)) {
+    row.Set("name", Napi::String::New(env, *name));
+  }
+}
+}
+using namespace MechanicsApi;
+
+Napi::Value ScampServer::GetSpellDamageCatalog(const Napi::CallbackInfo& info)
+{
+  try {
+    auto env = info.Env();
+    auto result = Napi::Array::New(env);
+    auto& world = partOne->worldState;
+    auto& browser = partOne->GetEspm().GetBrowser();
+    uint32_t index = 0;
+    for (const auto& lookup : browser.GetDistinctRecordsByType(espm::SPEL::kType)) {
+      if (!lookup.rec || (lookup.rec->GetFlags() & kDeletedRecordFlag)) {
+        continue;
+      }
+      const float damage = TES5DamageFormula::GetBaseSpellDamage(world, lookup);
+      if (!std::isfinite(damage) || damage <= 0.f) {
+        continue;
+      }
+      const auto id = lookup.ToGlobalId(lookup.rec->GetId());
+      auto row = Napi::Object::New(env);
+      SetCommonRow(env, row, id, lookup.rec, world);
+      row.Set("original", Napi::Number::New(env, damage));
+      result.Set(index++, row);
+    }
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SetSpellDamageOverrides(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto rows = NapiHelper::ExtractArray(info[0], "overrides");
+    if (rows.Length() > kMaxOverrides) {
+      throw std::runtime_error("Too many spell overrides");
+    }
+    auto& world = partOne->worldState;
+    auto& browser = partOne->GetEspm().GetBrowser();
+    std::unordered_map<uint32_t, float> values;
+    for (uint32_t i = 0; i < rows.Length(); ++i) {
+      const auto row = NapiHelper::ExtractObject(rows.Get(i), "override");
+      const auto id = NapiHelper::ExtractUInt32(row.Get("id"), "spell id");
+      const auto value = NapiHelper::ExtractFloat(row.Get("value"), "spell damage");
+      const auto lookup = browser.LookupById(id);
+      if (!std::isfinite(value) || value < 0.f || value > 10000.f ||
+          !lookup.rec || lookup.rec->GetType() != "SPEL" ||
+          (lookup.rec->GetFlags() & kDeletedRecordFlag)) {
+        throw std::runtime_error("Invalid spell damage override");
+      }
+      const float original = TES5DamageFormula::GetBaseSpellDamage(world, lookup);
+      if (!std::isfinite(original) || original <= 0.f ||
+          !values.emplace(id, value).second) {
+        throw std::runtime_error("Invalid spell damage override");
+      }
+    }
+    world.spellDamageOverrides = std::move(values);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::GetEquipmentBaseCatalog(const Napi::CallbackInfo& info)
+{
+  try {
+    auto env = info.Env();
+    auto result = Napi::Array::New(env);
+    auto& world = partOne->worldState;
+    auto& browser = partOne->GetEspm().GetBrowser();
+    auto& cache = world.GetEspmCache();
+    uint32_t index = 0;
+    for (const auto* type : { "WEAP", "AMMO" }) {
+      for (const auto& lookup : browser.GetDistinctRecordsByType(type)) {
+        if (!lookup.rec || (lookup.rec->GetFlags() & kDeletedRecordFlag)) {
+          continue;
+        }
+        const auto id = lookup.ToGlobalId(lookup.rec->GetId());
+        float original = 0.f;
+        if (std::strcmp(type, "WEAP") == 0) {
+          const auto data =
+            reinterpret_cast<const espm::WEAP*>(lookup.rec)->GetData(cache);
+          if (!data.weapData) {
+            continue;
+          }
+          original = data.weapData->damage;
+        } else {
+          const auto data =
+            reinterpret_cast<const espm::AMMO*>(lookup.rec)->GetData(cache);
+          if ((lookup.rec->GetFlags() & kNonPlayableAmmoFlag) ||
+              !data.projectile || !std::isfinite(data.damage)) {
+            continue;
+          }
+          original = data.damage;
+        }
+        auto row = Napi::Object::New(env);
+        SetCommonRow(env, row, id, lookup.rec, world);
+        row.Set("kind", type);
+        row.Set("original", Napi::Number::New(env, original));
+        result.Set(index++, row);
+      }
+    }
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SetEquipmentBaseOverrides(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto rows = NapiHelper::ExtractArray(info[0], "overrides");
+    if (rows.Length() > kMaxOverrides) {
+      throw std::runtime_error("Too many equipment overrides");
+    }
+    EquipmentBaseOverrides::Values weapons, ammo;
+    auto& browser = partOne->GetEspm().GetBrowser();
+    for (uint32_t i = 0; i < rows.Length(); ++i) {
+      const auto row = NapiHelper::ExtractObject(rows.Get(i), "override");
+      const auto id = NapiHelper::ExtractUInt32(row.Get("id"), "id");
+      const auto value = NapiHelper::ExtractFloat(row.Get("value"), "value");
+      const auto kind = NapiHelper::ExtractString(row.Get("kind"), "kind");
+      if (kind != "WEAP" && kind != "AMMO") {
+        throw std::runtime_error("Invalid equipment kind");
+      }
+      const auto lookup = browser.LookupById(id);
+      if (!lookup.rec || (lookup.rec->GetFlags() & kDeletedRecordFlag)) {
+        throw std::runtime_error("Equipment record unavailable");
+      }
+      if (lookup.rec->GetType().ToString() != kind) {
+        throw std::runtime_error("Equipment type mismatch");
+      }
+      auto& values = kind == "WEAP" ? weapons : ammo;
+      if (!values.emplace(id, value).second) {
+        throw std::runtime_error("Duplicate equipment override");
+      }
+    }
+    // Replace checks every value (whole numbers 0..32767) before it swaps.
+    partOne->worldState.equipmentBaseOverrides.Replace(std::move(weapons),
+                                                       std::move(ammo));
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::ConfigureDungeonReward(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "refrId");
+    const auto command = NapiHelper::ExtractString(info[1], "command");
+    auto& reference =
+      partOne->worldState.GetFormAt<MpObjectReference>(id);
+    reference.ConfigureDungeonReward(command);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SetNpcCombatStats(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "actorId");
+    nlohmann::json stats;
+    if (!info[1].IsNull() && !info[1].IsUndefined()) {
+      stats = nlohmann::json::parse(
+        NapiHelper::ExtractString(info[1], "stats"));
+    }
+    partOne->worldState.GetFormAt<MpActor>(id).SetNpcCombatStats(stats);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+/*
+  What this build supports, as the package's addendum asks a host to say
+  (its table, "Enable after verifying"):
+    durableFences       the fence methods are real, and true only when the
+                        attached save storage acknowledges a save once it is
+                        durable and correlates each batch's outcome (MongoDB
+                        here). A fence's references go in one save batch;
+                        a batch that fails is retried whole, and the fence
+                        waits for it.
+    dungeonRewards, dungeonRuntimeVersion 2
+                        configureDungeonReward, the reward state saved on
+                        the chest, and its activation gate.
+    cellDesignOriginalMovementVersion, cellDesignObjectIdentityVersion
+                        0: the package's furniture designer is not part of
+                        this server (Thornswood keeps its own furniture
+                        block, game/gamemode/furniture.ts).
+*/
+Napi::Value ScampServer::GetPersistenceCapabilities(
+  const Napi::CallbackInfo& info)
+{
+  auto env = info.Env();
+  auto result = Napi::Object::New(env);
+  result.Set("version", Napi::Number::New(env, 1));
+  result.Set("durableFences",
+             Napi::Boolean::New(env,
+                                partOne->worldState.SupportsPersistenceFences()));
+  result.Set("dungeonRewards", Napi::Boolean::New(env, true));
+  result.Set("dungeonRuntimeVersion", Napi::Number::New(env, 2));
+  result.Set("cellDesignOriginalMovementVersion", Napi::Number::New(env, 0));
+  result.Set("cellDesignObjectIdentityVersion", Napi::Number::New(env, 0));
+  result.Set("npcCombatStats", Napi::Boolean::New(env, true));
+  return result;
+}
+
+Napi::Value ScampServer::BeginPersistenceFence(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto input = NapiHelper::ExtractArray(info[0], "formIds");
+    if (input.Length() == 0 || input.Length() > 64) {
+      throw std::runtime_error("formIds must contain 1-64 entries");
+    }
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < input.Length(); ++i) {
+      const auto value = input.Get(i);
+      if (!value.IsNumber()) {
+        throw std::runtime_error("formId must be a uint32");
+      }
+      const auto number = value.As<Napi::Number>();
+      const auto id = number.Uint32Value();
+      if (number.DoubleValue() != static_cast<double>(id)) {
+        throw std::runtime_error("formId must be a uint32");
+      }
+      ids.push_back(id);
+    }
+    return Napi::Number::New(info.Env(),
+                             partOne->worldState.BeginPersistenceFence(ids));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::PollPersistenceFence(const Napi::CallbackInfo& info)
+{
+  try {
+    return Napi::Boolean::New(
+      info.Env(),
+      partOne->worldState.PollPersistenceFence(
+        NapiHelper::ExtractUInt32(info[0], "ticket")));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::CancelPersistenceFence(const Napi::CallbackInfo& info)
+{
+  try {
+    partOne->worldState.CancelPersistenceFence(
+      NapiHelper::ExtractUInt32(info[0], "ticket"));
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}

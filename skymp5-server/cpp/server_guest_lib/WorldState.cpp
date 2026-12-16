@@ -133,8 +133,67 @@ struct WorldState::Impl
     std::optional<std::exception_ptr> stagedOutcome;
     bool outcomeSeen = false;
     bool duplicateOutcome = false;
+    // THORNSWOOD (persistence fences): which submission this is, so a fence
+    // names the batch that carries its references without keeping a pointer
+    // an allocation could reuse.
+    uint64_t sequence = 0;
   };
   std::shared_ptr<SaveAttempt> activeSave;
+  uint64_t nextSaveSequence = 0;
+
+  // THORNSWOOD (the Server Mechanics package's persistence fences). Each
+  // target is a reference whose save the fence waits for: submittedIn is the
+  // sequence of the batch that carries a snapshot taken after the fence
+  // began (0 while none does), acknowledged once that batch's outcome came
+  // back without an error.
+  struct FenceTarget
+  {
+    uint32_t formId = 0;
+    FormDesc formDesc;
+    uint64_t submittedIn = 0;
+    bool acknowledged = false;
+  };
+  struct PersistenceFence
+  {
+    std::vector<FenceTarget> targets;
+    bool invalidated = false;
+  };
+  std::map<uint32_t, PersistenceFence> persistenceFences;
+  uint32_t nextFenceTicket = 0;
+
+  void MarkFencesSubmitted(const SaveAttempt& attempt)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (!target.acknowledged && target.submittedIn == 0 &&
+            attempt.backup.origins.count(target.formDesc)) {
+          target.submittedIn = attempt.sequence;
+        }
+      }
+    }
+  }
+  void SettleFences(uint64_t sequence, bool saved)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (target.submittedIn != sequence || target.acknowledged) continue;
+        // A failed batch goes back to the retry batch whole; its targets
+        // wait for the batch that carries it next.
+        if (saved) target.acknowledged = true;
+        else target.submittedIn = 0;
+      }
+    }
+  }
+  void InvalidateFencesOf(uint32_t formId)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (const auto& target : fence.targets) {
+        if (target.formId == formId && !target.acknowledged) {
+          fence.invalidated = true;
+        }
+      }
+    }
+  }
 
   std::shared_ptr<
     Viet::ISaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>>
@@ -185,6 +244,7 @@ struct WorldState::Impl
     if (activeSave != attempt || attempt->phase == SaveAttempt::Phase::Retired) return;
     saveStorageFailed = true;
     attempt->phase = SaveAttempt::Phase::Retired;
+    SettleFences(attempt->sequence, false);
     saveStorageBusy = false;
     // Only this current attempt can populate retry while it is in flight.
     retryBatch.Swap(attempt->backup);
@@ -210,6 +270,9 @@ WorldState::WorldState()
 
 void WorldState::Clear()
 {
+  // Ids can be handed out again after this: no fence may be answered by a
+  // save of whatever takes one of its ids next.
+  for (auto& item : pImpl->persistenceFences) item.second.invalidated = true;
   pImpl->savedInventoryReceipts.clear();
   if (pImpl->merchantTransfers) {
     pImpl->merchantTransfers = std::make_shared<MerchantTransferController>(*this);
@@ -362,6 +425,8 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
     throw std::runtime_error(
       fmt::format("Form with id {:x} already exists", formId));
   }
+  // A reused id cannot confirm a save of the reference it used to name.
+  if (!pImpl->persistenceFences.empty()) pImpl->InvalidateFencesOf(formId);
 
   // Bind Init saves without publishing a partially initialized form. Keep all
   // nested owners available when an inner Init requests a save of its parent.
@@ -1287,6 +1352,77 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
   }
 }
 
+bool WorldState::SupportsPersistenceFences() const
+{
+  // An acknowledgement means durable only where the storage says so, and a
+  // fence needs the outcome of the exact batch that carried its references.
+  return pImpl->saveStorage && pImpl->saveStorage->SupportsDurableUpsert() &&
+    pImpl->saveStorage->SupportsUpsertOutcomes();
+}
+
+uint32_t WorldState::BeginPersistenceFence(const std::vector<uint32_t>& formIds)
+{
+  if (!SupportsPersistenceFences()) {
+    throw std::runtime_error(
+      "Durable persistence fences require a save storage whose acknowledged "
+      "saves are durable");
+  }
+  if (formIds.empty() || formIds.size() > 64 ||
+      pImpl->persistenceFences.size() >= 64) {
+    throw std::runtime_error("Persistence fence capacity exceeded");
+  }
+  if (pImpl->formLoadingInProgress) {
+    throw std::runtime_error("Persistence fences cannot begin while forms load");
+  }
+  // The whole group is checked before any save is asked for.
+  std::vector<MpObjectReference*> references;
+  std::set<uint32_t> unique;
+  for (const auto id : formIds) {
+    const auto found = forms.find(id);
+    auto* reference = found != forms.end() && found->second
+      ? found->second->AsObjectReference()
+      : nullptr;
+    if (!reference || reference->GetIdx() == FormIndex::g_invalidIdx ||
+        !unique.insert(id).second) {
+      throw std::runtime_error(
+        "A persistence fence needs unique references that are in the world");
+    }
+    references.push_back(reference);
+  }
+  Impl::PersistenceFence fence;
+  fence.targets.reserve(references.size());
+  // Each is queued now, after whatever changed it; a batch already in flight
+  // carries an older snapshot and does not count, so all of them go in the
+  // next batch together.
+  for (auto* reference : references) {
+    RequestSave(*reference);
+    fence.targets.push_back({ reference->GetFormId(),
+                              reference->GetChangeForm().formDesc, 0, false });
+  }
+  do {
+    ++pImpl->nextFenceTicket;
+  } while (pImpl->nextFenceTicket == 0 ||
+           pImpl->persistenceFences.count(pImpl->nextFenceTicket));
+  pImpl->persistenceFences.emplace(pImpl->nextFenceTicket, std::move(fence));
+  return pImpl->nextFenceTicket;
+}
+
+bool WorldState::PollPersistenceFence(uint32_t ticket) const
+{
+  const auto found = pImpl->persistenceFences.find(ticket);
+  if (found == pImpl->persistenceFences.end() || found->second.invalidated) {
+    throw std::runtime_error("Unknown or invalidated persistence fence");
+  }
+  return std::all_of(found->second.targets.begin(),
+                     found->second.targets.end(),
+                     [](const auto& target) { return target.acknowledged; });
+}
+
+void WorldState::CancelPersistenceFence(uint32_t ticket)
+{
+  pImpl->persistenceFences.erase(ticket);
+}
+
 void WorldState::TickSaveStorage(const std::chrono::system_clock::time_point& now)
 {
   try {
@@ -1336,6 +1472,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
     // Retain exact accepted rows independently of the vector storage consumes.
     // Every allocation, including MSVC's map sentinel, precedes publication.
     attempt = std::make_shared<Impl::SaveAttempt>();
+    attempt->sequence = ++pImpl->nextSaveSequence;
     auto candidate = PendingSaveDetail::Prepare(pImpl->pendingChanges, pImpl->retryBatch);
     attempt->backup.Swap(candidate);
     auto submittedRows = attempt->backup.rows;
@@ -1398,6 +1535,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
         throw;
       }
       attempt->phase = Impl::SaveAttempt::Phase::Retired;
+      state->SettleFences(attempt->sequence, true);
       state->saveStorageBusy = false;
       state->activeSave.reset();
       attempt->backup.Clear();
@@ -1423,6 +1561,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
       };
     // Inline outcomes stay provisional until the submission call returns.
     pImpl->activeSave = attempt;
+    pImpl->MarkFencesSubmitted(*attempt);
     pImpl->saveStorageBusy = true;
     pImpl->pendingChanges.clear();
     pImpl->retryBatch.Clear();

@@ -146,6 +146,23 @@ export interface ScampServer {
   };
   setNpcServerControlled(formId: number, controlled: boolean): void;
   setNpcDifficultyTier(formId: number, tier: number): void;
+  // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
+  // cpp/addon/CraftingEditorApi.cpp).
+  getSpellDamageCatalog(): { id: number; desc: string; editorId?: string; name?: string; original: number }[];
+  setSpellDamageOverrides(overrides: { id: number; value: number }[]): void;
+  getEquipmentBaseCatalog(): { id: number; desc: string; kind: "WEAP" | "AMMO"; editorId?: string; name?: string; original: number }[];
+  setEquipmentBaseOverrides(overrides: { id: number; kind: "WEAP" | "AMMO"; value: number }[]): void;
+  getCraftingEditorCatalog(): string;
+  setCraftingEditorOverrides(snapshotJson: string): void;
+  configureDungeonReward(refrId: number, commandJson: string): void;
+  setNpcCombatStats(actorId: number, statsJson: string | null): void;
+  getPersistenceCapabilities(): {
+    version: number; durableFences: boolean; dungeonRewards: boolean; dungeonRuntimeVersion: number;
+    cellDesignOriginalMovementVersion: number; cellDesignObjectIdentityVersion: number; npcCombatStats: boolean;
+  };
+  beginPersistenceFence(formIds: number[]): number;
+  pollPersistenceFence(ticket: number): boolean;
+  cancelPersistenceFence(ticket: number): void;
   /** Thornswood #7312. A speed above the NPC's walkSpeed is a run, played as
    * one in every game; none above its runSpeed. */
   updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number): void;
