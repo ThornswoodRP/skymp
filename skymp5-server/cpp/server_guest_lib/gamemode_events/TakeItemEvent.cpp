@@ -52,7 +52,19 @@ void TakeItemEvent::OnFireSuccess(WorldState* worldState)
                               ? std::optional<uint32_t>(owner)
                               : std::nullopt;
                           });
-  if (markId == 0 || markId == actorId || entry.count == 0) {
+  if (entry.count == 0) {
+    return;
+  }
+
+  // Server-only completion. A gamemode must not announce a speculative
+  // pickup before RemoveItems has committed the transfer.
+  CustomEvent loot(
+    actorId, "onLootTaken",
+    nlohmann::json::array({ sourceRefr->GetFormId(), entry.baseId, entry.count })
+      .dump());
+  loot.Fire(worldState);
+
+  if (markId == 0 || markId == actorId) {
     return;
   }
 
