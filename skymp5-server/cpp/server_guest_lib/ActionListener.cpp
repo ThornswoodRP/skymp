@@ -700,6 +700,7 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   // what the game put back on, and the server's record of a refused item says
   // not worn. Off unless the server setting equipItemAttemptEnabled is on.
   std::vector<uint32_t> refusedItemIds;
+  std::vector<uint32_t> refusedLeftWeaponIds;
   if (isAllowed && actor->GetParent() &&
       actor->GetParent()->equipItemAttemptEnabled) {
     std::unordered_set<uint32_t> alreadyWornIds;
@@ -736,6 +737,30 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     }
   }
 
+  // Both weapon slots, not two distinct base ids: identical daggers may be
+  // equipped in opposite hands. Shields and spell hands are independent.
+  if (isAllowed && actor->GetParent() && actor->GetParent()->HasEspm() &&
+      !actor->HasSkillUnlock("dual")) {
+    const auto isWeapon = [&](const auto& entry) {
+      if (entry.GetWorn() == Inventory::Worn::None) return false;
+      const auto dnam = espm::GetData<espm::WEAP>(entry.baseId, actor->GetParent()).weapDNAM;
+      if (!dnam) return false;
+      return dnam->animType >= espm::WEAP::AnimType::OneHandSword &&
+        dnam->animType <= espm::WEAP::AnimType::OneHandMace;
+    };
+    const bool right = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Right && isWeapon(e); });
+    const bool left = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Left && isWeapon(e); });
+    if (right && left) {
+      for (auto& entry : equipmentInv.entries) {
+        if (entry.GetWorn() != Inventory::Worn::Left || !isWeapon(entry)) continue;
+        refusedLeftWeaponIds.push_back(entry.baseId);
+        entry.SetWorn(Inventory::Worn::None);
+      }
+    }
+  }
+
   if (isAllowed) {
     actor->ReadBoundWeaponEquipment(msg.data.inv, now);
     // THORNSWOOD #6746. The change number is the record's own, like every
@@ -762,6 +787,17 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                  "worn {}",
                  actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
+    for (uint32_t itemId : refusedLeftWeaponIds) {
+      SpSnippetObjectArgument itemArg;
+      itemArg.formId = itemId;
+      itemArg.type = "Form";
+      std::vector<std::optional<std::variant<bool, double, std::string, SpSnippetObjectArgument>>> args;
+      args.push_back(itemArg);
+      args.push_back(2.0);
+      args.push_back(false);
+      SpSnippet("Actor", "UnequipItemEx", args, actor->GetFormId())
+        .Execute(actor, SpSnippetMode::kNoReturnResult);
+    }
     for (uint32_t itemId : refusedItemIds) {
       SpSnippetObjectArgument itemArg;
       itemArg.formId = itemId;

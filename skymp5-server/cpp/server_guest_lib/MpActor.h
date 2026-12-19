@@ -136,6 +136,7 @@ public:
   // world. An NPC is never a mark and never a thief.
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
+  bool HasSkillUnlock(const char* name) const;
   // How many of `baseId` this actor carries and does not wear: what a
   // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
   // Inventory::GetItemCount is (Thornswood #8355).

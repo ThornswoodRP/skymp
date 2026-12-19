@@ -2291,6 +2291,22 @@ bool MpActor::InheritsBaseSpell(uint32_t baseId,
   return spellType == espm::SPEL::SpellType::Ability;
 }
 
+bool MpActor::HasSkillUnlock(const char* name) const
+{
+  if (!IsCreatedAsPlayer()) return true;
+  const auto state = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump("thornswoodCharacter"), nullptr, false);
+  if (!state.is_object()) return true;
+  const auto unlocks = state.find("unlocks");
+  // Older gamemode builds did not publish the policy. New gamemode writes an
+  // explicit object even if empty to turn on the skill gates for this actor.
+  if (unlocks == state.end()) return true;
+  if (!unlocks->is_object()) return false;
+  const auto skill = unlocks->find(name);
+  return skill != unlocks->end() && skill->is_number_unsigned() &&
+    skill->get<unsigned>() > 0;
+}
+
 bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
 {
   if (&thief == &mark || !thief.IsCreatedAsPlayer() ||
@@ -2301,7 +2317,7 @@ bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
       mark.IsDisabled()) {
     return false;
   }
-  if (!thief.GetAnimationVariableBool("IsSneaking")) {
+  if (!thief.HasSkillUnlock("rob") || !thief.GetAnimationVariableBool("IsSneaking")) {
     return false;
   }
   if (thief.GetCellOrWorld() != mark.GetCellOrWorld()) {

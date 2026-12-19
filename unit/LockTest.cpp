@@ -137,6 +137,25 @@ TEST_CASE("The server keeps the lock the plugin places", "[Lock][espm]")
   CHECK_FALSE(open.GetChangeForm().isLocked.has_value());
 }
 
+TEST_CASE("Lockpicks require the skill but a carried key still works", "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  auto& actor = PersonAt(p, 0, 0xff000000, chest, kKorirHouse, 60);
+  chest.SetLocked(true);
+  actor.AddItem(kLockpick, 2);
+  actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  REQUIRE_FALSE(chest.OpenLock(actor));
+  REQUIRE(chest.IsLocked());
+  actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"locks":2}})", false, false);
+  REQUIRE(chest.OpenLock(actor));
+  chest.SetLocked(true);
+  actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  actor.AddItem(kKorirKey,1);
+  REQUIRE(chest.OpenLock(actor));
+  Leave(p,0,0xff000000);
+}
+
 TEST_CASE("A game coming near a locked door is told it is locked",
           "[Lock][espm]")
 {

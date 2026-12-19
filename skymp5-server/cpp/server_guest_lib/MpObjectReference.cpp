@@ -2256,6 +2256,8 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
              (actor.GetPos() - GetPos()).SqrLength() >
                kLockReach * kLockReach) {
     refused = "they are not at it";
+  } else if (!hasKey && !actor.HasSkillUnlock("locks")) {
+    refused = "they have not unlocked lockpicking";
   } else if (!hasKey && lock.level >= kLockRequiresKey) {
     refused = "it needs its key and they do not carry it";
   } else if (!hasKey && actor.GetInventory().GetItemCount(kLockpick) == 0) {

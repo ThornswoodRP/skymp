@@ -131,6 +131,10 @@ TEST_CASE("Pickpocketing needs two people, a sneak and reach",
   Sneak(w.thief, true);
   REQUIRE(MpActor::MayPickpocket(w.thief, w.mark));
   REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.thief));
+  w.thief.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.mark));
+  w.thief.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"rob":2}})", false, false);
+  REQUIRE(MpActor::MayPickpocket(w.thief, w.mark));
 
   w.thief.SetPos({ 1000, 0, 0 });
   REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.mark));

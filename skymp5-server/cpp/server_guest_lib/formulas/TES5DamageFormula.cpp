@@ -623,6 +623,7 @@ float TES5DamageFormulaImpl::DetermineDamageFromSource(uint32_t source) const
 float TES5DamageFormulaImpl::CalcSneakMult() const
 {
   if (!hitData.isSneakAttack || !aggressor.IsCreatedAsPlayer() ||
+      !aggressor.HasSkillUnlock("sneak") ||
       !aggressor.GetAnimationVariableBool("IsSneaking")) {
     return 1.f;
   }
