@@ -326,5 +326,5 @@ void CraftEvent::OnFireSuccess(WorldState*)
                  outputName ? " '" + *outputName + "'" : std::string(),
                  craftedItemBaseId, count);
   }
-  actor->AddItem(outputBaseId, outputCount, extraData);
+  actor->AddCraftedPotion(outputBaseId, outputCount, extraData);
 }

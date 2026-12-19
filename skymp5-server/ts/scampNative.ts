@@ -134,7 +134,8 @@ export interface ScampServer {
    * it refuses. A failure to tell an owner afterwards is logged, not thrown.
    */
   setInventoriesTogether(firstFormId: number, firstInventory: InventorySnapshot,
-    secondFormId: number, secondInventory: InventorySnapshot): boolean;
+    secondFormId: number, secondInventory: InventorySnapshot,
+    saleKind?: 0 | 1 | 2 | 3): boolean;
   /** Finds or queues a disabled furniture reference with its hidden marker
    * set. Bind the returned reference durably before positioning and enabling. */
   placeDisabledFurniture(baseId: number, placementMarker: string): number;

@@ -1320,11 +1320,30 @@ void MpObjectReference::SetInventory(const Inventory& inv)
   }
 }
 
+namespace {
+// Only committed server inventory transactions write these private counters.
+constexpr const char* kCommittedActivity = "thornswoodCommittedActivity";
+constexpr uint64_t kMaxActivity = 9007199254740991ULL;
+void AddActivity(DynamicFields& fields, const char* field, uint64_t amount)
+{
+  auto doc = nlohmann::json::parse(fields.GetValueDump(kCommittedActivity), nullptr, false);
+  if (!doc.is_object()) doc = nlohmann::json::object();
+  uint64_t old = 0;
+  if (doc.contains(field) && doc[field].is_number_unsigned()) {
+    old = std::min(doc[field].get<uint64_t>(), kMaxActivity);
+  }
+  doc[field] = old + std::min(amount, kMaxActivity - old);
+  fields.SetValueDump(kCommittedActivity, doc.dump());
+}
+}
+
 bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
                                                const Inventory& firstInventory,
                                                MpObjectReference& second,
-                                               const Inventory& secondInventory)
+                                               const Inventory& secondInventory,
+                                               uint32_t saleKind)
 {
+  if (saleKind > 3) throw std::runtime_error("Invalid sale kind");
   if (&first == &second) {
     throw std::runtime_error(
       "SetInventoriesTogether - one reference given twice");
@@ -1343,6 +1362,7 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
     MpObjectReference& ref;
     Inventory inventory;
     Equipment equipment;
+    std::optional<DynamicFields> activity;
     bool recordChanged = false;
   };
   // Thornswood #8404: each pack keeps the items with their own reference it
@@ -1359,8 +1379,38 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
   const std::vector<uint32_t> heldBefore[2] = {
     first.GetInventory().References(), second.GetInventory().References()
   };
-  Side sides[2] = { { first, firstBoth, first.ChangeForm().equipment },
-                    { second, secondKept, second.ChangeForm().equipment } };
+  Side sides[2] = { { first, firstBoth, first.ChangeForm().equipment, std::nullopt },
+                    { second, secondKept, second.ChangeForm().equipment, std::nullopt } };
+  if (saleKind) {
+    auto& seller = sides[saleKind == 2 ? 1 : 0];
+    auto& buyer = sides[saleKind == 2 ? 0 : 1];
+    constexpr uint32_t gold = 0xf;
+    auto goods = [](const Inventory& inv) {
+      return inv.GetTotalItemCount() - inv.GetItemCount(gold);
+    };
+    const auto& sellerBefore = seller.ref.GetInventory();
+    const auto& buyerBefore = buyer.ref.GetInventory();
+    const auto soldBefore = goods(sellerBefore), soldAfter = goods(seller.inventory);
+    const auto buyerBeforeGoods = goods(buyerBefore), buyerAfterGoods = goods(buyer.inventory);
+    const auto oldGold = sellerBefore.GetItemCount(gold), newGold = seller.inventory.GetItemCount(gold);
+    const auto buyerOldGold = buyerBefore.GetItemCount(gold), buyerNewGold = buyer.inventory.GetItemCount(gold);
+    if (!seller.ref.AsActor() || seller.ref.AsActor()->GetProfileId() <= 0 ||
+        soldBefore <= soldAfter || newGold < oldGold || buyerOldGold < buyerNewGold) {
+      throw std::runtime_error("Sale record does not match inventory transaction");
+    }
+    const uint64_t sold = soldBefore - soldAfter;
+    const uint64_t receivedGold = newGold - oldGold;
+    const uint64_t spentGold = buyerOldGold - buyerNewGold;
+    const bool company = saleKind == 3;
+    const bool valid = company
+      ? buyerAfterGoods == buyerBeforeGoods && receivedGold <= spentGold
+      : buyerAfterGoods >= buyerBeforeGoods && buyerAfterGoods - buyerBeforeGoods == sold &&
+          receivedGold > 0 && receivedGold == spentGold;
+    if (!valid) throw std::runtime_error("Sale record does not match inventory transaction");
+    seller.activity = seller.ref.GetDynamicFields();
+    AddActivity(*seller.activity, "sold", sold);
+    AddActivity(*seller.activity, "saleGold", receivedGold);
+  }
   std::vector<std::pair<MpObjectReference*, MpChangeForm>> snapshots;
   snapshots.reserve(2);
   for (auto& side : sides) {
@@ -1374,6 +1424,7 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
     snapshot.inv = side.inventory;
     snapshot.equipment = side.equipment;
     snapshot.baseContainerAdded = true;
+    if (side.activity) snapshot.dynamicFields = *side.activity;
     snapshots.emplace_back(&side.ref, std::move(snapshot));
   }
   if (!world->RequestPreparedSavesTogether(std::move(snapshots))) {
@@ -1382,6 +1433,7 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
   for (auto& side : sides) {
     side.ref.CommitPreparedInventoryAndEquipment(std::move(side.inventory),
                                                  std::move(side.equipment));
+    if (side.activity) side.ref.CommitPreparedDynamicFields(std::move(*side.activity));
   }
   for (int i = 0; i < 2; ++i) {
     sides[i].ref.NoteGainedItems(heldBefore[i]);
@@ -1551,9 +1603,28 @@ bool MpObjectReference::CompareAndSetInventory(
 void MpObjectReference::AddItem(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData)
 {
+  AddItemWithCraftActivity(baseId, count, extraData, false);
+}
+
+void MpObjectReference::AddCraftedPotion(uint32_t baseId, uint32_t count,
+                                         const Inventory::ExtraData& extraData)
+{
+  AddItemWithCraftActivity(baseId, count, extraData, extraData.made.has_value());
+}
+
+void MpObjectReference::AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
+                                                 const Inventory::ExtraData& extraData,
+                                                 bool craftedPotion)
+{
+  std::optional<DynamicFields> activity;
+  if (craftedPotion && AsActor() && AsActor()->GetProfileId() > 0) {
+    activity = GetDynamicFields();
+    AddActivity(*activity, "potions", count);
+  }
   const auto heldBefore = GetInventory().References();
   EditChangeForm([&](MpChangeFormREFR& changeForm) {
     changeForm.inv.AddItems({ Inventory::Entry(baseId, count, extraData) });
+    if (activity) changeForm.dynamicFields = std::move(*activity);
     changeForm.baseContainerAdded = true;
   });
   NoteGainedItems(heldBefore);
