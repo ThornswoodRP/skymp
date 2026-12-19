@@ -173,6 +173,34 @@ TEST_CASE("Server NPC attacks use owned equipped weapons or unarmed damage",
   }
 }
 
+TEST_CASE("A server NPC stagger stops movement and attacks and broadcasts reliably",
+          "[ServerNpcCombat][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto pos = f.Npc().GetPos();
+  REQUIRE(f.Npc().StaggerServerNpc());
+  REQUIRE(f.Npc().IsServerNpcStaggered());
+  REQUIRE_FALSE(f.Attack());
+  REQUIRE(f.damage->calls == 0);
+  f.Npc().UpdateServerMovement({ pos.x + 5, pos.y, pos.z }, f.Npc().GetAngle(), 1);
+  REQUIRE(f.Npc().GetPos() == pos);
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "staggerStart");
+  if (f.p.IsConnected(0)) {
+    bool received = false;
+    for (const auto& sent : f.p.Messages()) {
+      auto animation = dynamic_cast<UpdateAnimationMessage*>(sent.message.get());
+      received |= sent.userId == 0 && animation &&
+        animation->idx == f.Npc().GetIdx() &&
+        animation->data.animEventName == "staggerStart";
+    }
+    REQUIRE(received);
+  }
+  REQUIRE_FALSE(f.Human().StaggerServerNpc());
+  f.Npc().SetIsDead(true);
+  REQUIRE_FALSE(f.Npc().StaggerServerNpc());
+  REQUIRE_FALSE(f.Npc().IsServerNpcStaggered());
+}
+
 namespace {
 // The swing event the last accepted server attack sent, or empty.
 std::string SentSwing(CombatFixture& f)

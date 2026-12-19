@@ -172,7 +172,7 @@ export interface ScampServer {
     pos: number[]; rot: number[]; cellOrWorld: number;
     isDead: boolean; isDisabled: boolean; isHuman: boolean; isConnected: boolean;
     profileId: number;
-    isServerControlled: boolean; lifeGeneration: number; difficultyTier: number;
+    isServerControlled: boolean; isStaggered: boolean; lifeGeneration: number; difficultyTier: number;
     isEssential: boolean; isProtected: boolean; isUnique: boolean;
     /** Process-local body revision, stable at death; revoked by revival, reload or ownership changes. */
     runtimeLifeIdentity: string;
@@ -190,6 +190,8 @@ export interface ScampServer {
     source: number; target: number; reaction: number;
   }[];
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Interrupt a living server NPC and replicate the stagger to observers. */
+  staggerNpc(formId: number): boolean;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
   sheatheNpcWeapon(formId: number): void;
   /** Thornswood #9034. Plays an idle or a furniture's enter or exit on a
