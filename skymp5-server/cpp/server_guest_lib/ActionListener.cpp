@@ -879,6 +879,22 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  // Ordinary activation and deliberate robbery are distinct actions.
+  // Absent preserves the older client's activation protocol. A requested
+  // robbery can only come from the connected person's own character and
+  // target another player; Activate still enforces the full theft policy.
+  const auto* mark = targetPtr->AsActor();
+  const bool playerTarget = mark && mark->IsCreatedAsPlayer();
+  if (msg.data.robbery.has_value()) {
+    if (msg.data.robbery.value() &&
+        (msg.data.caster != 0x14 || !playerTarget)) {
+      return;
+    }
+    if (!msg.data.robbery.value() && playerTarget) {
+      return;
+    }
+  }
+
   // THORNSWOOD (Thornswood #9062). The lock first, when the person's game
   // says it opened there, so the press below finds it open if it may. A
   // refusal is told by the OpenLock message the game sent for the same

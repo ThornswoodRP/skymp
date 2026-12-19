@@ -18,7 +18,8 @@ struct ActivateMessage : public MessageBase<ActivateMessage>
         .Serialize("caster", caster)
         .Serialize("target", target)
         .Serialize("isSecondActivation", isSecondActivation)
-        .Serialize("openedLock", openedLock);
+        .Serialize("openedLock", openedLock)
+        .Serialize("robbery", robbery);
     }
 
     uint64_t caster = 0;
@@ -30,6 +31,8 @@ struct ActivateMessage : public MessageBase<ActivateMessage>
     // (MpObjectReference::OpenLock), in the same message as the press, so
     // the two never arrive in the wrong order.
     std::optional<bool> openedLock;
+    // Present in the newer adventure-key UI; absent from older clients.
+    std::optional<bool> robbery;
   };
 
   template <class Archive>
