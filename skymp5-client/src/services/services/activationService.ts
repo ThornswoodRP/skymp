@@ -17,6 +17,18 @@ export class ActivationService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         this.controller.on("activate", (e) => this.onActivate(e));
+        // The adventure prompt alone requests a robbery in the current UI.
+        // This stays a client action; the server checks all reach and theft rules.
+        (globalThis as any).__thornswoodRequestRobbery = (localTarget: number): boolean => {
+            const target = localIdToRemoteId(localTarget);
+            if (!target || target === 0x14) return false;
+            this.controller.lookupListener(LastInvService).lastInv = getInventory(this.sp.Game.getPlayer() as Actor);
+            this.controller.emitter.emit("sendMessage", {
+                message: { t: MsgType.Activate, data: { caster: 0x14, target, isSecondActivation: false, robbery: true } },
+                reliability: "reliable"
+            });
+            return true;
+        };
         this.controller.on("lockChanged", (e) => this.onLockChanged(e));
         this.controller.emitter.on("customPacketMessage", (e) => this.onCustomPacketMessage(e));
     }
@@ -173,12 +185,13 @@ export class ActivationService extends ClientListener {
         }
         const openedLock = !e.target.isLocked() && ServerLocks.get(e.target.getFormID(), target) === true;
 
+        const robbery = (globalThis as any).__thornswoodRobKeys === true ? false : undefined;
         this.controller.emitter.emit("sendMessage", {
             message: {
                 t: MsgType.Activate,
                 data: openedLock
-                    ? { caster, target, isSecondActivation: false, openedLock }
-                    : { caster, target, isSecondActivation: false }
+                    ? { caster, target, isSecondActivation: false, openedLock, robbery }
+                    : { caster, target, isSecondActivation: false, robbery }
             },
             reliability: "reliable"
         });

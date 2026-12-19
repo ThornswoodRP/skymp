@@ -13,4 +13,5 @@ interface ActivateMessageData {
     // game opened the lock: the press carries the opening with it, since
     // the OpenLock message sent for it may arrive after the press.
     openedLock?: boolean;
+    robbery?: boolean;
 }
