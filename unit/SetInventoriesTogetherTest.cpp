@@ -171,6 +171,8 @@ TEST_CASE("A completed direct sale and its seller statistics share both saved pa
   REQUIRE_THROWS(MpObjectReference::SetInventoriesTogether(
     giver, Pack(110, 0), taker, Pack(40, 1), 1));
   REQUIRE(giver.GetDynamicFields().GetValueDump(property) == first.dump());
+  // Inspect the next save batch, not the earlier captured snapshot for this profile.
+  f.storage->submitted.clear();
   REQUIRE(MpObjectReference::SetInventoriesTogether(
     giver, Pack(100, 1), taker, Pack(50, 0), 2));
   auto second = nlohmann::json::parse(taker.GetDynamicFields().GetValueDump(property));
