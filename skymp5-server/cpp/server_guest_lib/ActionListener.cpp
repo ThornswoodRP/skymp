@@ -1723,7 +1723,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
   auto target = targetForm ? targetForm->AsActor() : nullptr;
   if (!aggressor || !target || aggressor == target ||
-      !aggressor->IsServerControlled() || aggressor->IsCreatedAsPlayer() ||
+      !aggressor->IsServerControlled() || aggressor->IsServerNpcStaggered() || aggressor->IsCreatedAsPlayer() ||
       aggressor->GetProfileId() >= 0 ||
       aggressor->GetUserId() != Networking::InvalidUserId ||
       ((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&

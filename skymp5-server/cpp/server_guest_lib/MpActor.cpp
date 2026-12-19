@@ -111,6 +111,7 @@ struct MpActor::Impl
   std::chrono::steady_clock::time_point serverCombatUntil{};
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
+  std::chrono::steady_clock::time_point serverStaggerUntil{};
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -682,6 +683,7 @@ void MpActor::SetServerControlled(bool controlled)
     SetPropertyValueDump("_skympServerControlled", controlled ? "true" : "false",
                          false, false);
   }
+  if (changedOwnership) pImpl->serverStaggerUntil = {};
   if (!controlled) {
     pImpl->serverCombatTarget = 0;
     pImpl->serverMovementSpeed = 0;
@@ -813,6 +815,7 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
   }
+  if (IsServerNpcStaggered()) return;
   const auto speeds =
     speed > 0 ? GetServerMovementSpeeds() : ServerMovementSpeeds{};
   if (speed > speeds.run) {
@@ -916,6 +919,32 @@ void MpActor::SheatheServerWeapon()
   if (!IsWeaponDrawn()) return;
   SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
   SendServerStateToObservers(GetServerMovementMessage(), true);
+}
+
+bool MpActor::IsServerNpcStaggered() const
+{
+  return IsServerControlled() && !IsDead() && !IsDisabled() &&
+    std::chrono::steady_clock::now() < pImpl->serverStaggerUntil;
+}
+
+bool MpActor::StaggerServerNpc()
+{
+  if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
+      IsDead() || IsDisabled()) return false;
+  pImpl->serverStaggerUntil = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  pImpl->serverMovementSpeed = 0;
+  pImpl->serverMovementRunning = false;
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = "staggerStart";
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  SetLastAnimEvent(animation);
+  UpdateAnimationMessage message;
+  message.idx = GetIdx();
+  message.data = animation;
+  SendServerStateToObservers(message, true);
+  return true;
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
@@ -2460,6 +2489,7 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   auto position = GetSpawnPoint();
 
   std::optional<int64_t> nextGeneration;
+  if (isDead || IsDead()) pImpl->serverStaggerUntil = {};
   if (!isDead && IsDead() && IsServerControlled()) {
     const auto saved = nlohmann::json::parse(
       ChangeForm().dynamicFields.GetValueDump("_skympNpcLifeGeneration"));

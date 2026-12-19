@@ -170,6 +170,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
+      InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
@@ -2331,6 +2332,7 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isHuman", actor.IsCreatedAsPlayer() || actor.GetProfileId() >= 0);
     result.Set("isConnected", actor.GetUserId() != Networking::InvalidUserId);
     result.Set("isServerControlled", actor.IsServerControlled());
+    result.Set("isStaggered", actor.IsServerNpcStaggered());
     const auto npcLookup =
       partOne->GetEspm().GetBrowser().LookupById(actor.GetBaseId());
     const auto npc = espm::Convert<espm::NPC_>(npcLookup.rec);
@@ -2449,6 +2451,18 @@ Napi::Value ScampServer::ServerNpcAttack(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Boolean::New(info.Env(),
       partOne->GetActionListener().ServerNpcAttack(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::StaggerNpc(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    auto form = partOne->worldState.LookupFormByIdNoLoad(id);
+    auto actor = form ? form->AsActor() : nullptr;
+    return Napi::Boolean::New(info.Env(), actor && actor->StaggerServerNpc());
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
