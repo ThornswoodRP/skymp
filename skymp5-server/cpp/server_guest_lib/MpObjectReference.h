@@ -238,6 +238,9 @@ public:
   // queued, by steps that cannot fail. The owners are told afterwards; a
   // failure to tell one is logged and does not undo or stop anything.
   // True when both are set and both saves are queued in the same batch.
+  // saleKind marks a direct item sale: 1 first sells, 2 second sells,
+  // 3 first sells to the company (the goods leave the world). The seller
+  // counters are validated from the pack changes and saved with both packs.
   // False, with neither changed, when either reference cannot be saved now
   // (it is still loading, or is no longer the world's form for its id).
   // Throws, with neither changed, for one reference given twice or two
@@ -245,7 +248,8 @@ public:
   static bool SetInventoriesTogether(MpObjectReference& first,
                                      const Inventory& firstInventory,
                                      MpObjectReference& second,
-                                     const Inventory& secondInventory);
+                                     const Inventory& secondInventory,
+                                     uint32_t saleKind = 0);
   static constexpr const char* kInventoryReceiptProperty = "_inventoryReceipt";
   const std::string& GetInventoryReceiptDump() const;
   static void ValidateTransactionInventory(const Inventory& inventory);
@@ -268,6 +272,9 @@ public:
   // it (a crafted garment's name), so a named entry is added as itself.
   void AddItem(uint32_t baseId, uint32_t count,
                const Inventory::ExtraData& extraData = Inventory::ExtraData());
+  // Add one successful brew batch to the pack and the private activity record.
+  void AddCraftedPotion(uint32_t baseId, uint32_t count,
+                       const Inventory::ExtraData& extraData);
   void AddItems(const std::vector<Inventory::Entry>& entries);
   void RemoveItem(uint32_t baseId, uint32_t count, MpObjectReference* target);
   // onArrival, when given, changes each entry as target gets it (Thornswood
@@ -511,6 +518,9 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
+                                const Inventory::ExtraData& extraData,
+                                bool craftedPotion);
   void AddContainerObject(const espm::CONT::ContainerObject& containerObject,
                           std::map<uint32_t, uint32_t>* itemsToAdd);
   void InitScripts();

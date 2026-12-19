@@ -799,10 +799,19 @@ Napi::Value ScampServer::SetInventoriesTogether(const Napi::CallbackInfo& info)
         return Napi::Boolean::New(info.Env(), false);
       }
     }
+    uint32_t saleKind = 0;
+    if (info.Length() > 4 && !info[4].IsUndefined()) {
+      const auto value = NapiHelper::ExtractDouble(info[4], "saleKind");
+      if (!std::isfinite(value) || std::floor(value) != value || value < 0 ||
+          value > 3) {
+        throw std::runtime_error("Invalid sale kind");
+      }
+      saleKind = static_cast<uint32_t>(value);
+    }
     return Napi::Boolean::New(
       info.Env(),
       MpObjectReference::SetInventoriesTogether(*refs[0], inventories[0],
-                                                *refs[1], inventories[1]));
+                                                *refs[1], inventories[1], saleKind));
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }

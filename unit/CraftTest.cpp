@@ -1400,6 +1400,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
   {
     // A master's double batch: the same bottle twice, contents and all.
     auto& ac = MakeCrafter(p, kForge);
+    ac.RegisterProfileId(12001);
     ac.AddItem(kBlueMountainFlower, 1);
     ac.AddItem(kWheat, 1);
     gamemode->baseId = madeId;
@@ -1413,6 +1414,11 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     REQUIRE(gamemode->seenBaseId == madeId);
     CHECK(madeCount(ac) == 2);
     CHECK(ac.GetInventory().GetItemCount(kBlueMountainFlower) == 0);
+    CHECK(nlohmann::json::parse(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity"))["potions"] == 2);
+    Inventory::ExtraData extra;
+    extra.made = bottle;
+    ac.AddItem(madeId, 1, extra); // Acquiring an existing bottle is not brewing.
+    CHECK(nlohmann::json::parse(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity"))["potions"] == 2);
 
     p.DestroyActor(0xff000000);
     DoDisconnect(p, 0);
@@ -1424,6 +1430,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     auto& ac = MakeCrafter(p, kForge);
     ac.AddItem(kBlueMountainFlower, 1);
     ac.AddItem(kWheat, 1);
+    ac.RegisterProfileId(12002);
     const uint32_t daggers = ac.GetInventory().GetItemCount(kIronDagger);
     gamemode->baseId = kIronDagger;
     gamemode->count = 1;
@@ -1434,6 +1441,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     gamemode->armed = false;
 
     CHECK(madeCount(ac) == 0);
+    CHECK(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity") == "null");
     CHECK(ac.GetInventory().GetItemCount(madeId) == 0);
     CHECK(ac.GetInventory().GetItemCount(kIronDagger) == daggers + 1);
     for (auto& entry : ac.GetInventory().entries) {

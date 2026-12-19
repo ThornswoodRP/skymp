@@ -152,6 +152,39 @@ TEST_CASE("Two packs are set together even when telling an owner throws",
   REQUIRE(f.storage->Row(43)->inv.ToJson() == Pack(40, 1).ToJson());
 }
 
+TEST_CASE("A completed direct sale and its seller statistics share both saved packs",
+          "[set-inventories-together][espm]")
+{
+  Fixture f;
+  auto& giver = f.Actor(kGiver);
+  auto& taker = f.Actor(kTaker);
+  constexpr const char* property = "thornswoodCommittedActivity";
+  f.refuse.insert(kGiver);
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(110, 0), taker, Pack(40, 1), 1));
+  auto first = nlohmann::json::parse(giver.GetDynamicFields().GetValueDump(property));
+  REQUIRE(first["sold"] == 1);
+  REQUIRE(first["saleGold"] == 10);
+  REQUIRE(taker.GetDynamicFields().GetValueDump(property) == "null");
+  f.server.Tick();
+  REQUIRE(nlohmann::json::parse(f.storage->Row(42)->dynamicFields.GetValueDump(property)) == first);
+  REQUIRE_THROWS(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(110, 0), taker, Pack(40, 1), 1));
+  REQUIRE(giver.GetDynamicFields().GetValueDump(property) == first.dump());
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(100, 1), taker, Pack(50, 0), 2));
+  auto second = nlohmann::json::parse(taker.GetDynamicFields().GetValueDump(property));
+  REQUIRE(second["sold"] == 1);
+  REQUIRE(second["saleGold"] == 10);
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(103, 0), taker, Pack(45, 0), 3));
+  first = nlohmann::json::parse(giver.GetDynamicFields().GetValueDump(property));
+  REQUIRE(first["sold"] == 2);
+  REQUIRE(first["saleGold"] == 13);
+  f.server.Tick();
+  REQUIRE(nlohmann::json::parse(f.storage->Row(42)->dynamicFields.GetValueDump(property)) == first);
+}
+
 TEST_CASE("A refused together write changes neither pack nor queues a save",
           "[set-inventories-together][espm]")
 {
