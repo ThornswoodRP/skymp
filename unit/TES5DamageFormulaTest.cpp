@@ -948,6 +948,10 @@ TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
     AnimationVariableBool::kVariable_IsSneaking, true);
   // A dagger 3.
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f));
+  t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
+  t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"sneak":2}})", false, false);
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f));
   hit.isSneakAttack = false;
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
 
