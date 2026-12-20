@@ -8,6 +8,7 @@
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
 #include "HitData.h"
+#include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
 #include "MathUtils.h"
 #include "MoveInterest.h"
@@ -264,6 +265,10 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     }
 
     if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
+    if (actor == myActor) {
+      HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
+        NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});
+    }
 
     if (!msg.data.isBlocking) {
       actor->IncreaseBlockCount();
@@ -746,6 +751,13 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                      actorFormId, id);
       }
     }
+  }
+
+  if (isAllowed && actor->GetParent() && HeavyArmourSwimming::IsDeepWaterForUntrained(
+        *actor, actor->GetCellOrWorld().ToFormId(actor->GetParent()->espmFiles), actor->GetPos())) {
+    const auto refused = HeavyArmourSwimming::UnwearHeavyArmour(*actor->GetParent(), equipmentInv);
+    refusedItemIds.insert(refusedItemIds.end(), refused.begin(), refused.end());
+    if (!refused.empty()) HeavyArmourSwimming::Notify(*actor);
   }
 
   // Both weapon slots, not two distinct base ids: identical daggers may be

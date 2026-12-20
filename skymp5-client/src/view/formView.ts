@@ -750,10 +750,13 @@ export class FormView {
           try {
             // A rider attached to a horse already has an engine transform,
             // and the owner's game drives its own mounted horse locally.
-            const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
-            const attached = model.thornswoodMount && server.currentMountForView(refr.getFormID());
-            const ownRider = model.thornswoodRider ? server.getMyRemoteRefrId() : 0;
-            if (!attached && !(ownRider && model.thornswoodRider === ownRider)) {
+            let mountedLocally = false;
+            if (model.thornswoodMount || model.thornswoodRider) {
+              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
+                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
+            }
+            if (!mountedLocally) {
               applyMovement(refr, model.movement, !!model.isMyClone,
                 !model.serverNpcHealth, !!model.serverNpcHealth);
             }

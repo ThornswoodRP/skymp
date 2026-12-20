@@ -92,6 +92,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("attachSaveStorage", &ScampServer::AttachSaveStorage),
       InstanceMethod("completeSavesForShutdown", &ScampServer::CompleteSavesForShutdown),
       InstanceMethod("validateInventoryTransaction", &ScampServer::ValidateInventoryTransaction),
+      InstanceMethod("validateInventoryAdmission", &ScampServer::ValidateInventoryAdmission),
       InstanceMethod("writePrivateEconomyLedger", &ScampServer::WritePrivateEconomyLedger),
       InstanceMethod("writeFileWhole", &ScampServer::WriteFileWhole),
       InstanceMethod("tick", &ScampServer::Tick),
@@ -169,6 +170,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
       InstanceMethod("supportsMountAuthority", &ScampServer::SupportsMountAuthority),
+      InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -733,6 +735,22 @@ Napi::Value ScampServer::ValidateInventoryTransaction(const Napi::CallbackInfo& 
     return Napi::Boolean::New(info.Env(), true);
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::ValidateInventoryAdmission(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = InventoryActorId(info[0]);
+    const auto runtime = partOne->worldState.GetFormAt<MpActor>(id).GetRuntimeIdentity();
+    const auto inventory = InventorySnapshot(info[1]);
+    MpObjectReference::ValidateTransactionInventory(inventory);
+    auto& actor = partOne->worldState.GetFormAt<MpActor>(id);
+    if (!actor.HasRuntimeIdentity(runtime)) return Napi::Boolean::New(info.Env(), false);
+    actor.CheckInventoryAdmission(inventory);
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
   }
 }
 
@@ -2255,6 +2273,11 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
 }
 
 Napi::Value ScampServer::SupportsMountAuthority(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
+Napi::Value ScampServer::SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info)
 {
   return Napi::Boolean::New(info.Env(), true);
 }

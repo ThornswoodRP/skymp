@@ -72,6 +72,7 @@ export interface ScampServer {
    */
   completeSavesForShutdown(timeoutMs: number): SaveCompletionResult;
   tick(): void;
+  validateInventoryAdmission(formId: number, replacement: InventorySnapshot): boolean;
   compareAndSetInventory(formId: number, expected: InventorySnapshot,
     expectedReceipt: string, replacement: InventorySnapshot, sequence: number,
     expectedProfileId: number): boolean;
@@ -87,6 +88,7 @@ export interface ScampServer {
   /** Process-local actor/session revision; never persisted or supplied by clients. */
   getActorRuntimeIdentity(formId: number): string;
   supportsMountAuthority(): boolean;
+  supportsHeavyArmourSwimming(): boolean;
   /** Queues one hidden custom property's full character snapshot without
    * editing inventory, equipment or its receipt. Native underscore-prefixed
    * fields are forbidden. Both values are limited to 16 KiB serialized JSON.

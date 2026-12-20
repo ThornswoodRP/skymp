@@ -225,6 +225,12 @@ bool IsReturnFromUnderTheWorld(Args&&...)
 }
 }
 
+// This historical replay has neither equipped armour nor plugin water.
+// The real WorldWaterTest exercises that independent server movement rule.
+namespace HeavyArmourSwimming {
+inline void Reconcile(MpActor&, uint32_t, const NiPoint3&) {}
+}
+
 #include "MovementValidationUnderTest.inc"
 
 class ActionListener

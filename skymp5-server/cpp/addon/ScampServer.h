@@ -70,6 +70,7 @@ public:
   Napi::Value Get(const Napi::CallbackInfo& info);
   Napi::Value Set(const Napi::CallbackInfo& info);
   Napi::Value ValidateInventoryTransaction(const Napi::CallbackInfo& info);
+  Napi::Value ValidateInventoryAdmission(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventory(const Napi::CallbackInfo& info);
   Napi::Value SetInventoriesTogether(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventoryAndProperty(const Napi::CallbackInfo& info);
@@ -110,6 +111,7 @@ public:
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
   Napi::Value SupportsMountAuthority(const Napi::CallbackInfo& info);
+  Napi::Value SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
   Napi::Value StaggerNpc(const Napi::CallbackInfo& info);
