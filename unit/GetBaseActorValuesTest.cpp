@@ -7,6 +7,7 @@
 
 extern espm::Loader l;
 PartOne& GetPartOne();
+espm::Loader& GetEspmLoader();
 
 TEST_CASE("GetBaseActorValues works correctly", "[GetBaseActorValues]")
 {
@@ -31,4 +32,64 @@ TEST_CASE("GetBaseActorValues works correctly", "[GetBaseActorValues]")
   REQUIRE(baseValues.healRate == 0.7f);
   REQUIRE(baseValues.staminaRate == 5.f);
   REQUIRE(baseValues.magickaRate == 3.f);
+}
+
+TEST_CASE("Player base overrides are realm scoped, partial and reversible",
+          "[GetBaseActorValues][espm]")
+{
+  using AV = espm::ActorValue;
+  PartOne world;
+  world.AttachEspm(&GetEspmLoader());
+  auto& w = world.worldState;
+  constexpr uint32_t nord = 0x13746;
+  constexpr uint32_t khajiit = 0x13745;
+  REQUIRE(w.IsPlayableRace(nord));
+  REQUIRE(w.IsPlayableRace(khajiit));
+  REQUIRE_FALSE(w.IsPlayableRace(0x7));
+  const auto original = GetBaseActorValues(&w, 0x7, nord, {}, false);
+  constexpr uint32_t npc = 0x1b1db;
+  const auto npcBefore = GetBaseActorValues(&w, npc, khajiit, {});
+  const auto records = w.GetEspm().GetBrowser().GetDistinctRecordsByType("RACE");
+  CHECK(records.size() >= 10);
+
+  const auto actorId = world.CreateActor(0xff0007ab, {0, 0, 0}, 0, 0x3c);
+  auto& actor = w.GetFormAt<MpActor>(actorId);
+  Appearance face;
+  face.raceId = nord;
+  actor.SetAppearance(&face);
+  actor.SetPercentages({0.25f, 0.5f, 0.75f});
+  w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 180}, {AV::HealRate, 0}}},
+                                {nord, {{AV::Health, 220}, {AV::StaminaRate, 6}}}});
+  CHECK(actor.GetMaximumValues().health == 220.f);
+  CHECK(actor.GetActorValues().healRate == 0.f);
+  CHECK(actor.GetActorValues().staminaRate == 6.f);
+  CHECK(actor.GetActorValues().healthPercentage == 0.25f);
+  CHECK(actor.GetActorValues().magickaPercentage == 0.5f);
+  CHECK(actor.GetActorValues().staminaPercentage == 0.75f);
+  actor.SetGamemodeValueAdds({{AV::Health, 10}, {AV::Stamina, 12}});
+  CHECK(actor.GetMaximumValues().health == 230.f);
+  CHECK(actor.GetMaximumValues().stamina == original.stamina + 12.f);
+  actor.SetGamemodeValueAdds({});
+  CHECK(GetBaseActorValues(&w, 0x7, khajiit, {}).health == 180.f);
+  CHECK(GetBaseActorValues(&w, 0x7, nord, {}, false).ToTuple() == original.ToTuple());
+  CHECK(GetBaseActorValues(&w, npc, khajiit, {}).ToTuple() == npcBefore.ToTuple());
+
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 50}}},
+                                                {nord, {{AV::HealRate, -0.1f}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0x7, {{AV::Health, 50}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, 50}}}}));
+  CHECK(actor.GetMaximumValues().health == 220.f);
+  CHECK(actor.GetActorValues().healRate == 0.f);
+
+  face.raceId = khajiit;
+  actor.SetAppearance(&face);
+  CHECK(actor.GetMaximumValues().health == 180.f);
+  CHECK(actor.GetActorValues().staminaRate == GetBaseActorValues(&w, 0x7, khajiit, {}).staminaRate);
+  w.ReplacePlayerBaseOverrides({});
+  const auto restored = GetBaseActorValues(&w, 0x7, khajiit, {}, false);
+  CHECK(actor.GetMaximumValues().health == restored.health);
+  CHECK(actor.GetActorValues().healRate == restored.healRate);
+  CHECK(actor.GetActorValues().healthPercentage == 0.25f);
+  CHECK(actor.GetActorValues().staminaPercentage == 0.75f);
+  world.DestroyActor(actorId);
 }

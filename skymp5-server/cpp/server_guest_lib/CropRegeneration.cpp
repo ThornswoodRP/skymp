@@ -9,11 +9,18 @@ namespace {
 BaseActorValues GetValues(MpActor* actor)
 {
   uint32_t baseId = actor->GetBaseId();
-  auto appearance = actor->GetAppearance();
-  uint32_t raceId = appearance ? appearance->raceId : 0;
+  uint32_t raceId = actor->GetRaceId();
   auto worldState = actor->GetParent();
   return GetBaseActorValues(worldState, baseId, raceId,
                             actor->GetTemplateChain());
+}
+
+float PlayerRelative(MpActor* actor, espm::ActorValue av)
+{
+  if (actor->GetBaseId() != 0x7) return 0.f;
+  const auto& adds = actor->GetGamemodeValueAdds();
+  const auto it = adds.find(av);
+  return it == adds.end() ? 0.f : it->second;
 }
 
 }
@@ -30,8 +37,8 @@ float CropRegeneration(float newAttributeValue, float secondsAfterLastRegen,
     oldAttributeValue, hasActiveMagicEffects);
 
   float validRegenerationPercentage =
-    MathUtils::PercentToFloat(attributeRate) *
-    MathUtils::PercentToFloat(attributeRateMult) * secondsAfterLastRegen;
+    MathUtils::PercentToFloat(std::max(0.f, attributeRate)) *
+    MathUtils::PercentToFloat(std::max(0.f, attributeRateMult)) * secondsAfterLastRegen;
 
   spdlog::trace("[crop]: validRegenerationPercentage={}",
                 validRegenerationPercentage);
@@ -70,9 +77,11 @@ float CropHealthRegeneration(float newAttributeValue,
 {
   const BaseActorValues baseValues = GetValues(actor);
   const ActorValues& actorValues = actor->GetActorValues();
-  const float rate = std::max(baseValues.healRate, actorValues.healRate);
+  const float rate = std::max(baseValues.healRate, actorValues.healRate) +
+      PlayerRelative(actor, espm::ActorValue::HealRate);
   const float rateMult =
-    std::max(baseValues.healRateMult, actorValues.healRateMult);
+    std::max(baseValues.healRateMult, actorValues.healRateMult) +
+    PlayerRelative(actor, espm::ActorValue::HealRateMult_or_CombatHealthRegenMultMod);
   const float oldPercentage = actorValues.healthPercentage;
   const bool hasActiveMagicEffects = !actor->GetActiveMagicEffects().Empty();
   return CropRegeneration(newAttributeValue, secondsAfterLastRegen, rate,
@@ -84,9 +93,11 @@ float CropMagickaRegeneration(float newAttributeValue,
 {
   const BaseActorValues baseValues = GetValues(actor);
   const ActorValues& actorValues = actor->GetActorValues();
-  const float rate = std::max(baseValues.magickaRate, actorValues.magickaRate);
+  const float rate = std::max(baseValues.magickaRate, actorValues.magickaRate) +
+      PlayerRelative(actor, espm::ActorValue::MagickaRate);
   const float rateMult =
-    std::max(baseValues.magickaRateMult, actorValues.magickaRateMult);
+    std::max(baseValues.magickaRateMult, actorValues.magickaRateMult) +
+    PlayerRelative(actor, espm::ActorValue::MagickaRateMult_or_CombatHealthRegenMultPowerMod);
   const float oldPercentage = actorValues.magickaPercentage;
   const bool hasActiveMagicEffects = !actor->GetActiveMagicEffects().Empty();
   return CropRegeneration(newAttributeValue, secondsAfterLastRegen, rate,
@@ -100,9 +111,11 @@ float CropStaminaRegeneration(float newAttributeValue,
   const ActorValues& actorValues = actor->GetActorValues();
   const float rate = actor->IsBlockActive()
     ? actorValues.staminaRate
-    : std::max(baseValues.staminaRate, actorValues.staminaRate);
+    : std::max(baseValues.staminaRate, actorValues.staminaRate) +
+      PlayerRelative(actor, espm::ActorValue::StaminaRate);
   const float rateMult =
-    std::max(baseValues.staminaRateMult, actorValues.staminaRateMult);
+    std::max(baseValues.staminaRateMult, actorValues.staminaRateMult) +
+    PlayerRelative(actor, espm::ActorValue::StaminaRateMult);
   const float oldPercentage = actorValues.staminaPercentage;
   const bool hasActiveMagicEffects = !actor->GetActiveMagicEffects().Empty();
   return CropRegeneration(newAttributeValue, secondsAfterLastRegen, rate,

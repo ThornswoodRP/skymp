@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <antigo/Context.h>
 #include <deque>
 #include <exception>
@@ -293,9 +294,68 @@ bool WorldState::HasSaveStorageFailure() const noexcept
   return pImpl->saveStorageFailed.load();
 }
 
+const WorldState::PlayerBaseOverrides& WorldState::GetPlayerBaseOverrides() const
+{
+  return playerBaseOverrides;
+}
+
+WorldState::PlayerBaseFields WorldState::PlayerBaseFieldsFor(uint32_t raceId) const
+{
+  PlayerBaseFields fields;
+  if (const auto global = playerBaseOverrides.find(0); global != playerBaseOverrides.end()) {
+    fields = global->second;
+  }
+  if (const auto race = playerBaseOverrides.find(raceId); race != playerBaseOverrides.end()) {
+    for (const auto& [av, value] : race->second) fields[av] = value;
+  }
+  return fields;
+}
+
+bool WorldState::IsPlayableRace(uint32_t raceId)
+{
+  if (!HasEspm()) return false;
+  const auto* rec = espm::Convert<espm::RACE>(GetEspm().GetBrowser().LookupById(raceId).rec);
+  return rec && !(rec->GetFlags() & 0x20) &&
+    (rec->GetData(GetEspmCache()).flags & espm::RACE::kPlayable);
+}
+
+void WorldState::ReplacePlayerBaseOverrides(PlayerBaseOverrides values)
+{
+  for (const auto& [race, fields] : values) {
+    if (race && !IsPlayableRace(race)) throw std::runtime_error("Invalid player base race");
+    for (const auto& [av, value] : fields) {
+      const bool vital = av == espm::ActorValue::Health || av == espm::ActorValue::Stamina ||
+        av == espm::ActorValue::Magicka;
+      const bool rate = av == espm::ActorValue::HealRate || av == espm::ActorValue::StaminaRate ||
+        av == espm::ActorValue::MagickaRate;
+      if (!std::isfinite(value) || (!vital && !rate) ||
+          (vital && (value < 1.f || value > 10000.f)) ||
+          (rate && (value < 0.f || value > 100.f))) {
+        throw std::runtime_error("Invalid player base value");
+      }
+    }
+  }
+  std::erase_if(values, [](const auto& entry) { return entry.second.empty(); });
+  if (values == playerBaseOverrides) return;
+  std::vector<std::pair<MpActor*, BaseActorValues>> refresh;
+  playerBaseOverrides.swap(values);
+  try {
+    for (const auto& [id, form] : forms) {
+      if (auto* actor = form->AsActor(); actor && actor->GetBaseId() == 0x7) {
+        refresh.emplace_back(actor, actor->GetBaseValues());
+      }
+    }
+  } catch (...) {
+    playerBaseOverrides.swap(values);
+    throw;
+  }
+  for (const auto& [actor, base] : refresh) actor->RefreshPlayerBase(base);
+}
+
 void WorldState::AttachEspm(espm::Loader* espm_,
                             const FormCallbacksFactory& formCallbacksFactory_)
 {
+  playerBaseOverrides.clear();
   espm = espm_;
   formCallbacksFactory = formCallbacksFactory_;
   espmCache.reset(new espm::CompressedFieldsCache);
