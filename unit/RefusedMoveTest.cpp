@@ -507,7 +507,7 @@ TEST_CASE("A pickpocket's refused take sends the thief their pack",
   p.Messages().clear();
   REQUIRE_THROWS_WITH(
     DoMessage(p, 0, MoveMessage(MsgType::TakeItem, kRefusingMark, kGold, 1)),
-    Catch::Matchers::ContainsSubstring("can no longer pickpocket"));
+    Catch::Matchers::ContainsSubstring("can no longer open the pack"));
   REQUIRE(OnePackSentBack(p).GetItemCount(kGold) == 0);
   REQUIRE(mark.GetInventory().GetItemCount(kGold) == 10);
 

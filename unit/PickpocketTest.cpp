@@ -281,11 +281,11 @@ TEST_CASE("A pickpocket who stands up or walks off takes nothing more",
 
   Sneak(w.thief, false);
   REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGold, 1 }),
-                      ContainsSubstring("can no longer pickpocket"));
+                      ContainsSubstring("can no longer open the pack"));
   Sneak(w.thief, true);
   w.thief.SetPos({ 1000, 0, 0 });
   REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGold, 1 }),
-                      ContainsSubstring("can no longer pickpocket"));
+                      ContainsSubstring("can no longer open the pack"));
   REQUIRE(w.mark.GetInventory().GetItemCount(kGold) == 10);
 
   Done(w);
@@ -309,5 +309,49 @@ TEST_CASE("Nobody pickpockets an NPC", "[Thornswood6622][espm]")
   REQUIRE_FALSE(OpenedFor(w.p, kPickpocketNpc));
 
   w.p.worldState.DestroyForm<MpActor>(kPickpocketNpc);
+  Done(w);
+}
+
+// Thornswood #9546. Patrick, 20 Dec 2026: "Anyone can open their pack" when
+// a person is down. While the gamemode's thornswoodDown record says down,
+// anybody within reach opens the pack with a plain press, no sneak and no
+// rob unlock, and takes what the person carries and does not wear. Once
+// they are up again, the press and the take are refused.
+TEST_CASE("Anybody opens a downed person's pack", "[Thornswood9546][espm]")
+{
+  auto w = TwoPeople();
+  w.thief.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})",
+                               false, false);
+  REQUIRE_FALSE(w.mark.IsHeldDown());
+  REQUIRE_FALSE(MpActor::MaySearchDowned(w.thief, w.mark));
+  w.mark.Activate(w.thief);
+  REQUIRE_FALSE(OpenedFor(w.p, kMark));
+
+  w.mark.SetPropertyValueDump("thornswoodDown", R"({"down":true,"at":1})",
+                              false, false);
+  REQUIRE(w.mark.IsHeldDown());
+  REQUIRE(MpActor::MaySearchDowned(w.thief, w.mark));
+  REQUIRE(MpActor::MayOpenPack(w.thief, w.mark));
+  REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.mark));
+  REQUIRE_FALSE(MpActor::MaySearchDowned(w.mark, w.mark));
+
+  w.thief.SetPos({ 1000, 0, 0 });
+  REQUIRE_FALSE(MpActor::MaySearchDowned(w.thief, w.mark));
+  w.thief.SetPos({ 0, 0, 0 });
+
+  w.p.Messages().clear();
+  w.mark.Activate(w.thief);
+  REQUIRE(OpenedFor(w.p, kMark));
+  w.mark.TakeItem(w.thief, { kGold, 4 });
+  REQUIRE(w.thief.GetInventory().GetItemCount(kGold) == 4);
+  REQUIRE(w.mark.GetInventory().GetItemCount(kGold) == 6);
+
+  // Back on their feet: the open window takes nothing more.
+  w.mark.SetPropertyValueDump("thornswoodDown", R"({"down":false,"at":2})",
+                              false, false);
+  REQUIRE_FALSE(w.mark.IsHeldDown());
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGold, 1 }),
+                      ContainsSubstring("can no longer open the pack"));
+
   Done(w);
 }
