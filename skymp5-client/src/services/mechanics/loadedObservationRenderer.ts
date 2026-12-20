@@ -24,6 +24,7 @@ export class LoadedObservationRenderer implements ObservationRenderer {
         if (local < 0xff000000) return false;
         this.target = target;
         this.local = local;
+        this.sp.storage["thornswoodObservationActive"] = true;
         return true;
     }
 
@@ -44,6 +45,7 @@ export class LoadedObservationRenderer implements ObservationRenderer {
     end(): void {
         this.target = 0;
         this.local = 0;
+        this.sp.storage["thornswoodObservationActive"] = false;
         this.watching = false;
         if (typeof this.sp.observeLoadedActor === "function") this.sp.observeLoadedActor(null);
         dispatchBrowserEvent(this.sp, "thornswoodObservationClosed", {});
