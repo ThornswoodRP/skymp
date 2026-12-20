@@ -37,6 +37,11 @@ public:
   }
   bool OnMpApiEvent(const GameModeEvent& event) override
   {
+    if (taker && source && std::string(event.GetName()) == "onLootTaken") {
+      looted.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
+      takenAtNotice = taker->GetInventory().GetItemCount(kIronDagger);
+      leftAtNotice = source->GetInventory().GetItemCount(kIronDagger);
+    }
     if (event.GetName() != name) {
       return true;
     }
@@ -46,6 +51,10 @@ public:
 
   std::string name;
   int refused = 0;
+  MpActor* taker = nullptr;
+  MpObjectReference* source = nullptr;
+  uint32_t takenAtNotice = 0, leftAtNotice = 0;
+  std::vector<nlohmann::json> looted;
 };
 
 std::vector<Inventory> SentInventories(PartOne& p)
@@ -75,6 +84,11 @@ MpActor& Mover(PartOne& p, const NiPoint3& pos, uint32_t cellOrWorld)
 void Done(PartOne& p, std::shared_ptr<Refuse>& refuse)
 {
   refuse->name.clear();
+  refuse->taker = nullptr;
+  refuse->source = nullptr;
+  auto& listeners = p.worldState.listeners;
+  listeners.erase(std::remove(listeners.begin(), listeners.end(), refuse),
+                    listeners.end());
   DoDisconnect(p, 0);
   p.DestroyActor(kMover);
 }
@@ -129,6 +143,8 @@ TEST_CASE("A refused put or take sends the mover their pack as the server "
   auto& barrel = p.worldState.GetFormAt<MpObjectReference>(kBarrel);
   auto& actor = Mover(p, { 21272.0000, -7816.0000, -3608.0000 }, 0x1a26f);
   barrel.Activate(actor); // the mover occupies the barrel
+  refuse->source = &barrel;
+  refuse->taker = &actor;
   actor.AddItem(kIronDagger, 2);
   p.Tick();
   p.Messages().clear();
@@ -173,6 +189,7 @@ TEST_CASE("A refused put or take sends the mover their pack as the server "
               { "target", kBarrel } });
   p.Tick();
   REQUIRE(refuse->refused == 2);
+  REQUIRE(refuse->looted.empty());
   REQUIRE(actor.GetInventory().GetItemCount(kIronDagger) == 0);
   REQUIRE(barrel.GetInventory().GetItemCount(kIronDagger) == inBarrel + 2);
   {
@@ -191,6 +208,11 @@ TEST_CASE("A refused put or take sends the mover their pack as the server "
               { "target", kBarrel } });
   p.Tick();
   REQUIRE(actor.GetInventory().GetItemCount(kIronDagger) == 2);
+  REQUIRE(refuse->looted.size() == 1);
+  CHECK(refuse->looted.front() ==
+        nlohmann::json::array({ kMover, kBarrel, kIronDagger, 2 }));
+  CHECK(refuse->takenAtNotice == 2);
+  CHECK(refuse->leftAtNotice == inBarrel);
 
   Done(p, refuse);
 }

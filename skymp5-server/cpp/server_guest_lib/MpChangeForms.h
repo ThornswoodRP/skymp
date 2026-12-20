@@ -156,12 +156,33 @@ public:
   // after a restart, for as long as the drop lasts.
   uint32_t droppedBy = 0;
 
+  // THORNSWOOD (Thornswood #9080). Who owns this reference, as the gamemode
+  // says (mp.set(id, 'owner', ...)): an NPC_ or a FACT of the load order or
+  // a character, by form id, or 0 for nobody. None: owned as the load order
+  // has it (MpObjectReference::OwnerOfThis). Saved.
+  std::optional<uint32_t> owner;
+
   // THORNSWOOD (Thornswood #8582). The damage a destructible reference has
   // taken (its base record's DEST health is its whole), from hits, scripts'
   // DamageObject, explosions and its stage's own burning. Its destruction
   // stage follows from it (Destruction.h). Saved, as Skyrim saves it, so a
   // fallen lamp or a burnt oil pool stays so until something resets it.
   float destructionDamage = 0.f;
+
+  // THORNSWOOD (Thornswood #9062). The reference's lock as the server keeps
+  // it: locked or open, or nullopt while it is as its plugin places it (a
+  // reference with a plugin lock, REFR XLOC, starts locked). Saved, so a
+  // lock somebody picked stays open after a restart and one a script locked
+  // stays locked. lockLevel is a level a script set (SetLockLevel), or
+  // nullopt for the plugin's. MpObjectReference::IsLocked reads them.
+  std::optional<bool> isLocked;
+  std::optional<int32_t> lockLevel;
+
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door: a
+  // press on it goes through while its lock is shut, and leaves the lock
+  // shut, the way a house locked from the street is left from inside.
+  // Saved with the lock. MpObjectReference::HasLockLatch reads it.
+  bool lockLatch = false;
 
   static nlohmann::json PickupExtraToJson(
     const std::optional<Inventory::ExtraData>& extra);
@@ -182,7 +203,8 @@ public:
       dynamicFields, spawnDelay, learnedSpells, templateChain, lastAnimation,
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
-      droppedBy, quest, destructionDamage);
+      droppedBy, quest, destructionDamage, owner, isLocked, lockLevel,
+      lockLatch);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

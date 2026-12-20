@@ -51,11 +51,19 @@ namespace PerkEntryPoints {
 // The entry points a hit reads (the PERK DATA's first byte).
 enum class EntryPoint : uint8_t
 {
+  // Thornswood #9063: Calculate Weapon Damage (Skyrim.esm SilverPerk: a
+  // silver weapon's +20 on the undead), Mod Sneak Attack Mult, Mod Bashing
+  // Damage, Mod Percent Blocked and Mod Armor Rating.
+  kCalculateWeaponDamage = 0,
+  kModSneakAttackMult = 18,
+  kModBashingDamage = 26,
   kModPowerAttackDamage = 28,
   kModSpellMagnitude = 29,
   kModAttackDamage = 35,
   kModIncomingDamage = 36,
   kModTargetDamageResistance = 37,
+  kModPercentBlocked = 39,
+  kModArmorRating = 85,
 };
 
 // What one condition tab runs on: an actor, a weapon (its global id, the
@@ -75,6 +83,9 @@ struct Subject
     s.weaponId = weaponId;
     return s;
   }
+  // Thornswood #9063: an armour piece's tab (Mod Armor Rating) reads its
+  // form the way a weapon's does (HasKeyword, GetIsID).
+  static Subject Item(uint32_t itemId) { return Weapon(itemId); }
   static Subject Effect(uint32_t effectId)
   {
     Subject s;
@@ -92,7 +103,12 @@ struct Subject
 //   Mod Attack Damage, Mod Power Attack Damage, Mod Target Damage
 //     Resistance: the attacker, the weapon, the target;
 //   Mod Incoming Damage: the target, the attacker, the attacker's weapon;
-//   Mod Spell Magnitude: the caster, the effect, the target.
+//   Mod Spell Magnitude: the caster, the effect, the target;
+//   Calculate Weapon Damage, Mod Sneak Attack Mult: the attacker, the
+//     weapon, the target;
+//   Mod Bashing Damage: the attacker, the weapon;
+//   Mod Percent Blocked: the blocker;
+//   Mod Armor Rating: the wearer, the armour piece.
 float Apply(EntryPoint entryPoint, const MpActor& owner,
             const std::vector<Subject>& tabs, float value);
 

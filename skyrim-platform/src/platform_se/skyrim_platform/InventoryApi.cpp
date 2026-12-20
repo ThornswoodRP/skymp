@@ -1,12 +1,14 @@
 #include "InventoryApi.h"
 #include "CallNativeApi.h"
-#include "NullPointerException.h"
-#include "InventoryQueueFence.h"
 #include "InventoryLoadEpoch.h"
+#include "InventoryQueueFence.h"
 #include "InventoryRemove.h"
 #include "InventoryRename.h"
-#include "MadePotion.h"
 #include "MadeEnchantment.h"
+#include "MadePotion.h"
+#include "NullPointerException.h"
+#include <algorithm>
+#include <cmath>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -89,6 +91,16 @@ Napi::Value ToJsValue(Napi::Env env, RE::ExtraWornLeft& extra)
   return res;
 }
 
+// THORNSWOOD (Thornswood #9080). Whose an item is: the game's stolen mark.
+Napi::Value ToJsValue(Napi::Env env, RE::ExtraOwnership& extra)
+{
+  auto res = Napi::Object::New(env);
+  res.Set("ownerId",
+          Napi::Number::New(env, (extra.owner ? extra.owner->formID : 0)));
+  res.Set("type", Napi::String::New(env, "Ownership"));
+  return res;
+}
+
 Napi::Value ToJsValue(Napi::Env env, RE::BSExtraData* extraData)
 {
   /**
@@ -117,6 +129,9 @@ Napi::Value ToJsValue(Napi::Env env, RE::BSExtraData* extraData)
       case RE::ExtraDataType::kWornLeft:
         return ToJsValue(env,
                          *reinterpret_cast<RE::ExtraWornLeft*>(extraData));
+      case RE::ExtraDataType::kOwnership:
+        return ToJsValue(env,
+                         *reinterpret_cast<RE::ExtraOwnership*>(extraData));
     }
   }
   return env.Undefined();
@@ -780,8 +795,180 @@ static Napi::Value GetActiveBoundItems(const Napi::CallbackInfo& info)
   return ids;
 }
 
+/*
+  THORNSWOOD (Thornswood #9059). Favourites kept across logins.
+
+  The game keeps which items and spells are favourites on the save: an
+  item's on its inventory entry (an ExtraHotkey on one of its extra lists),
+  a spell's or shout's in MagicFavorites. Every spawn here starts from a
+  throwaway save, so the Favorites menu was empty at every login. The
+  server keeps them per character now, and these two give a plugin what it
+  needs for that:
+
+    getFavorites()                  the form ids the player holds as
+                                    favourites now: every inventory entry
+                                    the game marks favourite, then every
+                                    spell and shout in MagicFavorites.
+    setFavorited(formId, favorited) marks the item or the spell or shout a
+                                    favourite, or takes the mark off, the
+                                    way the inventory and magic menus do.
+                                    False, and nothing done, when the player
+                                    holds no such item and knows no such
+                                    spell or shout. Queued like AddItemEx, so
+                                    it runs after the inventory work of the
+                                    same frame and is dropped by a load.
+*/
+namespace {
+RE::InventoryChanges* PlayerChanges()
+{
+  auto player = RE::PlayerCharacter::GetSingleton();
+  auto cntChanges = player
+    ? player->extraList.GetByType<RE::ExtraContainerChanges>()
+    : nullptr;
+  return cntChanges ? cntChanges->changes : nullptr;
+}
+
+RE::InventoryEntryData* PlayerEntry(uint32_t baseId)
+{
+  auto changes = PlayerChanges();
+  if (!changes || !changes->entryList) {
+    return nullptr;
+  }
+  for (auto entry : *changes->entryList) {
+    if (entry && entry->object && entry->object->formID == baseId) {
+      return entry;
+    }
+  }
+  return nullptr;
+}
+
+bool IsMagic(RE::TESForm* form)
+{
+  return form &&
+    (form->Is(RE::FormType::Spell) || form->Is(RE::FormType::Shout));
+}
+
+// Whether the player knows this spell or shout, so a favourite never puts
+// one in the menu that the player could not cast.
+bool PlayerKnows(RE::TESForm* form)
+{
+  auto player = RE::PlayerCharacter::GetSingleton();
+  if (!player || !form) {
+    return false;
+  }
+  if (auto spell = form->As<RE::SpellItem>()) {
+    return player->HasSpell(spell);
+  }
+  auto shout = form->As<RE::TESShout>();
+  auto base = player->GetActorBase();
+  auto data = base ? base->actorEffects : nullptr;
+  if (!shout || !data || !data->shouts) {
+    return false;
+  }
+  for (uint32_t i = 0; i < data->numShouts; ++i) {
+    if (data->shouts[i] == shout) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The extra list of an entry that carries its favourite mark, else its
+// first, else none: what the inventory menu hands the game.
+RE::ExtraDataList* FavoriteList(RE::InventoryEntryData* entry)
+{
+  if (!entry->extraLists || entry->extraLists->empty()) {
+    return nullptr;
+  }
+  for (auto list : *entry->extraLists) {
+    if (list && list->HasType<RE::ExtraHotkey>()) {
+      return list;
+    }
+  }
+  return entry->extraLists->front();
+}
+}
+
+Napi::Value InventoryApi::GetFavorites(const Napi::CallbackInfo& info)
+{
+  std::vector<uint32_t> ids;
+  auto changes = PlayerChanges();
+  if (changes && changes->entryList) {
+    for (auto entry : *changes->entryList) {
+      if (entry && entry->object && entry->IsFavorited()) {
+        ids.push_back(entry->object->formID);
+      }
+    }
+  }
+  if (auto magic = RE::MagicFavorites::GetSingleton()) {
+    for (auto form : magic->spells) {
+      if (form) {
+        ids.push_back(form->formID);
+      }
+    }
+  }
+  auto res = Napi::Array::New(info.Env(), ids.size());
+  for (uint32_t i = 0; i < static_cast<uint32_t>(ids.size()); ++i) {
+    res.Set(i, Napi::Number::New(info.Env(), ids[i]));
+  }
+  return res;
+}
+
+Napi::Value InventoryApi::SetFavorited(const Napi::CallbackInfo& info)
+{
+  auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+  bool favorited = NapiHelper::ExtractBoolean(info[1], "favorited");
+
+  if (!g_nativeCallRequirements.gameThrQ) {
+    return Napi::Boolean::New(info.Env(), false);
+  }
+  auto form = RE::TESForm::LookupByID(formId);
+  const bool magic = IsMagic(form);
+  if (!form || (magic ? !PlayerKnows(form) : !PlayerEntry(formId))) {
+    return Napi::Boolean::New(info.Env(), false);
+  }
+
+  const auto inventoryEpoch = InventoryLoadEpoch::Capture();
+  g_nativeCallRequirements.gameThrQ->AddTask([formId, favorited, magic,
+                                              inventoryEpoch](Viet::Void) {
+    if (!InventoryLoadEpoch::IsCurrent(inventoryEpoch))
+      return;
+    auto form = RE::TESForm::LookupByID(formId);
+    if (magic) {
+      auto favorites = RE::MagicFavorites::GetSingleton();
+      if (!favorites || !PlayerKnows(form))
+        return;
+      const bool has =
+        std::find(favorites->spells.begin(), favorites->spells.end(), form) !=
+        favorites->spells.end();
+      if (favorited && !has) {
+        favorites->SetFavorite(form);
+      } else if (!favorited && has) {
+        favorites->RemoveFavorite(form);
+      }
+      return;
+    }
+    auto changes = PlayerChanges();
+    auto entry = PlayerEntry(formId);
+    if (!changes || !entry || entry->IsFavorited() == favorited)
+      return;
+    if (favorited) {
+      changes->SetFavorite(entry, FavoriteList(entry));
+    } else {
+      changes->RemoveFavorite(entry, FavoriteList(entry));
+    }
+  });
+  return Napi::Boolean::New(info.Env(), true);
+}
+
 void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
 {
+  exports.Set(
+    "getFavorites",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(GetFavorites)));
+  exports.Set(
+    "setFavorited",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetFavorited)));
   exports.Set("createMadePotion",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(CreateMadePotion)));
@@ -817,4 +1004,20 @@ void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
   exports.Set(
     "setInventory",
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetInventory)));
+  // THORNSWOOD: the Server Mechanics package's equipment panel. An arrow's
+  // or bolt's base damage, as the server's equipment overrides say, so what
+  // the game shows is what the server deals. Plugin records are untouched.
+  exports.Set(
+    "setAmmoBaseDamage",
+    Napi::Function::New(
+      env, NapiHelper::WrapCppExceptions([](const Napi::CallbackInfo& info) {
+        const auto id = NapiHelper::ExtractUInt32(info[0], "ammoId");
+        auto* ammo = RE::TESForm::LookupByID<RE::TESAmmo>(id);
+        const auto damage = NapiHelper::ExtractFloat(info[1], "damage");
+        if (!ammo || !std::isfinite(damage) || damage < 0.f) {
+          throw std::runtime_error("Invalid ammo damage");
+        }
+        ammo->GetRuntimeData().data.damage = damage;
+        return info.Env().Undefined();
+      })));
 }

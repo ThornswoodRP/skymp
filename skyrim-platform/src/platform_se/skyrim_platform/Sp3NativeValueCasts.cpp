@@ -83,6 +83,11 @@ Napi::Value SP3NativeValueCasts::NativeObjectToJsObject(
   auto result = Napi::Object::New(env);
   result.Set(SP3NativeValueCasts::kSkyrimPlatformIndexInPoolProperty,
              Napi::Number::New(env, resultIndex));
+  // Thornswood #9073 (upstream SkyMP 2489): what the object is, so that an
+  // element of a returned array, which no caller names, gets its class.
+  if (obj->GetType() && obj->GetType()[0]) {
+    result.Set("_sp3ObjectType", Napi::String::New(env, obj->GetType()));
+  }
   return result;
 }
 
@@ -102,12 +107,85 @@ CallNative::AnySafe SP3NativeValueCasts::JsValueToNativeValue(
     return static_cast<std::string>(v.As<Napi::String>());
   }
 
+  // Thornswood #9073 (upstream SkyMP 449): an array, for a native's array
+  // parameter. Its elements are one kind: numbers, strings, booleans, or game
+  // objects (null among them). An empty array is an empty array of any kind;
+  // the parameter's own type decides (CallNative.cpp ArgumentToVariable).
+  if (v.IsArray()) {
+    return JsArrayToNativeValue(v.As<Napi::Array>());
+  }
+
   if (v.IsUndefined() || v.IsNull() || v.IsObject()) {
     return JsObjectToNativeObject(v);
   }
 
   throw std::runtime_error("Unsupported JavaScript type (" +
                            std::to_string((int)v.Type()) + ")");
+}
+
+CallNative::AnySafe SP3NativeValueCasts::JsArrayToNativeValue(
+  const Napi::Array& arr)
+{
+  const uint32_t n = arr.Length();
+  if (n == 0) {
+    return std::vector<double>();
+  }
+
+  const Napi::Value first = arr.Get(uint32_t{ 0 });
+  auto mismatch = [](uint32_t i) {
+    return std::runtime_error("Array element " + std::to_string(i) +
+                              " is not the same kind as element 0");
+  };
+
+  if (first.IsNumber()) {
+    std::vector<double> out;
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      Napi::Value e = arr.Get(i);
+      if (!e.IsNumber()) {
+        throw mismatch(i);
+      }
+      out.push_back(e.As<Napi::Number>().DoubleValue());
+    }
+    return out;
+  }
+
+  if (first.IsString()) {
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      Napi::Value e = arr.Get(i);
+      if (!e.IsString()) {
+        throw mismatch(i);
+      }
+      out.push_back(e.As<Napi::String>().Utf8Value());
+    }
+    return out;
+  }
+
+  if (first.IsBoolean()) {
+    std::vector<bool> out;
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      Napi::Value e = arr.Get(i);
+      if (!e.IsBoolean()) {
+        throw mismatch(i);
+      }
+      out.push_back(e.As<Napi::Boolean>().Value());
+    }
+    return out;
+  }
+
+  std::vector<CallNative::ObjectPtr> out;
+  out.reserve(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    Napi::Value e = arr.Get(i);
+    if (e.IsArray() || !(e.IsNull() || e.IsUndefined() || e.IsObject())) {
+      throw mismatch(i);
+    }
+    out.push_back(JsObjectToNativeObject(e));
+  }
+  return out;
 }
 
 Napi::Value SP3NativeValueCasts::NativeValueToJsValue(

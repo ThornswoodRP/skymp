@@ -25,6 +25,7 @@ NPC_::Data NPC_::GetData(
       } else if (!std::memcmp(type, "ACBS", 4)) {
         const uint32_t flags = *reinterpret_cast<const uint32_t*>(data);
 
+        result.isFemale = !!(flags & 0x1);
         result.isEssential = !!(flags & 0x2);
         result.isUnique = !!(flags & 0x20);
         result.isProtected = !!(flags & 0x800);
@@ -64,6 +65,8 @@ NPC_::Data NPC_::GetData(
           std::memcpy(&perk.rank, data + 4, 1);
           result.perks.push_back(perk);
         }
+      } else if (!std::memcmp(type, "NAM6", 4) && dataSize >= 4) {
+        std::memcpy(&result.height, data, 4);
       } else if (!std::memcmp(type, "INAM", 4)) {
         result.deathItem = (*reinterpret_cast<const uint32_t*>(data));
       }

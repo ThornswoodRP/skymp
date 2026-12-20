@@ -47,7 +47,7 @@ function load(file) {
   return m.exports;
 }
 
-const { evaluateLoadOrder, screenNoticeForEval } = load(
+const { evaluateLoadOrder, screenNoticeForEval, isStorefrontPlugin } = load(
   path.join(ROOT, 'src/services/services/loadOrderCheck.ts'),
 );
 
@@ -79,9 +79,19 @@ yes(
   !!emptyNotice && emptyNotice.text.indexOf('LOAD ORDER WARNING') === 0,
 );
 
+const storefront = ['Skyrim.esm','Update.esm','Dawnguard.esm','HearthFires.esm','Dragonborn.esm',
+  'ccBGSSSE001-Fish.esm','ccBGSSSE025-AdvDSGS.esm','ccBGSSSE037-Curios.esl','ccQDRSSE001-SurvivalMode.esl','_ResourcePack.esl'];
+const official = storefront.map((name, i) => mod(name, 100+i, 123+i));
+const clientOfficial = official.map(row => mod(row.filename.toUpperCase(), 0, 0));
+yes('all ten official storefront files compare by names only',
+  evaluateLoadOrder(lists(clientOfficial), {mods:official}).kind === 'ok');
+yes('names and order of storefront masters are still required',
+  evaluateLoadOrder(lists([clientOfficial[1],clientOfficial[0],...clientOfficial.slice(2)]), {mods:official}).kind === 'mismatch');
+yes('official light plugins are also compared by name only',
+  evaluateLoadOrder(lists([clientOfficial[0]],clientOfficial.slice(7)), {mods:[official[0]],light:official.slice(7)}).kind === 'ok');
 const mismatch = evaluateLoadOrder(
-  lists([mod('Skyrim.esm', 1, 1), mod('Update.esm', 2, 9)]),
-  { mods: [mod('Skyrim.esm', 1, 1), mod('Update.esm', 2, 2)] },
+  lists([mod('Skyrim.esm', 1, 1), mod('ThirdParty.esm', 2, 9)]),
+  { mods: [mod('Skyrim.esm', 1, 1), mod('ThirdParty.esm', 2, 2)] },
 );
 yes('crc mismatch is mismatch', mismatch.kind === 'mismatch' && mismatch.indices[0] === 1);
 const mismatchNotice = screenNoticeForEval(mismatch, false);
@@ -90,6 +100,15 @@ yes(
   !!mismatchNotice && mismatchNotice.text.indexOf('LOAD ORDER ERROR') === 0,
 );
 
+const unknown = evaluateLoadOrder(lists([mod('ThirdParty.esp',0,0)]), {mods:[mod('ThirdParty.esp',123,5)]});
+yes('unreadable third-party file is unmeasured, never a verified match',unknown.kind==='unmeasured');
+yes('unmeasured is yellow, not red',screenNoticeForEval(unknown,false).color[1]===255);
+yes('CRC32 zero is a valid measured value',evaluateLoadOrder(lists([mod('A.esp',10,0)]),{mods:[mod('A.esp',10,0)]}).kind==='ok');
+yes('unmeasured full plugin cannot conceal definite light order mismatch',
+  evaluateLoadOrder(lists([mod('A.esp',0,0)],[mod('B.esl',1,1)]),{mods:[mod('A.esp',10,10)],light:[mod('C.esl',1,1)]}).kind==='mismatch');
+yes('invalid plugin array returns unavailable',evaluateLoadOrder(lists([mod('A.esp',10,0)]),{mods:[{}]}).kind==='unavailable');
+yes('a third-party suffix similar to official masters receives no exception',
+  evaluateLoadOrder(lists([mod('ccBGSSSE001-Fish-copy.esm',10,9)]),{mods:[mod('ccBGSSSE001-Fish-copy.esm',10,8)]}).kind==='mismatch');
 const ok = evaluateLoadOrder(lists([mod('A.esp', 10, 20)]), { mods: [mod('a.esp', 10, 20)] });
 yes('matching mods (case-insensitive name) are ok', ok.kind === 'ok');
 yes('ok has no screen notice', screenNoticeForEval(ok, false) === null);
@@ -182,6 +201,40 @@ yes(
   /Game\.getLightModCount,\s*Game\.getLightModName/.test(verifyTs),
 );
 
-console.log('');
-console.log(pass + ' passed, ' + fail + ' failed');
-process.exit(fail ? 1 : 0);
+// Execute the actual verification method with controlled runtime/network
+// dependencies. Every exception must remain a warning, and a real measured
+// mismatch must still reach the red error notice.
+const ts = require('typescript');
+const parsed = ts.createSourceFile('verify.ts', verifyTs, ts.ScriptTarget.Latest, true);
+const verifierClass = parsed.statements.find(ts.isClassDeclaration);
+function method(name, env) {
+  const member = verifierClass.members.find(m => m.name?.getText(parsed) === name);
+  const out = ts.transpileModule(`class Test { ${member.getText(parsed)} }`, {
+    compilerOptions:{target:ts.ScriptTarget.ES2020}
+  }).outputText;
+  return new Function(...Object.keys(env), out+`\nreturn Test.prototype.${name};`)(...Object.values(env));
+}
+(async()=>{
+  const messages=[],read=[];
+  const getFileInfoSafe = method('getFileInfoSafe',{logTrace(){}});
+  const measure = method('enumerateClientMods',{isStorefrontPlugin});
+  const readFixture = {sp:{getFileInfo(name){read.push(name);throw new Error('unreadable');}},getFileInfoSafe};
+  const names=['Skyrim.esm','Custom.esp'];
+  const values=measure.call(readFixture,()=>names.length,i=>names[i]);
+  yes('official files are never unnecessarily read and local errors remain unmeasured',JSON.stringify(read)===JSON.stringify(['Custom.esp']) && values.every(x=>x.size===0));
+  const verify = method('verifyLoadOrder',{evaluateLoadOrder,screenNoticeForEval,SettingsService:{},printConsole(){}});
+  const fixture={resetText(){},getClientMods:()=>lists([mod('Custom.esp',10,2)]),printModOrder(){},
+    updateText(text,color){messages.push({text,color});},sp:{settings:{'skymp5-client':{}}},
+    controller:{lookupListener:()=>({getServerMods:()=>Promise.resolve({mods:[mod('Custom.esp',10,3)]})})}};
+  await verify.call(fixture);
+  yes('actual service shows red for a definite measured mismatch',messages.at(-1).color[1]===0);
+  fixture.controller.lookupListener=()=>({getServerMods:()=>Promise.reject(new Error('request unavailable'))});
+  await verify.call(fixture);
+  yes('HTTP failure is yellow in the actual service',messages.at(-1).color[1]===255 && !messages.at(-1).text.includes('LOAD ORDER ERROR'));
+  fixture.getClientMods=()=>{throw new Error('plugin enumeration unavailable');};
+  await verify.call(fixture);
+  yes('synchronous local enumeration failure is caught and yellow',messages.at(-1).color[1]===255);
+  console.log('');
+  console.log(pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+})().catch(err=>{console.error(err);process.exit(1);});

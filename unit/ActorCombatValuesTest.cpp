@@ -47,6 +47,12 @@ constexpr uint32_t kEncDragon01Fire = 0x1ca03;
 // 1 + 20 / 200 (fDamagePCSkillMax 1.5).
 constexpr float kNordOneHandedMult = 1.1f;
 
+// Thornswood #9063: what lands on a person is multiplied by the difficulty,
+// Expert's fDiffMultHPToPCH 1.5, a blow and a spell alike. The Pair's target
+// is a person; Blow and Flames give what lands without it, so the checks
+// read the parts they are about.
+constexpr float kLandsOnPersonAtExpert = 1.5f;
+
 struct Pair
 {
   explicit Pair(PartOne& p_)
@@ -78,7 +84,8 @@ struct Pair
   {
     HitData hitData;
     hitData.source = weapon;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hitData);
+    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hitData) /
+      kLandsOnPersonAtExpert;
   }
 
   // An NPC of the base record given, at formId; the Pair takes it away.
@@ -101,7 +108,8 @@ struct Pair
   {
     SpellCastData cast;
     cast.spell = kFlames;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, cast);
+    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, cast) /
+      kLandsOnPersonAtExpert;
   }
 
   void Race(MpActor& actor, uint32_t raceId)
@@ -282,7 +290,7 @@ TEST_CASE("A blow is multiplied by its weapon skill",
   HitData hitData;
   hitData.source = kIronDagger;
   REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
-          Catch::Approx(4.f * 1.4f * 0.5f));
+          Catch::Approx(4.f * 1.4f * 0.5f * kLandsOnPersonAtExpert));
 }
 
 TEST_CASE("The perks an NPC holds change its blows and what lands on it",
@@ -295,10 +303,10 @@ TEST_CASE("The perks an NPC holds change its blows and what lands on it",
   HitData hitData;
   hitData.source = kIronDagger;
   REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
-          Catch::Approx(4.f * 1.96f * 2.f));
+          Catch::Approx(4.f * 1.96f * 2.f * kLandsOnPersonAtExpert));
   hitData.source = kIronGreatsword;
   REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
-          Catch::Approx(15.f * 2.06f * 1.5f));
+          Catch::Approx(15.f * 2.06f * 1.5f * kLandsOnPersonAtExpert));
 
   // crDragonResistNPCs: what lands on the dragon from an NPC is halved, from
   // a person (the PlayerKeyword) not.

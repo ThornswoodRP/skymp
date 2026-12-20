@@ -131,8 +131,23 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["droppedBy"] = changeForm.droppedBy;
   }
 
+  if (changeForm.owner.has_value()) {
+    res["owner"] = *changeForm.owner;
+  }
+
   if (changeForm.destructionDamage > 0.f) {
     res["destructionDamage"] = changeForm.destructionDamage;
+  }
+
+  // Written only when the server changed the lock (Thornswood #9062).
+  if (changeForm.isLocked.has_value()) {
+    res["isLocked"] = *changeForm.isLocked;
+  }
+  if (changeForm.lockLevel.has_value()) {
+    res["lockLevel"] = *changeForm.lockLevel;
+  }
+  if (changeForm.lockLatch) {
+    res["lockLatch"] = true;
   }
 
   if (changeForm.factions.has_value()) {
@@ -216,7 +231,11 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer pickupExtra("pickupExtra");
   static const JsonPointer deleteDatetime("deleteDatetime");
   static const JsonPointer droppedBy("droppedBy");
+  static const JsonPointer owner("owner");
   static const JsonPointer destructionDamage("destructionDamage");
+  static const JsonPointer isLocked("isLocked");
+  static const JsonPointer lockLevel("lockLevel");
+  static const JsonPointer lockLatch("lockLatch");
   static const JsonPointer quest("quest");
 
   MpChangeForm res;
@@ -470,9 +489,35 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
     ReadEx(element, droppedBy, &res.droppedBy);
   }
 
+  if (element.at_pointer(owner.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    uint32_t ownerId = 0;
+    ReadEx(element, owner, &ownerId);
+    res.owner = ownerId;
+  }
+
   if (element.at_pointer(destructionDamage.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, destructionDamage, &res.destructionDamage);
+  }
+
+  if (element.at_pointer(isLocked.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    bool locked = false;
+    ReadEx(element, isLocked, &locked);
+    res.isLocked = locked;
+  }
+
+  if (element.at_pointer(lockLevel.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    int32_t level = 0;
+    ReadEx(element, lockLevel, &level);
+    res.lockLevel = level;
+  }
+
+  if (element.at_pointer(lockLatch.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, lockLatch, &res.lockLatch);
   }
 
   if (element.at_pointer(quest.GetData()).error() ==

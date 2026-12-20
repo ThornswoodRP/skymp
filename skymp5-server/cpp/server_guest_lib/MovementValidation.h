@@ -9,6 +9,7 @@
 class MpActor;
 
 namespace MovementValidation {
+bool FinitePose(const NiPoint3& position, const NiPoint3& rotation);
 bool Validate(PartOne& partOne, const NiPoint3& currentPos,
               const NiPoint3& currentRot, const FormDesc& currentCellOrWorld,
               const NiPoint3& newPos, const FormDesc& newCellOrWorld,

@@ -106,6 +106,7 @@ export class SendInputsService extends ClientListener {
     }
 
     private sendInputs() {
+        if ((globalThis as any).__thornswoodObservationStage) return;
         const hosted =
             typeof this.sp.storage['hosted'] === typeof [] ? this.sp.storage['hosted'] : [];
         const targets = [undefined].concat(hosted as any);

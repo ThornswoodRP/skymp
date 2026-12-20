@@ -33,6 +33,11 @@ public:
     bool hasGrid = false;
     int32_t gridX = 0;
     int32_t gridY = 0;
+    // THORNSWOOD (Thornswood #9080). XOWN, who owns the cell (an NPC_ or a
+    // FACT, by the plugin's own id: map it with the record's file), or 0.
+    // What the game falls back to for a reference in the cell with no owner
+    // of its own, so taking it there is stealing from them.
+    uint32_t ownerId = 0;
   };
 
   Data GetData(CompressedFieldsCache& cache) const noexcept;

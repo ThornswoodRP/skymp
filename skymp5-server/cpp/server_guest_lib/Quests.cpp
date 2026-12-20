@@ -617,8 +617,11 @@ void QuestGameObject::AttachQuestScripts()
   for (auto& script : scriptData.scripts) {
     auto missing = FindMissingScript(vm, script.scriptName);
     if (!missing.empty()) {
-      spdlog::warn("{}: script '{}' not found in the script storage",
-                   GetStringID(), missing);
+      if (worldState.FirstAskForMissingScript(missing)) {
+        spdlog::warn("{}: script '{}' not found in the script storage "
+                     "(said once per script)",
+                     GetStringID(), missing);
+      }
       continue;
     }
     infos.push_back(
@@ -644,8 +647,11 @@ void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
     for (auto& script : aliasScripts.scriptData.scripts) {
       auto missing = FindMissingScript(vm, script.scriptName);
       if (!missing.empty()) {
-        spdlog::warn("{}: script '{}' not found in the script storage",
-                     alias.GetStringID(), missing);
+        if (worldState.FirstAskForMissingScript(missing)) {
+          spdlog::warn("{}: script '{}' not found in the script storage "
+                       "(said once per script)",
+                       alias.GetStringID(), missing);
+        }
         continue;
       }
       infos.push_back({ script.scriptName,
@@ -1190,6 +1196,27 @@ std::vector<std::shared_ptr<AliasGameObject>> Quests::AliasesHolding(
     }
   }
   return res;
+}
+
+bool Quests::IsQuestObject(uint32_t formId) const
+{
+  for (auto& alias : AliasesHolding(formId)) {
+    if (alias->GetQuest()->IsRunning() && !alias->IsLocationAlias() &&
+        alias->HasFlag(espm::QUST::Alias::QuestObject)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Quests::HasQuestObject(const std::vector<Inventory::Entry>& items) const
+{
+  for (auto& item : items) {
+    if (item.reference && item.count && IsQuestObject(*item.reference)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 uint32_t Quests::FindUniqueActorReference(uint32_t baseId)

@@ -2,6 +2,7 @@
 #include <cmath>
 #include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
+#include "Quests.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
 #include "ChangeFormGuard.h"
@@ -111,6 +112,7 @@ struct MpActor::Impl
   std::chrono::steady_clock::time_point serverCombatUntil{};
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
+  std::chrono::steady_clock::time_point serverStaggerUntil{};
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -682,6 +684,7 @@ void MpActor::SetServerControlled(bool controlled)
     SetPropertyValueDump("_skympServerControlled", controlled ? "true" : "false",
                          false, false);
   }
+  if (changedOwnership) pImpl->serverStaggerUntil = {};
   if (!controlled) {
     pImpl->serverCombatTarget = 0;
     pImpl->serverMovementSpeed = 0;
@@ -709,8 +712,13 @@ void MpActor::SetServerControlled(bool controlled)
       this, "serverNpcHealth", controlled ? "true" : "false");
     SendServerStateToObservers(message, true);
   }
-  if (controlled) {
+  // Thornswood #9055. Server control decides whom it may be paired with
+  // (MayPair): taken, it leaves the other server NPCs around it; given
+  // back, it joins them now, not at its next step into another cell.
+  if (controlled || changedOwnership) {
     ForceSubscriptionsUpdate();
+  }
+  if (controlled) {
     if (changedOwnership) {
       NetSendChangeValues(
         GetActorValues(), std::vector<espm::ActorValue>{ espm::ActorValue::Health });
@@ -808,6 +816,7 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
   }
+  if (IsServerNpcStaggered()) return;
   const auto speeds =
     speed > 0 ? GetServerMovementSpeeds() : ServerMovementSpeeds{};
   if (speed > speeds.run) {
@@ -911,6 +920,32 @@ void MpActor::SheatheServerWeapon()
   if (!IsWeaponDrawn()) return;
   SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
   SendServerStateToObservers(GetServerMovementMessage(), true);
+}
+
+bool MpActor::IsServerNpcStaggered() const
+{
+  return IsServerControlled() && !IsDead() && !IsDisabled() &&
+    std::chrono::steady_clock::now() < pImpl->serverStaggerUntil;
+}
+
+bool MpActor::StaggerServerNpc()
+{
+  if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
+      IsDead() || IsDisabled()) return false;
+  pImpl->serverStaggerUntil = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  pImpl->serverMovementSpeed = 0;
+  pImpl->serverMovementRunning = false;
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = "staggerStart";
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  SetLastAnimEvent(animation);
+  UpdateAnimationMessage message;
+  message.idx = GetIdx();
+  message.data = animation;
+  SendServerStateToObservers(message, true);
+  return true;
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
@@ -1271,6 +1306,7 @@ Inventory MpActor::GetInventoryWithBenchStock()
       // carrying its days left in a chest above all, so it is shown too.
       Inventory::Entry unnamed = entry;
       unnamed.name.reset();
+      unnamed.owner.reset(); // Thornswood #9080, as TakeableCount
       if (!entry.count ||
           !unnamed.EqualExceptCount(Inventory::Entry(entry.baseId, 1))) {
         continue;
@@ -1294,11 +1330,10 @@ namespace {
 void UnsubscribeOtherListeners(MpActor& actor)
 {
   std::vector<MpObjectReference*> others;
-  others.reserve(actor.GetListeners().size());
-  for (MpObjectReference* listener : actor.GetListeners()) {
-    // Objects stay on the list. Subscribe records flowers and doors on
-    // purpose so a later refresh does not send a second CreateActor.
-    if (listener != &actor && listener->AsActor()) {
+  // Objects stay paired: they were sent nothing, and a later refresh must
+  // not send them a second CreateActor. Only actor listeners are kept.
+  for (MpActor* listener : actor.GetActorListeners()) {
+    if (listener != &actor) {
       others.push_back(listener);
     }
   }
@@ -1327,6 +1362,9 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.appearanceDump = dump;
   });
+  if (GetParent() && !GetParent()->GetPlayerBaseOverrides().empty()) {
+    RefreshPlayerBase();
+  }
 
   // While hidden, other actors were never recorded as listeners.
   // ForceSubscriptionsUpdate adds those pairs and sends CreateActor once.
@@ -1519,14 +1557,12 @@ void MpActor::VisitProperties(CreateActorMessage& message,
                               VisitPropertiesMode mode)
 {
   const auto baseId = GetBaseId();
-  const uint32_t raceId = GetAppearance() ? GetAppearance()->raceId : 0;
-
   BaseActorValues baseActorValues;
   WorldState* worldState = GetParent();
   // this "if" is needed for unit testing: tests can call VisitProperties
   // without espm attached, which will cause tests to fail
   if (worldState && worldState->HasEspm()) {
-    baseActorValues = GetBaseActorValues(worldState, baseId, raceId,
+    baseActorValues = GetBaseActorValues(worldState, baseId, GetRaceId(),
                                          ChangeForm().templateChain);
   }
 
@@ -2257,6 +2293,22 @@ bool MpActor::InheritsBaseSpell(uint32_t baseId,
   return spellType == espm::SPEL::SpellType::Ability;
 }
 
+bool MpActor::HasSkillUnlock(const char* name) const
+{
+  if (!IsCreatedAsPlayer()) return true;
+  const auto state = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump("thornswoodCharacter"), nullptr, false);
+  if (!state.is_object()) return true;
+  const auto unlocks = state.find("unlocks");
+  // Older gamemode builds did not publish the policy. New gamemode writes an
+  // explicit object even if empty to turn on the skill gates for this actor.
+  if (unlocks == state.end()) return true;
+  if (!unlocks->is_object()) return false;
+  const auto skill = unlocks->find(name);
+  return skill != unlocks->end() && skill->is_number_unsigned() &&
+    skill->get<unsigned>() > 0;
+}
+
 bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
 {
   if (&thief == &mark || !thief.IsCreatedAsPlayer() ||
@@ -2267,7 +2319,7 @@ bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
       mark.IsDisabled()) {
     return false;
   }
-  if (!thief.GetAnimationVariableBool("IsSneaking")) {
+  if (!thief.HasSkillUnlock("rob") || !thief.GetAnimationVariableBool("IsSneaking")) {
     return false;
   }
   if (thief.GetCellOrWorld() != mark.GetCellOrWorld()) {
@@ -2455,6 +2507,7 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   auto position = GetSpawnPoint();
 
   std::optional<int64_t> nextGeneration;
+  if (isDead || IsDead()) pImpl->serverStaggerUntil = {};
   if (!isDead && IsDead() && IsServerControlled()) {
     const auto saved = nlohmann::json::parse(
       ChangeForm().dynamicFields.GetValueDump("_skympNpcLifeGeneration"));
@@ -2579,7 +2632,33 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
 
   const auto& templateChain = ChangeForm().templateChain;
 
+  // THORNSWOOD (Thornswood #9465). A saved chain is kept only while it is
+  // one this base makes. Before, a chain was kept whenever each template
+  // flag could still be read through it, which a chain of another NPC
+  // always can: Thornswood-Last.esp changed the base of 3,445 leveled spots
+  // and every one the server had saved kept its old chain, so its stats,
+  // factions and AI stayed those of the NPC it was before.
+  bool savedChainHolds = false;
   if (!templateChain.empty()) {
+    std::vector<uint32_t> ids;
+    try {
+      for (const auto& desc : templateChain) {
+        ids.push_back(desc.ToFormId(worldState->espmFiles));
+      }
+      savedChainHolds =
+        LeveledListUtils::TemplateChainHolds(loader.GetBrowser(), baseId, ids);
+    } catch (const std::exception&) {
+      savedChainHolds = false;
+    }
+    if (!savedChainHolds) {
+      spdlog::info("MpActor::EnsureTemplateChainEvaluated {:x} - the saved "
+                   "template chain is not one its base {:x} makes, so it is "
+                   "evaluated again with the factions it gave",
+                   GetFormId(), baseId);
+    }
+  }
+
+  if (savedChainHolds) {
 
     std::string errorTraits;
     std::string errorStats;
@@ -2652,6 +2731,7 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
       GetFormId());
   }
 
+  const bool hadChain = !templateChain.empty();
   EditChangeForm(
     [&](MpChangeFormREFR& changeForm) {
       auto headNpc = loader.GetBrowser().LookupById(baseId);
@@ -2663,8 +2743,17 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
           return FormDesc::FromFormId(formId, worldState->espmFiles);
         });
       changeForm.templateChain = std::move(templateChain);
+      // THORNSWOOD (Thornswood #9465). The factions an NPC saved were read
+      // through the chain it had (LoadFactions), so they go with it and are
+      // read again through the new one.
+      if (hadChain) {
+        changeForm.factions.reset();
+      }
     },
     mode);
+  if (hadChain) {
+    factionsLoaded = false;
+  }
 }
 
 void MpActor::AddDeathItem(uint64_t expectedRuntimeIdentity)
@@ -3051,6 +3140,38 @@ void MpActor::Teleport(const LocationalData& position)
   SetAngle(position.rot);
 }
 
+void MpActor::CarryWithFerry(const NiPoint3& position)
+{
+  if (!IsCreatedAsPlayer() || IsDead() || IsDisabled() || IsDeleted() ||
+      IsRaceMenuOpen() || GetUserId() == Networking::InvalidUserId ||
+      !std::isfinite(position.x) || !std::isfinite(position.y) ||
+      !std::isfinite(position.z) || (position - GetPos()).Length() > 4096.f) {
+    throw std::invalid_argument("Invalid ferry passenger translation");
+  }
+  if (position == GetPos()) return;
+  // The owner acknowledges the same fence as an ordinary teleport, but the
+  // client applies this as a same-world position update, without the loading
+  // and ragdoll sequence of a door or world-space transition.
+  const auto sequence = NumberTeleportForOwnClient();
+  if (!sequence) return;
+  SetPos(position, SetPosMode::CalledByUpdateMovement);
+  auto move = GetServerMovementMessage();
+  move.data.moveSeq = NumberRelayedMove();
+  move.data.settled = true;
+  VisitCurrentActorListeners([&](MpActor& listener) {
+    if (&listener != this && listener.GetUserId() != Networking::InvalidUserId) {
+      listener.SendToUser(move, true);
+    }
+  });
+  UpdatePropertyMessage owner;
+  owner.idx = GetIdx();
+  owner.refrId = GetFormId();
+  owner.propName = "ferryCarryPose";
+  owner.dataDump = nlohmann::json{{"pos", move.data.pos},
+    {"worldOrCell", move.data.worldOrCell}, {"teleportSeq", *sequence}}.dump();
+  SendToUser(owner, true);
+}
+
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
@@ -3235,6 +3356,31 @@ void MpActor::DamageActorValue(espm::ActorValue av, float value)
     av, -std::abs(value) / GetMaximumValues().GetValue(av));
 }
 
+void MpActor::RefreshPlayerBase()
+{
+  if (GetBaseId() != 0x7 || !GetParent() || !GetParent()->HasEspm()) return;
+  RefreshPlayerBase(GetBaseValues());
+}
+
+void MpActor::RefreshPlayerBase(const BaseActorValues& base)
+{
+  // Saved percentages and active effects describe the same character before
+  // and after this rule change. Keep them, and only replace the raw bases.
+  EditChangeForm([&](MpChangeForm& form) {
+    auto& values = form.actorValues;
+    values.health = base.health;
+    values.stamina = base.stamina;
+    values.magicka = base.magicka;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::HealRate))
+      values.healRate = base.healRate;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::MagickaRate))
+      values.magickaRate = base.magickaRate;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::StaminaRate) &&
+        !(IsBlockActive() && GetParent()->HasEspmFile("SweetPie.esp")))
+      values.staminaRate = base.staminaRate;
+  }, Mode::NoRequestSave);
+}
+
 BaseActorValues MpActor::GetBaseValues()
 {
   auto values = GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
@@ -3268,7 +3414,7 @@ float MpActor::GetNpcHealthMultiplier() const
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f
   };
-  return values[GetNpcDifficultyTier()];
+  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().first;
 }
 
 float MpActor::GetNpcDamageMultiplier() const
@@ -3276,7 +3422,65 @@ float MpActor::GetNpcDamageMultiplier() const
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.1f, 1.2f, 1.35f, 1.5f
   };
-  return values[GetNpcDifficultyTier()];
+  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().second;
+}
+
+namespace {
+constexpr const char* kNpcCombatStatsProperty = "_skympNpcCombatStats";
+
+float NpcCombatMultiplierOf(const nlohmann::json& stats, const char* key)
+{
+  if (!stats.contains(key)) {
+    return 1.f;
+  }
+  const auto& value = stats.at(key);
+  if (!value.is_number()) {
+    throw std::invalid_argument(std::string(key) + " must be a number");
+  }
+  const float number = value.get<float>();
+  if (!std::isfinite(number) ||
+      number < MpActor::kMinNpcCombatMultiplier ||
+      number > MpActor::kMaxNpcCombatMultiplier) {
+    throw std::invalid_argument(std::string(key) +
+                                " must be from 0.1 to 100");
+  }
+  return number;
+}
+}
+
+void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
+{
+  if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
+      GetUserId() != Networking::InvalidUserId) {
+    throw std::invalid_argument("Combat stats require a server owned NPC");
+  }
+  if (stats.is_null()) {
+    SetPropertyValueDump(kNpcCombatStatsProperty, "null", false, false);
+    return;
+  }
+  if (!stats.is_object()) {
+    throw std::invalid_argument("Combat stats must be an object or null");
+  }
+  for (const auto& [key, value] : stats.items()) {
+    if (key != "healthMultiplier" && key != "damageMultiplier") {
+      throw std::invalid_argument("Unknown combat stat " + key);
+    }
+  }
+  const nlohmann::json saved = {
+    { "healthMultiplier", NpcCombatMultiplierOf(stats, "healthMultiplier") },
+    { "damageMultiplier", NpcCombatMultiplierOf(stats, "damageMultiplier") }
+  };
+  SetPropertyValueDump(kNpcCombatStatsProperty, saved.dump(), false, false);
+}
+
+std::pair<float, float> MpActor::GetNpcCombatStats() const
+{
+  if (!IsServerControlled()) return { 1.f, 1.f };
+  const auto saved = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump(kNpcCombatStatsProperty), nullptr, false);
+  if (!saved.is_object()) return { 1.f, 1.f };
+  return { NpcCombatMultiplierOf(saved, "healthMultiplier"),
+           NpcCombatMultiplierOf(saved, "damageMultiplier") };
 }
 
 BaseActorValues MpActor::GetMaximumValues()
@@ -3303,6 +3507,18 @@ BaseActorValues MpActor::GetMaximumValues()
         break;
     }
   }
+  // The same relative additions the owner applies to the base, including
+  // vitality and needs. Staff base rules must not replace earned values.
+  if (GetBaseId() == 0x7) {
+    const auto& adds = GetGamemodeValueAdds();
+    auto relative = [&](espm::ActorValue av) {
+      const auto it = adds.find(av);
+      return it == adds.end() ? 0.f : it->second;
+    };
+    values.health += relative(espm::ActorValue::Health);
+    values.stamina += relative(espm::ActorValue::Stamina);
+    values.magicka += relative(espm::ActorValue::Magicka);
+  }
   values.health = std::max(values.health, 1.f);
   values.stamina = std::max(values.stamina, 1.f);
   values.magicka = std::max(values.magicka, 1.f);
@@ -3313,6 +3529,16 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 {
   if (!IsCreatedAsPlayer() && entry.npcEquipment.value_or(false))
     throw std::runtime_error("Inherited NPC equipment cannot be dropped");
+  // THORNSWOOD (Thornswood #8424). The game refuses to drop an item a
+  // running quest keeps as a quest object. The client dropped it on its own
+  // screen first, and is answered as for any drop the engine refuses.
+  if (auto world = GetParent();
+      world && world->GetQuests().HasQuestObject({ entry })) {
+    throw std::runtime_error(
+      fmt::format("MpActor::DropItem {:x} - {:x} is a quest object, which "
+                  "is not dropped",
+                  GetFormId(), *entry.reference));
+  }
   constexpr float kDeletionTimeSeconds = 2 * 60;
   constexpr size_t kDroppedItemsQueueMax = 10;
 

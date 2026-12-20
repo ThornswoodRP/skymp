@@ -1,6 +1,9 @@
 #include <catch2/catch_all.hpp>
 
 #include "MovementValidation.h"
+#include "ActionListener.h"
+#include "UpdateMovementMessage.h"
+#include <limits>
 #include "MsgType.h"
 #include "NiPoint3.h"
 #include "TestUtils.hpp"
@@ -191,6 +194,95 @@ TEST_CASE("Movement sent before a teleport is carried out is not answered",
   partOne.Messages().clear();
   SendMovement(partOne, actor, 0x3c, { 0, 0, 0 }, std::nullopt);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
+}
+
+TEST_CASE("Rejected client movements never reach observing peers", "[MovementValidation]")
+{
+  PartOne server;
+  server.worldState.espmFiles = espm::LoadOrder::FullPlugins({ "Skyrim.esm" });
+  for (unsigned user : { 0u, 1u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000010 + user, { 10, 20, 30 }, 0, 0x3c);
+    GiveStoredAppearance(server.worldState.GetFormAt<MpActor>(0xff000010 + user));
+    server.SetUserActor(user, 0xff000010 + user);
+  }
+  auto& actor = server.worldState.GetFormAt<MpActor>(0xff000010);
+  RawMessageData raw{};
+  raw.userId = 0;
+  UpdateMovementMessage packet;
+  packet.idx = actor.GetIdx();
+  packet.data.worldOrCell = 0x3c;
+  packet.data.pos = { 10, 20, 30 };
+  packet.data.settled = true;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const auto reject = [&] {
+    server.Messages().clear();
+    server.GetActionListener().OnUpdateMovement(raw, packet);
+    CHECK(CountSent(server, MsgType::UpdateMovement, 1) == 0);
+    REQUIRE(CountSent(server, MsgType::Teleport2) == 1);
+    CHECK(actor.GetPos() == NiPoint3{ 10, 20, 30 });
+    CHECK(actor.GetAngle() == NiPoint3{ 0, 0, 0 });
+  };
+  packet.data.pos = { 10000, 20, 30 };
+  reject();
+  packet.data.pos = { nan, 20, 30 };
+  reject();
+  packet.data.pos = { 10, 20, 30 };
+  packet.data.rot = { 0, nan, 0 };
+  reject();
+  packet.data.rot = { 0, 0, 0 };
+  packet.data.speed = nan;
+  reject();
+  packet.data.speed = 0;
+  packet.data.pos = { 11, 22, 33 };
+  packet.data.worldOrCell = 0x3d;
+  reject();
+  packet.data.worldOrCell = 0x3c;
+  server.Messages().clear();
+  server.GetActionListener().OnUpdateMovement(raw, packet);
+  REQUIRE(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  CHECK(CountSent(server, MsgType::Teleport2) == 0);
+  CHECK(actor.GetPos() == NiPoint3{ 11, 22, 33 });
+  const auto relayed = std::find_if(server.Messages().begin(), server.Messages().end(),
+    [](const PartOne::Message& m) { return m.j["t"] == MsgType::UpdateMovement && m.userId == 1; });
+  REQUIRE(relayed != server.Messages().end());
+  CHECK(relayed->j["data"]["moveSeq"] == 1);
+  CHECK(relayed->reliable);
+}
+
+TEST_CASE("Ferry carrying fences stale owner moves and reaches nearby peers", "[FerryDeck]")
+{
+  PartOne server;
+  for (unsigned user : { 0u, 1u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000020 + user, { 100, 200, 30 }, 0, 0x3c);
+    auto& person = server.worldState.GetFormAt<MpActor>(0xff000020 + user);
+    GiveStoredAppearance(person);
+    server.SetUserActor(user, person.GetFormId());
+  }
+  auto& rider = server.worldState.GetFormAt<MpActor>(0xff000020);
+  server.Messages().clear();
+  rider.CarryWithFerry({ 150, 225, 30 });
+  REQUIRE(rider.GetPos() == NiPoint3{ 150, 225, 30 });
+  REQUIRE(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  CHECK(CountSent(server, MsgType::Teleport2) == 0);
+  const auto pose = std::find_if(server.Messages().begin(), server.Messages().end(),
+    [](const PartOne::Message& message) { return message.userId == 0 &&
+      message.j.value("propName", std::string{}) == "ferryCarryPose"; });
+  REQUIRE(pose != server.Messages().end());
+  REQUIRE(pose->reliable);
+  const auto data = nlohmann::json::parse(pose->j.at("dataDump").get<std::string>());
+  CHECK(data["pos"] == nlohmann::json::array({ 150, 225, 30 }));
+  const auto sequence = data.at("teleportSeq").get<uint32_t>();
+  REQUIRE(sequence > 0);
+  server.Messages().clear();
+  SendMovement(server, rider, 0x3c, { 100, 200, 30 }, sequence - 1);
+  CHECK(rider.GetPos() == NiPoint3{ 150, 225, 30 });
+  CHECK(CountSent(server, MsgType::UpdateMovement, 1) == 0);
+  SendMovement(server, rider, 0x3c, { 151, 226, 30 }, sequence);
+  CHECK(rider.GetPos() == NiPoint3{ 151, 226, 30 });
+  CHECK(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  CHECK_THROWS(rider.CarryWithFerry({ 15000, 0, 0 }));
 }
 
 TEST_CASE("A new connection to a character has no teleport outstanding",

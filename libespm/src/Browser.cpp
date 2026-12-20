@@ -7,6 +7,7 @@
 #include "libespm/CellOrGridPos.h"
 #include "libespm/CompressedFieldsCache.h"
 #include "libespm/FACT.h"
+#include "libespm/GMST.h"
 #include "libespm/GroupDataInternal.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
@@ -15,6 +16,7 @@
 #include "libespm/NAVM.h"
 #include "libespm/NavMeshKey.h"
 #include "libespm/QUST.h"
+#include "libespm/RACE.h"
 #include "libespm/REFR.h"
 #include "libespm/RecordHeader.h"
 #include "libespm/RefrKey.h"
@@ -62,6 +64,10 @@ struct Browser::Impl
   std::vector<const RecordHeader*> navmeshRecords;
   // THORNSWOOD (Thornswood #8935). Exterior cells' terrain.
   std::vector<const RecordHeader*> lands;
+  // THORNSWOOD (Thornswood #9063). Game settings, which the server's damage
+  // formula reads by editor id (WorldState::GetGameSetting).
+  std::vector<const RecordHeader*> gameSettings;
+  std::vector<const RecordHeader*> races;
   std::array<uint32_t, 256> highestLocalId{};
 
   GroupStack grStack;
@@ -167,10 +173,16 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, "LAND")) {
     return pImpl->lands;
   }
+  if (!std::strcmp(type, espm::GMST::kType)) {
+    return pImpl->gameSettings;
+  }
+  if (!std::strcmp(type, espm::RACE::kType)) {
+    return pImpl->races;
+  }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
     "COBJ, IDLE, COLL, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
-    "NAVM and LAND records");
+    "NAVM, LAND, GMST and RACE records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -318,6 +330,9 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
     if (t == "LAND") {
       pImpl->lands.push_back(recHeader);
     }
+    if (utils::Is<espm::GMST>(t)) {
+      pImpl->gameSettings.push_back(recHeader);
+    }
     if (utils::Is<espm::NAVM>(t)) {
       auto nvnm = reinterpret_cast<const NAVM*>(recHeader);
 
@@ -325,6 +340,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
         nvnm->GetData(pImpl->dummyCache).worldSpaceId,
         nvnm->GetData(pImpl->dummyCache).cellOrGridPos)];
       v.push_back(nvnm);
+    }
+
+    if (utils::Is<espm::RACE>(t)) {
+      pImpl->races.push_back(recHeader);
     }
 
     if (utils::Is<espm::QUST>(t)) {

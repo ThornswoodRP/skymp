@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,11 +25,14 @@ public:
 
   using OnComplete = std::function<void(Napi::Env, HttpResult)>;
 
+  // timeout: how long connecting, sending and each wait for the answer may
+  // take; zero keeps cpp-httplib's own (300 seconds each in 0.40.0). A
+  // request that gets no answer completes with status 0 and error saying why.
   void Get(const char* host, const char* path, const Headers& headers,
-           OnComplete callback);
+           std::chrono::milliseconds timeout, OnComplete callback);
   void Post(const char* host, const char* path, const char* body,
             const char* contentType, const Headers& headers,
-            OnComplete callback);
+            std::chrono::milliseconds timeout, OnComplete callback);
 
 private:
   struct Impl;

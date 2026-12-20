@@ -78,6 +78,11 @@ public:
     {
       uint32_t flags = 0;
       std::string event;
+      // THORNSWOOD (Thornswood #9063). ATKD's first float: what a blow
+      // struck with this attack is multiplied by (Skyrim.esm NordRace:
+      // attackStart 1, the power attacks 2, attackPowerStartDualWield 1.5,
+      // bashStart 0.5, bashPowerStart 1.5).
+      float damageMult = 1.f;
     };
     std::vector<Attack> attacks = {};
     // ATKR, as stored: the race whose attacks this one uses. A form id local
@@ -103,6 +108,13 @@ public:
       uint8_t boost = 0;
     };
     std::array<SkillBoost, 7> skillBoosts = {};
+
+    // THORNSWOOD (Thornswood #9063). DATA's heights, male then female: how
+    // tall the race stands, which the game's reach is multiplied by
+    // (Skyrim.esm: NordRace 1.03 and 1.03, HighElfRace 1.08 and 1.08,
+    // BretonRace 1 and 0.95).
+    float maleHeight = 1.f;
+    float femaleHeight = 1.f;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

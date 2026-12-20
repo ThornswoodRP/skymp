@@ -4,12 +4,13 @@
 
 PickUpItemEvent::PickUpItemEvent(uint32_t refrId_, uint32_t actorId_,
                                  uint32_t baseId_, uint32_t count_,
-                                 uint32_t droppedBy_)
+                                 uint32_t droppedBy_, uint32_t owner_)
   : refrId(refrId_)
   , actorId(actorId_)
   , baseId(baseId_)
   , count(count_)
   , droppedBy(droppedBy_)
+  , owner(owner_)
 {
 }
 
@@ -31,6 +32,8 @@ std::string PickUpItemEvent::GetArgumentsJsonArray() const
   result += std::to_string(count);
   result += ",";
   result += std::to_string(droppedBy);
+  result += ",";
+  result += std::to_string(owner);
   result += "]";
   return result;
 }

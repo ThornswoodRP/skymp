@@ -4,6 +4,7 @@
 #include "GamemodeApi.h"
 #include "HitData.h"
 #include "KnownNames.h"
+#include "MountAuthority.h"
 #include "MpActor.h"
 #include "MoveRelayBatch.h"
 #include "MpChangeForms.h"
@@ -19,6 +20,7 @@
 #include <nlohmann/json.hpp>
 #include <save_storages/ISaveStorage.h>
 #include <set>
+#include <string_view>
 #include <simdjson.h>
 #include <spdlog/logger.h>
 
@@ -30,13 +32,16 @@ class PartOneSendTargetWrapper : public Networking::ISendTarget
 {
 public:
   explicit PartOneSendTargetWrapper(
-    Networking::ISendTarget& underlyingSendTarget_);
+    Networking::ISendTarget& underlyingSendTarget_,
+    std::function<bool(Networking::UserId)> blocked_ = {});
 
   void Send(Networking::UserId targetUserId, Networking::PacketData data,
             size_t length, bool reliable) override;
 
   void Send(Networking::UserId targetUserId, const IMessageBase& message,
             bool reliable);
+  void SendObservation(Networking::UserId targetUserId, const IMessageBase& message, bool reliable);
+  void CloseObservationConnection(Networking::UserId targetUserId);
 
   bool IsSendThreadSafe() const override
   {
@@ -45,6 +50,7 @@ public:
 
 private:
   Networking::ISendTarget& underlyingSendTarget;
+  std::function<bool(Networking::UserId)> blocked;
 };
 
 class PartOne
@@ -83,6 +89,7 @@ public:
   uint32_t CreateActor(uint32_t formId, const NiPoint3& pos, float angleZ,
                        uint32_t cellOrWorld, ProfileId profileId = -1);
   void SetUserActor(Networking::UserId userId, uint32_t actorFormId);
+  void SetRealmClock(const GameClock::RealmClock::Settings& settings);
   uint32_t GetUserActor(Networking::UserId userId);
   std::string GetUserGuid(Networking::UserId userId);
   Networking::UserId GetUserByActor(uint32_t formId);
@@ -90,6 +97,15 @@ public:
   void SetRaceMenuOpen(uint32_t formId, bool open);
   void SendCustomPacket(Networking::UserId userId,
                         const std::string& jContent);
+  // Server-only, read-only observer data channel; never attaches an actor as
+  // a listener, moves the owner's character, or starts a cell load.
+  bool BeginObservation(Networking::UserId userId, uint32_t targetActor, bool detached = false);
+  bool RenewObservation(Networking::UserId userId, uint32_t targetActor);
+  bool EndObservation(Networking::UserId userId);
+  bool IsObserving(Networking::UserId userId) const;
+  bool IsDetachedObserving(Networking::UserId userId) const;
+  bool CloseObservationFromClient(Networking::UserId userId, std::string_view session);
+
   std::string GetActorName(uint32_t actorFormId);
   NiPoint3 GetActorPos(uint32_t actorFormId);
   uint32_t GetActorCellOrWorld(uint32_t actorFormId);
@@ -120,6 +136,7 @@ public:
   AnimationSystem animationSystem;
   // THORNSWOOD (Thornswood #7476): whose name each person's game is told.
   KnownNames knownNames;
+  MountAuthority mounts;
 
   PartOneSendTargetWrapper& GetSendTarget() const;
 
@@ -166,6 +183,10 @@ private:
 
   void TickPacketHistoryPlaybacks();
   void TickDeferredMessages();
+  void TickObservations();
+  bool RestoreObservationFromClient(Networking::UserId userId, std::string_view session);
+  bool FinishObservationRestore(Networking::UserId userId, std::string_view session);
+  void SendObservationPacket(Networking::UserId userId, const nlohmann::json& packet, bool reliable);
 
   std::string SignJavaScriptSources(const std::string& src) const;
 
