@@ -136,6 +136,19 @@ public:
   // world. An NPC is never a mark and never a thief.
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
+  // THORNSWOOD (Thornswood #9546). Patrick, 20 Dec 2026: "Anyone can open
+  // their pack" when a person is down. True while the gamemode's
+  // thornswoodDown record on this actor says down (injury-and-disease.ts,
+  // goDown and standUp write it).
+  bool IsHeldDown() const;
+  // Whether `taker` may open `mark`'s pack because the mark is down: two
+  // different people, the taker alive and in the world, the mark held down,
+  // within kPickpocketReach in the same cell or world. No sneak and no rob
+  // unlock: anybody may.
+  static bool MaySearchDowned(const MpActor& taker, const MpActor& mark);
+  // MayPickpocket or MaySearchDowned: whether `taker` may open or take from
+  // `mark`'s pack at all.
+  static bool MayOpenPack(const MpActor& taker, const MpActor& mark);
   bool HasSkillUnlock(const char* name) const;
   // How many of `baseId` this actor carries and does not wear: what a
   // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as

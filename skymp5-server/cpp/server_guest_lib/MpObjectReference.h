@@ -568,7 +568,7 @@ private:
   static bool IsListenerOf(const MpObjectReference* emitter,
                            const MpObjectReference* listener);
   static bool MayPair(const MpObjectReference* a, const MpObjectReference* b);
-  void SendOpenContainer(uint32_t refId);
+  void SendOpenContainer(uint32_t refId, bool plainPack = false);
   void CheckInteractionAbility(MpObjectReference& ac);
   bool IsLocationSavingNeeded() const;
   bool LockLetsPress(MpObjectReference& activationSource);

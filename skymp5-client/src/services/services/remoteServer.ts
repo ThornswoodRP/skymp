@@ -390,7 +390,20 @@ export class RemoteServer extends ClientListener {
         ModelApplyUtils.applyModelInventory(npcMark, markModel.inventory);
       }
 
-      refr.activate(Game.getPlayer(), true);
+      /*
+        THORNSWOOD (Thornswood #9546). The server also opens a downed
+        person's pack to anybody who pressed them, sneaking or not, and says
+        so with plainPack. A downed person is not robbed, and a press that is
+        not a sneak would start a conversation rather than open a pack, so
+        the pack opens the way a companion's does, with no steal roll. A take
+        still comes back as a TakeItem from that person, which the server
+        holds to the same rules (MpActor::MayOpenPack).
+      */
+      if (npcMark && event.message.plainPack === true) {
+        npcMark.openInventory(true);
+      } else {
+        refr.activate(Game.getPlayer(), true);
+      }
 
       const baseObject = refr.getBaseObject();
       const baseType = baseObject?.getType();

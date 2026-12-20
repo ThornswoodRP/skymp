@@ -2329,6 +2329,40 @@ bool MpActor::MayPickpocket(const MpActor& thief, const MpActor& mark)
     kPickpocketReach * kPickpocketReach;
 }
 
+bool MpActor::IsHeldDown() const
+{
+  const auto record = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump("thornswoodDown"), nullptr, false);
+  if (!record.is_object()) return false;
+  const auto down = record.find("down");
+  return down != record.end() && down->is_boolean() && down->get<bool>();
+}
+
+bool MpActor::MaySearchDowned(const MpActor& taker, const MpActor& mark)
+{
+  if (&taker == &mark || !taker.IsCreatedAsPlayer() ||
+      !mark.IsCreatedAsPlayer()) {
+    return false;
+  }
+  if (taker.IsDead() || mark.IsDead() || taker.IsDisabled() ||
+      mark.IsDisabled()) {
+    return false;
+  }
+  if (!mark.IsHeldDown()) {
+    return false;
+  }
+  if (taker.GetCellOrWorld() != mark.GetCellOrWorld()) {
+    return false;
+  }
+  return (taker.GetPos() - mark.GetPos()).SqrLength() <=
+    kPickpocketReach * kPickpocketReach;
+}
+
+bool MpActor::MayOpenPack(const MpActor& taker, const MpActor& mark)
+{
+  return MayPickpocket(taker, mark) || MaySearchDowned(taker, mark);
+}
+
 uint64_t MpActor::GetUnwornCount(uint32_t baseId) const
 {
   const uint64_t carried = GetInventory().GetItemCount(baseId);

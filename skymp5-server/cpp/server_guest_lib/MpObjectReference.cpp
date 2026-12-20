@@ -926,11 +926,12 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
   }
 
   // THORNSWOOD (#6622). A pickpocket takes only what the mark carries and
-  // does not wear, and only while still able to pickpocket them.
+  // does not wear, and only while still able to pickpocket them, or while
+  // the mark is still down (Thornswood #9546).
   if (auto mark = AsActor()) {
-    if (!MpActor::MayPickpocket(ac, *mark)) {
+    if (!MpActor::MayOpenPack(ac, *mark)) {
       throw std::runtime_error(
-        fmt::format("Actor {:#x} can no longer pickpocket {:#x}",
+        fmt::format("Actor {:#x} can no longer open the pack of {:#x}",
                     ac.GetFormId(), GetFormId()));
     }
     if (mark->GetUnwornCount(e.baseId) < e.count) {
@@ -3516,9 +3517,11 @@ void MpObjectReference::ProcessActivateNormal(
     // The client draws the window and rolls the steal; a take comes back as
     // a TakeItem from this actor, which TakeItem holds to what it does not
     // wear. A press on an NPC, or by somebody not sneaking, does nothing
-    // here, as before.
+    // here, as before. A person who is down has their pack opened to
+    // anybody who presses them, sneaking or not (Thornswood #9546); the
+    // client opens it as a plain pack, with no steal roll.
     auto& mark = *AsActor();
-    if (!MpActor::MayPickpocket(*actorActivator, mark)) {
+    if (!MpActor::MayOpenPack(*actorActivator, mark)) {
       return;
     }
     if (CheckIfObjectCanStartOccupyThis(activationSource,
@@ -3532,7 +3535,8 @@ void MpObjectReference::ProcessActivateNormal(
           this, "inventory",
           GetInventory().WithoutReferences().ToJson().dump()),
         true);
-      activationSource.SendOpenContainer(GetFormId());
+      // A downed mark is not robbed: their pack opens plain (Thornswood #9546).
+      activationSource.SendOpenContainer(GetFormId(), mark.IsHeldDown());
 
       this->occupant = actorActivator;
 
@@ -3919,7 +3923,7 @@ void MpObjectReference::SetBenchStockReader(uint32_t actorId, bool reading)
   }
 }
 
-void MpObjectReference::SendOpenContainer(uint32_t targetId)
+void MpObjectReference::SendOpenContainer(uint32_t targetId, bool plainPack)
 {
   auto actor = AsActor();
   // OpenContainer has no caster: the client activates its own character.
@@ -3929,6 +3933,9 @@ void MpObjectReference::SendOpenContainer(uint32_t targetId)
   if (actor && actor->GetUserId() != Networking::InvalidUserId) {
     OpenContainerMessage msg;
     msg.target = targetId;
+    if (plainPack) {
+      msg.plainPack = true;
+    }
     actor->SendToUser(msg, true);
   }
 }
