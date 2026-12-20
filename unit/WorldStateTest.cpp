@@ -77,8 +77,9 @@ TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
   REQUIRE(created.IsDisabled());
   REQUIRE_THROWS(created.PrepareFerryDeck(marker));
   simdjson::dom::parser parser;
-  const auto saved = MpChangeForm::JsonToChangeForm(parser.parse(
-    MpChangeForm::ToJson(created.GetChangeForm()).dump()).value());
+  const auto serialized = MpChangeForm::ToJson(created.GetChangeForm()).dump();
+  auto json = parser.parse(serialized).value();
+  const auto saved = MpChangeForm::JsonToChangeForm(json);
   PartOne recovered;
   recovered.AttachEspm(&GetEspmLoader());
   recovered.worldState.LoadChangeForm(saved, recovered.CreateFormCallbacks());
