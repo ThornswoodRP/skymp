@@ -756,7 +756,11 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
       !actor->HasSkillUnlock("dual")) {
     const auto isWeapon = [&](const auto& entry) {
       if (entry.GetWorn() == Inventory::Worn::None) return false;
-      const auto dnam = espm::GetData<espm::WEAP>(entry.baseId, actor->GetParent()).weapDNAM;
+      const auto world = actor->GetParent();
+      const auto weapon = espm::Convert<espm::WEAP>(
+        world->GetEspm().GetBrowser().LookupById(entry.baseId).rec);
+      if (!weapon) return false;
+      const auto dnam = weapon->GetData(world->GetEspmCache()).weapDNAM;
       if (!dnam) return false;
       return dnam->animType >= espm::WEAP::AnimType::OneHandSword &&
         dnam->animType <= espm::WEAP::AnimType::OneHandMace;
