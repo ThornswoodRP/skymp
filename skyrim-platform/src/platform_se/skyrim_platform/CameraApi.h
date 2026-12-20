@@ -11,6 +11,10 @@ void CheckCharacterPortrait();
 Napi::Value ObserveLoadedActor(const Napi::CallbackInfo& info);
 void ClearLoadedObservation(bool restoreMode = true);
 void CheckLoadedObservation();
+Napi::Value SetExperimentalRoomCamera(const Napi::CallbackInfo& info);
+Napi::Value UpdateRoomPreview(const Napi::CallbackInfo& info);
+void ClearRoomCamera(bool restoreMode = true);
+void CheckRoomCamera();
 
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
@@ -19,6 +23,10 @@ inline void Register(Napi::Env env, Napi::Object& exports)
                 env, NapiHelper::WrapCppExceptions(WorldPointToScreenPoint)));
   exports.Set("observeLoadedActor",
               Napi::Function::New(env, NapiHelper::WrapCppExceptions(ObserveLoadedActor)));
+  exports.Set("setExperimentalRoomCamera",
+              Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetExperimentalRoomCamera)));
+  exports.Set("updateRoomPreview",
+              Napi::Function::New(env, NapiHelper::WrapCppExceptions(UpdateRoomPreview)));
   exports.Set("setCharacterPortraitCamera",
               Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetCharacterPortraitCamera)));
   exports.Set(

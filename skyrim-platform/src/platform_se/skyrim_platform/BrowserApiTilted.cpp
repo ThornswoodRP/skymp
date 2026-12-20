@@ -174,6 +174,7 @@ public:
       // The paused title may never deliver the normal Papyrus menu event.
       if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
         EventHandler::SendSimpleEventOnTick("mainMenuOpened");
+        CameraApi::ClearRoomCamera(false);
         CameraApi::ClearCharacterPortrait(false);
         CameraApi::ClearLoadedObservation(false);
       }

@@ -110,12 +110,14 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("skyrimLoaded");
     } break;
     case SKSE::MessagingInterface::kNewGame:
+      CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
       GameplayMenuUnpaused::WorldLoaded(true);
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
+      CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
       GameplayMenuUnpaused::WorldLoading();
