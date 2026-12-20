@@ -2631,7 +2631,33 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
 
   const auto& templateChain = ChangeForm().templateChain;
 
+  // THORNSWOOD (Thornswood #9465). A saved chain is kept only while it is
+  // one this base makes. Before, a chain was kept whenever each template
+  // flag could still be read through it, which a chain of another NPC
+  // always can: Thornswood-Last.esp changed the base of 3,445 leveled spots
+  // and every one the server had saved kept its old chain, so its stats,
+  // factions and AI stayed those of the NPC it was before.
+  bool savedChainHolds = false;
   if (!templateChain.empty()) {
+    std::vector<uint32_t> ids;
+    try {
+      for (const auto& desc : templateChain) {
+        ids.push_back(desc.ToFormId(worldState->espmFiles));
+      }
+      savedChainHolds =
+        LeveledListUtils::TemplateChainHolds(loader.GetBrowser(), baseId, ids);
+    } catch (const std::exception&) {
+      savedChainHolds = false;
+    }
+    if (!savedChainHolds) {
+      spdlog::info("MpActor::EnsureTemplateChainEvaluated {:x} - the saved "
+                   "template chain is not one its base {:x} makes, so it is "
+                   "evaluated again with the factions it gave",
+                   GetFormId(), baseId);
+    }
+  }
+
+  if (savedChainHolds) {
 
     std::string errorTraits;
     std::string errorStats;
@@ -2704,6 +2730,7 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
       GetFormId());
   }
 
+  const bool hadChain = !templateChain.empty();
   EditChangeForm(
     [&](MpChangeFormREFR& changeForm) {
       auto headNpc = loader.GetBrowser().LookupById(baseId);
@@ -2715,8 +2742,17 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
           return FormDesc::FromFormId(formId, worldState->espmFiles);
         });
       changeForm.templateChain = std::move(templateChain);
+      // THORNSWOOD (Thornswood #9465). The factions an NPC saved were read
+      // through the chain it had (LoadFactions), so they go with it and are
+      // read again through the new one.
+      if (hadChain) {
+        changeForm.factions.reset();
+      }
     },
     mode);
+  if (hadChain) {
+    factionsLoaded = false;
+  }
 }
 
 void MpActor::AddDeathItem(uint64_t expectedRuntimeIdentity)

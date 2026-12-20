@@ -254,3 +254,50 @@ TEST_CASE("Evaluate LvlMudcrab template", "[espm]")
   // usually diff is less than 100, but we don't want to fail tests randomly
   REQUIRE(std::abs(countA - countB) < 2000);
 }
+
+// THORNSWOOD (Thornswood #9465). A chain an actor saved is kept only while it
+// is one its base makes. Halldir's Cairn's wizard ghost b28a5 has the
+// template b289e, whose template is the list LCharGhostWizard 104b62; the
+// list drew encGhost04Magic 104b5e, which goes on to 39d4a and 39cf4.
+TEST_CASE("TemplateChainHolds keeps only a chain its base makes", "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+
+  const std::vector<uint32_t> halldir = { 0xb28a5, 0xb289e, 0x104b5e, 0x39d4a,
+                                          0x39cf4 };
+  REQUIRE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, halldir));
+
+  // Another base: the chain a placed actor kept after a plugin moved its
+  // base to the list's pick is not one the new base makes, and back again.
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0x104b5e, halldir));
+  const std::vector<uint32_t> pick = { 0x104b5e, 0x39d4a, 0x39cf4 };
+  REQUIRE(LeveledListUtils::TemplateChainHolds(br, 0x104b5e, pick));
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, pick));
+
+  // The list cannot draw an NPC that is not on it.
+  const std::vector<uint32_t> wrongDraw = { 0xb28a5, 0xb289e, 0x39d4a,
+                                            0x39cf4 };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, wrongDraw));
+
+  // A chain that stops before its last NPC's template is not whole.
+  const std::vector<uint32_t> cut = { 0xb28a5, 0xb289e };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, cut));
+  const std::vector<uint32_t> headOnly = { 0xb28a5 };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, headOnly));
+
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, {}));
+}
+
+TEST_CASE("TemplateChainHolds holds every chain EvaluateTemplateChain makes",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  for (uint32_t head : { 0xb28a5u, 0x68d71u, 0x8caccu, 0x39cf4u }) {
+    const auto lookup = br.LookupById(head);
+    for (int i = 0; i < 200; ++i) {
+      const auto chain =
+        LeveledListUtils::EvaluateTemplateChain(br, lookup, 1);
+      REQUIRE(LeveledListUtils::TemplateChainHolds(br, head, chain));
+    }
+  }
+}

@@ -156,6 +156,64 @@ std::vector<uint32_t> LeveledListUtils::EvaluateTemplateChain(
   return result;
 }
 
+bool LeveledListUtils::TemplateChainHolds(const espm::CombineBrowser& br,
+                                          uint32_t baseId,
+                                          const std::vector<uint32_t>& chain)
+{
+  if (chain.empty() || chain.front() != baseId) {
+    return false;
+  }
+  for (size_t i = 0; i < chain.size(); ++i) {
+    const auto lookup = br.LookupById(chain[i]);
+    const auto npc = ConvertToNpc(lookup);
+    if (!npc) {
+      return false;
+    }
+    const uint32_t templateId = GetBaseTemplateId(npc, lookup.fileIdx, br);
+    const auto templateLookup =
+      templateId ? br.LookupById(templateId) : espm::LookupResult();
+    const bool isList =
+      templateLookup.rec && templateLookup.rec->GetType() == espm::LVLN::kType;
+    if (i + 1 == chain.size()) {
+      // The chain ends where evaluating it ends: no template, or one no
+      // plugin has. A list there always draws the next NPC.
+      return !templateLookup.rec;
+    }
+    if (templateId == chain[i + 1]) {
+      continue;
+    }
+    if (!isList || !ListCanDraw(br, templateLookup, chain[i + 1], 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool LeveledListUtils::ListCanDraw(const espm::CombineBrowser& br,
+                                   const espm::LookupResult& list,
+                                   uint32_t target, int depth)
+{
+  if (depth > 32) {
+    return false;
+  }
+  espm::CompressedFieldsCache dummyCache;
+  const auto leveledList =
+    reinterpret_cast<const espm::LeveledListBase*>(list.rec);
+  const auto data = leveledList->GetData(dummyCache);
+  for (size_t i = 0; i < data.numEntries; ++i) {
+    const uint32_t formId = list.ToGlobalId(data.entries[i].formId);
+    if (formId == target) {
+      return true;
+    }
+    const auto entry = br.LookupById(formId);
+    if (entry.rec && entry.rec->GetType() == espm::LVLN::kType &&
+        ListCanDraw(br, entry, target, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const espm::NPC_* LeveledListUtils::ConvertToNpc(
   const espm::LookupResult& lookupResult)
 {
