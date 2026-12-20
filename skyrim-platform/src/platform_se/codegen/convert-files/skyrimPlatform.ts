@@ -92,7 +92,7 @@ export declare function setExperimentalRoomCamera(sessionId: string, action: "be
 
 /** Render-only furniture preview and loaded-cell collision ray. Call in update. */
 export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
-  baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[]}>
+  baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
 
 export declare function setCharacterPortraitCamera(angle: number | null): "live" | "pending" | "closed" | "unavailable"
 /** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes

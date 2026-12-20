@@ -22,6 +22,7 @@
 #include "formulas/TES5DamageFormula.h"
 #include "gamemode_events/DeathEvent.h"
 #include "libespm/IterateFields.h"
+#include "libespm/GroupUtils.h"
 #include "libespm/Utils.h"
 #include "papyrus-vm/Utils.h"
 #include "property_bindings/PropertyBindingFactory.h"
@@ -2034,6 +2035,12 @@ Napi::Value ScampServer::LookupEspmRecordById(const Napi::CallbackInfo& info)
       record.Set("type", type);
       record.Set("flags", flags);
       record.Set("fields", fieldsArray);
+      if (lookupRes.rec->GetType() == "REFR") {
+        const auto& browser = partOne->GetEspm().GetBrowser();
+        const auto parent = espm::GetWorldOrCell(browser, lookupRes.rec);
+        record.Set("parentCellOrWorldId", Napi::Number::New(info.Env(),
+          parent ? lookupRes.ToGlobalId(parent) : 0));
+      }
       espmLookupResult.Set("record", record);
 
       espmLookupResult.Set("fileIndex",
