@@ -72,6 +72,7 @@ export interface ScampServer {
    */
   completeSavesForShutdown(timeoutMs: number): SaveCompletionResult;
   tick(): void;
+  validateInventoryAdmission(formId: number, replacement: InventorySnapshot): boolean;
   compareAndSetInventory(formId: number, expected: InventorySnapshot,
     expectedReceipt: string, replacement: InventorySnapshot, sequence: number,
     expectedProfileId: number): boolean;

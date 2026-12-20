@@ -25,6 +25,7 @@
 #include "libespm/Convert.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/Utils.h"
+#include "libespm/WEAP.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h" // stricmp
 #include "papyrus-vm/VirtualMachine.h"
@@ -1296,8 +1297,58 @@ void MpObjectReference::SetAnimationVariableBool(
   pImpl->animGraphHolder.boolVariables[i] = value;
 }
 
+void MpObjectReference::CheckInventoryAdmission(const Inventory& next,
+                                                bool settlingMerchantCredit,
+                                                const Inventory* before) const
+{
+  const auto actor = AsActor();
+  if (!actor || !actor->IsCreatedAsPlayer()) return;
+  auto world = GetParent();
+  if (!world || !world->HasEspm()) return;
+  const auto state = nlohmann::json::parse(
+    actor->GetDynamicFields().GetValueDump("thornswoodCharacter"), nullptr, false);
+  // Enable only when the matching merchant reservation flow is deployed.
+  if (!state.is_object() || !state.contains("bowPolicy") || state["bowPolicy"] != 1) return;
+  auto countBows = [&](const Inventory& pack) {
+    uint64_t count = 0;
+    for (const auto& entry : pack.entries) {
+      const auto weapon = espm::Convert<espm::WEAP>(
+        world->GetEspm().GetBrowser().LookupById(entry.baseId).rec);
+      if (!weapon) continue;
+      const auto data = weapon->GetData(world->GetEspmCache());
+      if (data.weapDNAM && (data.weapDNAM->animType == espm::WEAP::AnimType::Bow ||
+                           data.weapDNAM->animType == espm::WEAP::AnimType::Crossbow)) {
+        count += entry.count;
+      }
+    }
+    return count;
+  };
+  const uint64_t limit = actor->HasSkillUnlock("bow") ? 2 : 1;
+  const auto oldCount = countBows(before ? *before : GetInventory());
+  const auto nextCount = countBows(next);
+  const auto reservation = nlohmann::json::parse(
+    actor->GetDynamicFields().GetValueDump("thornswoodBowReservation"), nullptr, false);
+  if (nextCount > oldCount && !reservation.is_null() && !settlingMerchantCredit) {
+    throw std::runtime_error("Your merchant purchase is still being delivered. Wait before taking another bow.");
+  }
+  if (nextCount > std::max(limit, oldCount)) {
+    throw std::runtime_error("Your pack cannot carry another bow. Store one first or unlock Carry a second bow.");
+  }
+}
+
+void MpObjectReference::CheckItemsAdmission(const Inventory& before,
+  const std::vector<Inventory::Entry>& additions) const
+{
+  const auto actor = AsActor();
+  if (!actor || !actor->IsCreatedAsPlayer()) return;
+  auto next = before;
+  next.AddItems(additions);
+  CheckInventoryAdmission(next, false, &before);
+}
+
 void MpObjectReference::SetInventory(const Inventory& inv)
 {
+  CheckInventoryAdmission(inv);
   // THORNSWOOD (Thornswood #6717). An actor's equipment record loses, in the
   // same edit, any worn piece the new pack no longer holds. See
   // MpActor::DropWornPiecesThePackLacks.
@@ -1356,6 +1407,8 @@ bool MpObjectReference::SetInventoriesTogether(MpObjectReference& first,
   if (first.blockSaving || second.blockSaving) {
     return false;
   }
+  first.CheckInventoryAdmission(firstInventory);
+  second.CheckInventoryAdmission(secondInventory);
 
   struct Side
   {
@@ -1556,6 +1609,10 @@ bool MpObjectReference::CompareAndSetInventory(
       return false;
     }
   }
+  const bool settlingMerchantCredit = property &&
+    property->name == "thornswoodBowReservation" && nextPropertyDump == "null" &&
+    nlohmann::json::parse(property->expectedDump) == previous;
+  CheckInventoryAdmission(replacement, settlingMerchantCredit);
 
   // Stage all three fields before publishing them together. Save submission
   // and notification can still throw after this live commit; receipts decide
@@ -1616,6 +1673,7 @@ void MpObjectReference::AddItemWithCraftActivity(uint32_t baseId, uint32_t count
                                                  const Inventory::ExtraData& extraData,
                                                  bool craftedPotion)
 {
+  CheckItemsAdmission(GetInventory(), { Inventory::Entry(baseId, count, extraData) });
   std::optional<DynamicFields> activity;
   if (craftedPotion && AsActor() && AsActor()->GetProfileId() > 0) {
     activity = GetDynamicFields();
@@ -1654,6 +1712,7 @@ void MpObjectReference::AddItemWithCraftActivity(uint32_t baseId, uint32_t count
 void MpObjectReference::AddItems(const std::vector<Inventory::Entry>& entries)
 {
   if (entries.size() > 0) {
+    CheckItemsAdmission(GetInventory(), entries);
     const auto heldBefore = GetInventory().References();
     EditChangeForm([&](MpChangeFormREFR& changeForm) {
       changeForm.inv.AddItems(entries);
@@ -1715,6 +1774,7 @@ void MpObjectReference::CheckCanGive(
       "{:#x}: a stack would pass its limit",
       target->GetFormId(), GetFormId()));
   }
+  if (target) target->CheckItemsAdmission(target->GetInventory(), arriving);
 }
 
 void MpObjectReference::RemoveItems(
@@ -2877,6 +2937,7 @@ void MpObjectReference::GivePickupItemsToActivationSource(
         "take what {:#x} gives: a stack would pass its limit",
         activationSource.GetFormId(), GetFormId()));
     }
+    activationSource.CheckItemsAdmission(activationSource.GetInventory(), entries);
     for (auto& entry : entries) {
       activationSource.AddItem(entry.baseId, entry.count);
     }

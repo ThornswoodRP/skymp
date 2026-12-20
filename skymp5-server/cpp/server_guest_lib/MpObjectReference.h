@@ -228,6 +228,13 @@ public:
   void RemoveFromGridAndUnsubscribeAll();
 
   void SetInventory(const Inventory& inv);
+  // Validate a prospective pack before any debit or save. Existing packs
+  // above their skill limit may shrink or keep their current bow count.
+  void CheckInventoryAdmission(const Inventory& next,
+                               bool settlingMerchantCredit = false,
+                               const Inventory* before = nullptr) const;
+  void CheckItemsAdmission(const Inventory& before,
+                           const std::vector<Inventory::Entry>& additions) const;
   // THORNSWOOD (Thornswood #5814). Two references' inventories set together,
   // each as SetInventory sets one (an actor's equipment record loses the
   // worn pieces its new pack lacks), or neither. Two SetInventory calls
