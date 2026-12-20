@@ -5,9 +5,12 @@
 namespace LoadGameApi {
 Napi::Value LoadGame(const Napi::CallbackInfo& info);
 Napi::Value GetExteriorCellCoordinates(const Napi::CallbackInfo& info);
+Napi::Value GetPreviewFormType(const Napi::CallbackInfo& info);
 
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
+  exports.Set("getPreviewFormType", Napi::Function::New(
+    env, NapiHelper::WrapCppExceptions(GetPreviewFormType)));
   exports.Set("getExteriorCellCoordinates", Napi::Function::New(
     env, NapiHelper::WrapCppExceptions(GetExteriorCellCoordinates)));
   exports.Set(
