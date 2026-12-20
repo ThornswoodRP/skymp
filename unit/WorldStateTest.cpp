@@ -66,7 +66,7 @@ TEST_CASE("Designer UUID index resolves only live current dynamic objects", "[Wo
   const auto uuid = nlohmann::json("12345678-1234-1234-1234-123456789abc").dump();
   constexpr auto key = "private.indexed.cellDesignObjectUuid";
   constexpr auto retired = "private.cellDesignRetiredUuid";
-  constexpr uint32_t base = 0x7e8c9;
+  constexpr uint32_t base = 0xe87; // measured STAT in Skyrim.esm
   PartOne server;
   server.AttachEspm(&GetEspmLoader());
   auto& world = server.worldState;
