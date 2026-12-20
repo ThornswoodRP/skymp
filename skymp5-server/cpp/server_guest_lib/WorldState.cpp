@@ -2345,6 +2345,26 @@ const std::set<uint32_t>& WorldState::GetActorsByPrivateIndexedProperty(
   return it->second;
 }
 
+std::vector<uint32_t> WorldState::FindCellDesignObjects(const std::string& uuidJson)
+{
+  static constexpr auto key = "private.indexed.cellDesignObjectUuid";
+  static constexpr auto retired = "private.cellDesignRetiredUuid";
+  const auto uuid = nlohmann::json::parse(uuidJson, nullptr, false);
+  if (!uuid.is_string() || uuid.get_ref<const std::string&>().empty()) return {};
+  const auto& indexed = GetActorsByPrivateIndexedProperty(
+    MakePrivateIndexedPropertyMapKey(key, uuidJson));
+  std::vector<uint32_t> result;
+  for (const auto id : indexed) {
+    const auto& form = LookupFormByIdNoLoad(id);
+    const auto* ref = form ? form->AsObjectReference() : nullptr;
+    if (!ref || ref->AsActor() || ref->IsDeleted() || ref->IsEspmForm()) continue;
+    const auto& fields = ref->GetDynamicFields();
+    if (fields.GetValueDump(key) != uuidJson || fields.GetValueDump(retired) == uuidJson) continue;
+    result.push_back(id);
+  }
+  return result;
+}
+
 std::string WorldState::MakePrivateIndexedPropertyMapKey(
   const std::string& propertyName, const std::string& propertyValueStringified)
 {

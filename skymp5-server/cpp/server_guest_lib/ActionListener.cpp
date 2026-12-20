@@ -236,9 +236,6 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     return;
   }
   if (actor) {
-    RelayMove(*actor, msg, rawMsgData.userId);
-  }
-  if (actor) {
     bool teleportFlag = actor->GetTeleportFlag();
     actor->SetTeleportFlag(false);
 
@@ -254,16 +251,25 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     const auto& currentRot = actor->GetAngle();
     const auto& currentCellOrWorld = actor->GetCellOrWorld();
 
+    const NiPoint3 nextPos{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
+    const NiPoint3 nextRot{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] };
+    const bool validNumbers = MovementValidation::FinitePose(nextPos, nextRot) &&
+      std::isfinite(msg.data.direction) && std::isfinite(msg.data.speed) &&
+      std::isfinite(msg.data.healthPercentage) &&
+      (!msg.data.lookAt || std::all_of(msg.data.lookAt->begin(), msg.data.lookAt->end(),
+                                      [](float value) { return std::isfinite(value); }));
     if (!MovementValidation::Validate(
           partOne, currentPos, currentRot, currentCellOrWorld,
-          teleportFlag
-            ? kInfinityPos
-            : NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+          teleportFlag || !validNumbers ? kInfinityPos : nextPos,
           FormDesc::FromFormId(msg.data.worldOrCell, espmFiles),
           rawMsgData.userId, actor, espmFiles)) {
       return;
     }
 
+    // Only admitted poses reach observers, mount authority and saved state.
+    // Relaying before the distance/world checks let refused client samples
+    // displace the remote view despite the server correcting the sender.
+    RelayMove(*actor, msg, rawMsgData.userId);
     if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
     if (actor == myActor) {
       HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
@@ -276,12 +282,8 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       actor->ResetBlockCount();
     }
 
-    actor->SetPos(
-      NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
-      SetPosMode::CalledByUpdateMovement);
-    actor->SetAngle(
-      NiPoint3{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] },
-      SetAngleMode::CalledByUpdateMovement);
+    actor->SetPos(nextPos, SetPosMode::CalledByUpdateMovement);
+    actor->SetAngle(nextRot, SetAngleMode::CalledByUpdateMovement);
     actor->SetAnimationVariableBool(
       AnimationVariableBool::kVariable_bInJumpState, msg.data.isInJumpState);
     actor->SetAnimationVariableBool(
