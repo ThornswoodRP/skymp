@@ -2459,6 +2459,37 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
   return true;
 }
 
+uint32_t MpObjectReference::BreakLockpicks(MpActor& actor, uint32_t count)
+{
+  const char* refused = nullptr;
+  const uint64_t carried = actor.GetInventory().GetItemCount(kLockpick);
+  if (count == 0) {
+    refused = "no pick broke";
+  } else if (actor.IsDisabled() || actor.IsDead()) {
+    refused = "they are not in the world";
+  } else if (!(actor.GetCellOrWorld() == GetCellOrWorld()) ||
+             (actor.GetPos() - GetPos()).SqrLength() >
+               kLockReach * kLockReach) {
+    refused = "they are not at it";
+  } else if (carried == 0) {
+    refused = "they carry no lockpick";
+  }
+
+  if (refused) {
+    spdlog::info("MpObjectReference::BreakLockpicks {:x} - nothing taken "
+                 "from {:x}: {}",
+                 GetFormId(), actor.GetFormId(), refused);
+    return 0;
+  }
+
+  const auto taken = static_cast<uint32_t>(std::min<uint64_t>(count, carried));
+  actor.RemoveItem(kLockpick, taken, nullptr);
+  spdlog::info("MpObjectReference::BreakLockpicks {:x} - {} lockpick(s) "
+               "broke for {:x}",
+               GetFormId(), taken, actor.GetFormId());
+  return taken;
+}
+
 // What a game is told of this reference's lock: true or false, or null for
 // one with no lock (the game then leaves its own copy as it is).
 std::string MpObjectReference::LockPropertyDump() const

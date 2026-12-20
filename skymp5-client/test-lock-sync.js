@@ -14,6 +14,9 @@
 // When a lock the server keeps shut opens here (the lockpicking game was
 // won, or a key opened it), the server is told (OpenLock), and a press on it
 // carries the opening (openedLock), since the two may arrive in either order.
+// A lockpick that breaks in the lockpicking game is told to the server too
+// (BreakLockpick, Thornswood #9463), with the reference whose lock it was:
+// the server owns the pack, and its next inventory handed the pick back.
 // A latched half of a load door (lockLatch) is the one locked reference
 // whose press is sent: it goes through and the lock stays shut.
 //
@@ -77,6 +80,7 @@ function load(file, stubs) {
 const FormType = { Activator: 24, Container: 28, Door: 29, Furniture: 40, Flora: 39, Tree: 38, Ammo: 42, Armor: 26,
   Book: 27, Ingredient: 30, Light: 31, Potion: 46, ScrollItem: 23, SoulGem: 52, Weapon: 41, Misc: 32, Key: 45, NPC: 43 };
 const OPEN_LOCK = 36;
+const BREAK_LOCKPICK = 38;
 const ACTIVATE = 2;
 
 const { ServerLocks } = load(path.join(SRC, 'view', 'serverLocks.ts'), {
@@ -114,7 +118,7 @@ function localIdToRemoteId(id) { return id < 0xff000000 ? id : (remoteOf[id] || 
 const { ActivationService } = load(path.join(SRC, 'services', 'services', 'activationService.ts'), {
   'skyrimPlatform': { FormType: FormType, Actor: {}, Form: {} },
   './clientListener': { ClientListener: function () { } },
-  '../../messages': { MsgType: { Activate: ACTIVATE, OpenLock: OPEN_LOCK } },
+  '../../messages': { MsgType: { Activate: ACTIVATE, OpenLock: OPEN_LOCK, BreakLockpick: BREAK_LOCKPICK } },
   '../../sync/inventory': { getInventory: function () { return { entries: [] }; } },
   '../../view/worldViewMisc': { localIdToRemoteId: localIdToRemoteId },
   './lastInvService': { LastInvService: function () { } },
@@ -137,9 +141,11 @@ function ref(id, type, locked) {
 }
 
 function rig() {
-  const w = { handlers: {}, sent: [] };
+  const w = { handlers: {}, sent: [], menus: {} };
   const me = { getFormID: function () { return 0x14; } };
-  const sp = { Game: { getPlayer: function () { return me; } } };
+  w.me = me;
+  const sp = { Game: { getPlayer: function () { return me; } },
+    Ui: { isMenuOpen: function (name) { return w.menus[name] === true; } } };
   const controller = {
     on: function (ev, fn) { w.handlers[ev] = fn; },
     lookupListener: function () { return { lastInv: null }; },
@@ -153,6 +159,15 @@ function rig() {
     w.handlers['activate']({ caster: me, target: target });
   };
   w.lockChanged = function (refr) { w.handlers['lockChanged']({ lockedObject: refr }); };
+  w.menu = function (name, open) {
+    w.menus[name] = open;
+    w.handlers[open ? 'menuOpen' : 'menuClose']({ name: name });
+  };
+  // An item leaving (or reaching) this character's pack.
+  w.changed = function (baseId, count, to, from) {
+    w.handlers['containerChanged']({ oldContainer: from === undefined ? me : from, newContainer: to || null,
+      baseObj: { getFormID: function () { return baseId; } }, numItems: count, uniqueID: 0, reference: null });
+  };
   return w;
 }
 
@@ -230,6 +245,50 @@ const DOOR = 0x0001a6c8;
   const plain = ref(CHEST + 5, FormType.Container, false);
   w.lockChanged(plain);
   yes('E2 a lock the server keeps nothing of is not told to it', w.sent.length === 0);
+}
+
+// A lockpick that breaks in the lockpicking game (Thornswood #9463).
+const PICKING = 'Lockpicking Menu';
+const LOCKPICK = 0xa;
+{
+  const w = rig();
+  const c = ref(CHEST + 6, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 6, true);
+  w.press(c);
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  const m = w.sent[0] && w.sent[0].message;
+  yes('P1 a pick that leaves the pack with nowhere to go in the lockpicking game is told to the server',
+    w.sent.length === 1 && !!m && m.t === BREAK_LOCKPICK && m.count === 1);
+  yes('P2 with the reference whose lock was being worked, reliably',
+    !!m && m.refrId === CHEST + 6 && w.sent[0].reliability === 'reliable');
+  w.changed(LOCKPICK, 1);
+  yes('P3 every pick that breaks is told', w.sent.length === 2 && w.sent[1].message.count === 1);
+  w.changed(0x0000000f, 5);
+  w.changed(LOCKPICK, 1, { getFormID: function () { return 0x000e9999; } });
+  w.changed(LOCKPICK, 1, w.me, { getFormID: function () { return 0x000e9999; } });
+  yes('P4 gold, a pick put in a chest and a pick that arrived are not breaks', w.sent.length === 2);
+  w.menu(PICKING, false);
+  w.changed(LOCKPICK, 1);
+  yes('P5 a pick that leaves once the menu is shut is not a break (the server\'s own inventory can take one)',
+    w.sent.length === 2);
+}
+{
+  const w = rig();
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  yes('P6 with no locked reference pressed first, nothing is told', w.sent.length === 0);
+  w.menu(PICKING, false);
+  const d = ref(DOOR + 3, FormType.Door, true);
+  w.press(d);
+  w.menu('InventoryMenu', true);
+  w.changed(LOCKPICK, 1);
+  yes('P7 a pick that leaves in another menu is not a break', w.sent.length === 0);
+  w.menu('InventoryMenu', false);
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 2);
+  yes('P8 the door pressed last is the one named, with every pick that broke at once',
+    w.sent.length === 1 && w.sent[0].message.refrId === DOOR + 3 && w.sent[0].message.count === 2);
 }
 
 // The server's copy of a reference this game drew has a local id that is

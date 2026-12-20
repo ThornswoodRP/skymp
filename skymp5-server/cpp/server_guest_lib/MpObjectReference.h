@@ -409,6 +409,12 @@ public:
   // unless tellRefused is false: a press that carried the opening is
   // refused, and told, by the activation that follows it.
   bool OpenLock(MpActor& actor, bool tellRefused = true);
+  // THORNSWOOD (Thornswood #9463). A person's game says count lockpicks
+  // broke on this reference's lock. Skyrim takes them from the pack there,
+  // so the server takes them from its own copy when the person is near this
+  // reference in its cell or world: never more than they carry. Returns the
+  // number taken.
+  uint32_t BreakLockpicks(MpActor& actor, uint32_t count);
   // A latch on this half of a load door (Thornswood #9062, Patrick, 14 Dec
   // 2026: "they can exit the door but it won't unlock it, just locked only
   // from the outside"). A press on a latched half goes through while the

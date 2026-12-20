@@ -156,6 +156,47 @@ TEST_CASE("Lockpicks require the skill but a carried key still works", "[Lock][e
   Leave(p,0,0xff000000);
 }
 
+// Thornswood #9463. A lockpick that broke in a person's game used to stay
+// in the server's copy of the pack, and the next inventory handed it back.
+TEST_CASE("A lockpick that broke in a person's game leaves the server's pack",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
+  auto& actor = PersonAt(p, 0, 0xff000000, chest, kFortNeugrad, 60);
+  actor.AddItem(kLockpick, 3);
+
+  auto breakPicks = [&](uint32_t refrId, uint32_t count) {
+    DoMessage(p, 0,
+              nlohmann::json{ { "t", MsgType::BreakLockpick },
+                              { "refrId", refrId },
+                              { "count", count } });
+  };
+
+  breakPicks(kBanditChest, 1);
+  CHECK(actor.GetInventory().GetItemCount(kLockpick) == 2);
+  breakPicks(kBanditChest, 0);
+  CHECK(actor.GetInventory().GetItemCount(kLockpick) == 2);
+
+  // Never more than they carry.
+  breakPicks(kBanditChest, 5);
+  CHECK(actor.GetInventory().GetItemCount(kLockpick) == 0);
+  breakPicks(kBanditChest, 1);
+  CHECK(actor.GetInventory().GetItemCount(kLockpick) == 0);
+
+  // Only at the lock: a reference in another cell, or one too far off,
+  // takes nothing.
+  actor.AddItem(kLockpick, 2);
+  CHECK(chest.BreakLockpicks(actor, 1) == 1);
+  auto& korir = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  CHECK(korir.BreakLockpicks(actor, 1) == 0);
+  actor.SetPos(chest.GetPos() + NiPoint3{ 2000, 0, 0 });
+  CHECK(chest.BreakLockpicks(actor, 1) == 0);
+  CHECK(actor.GetInventory().GetItemCount(kLockpick) == 1);
+
+  Leave(p, 0, 0xff000000);
+}
+
 TEST_CASE("A game coming near a locked door is told it is locked",
           "[Lock][espm]")
 {
