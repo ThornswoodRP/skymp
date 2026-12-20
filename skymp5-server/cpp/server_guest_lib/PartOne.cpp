@@ -548,6 +548,8 @@ void PartOne::TickObservations()
             outfit.push_back({{"baseId",worn.baseId},{"count",1},{"worn",worn.GetWorn()==Inventory::Worn::Right},{"wornLeft",worn.GetWorn()==Inventory::Worn::Left}});
         }
         result["outfit"]=std::move(outfit);
+        if(const auto animation=actor.GetLastAnimEvent();animation&&animation->animEventName.size()<=100)
+          result["animation"]={{"animEventName",animation->animEventName},{"numChanges",animation->numChanges}};
       }
       return result;
     };
@@ -581,7 +583,10 @@ void PartOne::TickObservations()
     }
   }
   for(auto id:ended)EndObservation(id);
-  for(auto id:timedOut)pImpl->sendTarget->CloseObservationConnection(id);
+  for(auto id:timedOut) {
+    try {if(serverState.IsConnected(id))pImpl->sendTarget->CloseObservationConnection(id);}
+    catch(const std::exception& error){spdlog::warn("Observation timeout close failed for {}: {}",id,error.what());}
+  }
 }
 
 std::string PartOne::GetActorName(uint32_t actorFormId)

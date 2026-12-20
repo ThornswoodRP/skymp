@@ -7,6 +7,7 @@ export interface ObservationPose {
     dead: boolean;
     appearance?: ObservationAppearance;
     outfit?: ObservationOutfit[];
+    animation?: {animEventName:string;numChanges:number};
 }
 export interface ObservationAppearance {
     name: string; isFemale: boolean; raceId: number; weight: number;
@@ -64,6 +65,9 @@ export function decodeObservationFrame(raw: string): ObservationFrame | undefine
         const pose:ObservationPose={ id:row.id,baseId:row.baseId,pos:row.pos.slice(),rot:row.rot.slice(),dead:row.dead };
         if(row.appearance!==undefined){const face=appearance(row.appearance);if(face)pose.appearance=face;}
         if(row.outfit!==undefined){const clothes=outfit(row.outfit);if(clothes)pose.outfit=clothes;}
+        if(row.animation&&typeof row.animation.animEventName==="string"&&/^[a-z0-9_.* -]{1,100}$/i.test(row.animation.animEventName)&&
+            Number.isInteger(row.animation.numChanges)&&row.animation.numChanges>=0&&row.animation.numChanges<=0xffffffff)
+            pose.animation={animEventName:row.animation.animEventName,numChanges:row.animation.numChanges};
         actors.push(pose);
     }
     if (actors[0].id !== packet.target || actors[0].dead) return undefined;

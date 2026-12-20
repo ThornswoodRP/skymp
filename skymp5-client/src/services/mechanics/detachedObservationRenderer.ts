@@ -7,6 +7,7 @@ import { WorldCleanerService } from "../services/worldCleanerService";
 import { WorldView } from "../../view/worldView";
 import { applyAppearance } from "../../sync/appearance";
 import { applyEquipment } from "../../sync/equipment";
+import { applyAnimation, AnimationApplyState } from "../../sync/animation";
 import { ObservationFrame, ObservationPose } from "./observationFrame";
 import { dispatchBrowserEvent, sendCustomPacket } from "./mechanicsCommon";
 import { logError } from "../../logging";
@@ -15,7 +16,7 @@ const globals=globalThis as any;
 declare module "skyrimPlatform" {
     function setObservationStageControls(active:boolean): boolean;
 }
-interface Clone {local:number; outfit:string; appearance:string; sequence:number;}
+interface Clone {local:number; outfit:string; appearance:string; sequence:number; animation:AnimationApplyState;}
 type Phase="idle"|"preparing"|"loading"|"watching"|"closing"|"waiting"|"restoring";
 
 /** A disposable local visual scene. The server's existing authenticated owner
@@ -35,11 +36,12 @@ export class DetachedObservationRenderer {
     private since=0;
     private loadInFlight=false;
     private disconnected=false;
+    private interrupted=false;
     constructor(private sp:Sp,private controller:CombinedController){}
     active(){return this.phase!=="idle";}
     expectsLoad(){return this.loadInFlight;}
     begin(target:number,session:string):boolean {
-        if(this.active()||typeof this.sp.setObservationStageControls!=="function"||typeof this.sp.observeLoadedActor!=="function")return false;
+        if(this.active()||globals.__thornswoodSelectionStage||typeof this.sp.setObservationStageControls!=="function"||typeof this.sp.observeLoadedActor!=="function")return false;
         this.session=session;this.target=target;this.phase="preparing";this.since=Date.now();
         globals.__thornswoodObservationStage="preparing";
         this.sp.storage["thornswoodObservationActive"]=true;
@@ -57,7 +59,7 @@ export class DetachedObservationRenderer {
     onLoad(caused:boolean) {
         if(!this.active())return;
         if(this.loadInFlight){this.loadInFlight=false;this.stageLoaded=true;this.phase="watching";this.since=Date.now();if(!caused)this.closePending=true;}
-        else this.closePending=true;
+        else {this.interrupted=true;this.closePending=true;}
     }
     restoreBarrier(session:string):void {
         if(this.phase!=="waiting"||session!==this.session)return;
@@ -72,7 +74,7 @@ export class DetachedObservationRenderer {
         try {
             if(this.loadInFlight){if(Date.now()-this.since>30000)this.closePending=true;return true;}
             if(this.phase==="waiting"||this.phase==="restoring"){
-                if(this.disconnected||Date.now()-this.since>145000){this.failClosed();return false;}
+                if(this.interrupted||this.disconnected||Date.now()-this.since>145000){this.failClosed();return false;}
                 if(this.phase==="restoring"&&globals.__thornswoodObservationOwnerReady===true&&!this.readySent){
                     this.readySent=true;sendCustomPacket(this.controller,"thornswoodObservationRestoreReady",{session:this.session});
                 }
@@ -84,7 +86,12 @@ export class DetachedObservationRenderer {
                 this.prepare(this.latest);return true;
             }
             if(this.phase!=="watching"||!this.latest)return true;
-            if(!this.sp.browser.isFocused()){this.closePending=true;return false;}
+            if(!this.sp.browser.isFocused()){
+                // Loading can turn off the browser for a frame; once the
+                // scene actually appeared, a lost focus closes the lease.
+                if(!this.camera&&Date.now()-this.since<3000)return true;
+                this.closePending=true;return false;
+            }
             const pc=this.sp.Game.getPlayer();
             const location=pc?.getWorldSpace()||pc?.getParentCell();
             if(!pc||!pc.is3DLoaded()||!location||location.getFormID()!==this.world||this.sp.Ui.isMenuOpen("Loading Menu")){
@@ -136,7 +143,7 @@ export class DetachedObservationRenderer {
             if(!base||base.getType()!==FormType.NPC)return;
             actor=this.sp.Actor.from(pc.placeAtMe(base,1,true,true));
             if(!actor||actor.getFormID()<0xff000000)throw Error("observer clone refused");
-            clone={local:actor.getFormID(),appearance,outfit:"",sequence:0};this.clones.set(pose.id,clone);
+            clone={local:actor.getFormID(),appearance,outfit:"",sequence:0,animation:{lastNumChanges:-1,useAnimOverrides:true}};this.clones.set(pose.id,clone);
             this.controller.lookupListener(WorldCleanerService).modWcProtection(clone.local,1);
             actor.enableAI(false);actor.setRestrained(true);actor.setGhost(true);actor.blockActivation(true);
             // Apply tint masks to this local reference only. Do not call the
@@ -156,6 +163,7 @@ export class DetachedObservationRenderer {
             if(pose.outfit)applyEquipment(actor,{inv:{entries},numChanges:0});
             clone.outfit=outfit;
         }
+        if(clone&&pose.animation&&actor.is3DLoaded())applyAnimation(actor,{...pose.animation},clone.animation);
         if(!clone||clone.sequence===sequence)return;
         clone.sequence=sequence;
         const location=this.sp.Game.getFormEx(world);
@@ -181,6 +189,7 @@ export class DetachedObservationRenderer {
     }
     private failClosed(){
         this.controller.lookupListener(NetworkingService).close();
+        this.sp.observeLoadedActor(null);
         // The local stage is still disposable and must never be used as a
         // character when the old server authority has gone away.
         this.phase="closing";globals.__thornswoodObservationStage="failed";
@@ -194,7 +203,7 @@ export class DetachedObservationRenderer {
         delete globals.__thornswoodObservationStage;delete globals.__thornswoodObservationOwnerReady;
         this.sp.storage["thornswoodObservationActive"]=false;
         this.phase="idle";this.session="";this.target=0;this.world=0;this.origin=[];this.latest=undefined;this.camera=false;
-        this.closePending=false;this.disconnected=false;this.readySent=false;this.stageLoaded=false;
+        this.closePending=false;this.disconnected=false;this.readySent=false;this.stageLoaded=false;this.interrupted=false;
         dispatchBrowserEvent(this.sp,"thornswoodObservationClosed",{});
     }
 }
