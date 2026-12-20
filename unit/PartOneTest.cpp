@@ -187,3 +187,34 @@ TEST_CASE("Connecting sends the server's clock before anything else",
 
   DoDisconnect(partOne, 4);
 }
+
+TEST_CASE("Realm clock settings reach connected and new games",
+          "[PartOne][GameClock]")
+{
+  PartOne server, other;
+  DoConnect(server, 0);
+  DoConnect(server, 1);
+  DoConnect(other, 0);
+  server.Messages().clear();
+  other.Messages().clear();
+  const auto real = GameClock::RealmClock::RealNowMs();
+  const auto game = real + 3600000;
+  server.SetRealmClock({real, game, 20});
+  REQUIRE(server.Messages().size() == 2);
+  for (const auto& sent : server.Messages()) {
+    REQUIRE(sent.reliable);
+    const auto* clock = dynamic_cast<GameClockMessage*>(sent.message.get());
+    REQUIRE(clock);
+    REQUIRE(clock->unixMs >= game);
+    REQUIRE(clock->rate == 20);
+  }
+  REQUIRE(other.Messages().empty());
+  REQUIRE(other.worldState.gameClock.Get().rate == 1);
+  REQUIRE(server.worldState.gameClock.AtRealMs(real + 1000) == game + 20000);
+  server.Messages().clear();
+  DoConnect(server, 2);
+  REQUIRE(server.Messages().size() == 1);
+  REQUIRE(server.Messages()[0].j.at("rate") == 20);
+  REQUIRE_THROWS(server.SetRealmClock({real, game, 0}));
+  REQUIRE(server.worldState.gameClock.Get().rate == 20);
+}
