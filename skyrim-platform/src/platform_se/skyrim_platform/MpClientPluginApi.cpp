@@ -77,12 +77,19 @@ MpClientPlugin* GetMpClientPlugin()
 // game. The game's main is where every way of quitting ends, while RakNet's
 // threads still run, so the connection is closed there, once, for all of
 // them. A plugin that was never loaded had no client to close.
-void MpClientPluginApi::CloseAtGameEnd()
+//
+// Thornswood #8957: the game's main is NOT where every way of quitting ends.
+// No session on 13 Dec 2026 logged the line below while it ran from EndMain,
+// and every quit from Skyrim itself was timed out by the server, so the game
+// ends its process without its WinMain returning. ProcessEndHook.h says why
+// this now runs at the entry of ExitProcess or TerminateProcess instead.
+void MpClientPluginApi::CloseAtGameEnd(const char* how)
 {
   auto* plugin = MpClientPluginInstance().get();
   if (!plugin) {
-    spdlog::info("game end: no game server client was ever made, nothing to "
-                 "close");
+    spdlog::info("game end ({}): no game server client was ever made, "
+                 "nothing to close",
+                 how);
     return;
   }
   typedef bool (*IsConnected)();
@@ -97,9 +104,9 @@ void MpClientPluginApi::CloseAtGameEnd()
                     .count();
   // One round trip when the server took the goodbye; about 500 ms when it
   // did not answer (Networking.cpp, kGoodbyeMs).
-  spdlog::info("game end: closed the connection to the game server ({} when "
-               "the game ended) in {} ms",
-               connected ? "connected" : "not connected", ms);
+  spdlog::info("game end ({}): closed the connection to the game server ({} "
+               "when the game ended) in {} ms",
+               how, connected ? "connected" : "not connected", ms);
 }
 
 Napi::Value MpClientPluginApi::GetVersion(const Napi::CallbackInfo& info)

@@ -228,10 +228,11 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   endif()
   apply_default_settings(TARGETS crash-reporting-test)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
-  # The test waits up to this many seconds after its crash for Windows Error
-  # Reporting to log the report (Thornswood #8428), so its time limit is that
-  # window and a minute for the rest, which runs in under a second.
-  set(CRASH_REPORT_WINDOW_SECONDS 120)
+  # The test looks for up to this many seconds after its crash for the
+  # report Windows Error Reporting keeps of it (Thornswood #8428), so its time
+  # limit is that window and a minute for the rest, which runs in under a
+  # second.
+  set(CRASH_REPORT_WINDOW_SECONDS 10)
   target_compile_definitions(crash-reporting-test PRIVATE
     CRASH_REPORT_WINDOW_SECONDS=${CRASH_REPORT_WINDOW_SECONDS})
   math(EXPR CRASH_REPORTING_TIMEOUT "${CRASH_REPORT_WINDOW_SECONDS} + 60")
@@ -258,6 +259,32 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS hook-scripts-test)
   add_test(NAME hook_scripts COMMAND hook-scripts-test)
   set_tests_properties(hook_scripts PROPERTIES TIMEOUT 120)
+
+  # The game server's goodbye runs once as the game's process ends, however it
+  # ends itself (Thornswood #8957), on Windows itself: each case is this test
+  # run again as a child that installs the real ExitProcess and
+  # TerminateProcess hooks and ends itself one way.
+  if(WIN32)
+    find_library(PROCESS_END_MHOOK_LIBRARY_DEBUG mhook)
+    string(REPLACE "/debug/lib/" "/lib/" PROCESS_END_MHOOK_LIBRARY_RELEASE ${PROCESS_END_MHOOK_LIBRARY_DEBUG})
+    find_path(PROCESS_END_MHOOK_INCLUDE_DIR NAMES mhook.h PATH_SUFFIXES mhook-lib REQUIRED)
+    add_executable(process-end-hook-test
+      "${CMAKE_SOURCE_DIR}/misc/tests/process_end_hook_test.cpp"
+      "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform/ProcessEndHook.cpp")
+    # mhook's header alone, copied into a folder of the test's own where
+    # <mhook-lib/mhook.h> finds it. The first build put the whole vcpkg include
+    # folder on this test's path (job 151281663221) and failed in napi.h,
+    # whose node_api.h is on the platform's own targets' path and not this
+    # one's. None of the other tests here names a vcpkg folder.
+    set(PROCESS_END_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/process-end-hook-include")
+    file(COPY "${PROCESS_END_MHOOK_INCLUDE_DIR}/mhook.h" DESTINATION "${PROCESS_END_INCLUDE}/mhook-lib")
+    target_include_directories(process-end-hook-test PRIVATE "${PROCESS_END_INCLUDE}")
+    target_link_libraries(process-end-hook-test PRIVATE
+      "$<IF:$<CONFIG:Debug>,${PROCESS_END_MHOOK_LIBRARY_DEBUG},${PROCESS_END_MHOOK_LIBRARY_RELEASE}>")
+    apply_default_settings(TARGETS process-end-hook-test)
+    add_test(NAME process_end_hook COMMAND process-end-hook-test "${CMAKE_BINARY_DIR}/process-end-hook-tests")
+    set_tests_properties(process_end_hook PROPERTIES TIMEOUT 240)
+  endif()
 
   # This contract runner must not use unit/main.cpp, which loads game plugins.
   add_executable(save-capability-test "${CMAKE_SOURCE_DIR}/misc/tests/save_capability_test.cpp")

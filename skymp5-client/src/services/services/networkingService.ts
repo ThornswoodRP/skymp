@@ -14,6 +14,16 @@ import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 // internal, so this is how thornswood-front.js hears why it was refused.
 export const connectionDeniedStorageKey = "thornswoodConnectionDenied";
 
+// Thornswood #8956. The connection's own events, left for the game's own
+// plugins the same way: { state, error, at, seq }, state one of "accepted"
+// (the server took the connection), "lost" (it closed the connection, or was
+// not heard from for the client's timeout) and "failed" (a connection was
+// asked for and nothing at the server's address answered RakNet's handshake).
+// seq goes up by one with every event, across hot reloads too, so two events
+// in one millisecond are still two. thornswood-front.js acts on these: a
+// connection lost in a world and then failed means the server is not there.
+export const connectionStateStorageKey = "thornswoodConnection";
+
 export class NetworkingService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
@@ -86,6 +96,7 @@ export class NetworkingService extends ClientListener {
     this.sp.mpClientPlugin.tick((packetType, rawContent, error) => {
       switch (packetType) {
         case "connectionAccepted":
+          this.leaveConnectionState("accepted", "");
           this.controller.emitter.emit("connectionAccepted", {});
           break;
         case "connectionDenied":
@@ -93,6 +104,7 @@ export class NetworkingService extends ClientListener {
           this.onConnectionDenied(error);
           break;
         case "connectionFailed":
+          this.leaveConnectionState("failed", "");
           this.controller.emitter.emit("connectionFailed", {});
           if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
@@ -102,6 +114,7 @@ export class NetworkingService extends ClientListener {
           // connection can be told from a kick in this game's log and matched
           // to the server's "user N left" line.
           logTrace(this, "disconnected: " + (error || "no reason given"));
+          this.leaveConnectionState("lost", error || "");
           this.controller.emitter.emit("connectionDisconnect", {});
           if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
@@ -246,6 +259,22 @@ export class NetworkingService extends ClientListener {
     this.sp.storage[connectionDeniedStorageKey] = { error: reason, at: Date.now() };
     // Not from inside mpClientPlugin.tick's own callback.
     this.controller.once("tick", () => this.close());
+  }
+
+  // Thornswood #8956. See connectionStateStorageKey.
+  private leaveConnectionState(state: "accepted" | "lost" | "failed", error: unknown) {
+    let seq = 0;
+    try {
+      // By type: an unset key in storage is a function, not undefined.
+      const last = this.sp.storage[connectionStateStorageKey] as { seq?: unknown } | undefined;
+      if (last && typeof last === "object") {
+        seq = Number(last.seq) || 0;
+      }
+    } catch (e) {
+      seq = 0;
+    }
+    const reason = typeof error === "string" ? error : String(error ?? "");
+    this.sp.storage[connectionStateStorageKey] = { state, error: reason, at: Date.now(), seq: seq + 1 };
   }
 
   private createClientSafe() {

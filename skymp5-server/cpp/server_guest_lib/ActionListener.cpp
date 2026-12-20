@@ -2151,6 +2151,41 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
            spellData.spellItem->spellCost * skillCost * fortifyCost };
 }
 
+namespace {
+// THORNSWOOD PATCH (Thornswood #9538). Whether a cast is the staff in the
+// casting hand: the enchantment the staff's own record carries (EITM).
+// Only a staff casts its enchantment; a sword's is cast by its hits.
+bool IsStaffCast(MpActor& caster, int32_t castingSource,
+                 const espm::LookupResult& lookup)
+{
+  if ((castingSource != SpellType::Left &&
+       castingSource != SpellType::Right) ||
+      !lookup.rec || lookup.rec->GetType() != espm::ENCH::kType) {
+    return false;
+  }
+  auto& world = *caster.GetParent();
+  const auto& browser = world.GetEspm().GetBrowser();
+  const auto held =
+    caster.GetEquippedWeapon()[castingSource == SpellType::Left ? 0 : 1];
+  if (!held) {
+    return false;
+  }
+  const auto weapon = browser.LookupById(held->baseId);
+  const auto* record = espm::Convert<espm::WEAP>(weapon.rec);
+  if (!record) {
+    return false;
+  }
+  const auto data = record->GetData(world.GetEspmCache());
+  if (!data.weapDNAM ||
+      data.weapDNAM->animType != espm::WEAP::AnimType::Staff ||
+      !data.enchantmentFormId) {
+    return false;
+  }
+  return weapon.ToGlobalId(data.enchantmentFormId) ==
+    lookup.ToGlobalId(lookup.rec->GetId());
+}
+}
+
 void StartBoundWeapon(MpActor& caster, size_t hand,
                       const espm::LookupResult& lookup, float durationMult)
 {
@@ -2345,26 +2380,38 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
 
   const auto equipment = caster->GetEquipment();
 
+  const auto spell =
+    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
+
+  // THORNSWOOD PATCH (Thornswood #9538). A staff casts the enchantment of
+  // the staff in the hand that casts it, never a spell of the caster's own,
+  // so it is checked against that hand and not the spell list, the spell
+  // slots or the robe. Before this no staff cast reached the server at all
+  // (the platform dropped it), so nothing a cast does, a summon among them,
+  // followed one.
+  const bool staffCast =
+    ownHand && IsStaffCast(*caster, spellCastData.castingSource, spell);
+
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
-  if (caster->HasAuthoritativeSpellList() &&
+  if (!staffCast && caster->HasAuthoritativeSpellList() &&
       !caster->IsSpellLearned(spellCastData.spell)) {
     spdlog::warn("ActionListener::OnSpellCast {:x} - spell {:x} is not active",
                  caster->GetFormId(), spellCastData.spell);
     return;
   }
 
-  if (equipment.IsSpellEquipped(spellCastData.spell) == false) {
+  if (!staffCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
     spdlog::info("ActionListener::OnSpellCast - spell {0:x} not "
                  "found in equipment",
                  spellCastData.spell);
     return;
   }
 
-  const auto spell =
-    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
-  if (caster == myActor && !SpellcastingRobes::CanCast(
-        spell, equipment, partOne.worldState.GetSpellcastingRobes(), ownHand)) {
+  if (!staffCast && caster == myActor &&
+      !SpellcastingRobes::CanCast(spell, equipment,
+                                  partOne.worldState.GetSpellcastingRobes(),
+                                  ownHand)) {
     return;
   }
 
