@@ -1341,9 +1341,50 @@ void MpObjectReference::Delete()
     return;
   }
 
-  EditChangeForm(
-    [&](MpChangeFormREFR& changeForm) { changeForm.isDeleted = true; });
+  // THORNSWOOD (Thornswood #9567). A character deleted in the running world
+  // (its owner deleting it at the character choice, or staff deleting the
+  // person) keeps nothing in its saved record but its own form id and the
+  // mark that it is deleted. Until this the record kept the whole character
+  // (its face, name, inventory, account's profile id and every property the
+  // gamemode set on it) until a new character happened to be given its id,
+  // because the save storages can only write a record, never take one out;
+  // so the box's start script deleted the record files before the engine
+  // ran, and a delete waited for a restart. PartOne skips a deleted record
+  // as it loads the world, so nothing reads what was taken out. A character
+  // is a reference with a profile id; any other reference keeps its record.
+  if (ChangeForm().profileId >= 0) {
+    ForgetProfileIndex();
+    EditChangeForm([&](MpChangeFormREFR& changeForm) {
+      MpChangeFormREFR kept;
+      kept.recType = changeForm.recType;
+      kept.formDesc = changeForm.formDesc;
+      kept.baseDesc = changeForm.baseDesc;
+      kept.isDeleted = true;
+      changeForm = std::move(kept);
+    });
+  } else {
+    EditChangeForm(
+      [&](MpChangeFormREFR& changeForm) { changeForm.isDeleted = true; });
+  }
   RemoveFromGridAndUnsubscribeAll();
+}
+
+// THORNSWOOD (Thornswood #9567). WorldState::GetActorsByProfileId answers
+// from actorIdByProfileId, which only RegisterProfileId wrote: a character
+// destroyed in the running world stayed in it, so the gamemode was handed
+// an id that no longer exists (mp.get on it throws) until the next start
+// built the index again from the records it loaded.
+void MpObjectReference::ForgetProfileIndex()
+{
+  auto worldState = GetParent();
+  auto profileId = ChangeForm().profileId;
+  if (!worldState || profileId <= 0) {
+    return;
+  }
+  auto it = worldState->actorIdByProfileId.find(profileId);
+  if (it != worldState->actorIdByProfileId.end()) {
+    it->second.erase(GetFormId());
+  }
 }
 
 void MpObjectReference::SetCount(uint32_t newCount)
@@ -4032,6 +4073,10 @@ void MpObjectReference::BeforeDestroy()
   if (this->occupant && this->occupantDestroySink) {
     this->occupant->RemoveEventSink(this->occupantDestroySink);
   }
+
+  // THORNSWOOD (Thornswood #9567). A destroyed character leaves the profile
+  // index with the world (ForgetProfileIndex).
+  ForgetProfileIndex();
 
   // Move far far away calling OnTriggerExit, unsubscribing, etc
   SetPos({ -1'000'000'000, 0, 0 });

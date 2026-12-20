@@ -350,6 +350,51 @@ TEST_CASE("Unconsumed failures retain saves for destroyed forms", "[save-pump]")
   REQUIRE(storage->Read(other).dynamicFields.GetValueDump("thornswoodQuests") == "2");
 }
 
+// Thornswood #9567. A character deleted in the running world keeps nothing in
+// its saved record but its form id and the deletion mark: not its profile,
+// face, name, inventory or any property the gamemode set on it.
+TEST_CASE("A deleted character's saved record keeps nothing of it",
+          "[save-pump]")
+{
+  PartOne server;
+  server.AttachEspm(&GetEspmLoader());
+  auto storage = std::make_shared<CallbackFileStorage>();
+  server.AttachSaveStorage(storage);
+  auto& actor = AddHuman(server);
+  auto& other = AddHuman(server, 0xff000abd);
+  const auto desc = actor.GetChangeForm().formDesc;
+  const auto baseDesc = actor.GetChangeForm().baseDesc;
+  const auto recType = actor.GetChangeForm().recType;
+  SetProgress(actor, "1");
+  SetProgress(other, "1");
+  actor.SetDisplayName("Somebody");
+  actor.AddItem(0xf, 25);
+  server.worldState.Tick();
+  REQUIRE(storage->Read(actor).profileId == 42);
+  REQUIRE(storage->Read(actor).displayName.has_value());
+
+  actor.Delete();
+  server.DestroyActor(0xff000abc);
+  server.worldState.Tick();
+
+  auto saved = Viet::ISaveStorageUtils::FindSync(*storage, desc);
+  REQUIRE(saved);
+  CHECK(saved->isDeleted);
+  CHECK(saved->formDesc == desc);
+  CHECK(saved->baseDesc == baseDesc);
+  CHECK(saved->recType == recType);
+  CHECK(saved->profileId == -1);
+  CHECK_FALSE(saved->displayName.has_value());
+  CHECK(saved->appearanceDump.empty());
+  CHECK(saved->inv.IsEmpty());
+  CHECK(saved->dynamicFields.GetValueDump("thornswoodQuests") == "null");
+  CHECK(server.GetActorsByProfileId(42) == std::set<uint32_t>({ 0xff000abd }));
+  // Another character keeps everything.
+  CHECK(storage->Read(other).profileId == 42);
+  CHECK(storage->Read(other).dynamicFields.GetValueDump("thornswoodQuests") ==
+        "1");
+}
+
 TEST_CASE("Recursive public ticks leave packet work untouched", "[save-pump]")
 {
   PartOne server;
@@ -534,7 +579,12 @@ TEST_CASE("Asynchronous failure cannot substitute a restored replacement", "[wor
   server.worldState.Tick();
   auto saved = storage->Read(replacement);
   CHECK(saved.isDeleted);
-  CHECK(saved.dynamicFields.GetValueDump(MpObjectReference::kInventoryReceiptProperty) == originalReceipt);
+  // A deleted character's record keeps no fields (Thornswood #9567), so the
+  // row written is the deletion, never the replacement's receipt.
+  CHECK(saved.dynamicFields.GetValueDump(
+          MpObjectReference::kInventoryReceiptProperty) !=
+        replacementReceipt.dump());
+  CHECK_FALSE(originalReceipt.empty());
   CHECK(server.worldState.GetSavedInventoryReceipt(replacement) == replacementReceipt.dump());
 }
 

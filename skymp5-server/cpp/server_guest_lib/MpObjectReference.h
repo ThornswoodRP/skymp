@@ -610,6 +610,8 @@ private:
   bool activationBlocked = false;
 
   void ArmDeleteTimer(uint64_t deleteDatetimeMs);
+  // Thornswood #9567: this character's id off WorldState's profile index.
+  void ForgetProfileIndex();
   // Thornswood #8582: the current stage's own damage, once a second while
   // the stage has any (Destruction.h).
   void ArmDestructionSelfDamage();
