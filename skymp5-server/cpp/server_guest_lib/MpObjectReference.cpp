@@ -3535,7 +3535,8 @@ void MpObjectReference::ProcessActivateNormal(
           this, "inventory",
           GetInventory().WithoutReferences().ToJson().dump()),
         true);
-      activationSource.SendOpenContainer(GetFormId());
+      // A downed mark is not robbed: their pack opens plain (Thornswood #9546).
+      activationSource.SendOpenContainer(GetFormId(), mark.IsHeldDown());
 
       this->occupant = actorActivator;
 
@@ -3922,7 +3923,7 @@ void MpObjectReference::SetBenchStockReader(uint32_t actorId, bool reading)
   }
 }
 
-void MpObjectReference::SendOpenContainer(uint32_t targetId)
+void MpObjectReference::SendOpenContainer(uint32_t targetId, bool plainPack)
 {
   auto actor = AsActor();
   // OpenContainer has no caster: the client activates its own character.
@@ -3932,6 +3933,9 @@ void MpObjectReference::SendOpenContainer(uint32_t targetId)
   if (actor && actor->GetUserId() != Networking::InvalidUserId) {
     OpenContainerMessage msg;
     msg.target = targetId;
+    if (plainPack) {
+      msg.plainPack = true;
+    }
     actor->SendToUser(msg, true);
   }
 }

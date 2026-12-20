@@ -185,6 +185,12 @@ TEST_CASE("A sneaking person's press opens another person's pack",
   w.p.Messages().clear();
   w.mark.Activate(w.thief);
   REQUIRE(OpenedFor(w.p, kMark));
+  // A mark who is up opens in the steal window (Thornswood #9546).
+  for (auto& m : w.p.Messages()) {
+    if (m.j["t"] == MsgType::OpenContainer) {
+      REQUIRE_FALSE(m.j.contains("plainPack"));
+    }
+  }
 
   // The mark's pack went to the thief before the window opened.
   bool packSent = false;
@@ -342,6 +348,15 @@ TEST_CASE("Anybody opens a downed person's pack", "[Thornswood9546][espm]")
   w.p.Messages().clear();
   w.mark.Activate(w.thief);
   REQUIRE(OpenedFor(w.p, kMark));
+  // Opened plain, not in the steal window.
+  bool plain = false;
+  for (auto& m : w.p.Messages()) {
+    if (m.userId == 0 && m.j["t"] == MsgType::OpenContainer &&
+        m.j.contains("plainPack") && m.j["plainPack"] == true) {
+      plain = true;
+    }
+  }
+  REQUIRE(plain);
   w.mark.TakeItem(w.thief, { kGold, 4 });
   REQUIRE(w.thief.GetInventory().GetItemCount(kGold) == 4);
   REQUIRE(w.mark.GetInventory().GetItemCount(kGold) == 6);
