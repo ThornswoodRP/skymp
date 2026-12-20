@@ -1,5 +1,6 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
+import { CharacterSelectionPreview } from "./characterSelectionPreview";
 import { AuthGameData, RemoteAuthGameData, authGameDataStorageKey } from "../../features/authModel";
 import { FunctionInfo } from "../../lib/functionInfo";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
@@ -112,6 +113,7 @@ try {
 }
 
 export class AuthService extends ClientListener {
+  private preview?: CharacterSelectionPreview;
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
 
@@ -152,7 +154,8 @@ export class AuthService extends ClientListener {
         const chosen = this.menuChoiceHeld;
         this.menuChoiceHeld = 0;
         logTrace(this, `chooseAtMenu is set and the menu's choice came before it, profileId =`, chosen);
-        this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
+        const enter = () => this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
+        if (this.preview) this.preview.stop(enter); else enter();
         return;
       }
       logTrace(this, `chooseAtMenu is set, waiting for the menu's choice`);
@@ -303,6 +306,17 @@ export class AuthService extends ClientListener {
   }
 
   private onBrowserMessage(e: BrowserMessageEvent) {
+    if (e.arguments[0] === "thornswood" && e.arguments[1] === "preview") {
+      if ((this.sp.settings["skymp5-client"]["gameData"] as any)?.chooseAtMenu && typeof CharacterSelectionPreview === "function") {
+        this.preview ||= new CharacterSelectionPreview(this.sp,this.controller);
+        this.preview.select(Number(e.arguments[2]));
+      }
+      return;
+    }
+    if (e.arguments[0] === "thornswood" && e.arguments[1] === "preview-close") {
+      this.preview?.stop();
+      return;
+    }
     /*
       THORNSWOOD PATCH (Thornswood #8178): the menu's choice that comes
       before the wait for it. The page is up before the plugins run, and
@@ -344,7 +358,8 @@ export class AuthService extends ClientListener {
       if (Number.isInteger(chosen) && chosen > 0) {
         this.menuChoiceWaiting = false;
         logTrace(this, `Menu choice received, profileId =`, chosen);
-        this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
+        const enter = () => this.controller.emitter.emit("authAttempt", { authGameData: { local: { profileId: chosen } } });
+        if (this.preview) this.preview.stop(enter); else enter();
       } else {
         logTrace(this, `Menu choice ignored, not a profile id:`, JSON.stringify(e.arguments[2]));
       }

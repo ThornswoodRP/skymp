@@ -971,6 +971,7 @@ export class RemoteServer extends ClientListener {
               logTrace(this, 'Owner inventory and outfit ready at attempt', attempt);
               this.recordOwnerOutfit('outfit-ready');
               this.ownerSpawnSettled = true;
+              delete (globalThis as any).__thornswoodSelectionStage;
               this.finishOwnerSpawn?.(true);
               if (!this.raceMenuRequested) { delete storage['ownerInventorySettling']; }
               return;
@@ -1169,7 +1170,7 @@ export class RemoteServer extends ClientListener {
             let alreadyInAGame = false;
             try {
               const g = globalThis as any;
-              alreadyInAGame = !!g.__thornswoodInWorld ||
+              alreadyInAGame = !!g.__thornswoodSelectionStage || !!g.__thornswoodInWorld ||
                                (Number(g.__thornswoodUncausedLoad) || 0) > 0;
             } catch (e) {
               alreadyInAGame = false;
