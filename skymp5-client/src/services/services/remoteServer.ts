@@ -265,6 +265,10 @@ export class RemoteServer extends ClientListener {
   // A mount is authorized by the server for a particular rider and horse.
   // Each client resolves both references in the current frame and uses the
   // engine's real relation, never a last-ridden-horse guess.
+  readonly currentMountForView = (localId: number): number => {
+    const read = (this.sp as any).getCurrentMount;
+    return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
+  };
   private lastMountHeartbeat = 0;
   private mountAttempts = new Map<number, number>();
   private mountedLocals = new Map<number, number>();

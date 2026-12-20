@@ -1,4 +1,3 @@
-import * as sp from "skyrimPlatform";
 import { Actor, ActorBase, Cell, WorldSpace, createText, destroyText, Form, FormType, Game, Keyword, NetImmerse, ObjectReference, once, printConsole, setTextPos, setTextSize, setTextString, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
 import { setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
@@ -751,9 +750,9 @@ export class FormView {
           try {
             // A rider attached to a horse already has an engine transform,
             // and the owner's game drives its own mounted horse locally.
-            const readMount = (sp as any).getCurrentMount;
-            const attached = typeof readMount === 'function' && readMount(refr.getFormID());
-            const ownRider = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer).getMyRemoteRefrId();
+            const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+            const attached = model.thornswoodMount && server.currentMountForView(refr.getFormID());
+            const ownRider = model.thornswoodRider ? server.getMyRemoteRefrId() : 0;
             if (!attached && !(ownRider && model.thornswoodRider === ownRider)) {
               applyMovement(refr, model.movement, !!model.isMyClone,
                 !model.serverNpcHealth, !!model.serverNpcHealth);
