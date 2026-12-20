@@ -141,10 +141,13 @@ function ref(id, type, locked) {
 }
 
 function rig() {
-  const w = { handlers: {}, sent: [], menus: {} };
-  const me = { getFormID: function () { return 0x14; } };
+  const w = { handlers: {}, sent: [], menus: {}, picks: 5 };
+  const pickForm = { getFormID: function () { return 0xa; } };
+  const me = { getFormID: function () { return 0x14; },
+    getItemCount: function (f) { return f === pickForm ? w.picks : 0; } };
   w.me = me;
-  const sp = { Game: { getPlayer: function () { return me; } },
+  const sp = { Game: { getPlayer: function () { return me; },
+    getFormEx: function (id) { return id === 0xa ? pickForm : null; } },
     Ui: { isMenuOpen: function (name) { return w.menus[name] === true; } } };
   const controller = {
     on: function (ev, fn) { w.handlers[ev] = fn; },
@@ -163,8 +166,11 @@ function rig() {
     w.menus[name] = open;
     w.handlers[open ? 'menuOpen' : 'menuClose']({ name: name });
   };
-  // An item leaving (or reaching) this character's pack.
+  // An item leaving (or reaching) this character's pack. The game's pack
+  // already holds the change when the event comes.
   w.changed = function (baseId, count, to, from) {
+    if (baseId === 0xa && (from === undefined || from === me)) { w.picks -= count; }
+    if (baseId === 0xa && from !== undefined && from !== me && to === me) { w.picks += count; }
     w.handlers['containerChanged']({ oldContainer: from === undefined ? me : from, newContainer: to || null,
       baseObj: { getFormID: function () { return baseId; } }, numItems: count, uniqueID: 0, reference: null });
   };
@@ -289,6 +295,43 @@ const LOCKPICK = 0xa;
   w.changed(LOCKPICK, 2);
   yes('P8 the door pressed last is the one named, with every pick that broke at once',
     w.sent.length === 1 && w.sent[0].message.refrId === DOOR + 3 && w.sent[0].message.count === 2);
+  w.menu(PICKING, false);
+  yes('P9 a close after every break was heard tells nothing more', w.sent.length === 1);
+}
+// The last pick breaks and the menu shuts before the game says so (#8598).
+{
+  const w = rig();
+  const c = ref(CHEST + 7, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 7, true);
+  w.press(c);
+  w.picks = 2;
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  w.picks -= 1;
+  w.menu(PICKING, false);
+  yes('P10 the last pick, gone from the pack when the menu shut, is told at the close',
+    w.sent.length === 2 && w.sent[1].message.t === BREAK_LOCKPICK && w.sent[1].message.count === 1 &&
+    w.sent[1].message.refrId === CHEST + 7);
+  w.handlers['containerChanged']({ oldContainer: w.me, newContainer: null,
+    baseObj: { getFormID: function () { return LOCKPICK; } }, numItems: 1, uniqueID: 0, reference: null });
+  yes('P11 and its containerChanged after the close is not told again', w.sent.length === 2);
+  w.picks = 3;
+  w.menu(PICKING, true);
+  w.picks = 1;
+  w.menu(PICKING, false);
+  yes('P12 two picks that left with no event heard before the close are told as two',
+    w.sent.length === 3 && w.sent[2].message.count === 2);
+  w.menu(PICKING, true);
+  w.menu(PICKING, false);
+  yes('P13 a menu that shuts with every pick still carried tells nothing', w.sent.length === 3);
+}
+{
+  const w = rig();
+  w.picks = 1;
+  w.menu(PICKING, true);
+  w.picks = 0;
+  w.menu(PICKING, false);
+  yes('P14 with no locked reference pressed first, a close tells nothing', w.sent.length === 0);
 }
 
 // The server's copy of a reference this game drew has a local id that is

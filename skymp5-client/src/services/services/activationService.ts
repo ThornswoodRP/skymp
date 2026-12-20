@@ -37,10 +37,13 @@ export class ActivationService extends ClientListener {
         this.controller.on("menuOpen", (e) => {
             if (e.name === LOCKPICKING_MENU) {
                 this.lockpickingRefrId = this.pressedLockedRefrId;
+                this.lockpicksAtOpen = this.lockpicksCarried();
+                this.lockpicksTold = 0;
             }
         });
         this.controller.on("menuClose", (e) => {
             if (e.name === LOCKPICKING_MENU) {
+                this.tellUnheardBreaks();
                 this.lockpickingRefrId = 0;
             }
         });
@@ -145,17 +148,59 @@ export class ActivationService extends ClientListener {
         if (!e.baseObj || e.baseObj.getFormID() !== LOCKPICK || !(e.numItems > 0)) {
             return;
         }
+        this.tellBreaks(e.numItems);
+    }
+
+    /*
+      Breaking the last pick shuts the lockpicking menu, and the game can
+      send menuClose before the containerChanged for that pick, when the
+      menu is no longer open to count it (Thornswood #8598). The pack the
+      game holds already lacks the pick by then, and nothing else takes a
+      pick from it while the menu is open, so every pick it lost since the
+      menu opened and was not told is told now. A containerChanged that
+      comes after the close is not counted again.
+    */
+    private tellUnheardBreaks() {
+        if (!this.lockpickingRefrId || this.lockpicksAtOpen < 0) {
+            return;
+        }
+        const carried = this.lockpicksCarried();
+        if (carried < 0) {
+            return;
+        }
+        const unheard = this.lockpicksAtOpen - this.lockpicksTold - carried;
+        if (unheard > 0) {
+            this.tellBreaks(unheard);
+        }
+    }
+
+    private tellBreaks(count: number) {
+        this.lockpicksTold += count;
         this.controller.emitter.emit("sendMessage", {
-            message: { t: MsgType.BreakLockpick, refrId: this.lockpickingRefrId, count: e.numItems },
+            message: { t: MsgType.BreakLockpick, refrId: this.lockpickingRefrId, count },
             reliability: "reliable"
         });
-        logTrace(this, `Told the server`, e.numItems, `lockpick(s) broke on`, this.lockpickingRefrId.toString(16));
+        logTrace(this, `Told the server`, count, `lockpick(s) broke on`, this.lockpickingRefrId.toString(16));
+    }
+
+    // The picks in this character's pack, or -1 when the pack cannot be read.
+    private lockpicksCarried(): number {
+        try {
+            const pick = this.sp.Game.getFormEx(LOCKPICK);
+            const player = this.sp.Game.getPlayer();
+            return pick && player ? player.getItemCount(pick) : -1;
+        } catch (e) {
+            return -1;
+        }
     }
 
     // The locked reference this character last pressed, and the one whose
-    // lock the open lockpicking menu is working (Thornswood #9463).
+    // lock the open lockpicking menu is working, with the picks carried when
+    // it opened and the breaks told since (Thornswood #9463).
     private pressedLockedRefrId = 0;
     private lockpickingRefrId = 0;
+    private lockpicksAtOpen = -1;
+    private lockpicksTold = 0;
 
     private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
         const lastInvService = this.controller.lookupListener(LastInvService);
