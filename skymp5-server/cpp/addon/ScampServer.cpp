@@ -156,6 +156,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setNpcDifficultyTier", &ScampServer::SetNpcDifficultyTier),
       InstanceMethod("getCombatRuleOverrides", &ScampServer::GetCombatRuleOverrides),
       InstanceMethod("setCombatRuleOverrides", &ScampServer::SetCombatRuleOverrides),
+      InstanceMethod("supportsPlayerBaseMovement", &ScampServer::SupportsPlayerBaseMovement),
       InstanceMethod("getPlayerBaseCatalog", &ScampServer::GetPlayerBaseCatalog),
       InstanceMethod("setPlayerBaseOverrides", &ScampServer::SetPlayerBaseOverrides),
       InstanceMethod("getPlayerBaseValues", &ScampServer::GetPlayerBaseValues),
@@ -176,6 +177,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getNavmeshRecords", &ScampServer::GetNavmeshRecords),
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
+      InstanceMethod("supportsMountAuthority", &ScampServer::SupportsMountAuthority),
       InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
@@ -2195,6 +2197,7 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
       pos, angle, static_cast<float>(speed));
     return info.Env().Undefined();
@@ -2233,6 +2236,7 @@ Napi::Value ScampServer::StopNpcMovement(const Napi::CallbackInfo& info)
 {
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).StopServerMovement();
     return info.Env().Undefined();
   } catch (const std::exception& e) {
@@ -2305,6 +2309,11 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
+}
+
+Napi::Value ScampServer::SupportsMountAuthority(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
 }
 
 Napi::Value ScampServer::SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info)

@@ -18,6 +18,7 @@ import { ModelApplyUtils } from "./modelApplyUtils";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
+import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
 export interface ScreenResolution {
@@ -747,8 +748,18 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone,
-              !model.serverNpcHealth, !!model.serverNpcHealth);
+            // A rider attached to a horse already has an engine transform,
+            // and the owner's game drives its own mounted horse locally.
+            let mountedLocally = false;
+            if (model.thornswoodMount || model.thornswoodRider) {
+              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
+                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
+            }
+            if (!mountedLocally) {
+              applyMovement(refr, model.movement, !!model.isMyClone,
+                !model.serverNpcHealth, !!model.serverNpcHealth);
+            }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);

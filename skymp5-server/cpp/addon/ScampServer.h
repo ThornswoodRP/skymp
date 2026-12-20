@@ -97,6 +97,7 @@ public:
   // CraftingEditorApi.cpp).
   Napi::Value GetCombatRuleOverrides(const Napi::CallbackInfo& info);
   Napi::Value SetCombatRuleOverrides(const Napi::CallbackInfo& info);
+  Napi::Value SupportsPlayerBaseMovement(const Napi::CallbackInfo& info);
   Napi::Value GetPlayerBaseCatalog(const Napi::CallbackInfo& info);
   Napi::Value SetPlayerBaseOverrides(const Napi::CallbackInfo& info);
   Napi::Value GetPlayerBaseValues(const Napi::CallbackInfo& info);
@@ -117,6 +118,7 @@ public:
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
+  Napi::Value SupportsMountAuthority(const Napi::CallbackInfo& info);
   Napi::Value SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
