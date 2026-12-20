@@ -199,6 +199,7 @@ TEST_CASE("Movement sent before a teleport is carried out is not answered",
 TEST_CASE("Rejected client movements never reach observing peers", "[MovementValidation]")
 {
   PartOne server;
+  server.worldState.espmFiles = espm::LoadOrder::FullPlugins({ "Skyrim.esm" });
   for (unsigned user : { 0u, 1u }) {
     DoConnect(server, user);
     server.CreateActor(0xff000010 + user, { 10, 20, 30 }, 0, 0x3c);

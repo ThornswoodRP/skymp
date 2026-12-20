@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -57,6 +58,8 @@ struct UpdateMovementMessage
     uint32_t worldOrCell = 0;
     std::array<float, 3> pos{ 0, 0, 0 };
     std::array<float, 3> rot{ 0, 0, 0 };
+    float direction = 0, healthPercentage = 0, speed = 0;
+    std::optional<std::array<float, 3>> lookAt;
     std::string runMode = "Standing";
     bool isInJumpState = false;
     bool isSneaking = false;
