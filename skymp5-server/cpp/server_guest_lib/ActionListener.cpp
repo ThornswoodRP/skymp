@@ -1231,6 +1231,25 @@ void ActionListener::OnOpenLock(const RawMessageData& rawMsgData,
   target->OpenLock(*ac);
 }
 
+void ActionListener::OnBreakLockpick(const RawMessageData& rawMsgData,
+                                     const BreakLockpickMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error(
+      "ActionListener::OnBreakLockpick - no actor for user {}",
+      rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnBreakLockpick {:x} - no "
+                        "reference {:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->BreakLockpicks(*ac, msg.count);
+}
+
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                        const FinishSpSnippetMessage& msg)
 {

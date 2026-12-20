@@ -1,4 +1,4 @@
-import { ActivateEvent, Actor, Form, FormType, LockChangedEvent } from "skyrimPlatform";
+import { ActivateEvent, Actor, ContainerChangedEvent, Form, FormType, LockChangedEvent } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { MsgType } from "../../messages";
 import { getInventory } from "../../sync/inventory";
@@ -12,6 +12,10 @@ import { ConnectionMessage } from "../events/connectionMessage";
 import { CustomPacketMessage } from "../messages/customPacketMessage";
 import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 import { ServerLocks } from "../../view/serverLocks";
+
+// Skyrim's lockpicking game, and the Lockpick in Skyrim.esm.
+const LOCKPICKING_MENU = "Lockpicking Menu";
+const LOCKPICK = 0xa;
 
 export class ActivationService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
@@ -30,6 +34,17 @@ export class ActivationService extends ClientListener {
             return true;
         };
         this.controller.on("lockChanged", (e) => this.onLockChanged(e));
+        this.controller.on("menuOpen", (e) => {
+            if (e.name === LOCKPICKING_MENU) {
+                this.lockpickingRefrId = this.pressedLockedRefrId;
+            }
+        });
+        this.controller.on("menuClose", (e) => {
+            if (e.name === LOCKPICKING_MENU) {
+                this.lockpickingRefrId = 0;
+            }
+        });
+        this.controller.on("containerChanged", (e) => this.onContainerChanged(e));
         this.controller.emitter.on("customPacketMessage", (e) => this.onCustomPacketMessage(e));
     }
 
@@ -107,6 +122,41 @@ export class ActivationService extends ClientListener {
         logTrace(this, `Told the server the lock on`, refrId.toString(16), `opened here`);
     }
 
+    /*
+      THORNSWOOD (Thornswood #9463). A lockpick that breaks in Skyrim's
+      lockpicking game leaves this pack with no container to go to, and the
+      server, which owns the pack, never heard of it: its next inventory
+      handed the pick back, so picks never ran out. The server is told, with
+      the reference whose lock was being worked, and takes the pick from its
+      own copy.
+
+      Only while the lockpicking menu is open: the game is in menu mode then,
+      and the server's inventory is never applied in menu mode
+      (remoteServer), so a pick that leaves the pack in it is one that broke
+      and not one the server took.
+    */
+    private onContainerChanged(e: ContainerChangedEvent) {
+        if (!this.lockpickingRefrId || !this.sp.Ui.isMenuOpen(LOCKPICKING_MENU)) {
+            return;
+        }
+        if (!e.oldContainer || e.oldContainer.getFormID() !== 0x14 || e.newContainer) {
+            return;
+        }
+        if (!e.baseObj || e.baseObj.getFormID() !== LOCKPICK || !(e.numItems > 0)) {
+            return;
+        }
+        this.controller.emitter.emit("sendMessage", {
+            message: { t: MsgType.BreakLockpick, refrId: this.lockpickingRefrId, count: e.numItems },
+            reliability: "reliable"
+        });
+        logTrace(this, `Told the server`, e.numItems, `lockpick(s) broke on`, this.lockpickingRefrId.toString(16));
+    }
+
+    // The locked reference this character last pressed, and the one whose
+    // lock the open lockpicking menu is working (Thornswood #9463).
+    private pressedLockedRefrId = 0;
+    private lockpickingRefrId = 0;
+
     private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
         const lastInvService = this.controller.lookupListener(LastInvService);
         lastInvService.lastInv = getInventory(this.sp.Game.getPlayer() as Actor);
@@ -180,6 +230,9 @@ export class ActivationService extends ClientListener {
         */
         const latched = ServerLocks.latched(e.target.getFormID(), target);
         if (e.target.isLocked() && !latched) {
+            if (e.caster.getFormID() === 0x14) {
+                this.pressedLockedRefrId = target;
+            }
             logTrace(this, "Not announcing a locked reference; Skyrim has it until it is open");
             return;
         }

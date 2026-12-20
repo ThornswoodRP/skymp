@@ -62,6 +62,11 @@ public:
   virtual void OnOpenLock(const RawMessageData& rawMsgData,
                           const OpenLockMessage& msg);
 
+  // THORNSWOOD (Thornswood #9463). Lockpicks broke in the person's
+  // lockpicking game; the server takes them from its copy of the pack.
+  virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
+                               const BreakLockpickMessage& msg);
+
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);
 

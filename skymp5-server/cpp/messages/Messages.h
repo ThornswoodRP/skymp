@@ -1,6 +1,7 @@
 #pragma once
 #include "ActivateMessage.h"
 #include "ArrowLandedMessage.h"
+#include "BreakLockpickMessage.h"
 #include "ChangeValuesMessage.h"
 #include "ConsoleCommandMessage.h"
 #include "CraftItemMessage.h"
@@ -62,6 +63,7 @@
   REGISTER_MESSAGE(PlayerBowShotMessage)                                      \
   REGISTER_MESSAGE(ArrowLandedMessage)                                        \
   REGISTER_MESSAGE(OpenLockMessage)                                           \
+  REGISTER_MESSAGE(BreakLockpickMessage)                                      \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \
   REGISTER_MESSAGE(SetRaceMenuOpenMessage)                                    \
