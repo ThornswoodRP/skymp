@@ -438,6 +438,14 @@ public:
   // never shuts them in. Kept on this half, not on the pair, and saved.
   // HasLockLatch is false for a door that does not teleport, which is one
   // door from both sides.
+  //
+  // The plugins latch a half too (Thornswood #9550): a lock a plugin places
+  // on one half of a load door (REFR XLOC, never on both halves) is that
+  // side's, so the half with no lock of its own is latched while the pair's
+  // lock is still as the plugin placed it. A barred door lets people out
+  // from inside and stays barred outside, and a locked house lets out
+  // whoever is in it. Once the server turns the lock (a pick, a key, a
+  // script, the gamemode's claimed building) only SetLockLatch latches.
   void SetLockLatch(bool latch);
   bool HasLockLatch() const;
 
@@ -644,13 +652,18 @@ private:
     int32_t level = 0;
     uint32_t key = 0;
     uint32_t holderId = 0;
+    // The server turned it (MpChangeFormREFR::isLocked is set): it is no
+    // longer only the lock the plugin placed.
+    bool turned = false;
   };
   LockState OwnLock() const;
   LockState PartnerLock() const;
   LockState ReadLock() const;
   MpObjectReference& LockHolder();
   MpObjectReference* LoadedLockPartner() const;
+  bool HasPluginLatch() const;
   void SendLockProperty();
+  void SendLockLatchProperty();
   void SendLockPropertyTo(MpActor& actor);
   std::string LockPropertyDump() const;
 
