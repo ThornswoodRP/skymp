@@ -6,6 +6,7 @@ Napi::Value GetVersion(const Napi::CallbackInfo& info);
 Napi::Value CreateClient(const Napi::CallbackInfo& info);
 Napi::Value DestroyClient(const Napi::CallbackInfo& info);
 Napi::Value IsConnected(const Napi::CallbackInfo& info);
+Napi::Value WorldEntered(const Napi::CallbackInfo& info);
 Napi::Value Tick(const Napi::CallbackInfo& info);
 Napi::Value Send(const Napi::CallbackInfo& info);
 Napi::Value SendRaw(const Napi::CallbackInfo& args);
@@ -29,6 +30,9 @@ inline void Register(Napi::Env env, Napi::Object& exports)
   mpClientPlugin.Set(
     "isConnected",
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(IsConnected)));
+  mpClientPlugin.Set(
+    "worldEntered",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(WorldEntered)));
   mpClientPlugin.Set(
     "tick", Napi::Function::New(env, NapiHelper::WrapCppExceptions(Tick)));
   mpClientPlugin.Set(

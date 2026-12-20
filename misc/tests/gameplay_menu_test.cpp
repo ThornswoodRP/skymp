@@ -445,6 +445,22 @@ int main()
   cold.Request(false); // destroyed before any live world existed
   cold.Loaded(true); // NewGame before another owner pass
   CHECK(!cold.Eligible(true, false));
+  // Thornswood #9522: a character brought back from the main menu by a
+  // move. Leaving closes the connection and quits to the title; the pick
+  // connects again and the client moves the character in with no load.
+  P::World moved;
+  moved.Request(true);
+  moved.Loaded(true);
+  CHECK(moved.Eligible(true, false));
+  moved.Request(false);
+  moved.Title();
+  moved.Request(true);
+  CHECK(!moved.Eligible(true, true));
+  CHECK(!moved.Eligible(true, false)); // no load follows a move: not live alone
+  moved.Loaded(true); // mpClientPlugin.worldEntered on the arrival
+  CHECK(moved.Eligible(true, false));
+  moved.Loaded(true); // a second arrival on the same connection changes nothing
+  CHECK(moved.Eligible(true, false));
   Thunks();
   CHECK(!P::PostLoadSucceeded(nullptr));
   std::printf("checking SKSE PostLoad success encoded as pointer value 1\n");
