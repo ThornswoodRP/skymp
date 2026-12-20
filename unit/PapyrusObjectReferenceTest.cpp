@@ -472,13 +472,13 @@ TEST_CASE("Dynamic ferry deck pose reaches riders and later observers", "[FerryD
   }
   auto deck = std::make_unique<MpObjectReference>(
     LocationalData{ { 100, 200, 30 }, {}, FormDesc::Tamriel() },
-    server.CreateFormCallbacks(), 0x7e8c9, "STAT");
+    server.CreateFormCallbacks(), 0xe87, "STAT");
   deck->PrepareFerryDeck(marker);
   server.worldState.AddForm(std::move(deck), 0xff000100);
   auto& ref = server.worldState.GetFormAt<MpObjectReference>(0xff000100);
   REQUIRE(ref.IsDisabled());
   REQUIRE(server.worldState.FindFerryDeck(ref.GetBaseId(), marker) == ref.GetFormId());
-  REQUIRE_THROWS(server.worldState.FindFerryDeck(0x7e8c8, marker));
+  REQUIRE_THROWS(server.worldState.FindFerryDeck(0xe88, marker));
   REQUIRE_THROWS(ref.MoveFerryDeck(marker, { 110, 210, 30 }, 90));
   REQUIRE_THROWS(ref.SetPropertyValueDump(MpObjectReference::kFerryDeckMarker,
                                          "null", false, false));

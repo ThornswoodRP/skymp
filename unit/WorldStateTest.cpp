@@ -64,7 +64,7 @@ TEST_CASE("Staged furniture stays disabled through a save and reload",
 TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
 {
   constexpr auto marker = "12345678-1234-1234-1234-123456789abc";
-  constexpr uint32_t base = 0x7e8c9;
+  constexpr uint32_t base = 0xe87; // measured STAT in Skyrim.esm
   PartOne first;
   first.AttachEspm(&GetEspmLoader());
   auto object = std::make_unique<MpObjectReference>(
