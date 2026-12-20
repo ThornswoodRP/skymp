@@ -155,7 +155,9 @@ public:
     }
     if (event->menuName == RE::LoadingMenu::MENU_NAME) {
       BrowserApiTilted::OnLoadingMenu(event->opening);
-      if (event->opening) CameraApi::ClearLoadedObservation(false);
+    }
+    if (event->menuName == RE::LoadingMenu::MENU_NAME && event->opening) {
+      CameraApi::ClearLoadedObservation(false);
     } else if (event->menuName == RE::CursorMenu::MENU_NAME) {
       LogCursor(event->opening ? "Cursor Menu opening"
                                : "Cursor Menu closing");
@@ -172,6 +174,7 @@ public:
       // The paused title may never deliver the normal Papyrus menu event.
       if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
         EventHandler::SendSimpleEventOnTick("mainMenuOpened");
+        CameraApi::ClearRoomCamera(false);
         CameraApi::ClearCharacterPortrait(false);
         CameraApi::ClearLoadedObservation(false);
       }

@@ -450,6 +450,7 @@ private:
 
   void ClearState()
   {
+    CameraApi::ClearRoomCamera();
     CameraApi::ClearCharacterPortrait();
     CameraApi::ClearLoadedObservation();
     playerWoodChopSink.Clear();
