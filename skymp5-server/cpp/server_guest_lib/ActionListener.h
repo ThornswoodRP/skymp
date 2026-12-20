@@ -26,6 +26,9 @@ public:
       std::make_shared<SweetHidePlayerNamesService>(partOne_);
   }
 
+  // Sends the moves queued in this network pump (Thornswood #9058).
+  void FlushMoveRelays();
+
   virtual void OnCustomPacket(const RawMessageData& rawMsgData,
                               const CustomPacketMessage& msg);
 

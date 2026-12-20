@@ -46,7 +46,7 @@ uint32_t StaffEnchantment(PartOne& partOne)
   return staff.ToGlobalId(local);
 }
 
-nlohmann::json CastMessage(uint32_t spell, int32_t castingSource)
+nlohmann::json StaffCastMessage(uint32_t spell, int32_t castingSource)
 {
   nlohmann::json data = { { "caster", 0x14 },
                           { "target", 0 },
@@ -63,14 +63,7 @@ nlohmann::json CastMessage(uint32_t spell, int32_t castingSource)
   return nlohmann::json{ { "t", MsgType::SpellCast }, { "data", data } };
 }
 
-nlohmann::json NordAppearance()
-{
-  auto data = jAppearance["data"];
-  data["raceId"] = 0x13746; // NordRace, Skyrim.esm
-  return data;
-}
-
-struct Heard
+struct StaffHeard
 {
   int casts = 0;
   std::string args;
@@ -81,7 +74,7 @@ struct Heard
 // `castingSource`; a neighbour on user 1 stands beside them. The caster's
 // spell list is the server's own (authoritative) and holds nothing, so no
 // spell of theirs could pass for the cast.
-Heard Cast(uint32_t weapon, Inventory::Worn hand, uint32_t spell,
+StaffHeard CastHolding(uint32_t weapon, Inventory::Worn hand, uint32_t spell,
            int32_t castingSource)
 {
   PartOne& partOne = GetPartOne();
@@ -109,9 +102,9 @@ Heard Cast(uint32_t weapon, Inventory::Worn hand, uint32_t spell,
   caster.SetEquipment(eq);
 
   partOne.Messages().clear();
-  DoMessage(partOne, 0, CastMessage(spell, castingSource));
+  DoMessage(partOne, 0, StaffCastMessage(spell, castingSource));
 
-  Heard heard;
+  StaffHeard heard;
   heard.casts = listener->heard;
   heard.args = listener->args;
   heard.neighbourSawIt = std::any_of(
@@ -135,12 +128,12 @@ TEST_CASE("A staff's cast from the hand that holds it reaches the server",
   const auto enchantment = StaffEnchantment(partOne);
 
   const auto right =
-    Cast(kSanguineRose, Inventory::Worn::Right, enchantment, 1);
+    CastHolding(kSanguineRose, Inventory::Worn::Right, enchantment, 1);
   REQUIRE(right.casts == 1);
   REQUIRE(right.args == fmt::format("[{},{},{}]", kCaster, enchantment, 1));
   REQUIRE(right.neighbourSawIt);
 
-  const auto left = Cast(kSanguineRose, Inventory::Worn::Left, enchantment, 0);
+  const auto left = CastHolding(kSanguineRose, Inventory::Worn::Left, enchantment, 0);
   REQUIRE(left.casts == 1);
   REQUIRE(left.neighbourSawIt);
 }
@@ -154,17 +147,17 @@ TEST_CASE("A staff's enchantment cast from a hand that does not hold it is "
 
   // The staff is in the left hand; the cast says the right.
   const auto otherHand =
-    Cast(kSanguineRose, Inventory::Worn::Left, enchantment, 1);
+    CastHolding(kSanguineRose, Inventory::Worn::Left, enchantment, 1);
   REQUIRE(otherHand.casts == 0);
   REQUIRE(!otherHand.neighbourSawIt);
 
   // A sword in the casting hand casts no staff's enchantment.
-  const auto sword = Cast(kIronSword, Inventory::Worn::Right, enchantment, 1);
+  const auto sword = CastHolding(kIronSword, Inventory::Worn::Right, enchantment, 1);
   REQUIRE(sword.casts == 0);
   REQUIRE(!sword.neighbourSawIt);
 
   // Not from the voice or an instant source, staff in hand or not.
   const auto voice =
-    Cast(kSanguineRose, Inventory::Worn::Right, enchantment, 2);
+    CastHolding(kSanguineRose, Inventory::Worn::Right, enchantment, 2);
   REQUIRE(voice.casts == 0);
 }

@@ -133,6 +133,9 @@ public:
   float GetTotalItemWeight() const;
   std::chrono::system_clock::duration GetRelootTime() const;
   bool GetAnimationVariableBool(const char* name) const;
+  // The same without looking the name up (Thornswood #9058: read once for
+  // every person a move is relayed to).
+  bool GetAnimationVariableBool(AnimationVariableBool variable) const;
   bool IsPointInsidePrimitive(const NiPoint3& point) const;
   bool HasPrimitive() const;
   // THORNSWOOD (Thornswood #9022). How many references stand inside this
