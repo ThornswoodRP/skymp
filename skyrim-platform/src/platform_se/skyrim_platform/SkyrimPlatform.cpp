@@ -19,6 +19,7 @@
 #include "InventoryApi.h"
 #include "CraftingEditorApi.h"
 #include "DungeonGeometryApi.h"
+#include "MapCenterApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
 #include "ScriptCallApi.h"
@@ -383,6 +384,7 @@ private:
       // walkthrough check.
       CraftingEditorApi::Register(env, e);
       DungeonGeometryApi::Register(env, e);
+      MapCenterApi::Register(env, e);
       BookTextApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
