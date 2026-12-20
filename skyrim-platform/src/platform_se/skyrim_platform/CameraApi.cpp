@@ -385,7 +385,7 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
   // The interior editor and portrait never own the camera at the same time.
   if (roomCamera) return answer("unavailable");
   // The pinned third-person state layout describes SE/AE, not VR.
-  if (REL::Module::IsVR() || loadedObservationActive()) return answer("unavailable");
+  if (REL::Module::IsVR()) return answer("unavailable");
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* actor = RE::PlayerCharacter::GetSingleton();
   if (!SafePortrait(camera, actor)) {
@@ -638,7 +638,7 @@ Napi::Value CameraApi::SetExperimentalRoomCamera(const Napi::CallbackInfo& info)
     return answer("closed");
   }
   // The camera-state offsets describe desktop SE/AE only.
-  if (REL::Module::IsVR() || portrait) return answer("unavailable");
+  if (REL::Module::IsVR() || portrait || loadedObservationActive()) return answer("unavailable");
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* actor = RE::PlayerCharacter::GetSingleton();
   CheckRoomCamera();
