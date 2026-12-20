@@ -509,7 +509,7 @@ TEST_CASE("Detached observation restores the same owner without changing gamepla
   REQUIRE(partOne.Messages().size()>=2);
   const auto barrier=nlohmann::json::parse(partOne.Messages()[0].j["contentJsonDump"].get<std::string>());
   REQUIRE(barrier["customPacketType"]=="thornswoodObservationRestore");
-  REQUIRE(partOne.Messages()[1].j["isMe"]==true);
+  REQUIRE(std::any_of(partOne.Messages().begin(),partOne.Messages().end(),[](const auto& message){return message.j.value("isMe",false); }));
   DoMessage(partOne,0,movement);
   REQUIRE(owner.GetPos()==origin);
   DoMessage(partOne,1,receipt("thornswoodObservationRestoreReady",session));

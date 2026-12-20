@@ -491,6 +491,13 @@ bool PartOne::RestoreObservationFromClient(Networking::UserId userId, std::strin
   // Reliable barrier. The original connection and subscriptions remain the
   // same. Replay their current public views and the owner's full private view.
   SendObservationPacket(userId,{{"customPacketType","thornswoodObservationRestore"},{"session",row.session}},true);
+  GameClockMessage clock;
+  clock.unixMs=static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  clock.rate=worldState.gameClock.Get().rate;
+  GetSendTarget().Send(userId,clock,true);
+  if(!pImpl->updateGamemodeDataMsg.empty())GetSendTarget().Send(userId,
+      reinterpret_cast<Networking::PacketData>(pImpl->updateGamemodeDataMsg.data()),
+      pImpl->updateGamemodeDataMsg.size(),true);
   const auto emitters=owner->GetEmitters();
   pImpl->onSubscribe(pImpl->sendTarget.get(),owner,owner);
   for(auto* emitter:emitters)if(emitter!=owner)pImpl->onSubscribe(pImpl->sendTarget.get(),emitter,owner);

@@ -3,6 +3,7 @@ import { CombinedController, Sp } from "../services/clientListener";
 import { LoadGameService } from "../services/loadGameService";
 import { RemoteServer } from "../services/remoteServer";
 import { NetworkingService } from "../services/networkingService";
+import { TimeService } from "../services/timeService";
 import { WorldCleanerService } from "../services/worldCleanerService";
 import { WorldView } from "../../view/worldView";
 import { applyAppearance } from "../../sync/appearance";
@@ -120,7 +121,7 @@ export class DetachedObservationRenderer {
         this.phase="loading";this.loadInFlight=true;this.since=Date.now();globals.__thornswoodObservationStage="loading";
         try {
             this.controller.lookupListener(LoadGameService).loadGame(target.pos,target.rot,frame.world,undefined,mods,
-                {hours:12,minutes:0,seconds:0},{entries:[]},lights);
+                {hours:this.controller.lookupListener(TimeService).getTime()?.newGameHourValue??12,minutes:0,seconds:0},{entries:[]},lights);
         } catch(e){this.loadInFlight=false;this.closePending=true;delete globals.__thornswoodLoadRefused;throw e;}
     }
     private paint(frame:ObservationFrame,pc:Actor){
