@@ -42,6 +42,8 @@ public:
   Napi::Value WritePrivateEconomyLedger(const Napi::CallbackInfo& info);
   Napi::Value WriteFileWhole(const Napi::CallbackInfo& info);
   Napi::Value Tick(const Napi::CallbackInfo& info);
+  Napi::Value GetRealmClock(const Napi::CallbackInfo& info);
+  Napi::Value SetRealmClock(const Napi::CallbackInfo& info);
   Napi::Value On(const Napi::CallbackInfo& info);
   Napi::Value CreateActor(const Napi::CallbackInfo& info);
   Napi::Value SetUserActor(const Napi::CallbackInfo& info);
@@ -95,6 +97,9 @@ public:
   // CraftingEditorApi.cpp).
   Napi::Value GetCombatRuleOverrides(const Napi::CallbackInfo& info);
   Napi::Value SetCombatRuleOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetPlayerBaseCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetPlayerBaseOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetPlayerBaseValues(const Napi::CallbackInfo& info);
   Napi::Value GetSpellDamageCatalog(const Napi::CallbackInfo& info);
   Napi::Value SetSpellDamageOverrides(const Napi::CallbackInfo& info);
   Napi::Value GetEquipmentBaseCatalog(const Napi::CallbackInfo& info);

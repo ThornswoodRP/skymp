@@ -66,6 +66,24 @@ int main()
   CHECK(!GlobalValue(0x3a, monday, v)); // TimeScale
   CHECK(!GlobalValue(0x216a9, monday, v));
 
+  // Rate changes affect the realm's game time, never the real anchor. Each
+  // world clock is independent and a restored anchor gives the same answer.
+  RealmClock firstWorld, secondWorld;
+  const auto real = Ms(1796643960), game = real + 2 * 60 * 60 * 1000;
+  RealmClock::Settings settings{ real, game, 20 };
+  firstWorld.Set(settings);
+  CHECK(firstWorld.AtRealMs(real) == game);
+  CHECK(firstWorld.AtRealMs(real + 60000) == game + 1200000);
+  CHECK(firstWorld.AtRealMs(real - 60000) == game);
+  CHECK(secondWorld.AtRealMs(real + 60000) == real + 60000);
+  secondWorld.Set(settings);
+  CHECK(secondWorld.AtRealMs(real + 3600000) == firstWorld.AtRealMs(real + 3600000));
+  CHECK(!RealmClock::Valid({ real, game, 0 }));
+  CHECK(!RealmClock::Valid({ real, game, 61 }));
+  CHECK(!RealmClock::Valid({ 0, game, 1 }));
+  firstWorld.Set({});
+  CHECK(firstWorld.AtRealMs(real) == real);
+
   if (failed) {
     std::printf("%d failed\n", failed);
     return 1;
