@@ -92,9 +92,12 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("attachSaveStorage", &ScampServer::AttachSaveStorage),
       InstanceMethod("completeSavesForShutdown", &ScampServer::CompleteSavesForShutdown),
       InstanceMethod("validateInventoryTransaction", &ScampServer::ValidateInventoryTransaction),
+      InstanceMethod("validateInventoryAdmission", &ScampServer::ValidateInventoryAdmission),
       InstanceMethod("writePrivateEconomyLedger", &ScampServer::WritePrivateEconomyLedger),
       InstanceMethod("writeFileWhole", &ScampServer::WriteFileWhole),
       InstanceMethod("tick", &ScampServer::Tick),
+      InstanceMethod("getRealmClock", &ScampServer::GetRealmClock),
+      InstanceMethod("setRealmClock", &ScampServer::SetRealmClock),
       InstanceMethod("on", &ScampServer::On),
       InstanceMethod("createActor", &ScampServer::CreateActor),
       InstanceMethod("setUserActor", &ScampServer::SetUserActor),
@@ -151,6 +154,12 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("prepareNpcLoad", &ScampServer::PrepareNpcLoad),
       InstanceMethod("setNpcServerControlled", &ScampServer::SetNpcServerControlled),
       InstanceMethod("setNpcDifficultyTier", &ScampServer::SetNpcDifficultyTier),
+      InstanceMethod("getCombatRuleOverrides", &ScampServer::GetCombatRuleOverrides),
+      InstanceMethod("setCombatRuleOverrides", &ScampServer::SetCombatRuleOverrides),
+      InstanceMethod("supportsPlayerBaseMovement", &ScampServer::SupportsPlayerBaseMovement),
+      InstanceMethod("getPlayerBaseCatalog", &ScampServer::GetPlayerBaseCatalog),
+      InstanceMethod("setPlayerBaseOverrides", &ScampServer::SetPlayerBaseOverrides),
+      InstanceMethod("getPlayerBaseValues", &ScampServer::GetPlayerBaseValues),
       InstanceMethod("getSpellDamageCatalog", &ScampServer::GetSpellDamageCatalog),
       InstanceMethod("setSpellDamageOverrides", &ScampServer::SetSpellDamageOverrides),
       InstanceMethod("getEquipmentBaseCatalog", &ScampServer::GetEquipmentBaseCatalog),
@@ -171,6 +180,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("beginObservation", &ScampServer::BeginObservation),
       InstanceMethod("renewObservation", &ScampServer::RenewObservation),
       InstanceMethod("endObservation", &ScampServer::EndObservation),
+      InstanceMethod("supportsMountAuthority", &ScampServer::SupportsMountAuthority),
+      InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -735,6 +746,22 @@ Napi::Value ScampServer::ValidateInventoryTransaction(const Napi::CallbackInfo& 
     return Napi::Boolean::New(info.Env(), true);
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::ValidateInventoryAdmission(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = InventoryActorId(info[0]);
+    const auto runtime = partOne->worldState.GetFormAt<MpActor>(id).GetRuntimeIdentity();
+    const auto inventory = InventorySnapshot(info[1]);
+    MpObjectReference::ValidateTransactionInventory(inventory);
+    auto& actor = partOne->worldState.GetFormAt<MpActor>(id);
+    if (!actor.HasRuntimeIdentity(runtime)) return Napi::Boolean::New(info.Env(), false);
+    actor.CheckInventoryAdmission(inventory);
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
   }
 }
 
@@ -2116,6 +2143,37 @@ Napi::Value ScampServer::SetNpcServerControlled(const Napi::CallbackInfo& info)
   }
 }
 
+Napi::Value ScampServer::GetRealmClock(const Napi::CallbackInfo& info)
+{
+  const auto& clock = partOne->worldState.gameClock;
+  const auto real = GameClock::RealmClock::RealNowMs();
+  auto result = Napi::Object::New(info.Env());
+  result.Set("realMs", static_cast<double>(real));
+  result.Set("gameMs", static_cast<double>(clock.AtRealMs(real)));
+  result.Set("rate", clock.Get().rate);
+  return result;
+}
+
+Napi::Value ScampServer::SetRealmClock(const Napi::CallbackInfo& info)
+{
+  try {
+    if (info.Length() != 3 || !info[0].IsNumber() || !info[1].IsNumber() || !info[2].IsNumber())
+      throw std::invalid_argument("Realm clock requires real/game milliseconds and a rate");
+    const auto real = info[0].As<Napi::Number>().DoubleValue();
+    const auto game = info[1].As<Napi::Number>().DoubleValue();
+    const auto rate = info[2].As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(real) || !std::isfinite(game) || !std::isfinite(rate) ||
+        std::trunc(real) != real || std::trunc(game) != game || std::trunc(rate) != rate ||
+        real < 0 || real > GameClock::RealmClock::kMaxAnchorMs ||
+        game < 0 || game > GameClock::RealmClock::kMaxAnchorMs || rate < 1 || rate > 60)
+      throw std::invalid_argument("Invalid realm clock numbers");
+    partOne->SetRealmClock({static_cast<int64_t>(real), static_cast<int64_t>(game), static_cast<uint32_t>(rate)});
+    return info.Env().Undefined();
+  } catch(const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
 Napi::Value ScampServer::SetNpcDifficultyTier(const Napi::CallbackInfo& info)
 {
   try {
@@ -2142,6 +2200,7 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
       pos, angle, static_cast<float>(speed));
     return info.Env().Undefined();
@@ -2180,6 +2239,7 @@ Napi::Value ScampServer::StopNpcMovement(const Napi::CallbackInfo& info)
 {
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).StopServerMovement();
     return info.Env().Undefined();
   } catch (const std::exception& e) {
@@ -2284,6 +2344,16 @@ Napi::Value ScampServer::EndObservation(const Napi::CallbackInfo& info)
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }
+}
+
+Napi::Value ScampServer::SupportsMountAuthority(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
+Napi::Value ScampServer::SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
 }
 
 Napi::Value ScampServer::GetActorRuntimeIdentity(const Napi::CallbackInfo& info)

@@ -197,9 +197,17 @@ struct PartOneSendTargetWrapper
   }
 };
 
+// The replay contains no mount reservation; native MountAuthorityTest
+// covers the active horse and rider path separately.
+struct MountAuthority
+{
+  void UpdateHorse(struct PartOne&, MpActor&, const UpdateMovementMessage&) {}
+};
+
 struct PartOne
 {
   ServerState serverState;
+  MountAuthority mounts;
   WorldState worldState;
   PartOneSendTargetWrapper sendTarget;
   PartOneSendTargetWrapper& GetSendTarget() { return sendTarget; }
@@ -215,6 +223,12 @@ bool IsReturnFromUnderTheWorld(Args&&...)
 {
   return false;
 }
+}
+
+// This historical replay has neither equipped armour nor plugin water.
+// The real WorldWaterTest exercises that independent server movement rule.
+namespace HeavyArmourSwimming {
+inline void Reconcile(MpActor&, uint32_t, const NiPoint3&) {}
 }
 
 #include "MovementValidationUnderTest.inc"

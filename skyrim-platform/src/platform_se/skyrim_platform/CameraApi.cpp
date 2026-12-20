@@ -1,5 +1,10 @@
 #include "CameraApi.h"
 #include "CameraFov.h"
+#include "BrowserApi.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <optional>
 #include "InvalidArgumentException.h"
 #include "NullPointerException.h"
 
@@ -76,4 +81,162 @@ Napi::Value CameraApi::SetCameraFov(const Napi::CallbackInfo& info)
   camera->worldFOV = static_cast<float>(worldFov);
   camera->firstPersonFOV = static_cast<float>(firstPersonFov);
   return info.Env().Undefined();
+}
+
+namespace {
+using Clock = std::chrono::steady_clock;
+constexpr float kPi = 3.14159265358979323846f;
+struct PortraitSnapshot
+{
+  RE::PlayerCharacter* actor;
+  RE::TESObjectCELL* cell;
+  RE::NiAVObject* model;
+  RE::ThirdPersonState* third;
+  bool firstPerson;
+  bool autoVanity;
+  bool freeRotation;
+  RE::NiPoint2 rotation;
+  RE::NiPoint3 offsetExpected;
+  RE::NiPoint3 offsetActual;
+  float targetYaw;
+  float currentYaw;
+  float targetZoom;
+  float currentZoom;
+  float savedZoom;
+  float pitchZoom;
+  Clock::time_point began;
+  bool live = false;
+  Clock::time_point refreshed = Clock::now();
+};
+std::optional<PortraitSnapshot> portrait;
+
+RE::ThirdPersonState* ThirdPerson(RE::PlayerCamera* camera)
+{
+  if (!camera) return nullptr;
+  return static_cast<RE::ThirdPersonState*>(camera->cameraStates[RE::CameraState::kThirdPerson].get());
+}
+
+bool SameScene(RE::PlayerCharacter* actor)
+{
+  return portrait && actor == portrait->actor && actor &&
+    actor->GetParentCell() == portrait->cell;
+}
+
+bool SafePortrait(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
+{
+  auto ui = RE::UI::GetSingleton();
+  return camera && actor && ui && actor->Get3D() && actor->GetParentCell() &&
+    !ui->IsMenuOpen("Main Menu") && !ui->IsMenuOpen("Loading Menu") &&
+    !ui->IsMenuOpen("RaceSex Menu") && !actor->IsDead() && !actor->IsInCombat() &&
+    !actor->AsActorState()->IsWeaponDrawn() && camera->cameraTarget.get().get() == actor &&
+    BrowserApi::HasInputFocus();
+}
+}
+
+// The lease restores only fields the portrait owns. It never writes actor
+// position, facing, rotation, input flags, camera target or gameplay FOV.
+void CameraApi::ClearCharacterPortrait(bool restoreMode)
+{
+  if (!portrait) return;
+  const auto saved = *portrait;
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  const bool same = actor && actor == saved.actor && camera && ThirdPerson(camera) == saved.third;
+  const bool sameCell = same && actor->GetParentCell() == saved.cell;
+  portrait.reset();
+  if (!same) return;
+  auto* state = saved.third;
+  state->freeRotationEnabled = saved.freeRotation;
+  state->freeRotation = saved.rotation;
+  state->posOffsetExpected = saved.offsetExpected;
+  state->posOffsetActual = saved.offsetActual;
+  state->targetYaw = saved.targetYaw;
+  state->currentYaw = saved.currentYaw;
+  state->targetZoomOffset = saved.targetZoom;
+  state->currentZoomOffset = saved.currentZoom;
+  state->savedZoomOffset = saved.savedZoom;
+  state->pitchZoomOffset = saved.pitchZoom;
+  camera->allowAutoVanityMode = saved.autoVanity;
+  // Never replace a furniture, mount, kill or other camera transition.
+  if (restoreMode && sameCell && saved.firstPerson && camera->IsInThirdPerson()) {
+    camera->ForceFirstPerson();
+  }
+}
+
+Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info)
+{
+  auto answer = [&](const char* value) { return Napi::String::New(info.Env(), value); };
+  if (info[0].IsNull()) {
+    ClearCharacterPortrait();
+    return answer("closed");
+  }
+  const auto yaw = NapiHelper::ExtractDouble(info[0], "angle");
+  if (!std::isfinite(yaw) || std::abs(yaw) > 2.0 * kPi) {
+    ClearCharacterPortrait();
+    return answer("unavailable");
+  }
+  // The pinned third-person state layout describes SE/AE, not VR.
+  if (REL::Module::IsVR()) return answer("unavailable");
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  if (!SafePortrait(camera, actor)) {
+    ClearCharacterPortrait();
+    return answer("unavailable");
+  }
+  auto* state = ThirdPerson(camera);
+  if (!state || (portrait && (!SameScene(actor) || portrait->third != state ||
+      (portrait->model && actor->Get3D(false) != portrait->model)))) {
+    ClearCharacterPortrait();
+    return answer("unavailable");
+  }
+  if (!portrait) {
+    if (!camera->IsInFirstPerson() && !camera->IsInThirdPerson()) return answer("unavailable");
+    portrait = PortraitSnapshot{actor, actor->GetParentCell(), actor->Get3D(false), state,
+      camera->IsInFirstPerson(), camera->allowAutoVanityMode,
+      state->freeRotationEnabled, state->freeRotation, state->posOffsetExpected,
+      state->posOffsetActual, state->targetYaw, state->currentYaw,
+      state->targetZoomOffset, state->currentZoomOffset, state->savedZoomOffset,
+      state->pitchZoomOffset, Clock::now()};
+    if (portrait->firstPerson && !camera->ForceThirdPerson()) {
+      ClearCharacterPortrait(false);
+      return answer("unavailable");
+    }
+  }
+  if (!camera->IsInThirdPerson()) {
+    if (!portrait->live && (camera->IsInFirstPerson() ||
+          camera->currentState == camera->cameraStates[RE::CameraState::kPCTransition]) &&
+        Clock::now() - portrait->began < std::chrono::seconds(2))
+      return answer("pending");
+    ClearCharacterPortrait(false);
+    return answer("unavailable");
+  }
+  camera->allowAutoVanityMode = false;
+  state->freeRotationEnabled = true;
+  state->currentYaw = actor->GetAngleZ();
+  state->targetYaw = state->currentYaw;
+  state->freeRotation.x = static_cast<float>(yaw);
+  state->freeRotation.y = 0.0f;
+  // Keep the character near the left half of the viewport; the facts card
+  // covers the right. The model height allows small races the same framing.
+  const auto height = actor->GetHeight();
+  const float across = std::isfinite(height) && height>0.0f ? std::clamp(height*0.55f,25.0f,100.0f) : 70.0f;
+  state->posOffsetExpected = {across, 0.0f, 0.0f};
+  state->posOffsetActual = state->posOffsetExpected;
+  state->targetZoomOffset = 0.75f;
+  state->currentZoomOffset = state->targetZoomOffset;
+  if (!portrait->model) portrait->model = actor->Get3D(false);
+  portrait->live = true;
+  portrait->refreshed = Clock::now();
+  return answer("live");
+}
+
+// If the page or its plugin vanishes without a close message, expire the
+// lease without waiting on a new JavaScript callback. This runs in update.
+void CameraApi::CheckCharacterPortrait()
+{
+  if (!portrait) return;
+  if (Clock::now() - portrait->refreshed > std::chrono::seconds(3) ||
+      !BrowserApi::HasInputFocus()) {
+    ClearCharacterPortrait();
+  }
 }

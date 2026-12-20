@@ -16,6 +16,7 @@
 #include "libespm/NAVM.h"
 #include "libespm/NavMeshKey.h"
 #include "libespm/QUST.h"
+#include "libespm/RACE.h"
 #include "libespm/REFR.h"
 #include "libespm/RecordHeader.h"
 #include "libespm/RefrKey.h"
@@ -66,6 +67,7 @@ struct Browser::Impl
   // THORNSWOOD (Thornswood #9063). Game settings, which the server's damage
   // formula reads by editor id (WorldState::GetGameSetting).
   std::vector<const RecordHeader*> gameSettings;
+  std::vector<const RecordHeader*> races;
   std::array<uint32_t, 256> highestLocalId{};
 
   GroupStack grStack;
@@ -174,10 +176,13 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, espm::GMST::kType)) {
     return pImpl->gameSettings;
   }
+  if (!std::strcmp(type, espm::RACE::kType)) {
+    return pImpl->races;
+  }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
     "COBJ, IDLE, COLL, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
-    "NAVM, LAND and GMST records");
+    "NAVM, LAND, GMST and RACE records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -335,6 +340,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
         nvnm->GetData(pImpl->dummyCache).worldSpaceId,
         nvnm->GetData(pImpl->dummyCache).cellOrGridPos)];
       v.push_back(nvnm);
+    }
+
+    if (utils::Is<espm::RACE>(t)) {
+      pImpl->races.push_back(recHeader);
     }
 
     if (utils::Is<espm::QUST>(t)) {

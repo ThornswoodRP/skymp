@@ -4,6 +4,7 @@
 #include "GamemodeApi.h"
 #include "HitData.h"
 #include "KnownNames.h"
+#include "MountAuthority.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
 #include "NiPoint3.h"
@@ -73,6 +74,7 @@ public:
   uint32_t CreateActor(uint32_t formId, const NiPoint3& pos, float angleZ,
                        uint32_t cellOrWorld, ProfileId profileId = -1);
   void SetUserActor(Networking::UserId userId, uint32_t actorFormId);
+  void SetRealmClock(const GameClock::RealmClock::Settings& settings);
   uint32_t GetUserActor(Networking::UserId userId);
   std::string GetUserGuid(Networking::UserId userId);
   Networking::UserId GetUserByActor(uint32_t formId);
@@ -116,6 +118,7 @@ public:
   AnimationSystem animationSystem;
   // THORNSWOOD (Thornswood #7476): whose name each person's game is told.
   KnownNames knownNames;
+  MountAuthority mounts;
 
   PartOneSendTargetWrapper& GetSendTarget() const;
 

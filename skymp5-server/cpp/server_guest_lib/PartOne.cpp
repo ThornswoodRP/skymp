@@ -159,6 +159,7 @@ void PartOne::Tick()
   worldState.EnsureTickAllowed();
   TickPacketHistoryPlaybacks();
   TickDeferredMessages();
+  mounts.Tick(*this);
   worldState.Tick();
   TickObservations();
 }
@@ -206,6 +207,7 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     // Revoke the outgoing human and its hosted NPCs before any callback from
     // the incoming actor can observe the previous session's authority.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
       outgoing->HandOffHostedActors();
       outgoing->InvalidateRuntimeIdentity();
       // THORNSWOOD PATCH (Thornswood #8157). Their session on that actor
@@ -257,6 +259,7 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
   } else {
     // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
       outgoing->SetAnimationVariableBool(
         AnimationVariableBool::kVariable_IsSprinting, false);
       outgoing->ForgetSessionProperties();
@@ -631,6 +634,7 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
       this_->serverState.disconnectingUserId = userId;
       this_->EndObservation(userId);
       if (auto actor = this_->serverState.ActorByUser(userId)) {
+        this_->mounts.Release(*this_, actor->GetFormId());
         actor->HandOffHostedActors();
         actor->InvalidateRuntimeIdentity();
       }
@@ -660,8 +664,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  return pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
+  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
     aggressor.GetNpcDamageMultiplier();
+  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
 }
 
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
@@ -670,8 +675,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  return pImpl->damageFormula->CalculateDamage(aggressor, target,
+  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target,
                                                spellCastData) * aggressor.GetNpcDamageMultiplier();
+  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
 }
 
 void PartOne::NotifyGamemodeApiStateChanged(
@@ -1171,6 +1177,20 @@ void PartOne::Init()
   };
 }
 
+void PartOne::SetRealmClock(const GameClock::RealmClock::Settings& settings)
+{
+  worldState.gameClock.Set(settings);
+  GameClockMessage message;
+  message.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  message.rate = settings.rate;
+  for (size_t i = 0, n = serverState.maxConnectedId; i <= n; ++i) {
+    const auto user = static_cast<Networking::UserId>(i);
+    if (serverState.IsConnected(user)) {
+      GetSendTarget().Send(user, message, true);
+    }
+  }
+}
+
 void PartOne::AddUser(Networking::UserId userId, UserType type,
                       const std::string& guid)
 {
@@ -1181,10 +1201,8 @@ void PartOne::AddUser(Networking::UserId userId, UserType type,
   // anything that loads the world, and the game counts on from it by
   // elapsed time only (timeService.ts in skymp5-client).
   GameClockMessage clock;
-  clock.unixMs = static_cast<uint64_t>(
-    std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now().time_since_epoch())
-      .count());
+  clock.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  clock.rate = worldState.gameClock.Get().rate;
   GetSendTarget().Send(userId, clock, true);
 
   for (auto& listener : worldState.listeners)

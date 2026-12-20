@@ -8,6 +8,7 @@
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
 #include "HitData.h"
+#include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
 #include "MathUtils.h"
 #include "MoveInterest.h"
@@ -170,6 +171,15 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   // from a bench: its menu closed. The crafts still being worked for them
   // stop. See CraftService::OnCraftItem.
   auto packetType = content["customPacketType"].get_string();
+  if (!packetType.error() && packetType.value() == "mountState") {
+    auto horse = content["horseId"].get_uint64();
+    if (!horse.error() && horse.value() <= std::numeric_limits<uint32_t>::max()) {
+      if (auto* rider = partOne.serverState.ActorByUser(rawMsgData.userId)) {
+        partOne.mounts.Confirm(partOne, *rider, static_cast<uint32_t>(horse.value()));
+      }
+    }
+    return;
+  }
   if (!packetType.error() && packetType.value() == "craftLeave") {
     craftService->StopWork(rawMsgData.userId);
     return;
@@ -252,6 +262,12 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
           FormDesc::FromFormId(msg.data.worldOrCell, espmFiles),
           rawMsgData.userId, actor, espmFiles)) {
       return;
+    }
+
+    if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
+    if (actor == myActor) {
+      HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
+        NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});
     }
 
     if (!msg.data.isBlocking) {
@@ -737,13 +753,24 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     }
   }
 
+  if (isAllowed && actor->GetParent() && HeavyArmourSwimming::IsDeepWaterForUntrained(
+        *actor, actor->GetCellOrWorld().ToFormId(actor->GetParent()->espmFiles), actor->GetPos())) {
+    const auto refused = HeavyArmourSwimming::UnwearHeavyArmour(*actor->GetParent(), equipmentInv);
+    refusedItemIds.insert(refusedItemIds.end(), refused.begin(), refused.end());
+    if (!refused.empty()) HeavyArmourSwimming::Notify(*actor);
+  }
+
   // Both weapon slots, not two distinct base ids: identical daggers may be
   // equipped in opposite hands. Shields and spell hands are independent.
   if (isAllowed && actor->GetParent() && actor->GetParent()->HasEspm() &&
       !actor->HasSkillUnlock("dual")) {
     const auto isWeapon = [&](const auto& entry) {
       if (entry.GetWorn() == Inventory::Worn::None) return false;
-      const auto dnam = espm::GetData<espm::WEAP>(entry.baseId, actor->GetParent()).weapDNAM;
+      const auto world = actor->GetParent();
+      const auto weapon = espm::Convert<espm::WEAP>(
+        world->GetEspm().GetBrowser().LookupById(entry.baseId).rec);
+      if (!weapon) return false;
+      const auto dnam = weapon->GetData(world->GetEspmCache()).weapDNAM;
       if (!dnam) return false;
       return dnam->animType >= espm::WEAP::AnimType::OneHandSword &&
         dnam->animType <= espm::WEAP::AnimType::OneHandMace;
@@ -915,6 +942,13 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  if (msg.data.caster == 0x14 && !msg.data.isSecondActivation &&
+      !msg.data.robbery.value_or(false)) {
+    if (auto* horse = targetPtr->AsActor(); horse && partOne.mounts.EnabledHorse(*horse)) {
+      partOne.mounts.Begin(partOne, *ac, *horse);
+      return;
+    }
+  }
   // Ordinary activation and deliberate robbery are distinct actions.
   // Absent preserves the older client's activation protocol. A requested
   // robbery can only come from the connected person's own character and
@@ -1132,6 +1166,8 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
     return spdlog::error("Unable to shot from user with id: {}.",
                          rawMsgData.userId);
   }
+
+  if (!partOne.mounts.CanAttack(*ac)) return;
 
   auto worldState = ac->GetParent();
   if (!worldState) {
@@ -1884,6 +1920,8 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     }
   }
 
+  if (!partOne.mounts.CanAttack(*aggressor)) return;
+
   if (hitData.target == 0x14) {
     hitData.target = myActor->GetFormId();
   }
@@ -2287,6 +2325,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
     return;
   }
+
+  if (!partOne.mounts.CanAttack(*caster)) return;
 
   if (caster->IsDead()) {
     spdlog::info(fmt::format("{:x} actor is dead and can't spell cast. "

@@ -20,6 +20,7 @@
 #include "libespm/ScriptData.h"
 #include "SpellcastingRobes.h"
 #include "WorldGround.h"
+#include "WorldWater.h"
 #include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <antigo/Context.h>
 #include <deque>
 #include <exception>
@@ -102,6 +104,7 @@ struct RelootTimeForTypesEntry
 struct WorldState::Impl
 {
   WorldGround ground;
+  WorldWater water;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
   // Thornswood #9063: the float game settings by lowercase editor id.
   std::optional<std::unordered_map<std::string, float>> floatGameSettings;
@@ -293,13 +296,103 @@ bool WorldState::HasSaveStorageFailure() const noexcept
   return pImpl->saveStorageFailed.load();
 }
 
+const WorldState::PlayerBaseOverrides& WorldState::GetPlayerBaseOverrides() const
+{
+  return playerBaseOverrides;
+}
+
+WorldState::PlayerBaseFields WorldState::PlayerBaseFieldsFor(uint32_t raceId) const
+{
+  PlayerBaseFields fields;
+  if (const auto global = playerBaseOverrides.find(0); global != playerBaseOverrides.end()) {
+    fields = global->second;
+  }
+  if (const auto race = playerBaseOverrides.find(raceId); race != playerBaseOverrides.end()) {
+    for (const auto& [av, value] : race->second) fields[av] = value;
+  }
+  return fields;
+}
+
+bool WorldState::IsPlayableRace(uint32_t raceId)
+{
+  if (!HasEspm()) return false;
+  const auto* rec = espm::Convert<espm::RACE>(GetEspm().GetBrowser().LookupById(raceId).rec);
+  return rec && !(rec->GetFlags() & 0x20) &&
+    (rec->GetData(GetEspmCache()).flags & espm::RACE::kPlayable);
+}
+
+void WorldState::ReplacePlayerBaseOverrides(PlayerBaseOverrides values)
+{
+  for (const auto& [race, fields] : values) {
+    if (race && !IsPlayableRace(race)) throw std::runtime_error("Invalid player base race");
+    for (const auto& [av, value] : fields) {
+      const bool vital = av == espm::ActorValue::Health || av == espm::ActorValue::Stamina ||
+        av == espm::ActorValue::Magicka;
+      const bool rate = av == espm::ActorValue::HealRate || av == espm::ActorValue::StaminaRate ||
+        av == espm::ActorValue::MagickaRate;
+      const bool carry = av == espm::ActorValue::CarryWeight;
+      const bool speed = av == espm::ActorValue::SpeedMult;
+      if (!std::isfinite(value) || (!vital && !rate && !carry && !speed) ||
+          (vital && (value < 1.f || value > 10000.f)) ||
+          (rate && (value < 0.f || value > 100.f)) ||
+          (carry && (value < 0.f || value > 10000.f)) ||
+          (speed && (value < 1.f || value > 1000.f))) {
+        throw std::runtime_error("Invalid player base value");
+      }
+    }
+  }
+  std::erase_if(values, [](const auto& entry) { return entry.second.empty(); });
+  if (values == playerBaseOverrides) return;
+  std::vector<std::pair<MpActor*, BaseActorValues>> refresh;
+  playerBaseOverrides.swap(values);
+  try {
+    for (const auto& [id, form] : forms) {
+      if (auto* actor = form->AsActor(); actor && actor->GetBaseId() == 0x7) {
+        refresh.emplace_back(actor, actor->GetBaseValues());
+      }
+    }
+  } catch (...) {
+    playerBaseOverrides.swap(values);
+    throw;
+  }
+  for (const auto& [actor, base] : refresh) actor->RefreshPlayerBase(base);
+}
+
+const WorldState::CombatRuleOverrides& WorldState::GetCombatRuleOverrides() const
+{
+  return combatRuleOverrides;
+}
+
+void WorldState::SetCombatRuleOverrides(const CombatRuleOverrides& values)
+{
+  for (const float value : {values.playerToPlayer, values.playerToNpc,
+                            values.npcToPlayer, values.sneakAttack}) {
+    if (!std::isfinite(value) || value < 0.f || value > 1000.f) {
+      throw std::runtime_error("Invalid combat rule percentage");
+    }
+  }
+  combatRuleOverrides = values;
+}
+
+float WorldState::CombatDirectionMultiplier(const MpActor& aggressor,
+                                           const MpActor& target) const
+{
+  const auto& rules = combatRuleOverrides;
+  if (aggressor.IsCreatedAsPlayer()) {
+    return (target.IsCreatedAsPlayer() ? rules.playerToPlayer : rules.playerToNpc) / 100.f;
+  }
+  return target.IsCreatedAsPlayer() ? rules.npcToPlayer / 100.f : 1.f;
+}
+
 void WorldState::AttachEspm(espm::Loader* espm_,
                             const FormCallbacksFactory& formCallbacksFactory_)
 {
+  playerBaseOverrides.clear();
   espm = espm_;
   formCallbacksFactory = formCallbacksFactory_;
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
+  pImpl->water = WorldWater();
   pImpl->placedActorIds.reset();
   pImpl->placedActorsByBase.reset();
   pImpl->spellcastingRobes.reset();
@@ -2117,10 +2210,17 @@ std::optional<float> WorldState::LowestGround(uint32_t cellOrWorld,
   return pImpl->ground.Lowest(espm->GetBrowser(), cellOrWorld, pos);
 }
 
+std::optional<float> WorldState::WaterDepth(uint32_t cellOrWorld,
+                                            const NiPoint3& pos)
+{
+  return pImpl->water.Depth(*this, cellOrWorld, pos);
+}
+
 void WorldState::ReadWorldGround()
 {
   if (espm) {
     pImpl->ground.Read(espm->GetBrowser());
+    pImpl->water.Read(espm->GetBrowser());
   }
 }
 

@@ -8,6 +8,9 @@
   addendum's Persistence-ScampServer.cpp.txt). These are those methods,
   adapted to this fork: the gamemode reaches each as mp.<name>.
 
+    getPlayerBaseCatalog()             {global, races:[{id, desc, original, value, overrides}]}
+    setPlayerBaseOverrides([{desc, value}])     replaces the whole set
+    getPlayerBaseValues(actorId)       {original, value, effective overrides} or null
     getSpellDamageCatalog()            [{id, desc, editorId?, name?, original}]
     setSpellDamageOverrides([{id, value}])       replaces the whole set
     getEquipmentBaseCatalog()          [{id, desc, kind: WEAP|AMMO, editorId,
@@ -39,7 +42,9 @@
 #include "libespm/IterateFields.h"
 #include "libespm/espm.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstring>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -86,6 +91,179 @@ void SetCommonRow(Napi::Env env, Napi::Object& row, uint32_t id,
 }
 }
 using namespace MechanicsApi;
+
+namespace {
+using AV = espm::ActorValue;
+constexpr std::pair<const char*, AV> kPlayerBaseFields[] = {
+  { "health", AV::Health }, { "stamina", AV::Stamina },
+  { "magicka", AV::Magicka }, { "healRate", AV::HealRate },
+  { "staminaRate", AV::StaminaRate }, { "magickaRate", AV::MagickaRate },
+  { "carryWeight", AV::CarryWeight }, { "speedMult", AV::SpeedMult }
+};
+
+Napi::Object ValueRow(Napi::Env env, const ActorValues& values)
+{
+  auto row = Napi::Object::New(env);
+  for (const auto& [name, av] : kPlayerBaseFields) {
+    if (av == AV::CarryWeight || av == AV::SpeedMult) continue;
+    row.Set(name, Napi::Number::New(env, values.GetValue(av)));
+  }
+  return row;
+}
+
+Napi::Object OverrideRow(Napi::Env env, const WorldState::PlayerBaseFields& fields)
+{
+  auto row = Napi::Object::New(env);
+  for (const auto& [name, av] : kPlayerBaseFields) {
+    if (const auto it = fields.find(av); it != fields.end()) {
+      row.Set(name, Napi::Number::New(env, it->second));
+    }
+  }
+  return row;
+}
+
+WorldState::PlayerBaseFields OptionsFor(const WorldState& world, uint32_t race)
+{
+  const auto& fields = world.GetPlayerBaseOverrides();
+  const auto it = fields.find(race);
+  return it == fields.end() ? WorldState::PlayerBaseFields{} : it->second;
+}
+
+void PutPlayerValues(Napi::Env env, Napi::Object& row, WorldState& world,
+                     uint32_t race, const std::vector<FormDesc>& templateChain,
+                     const WorldState::PlayerBaseFields& overrides)
+{
+  auto original = ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain, false));
+  auto value = ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain));
+  // The two movement AVs are owned by the local Skyrim actor. Carry weight
+  // does not come from RACE DATA and no reliable realm-wide record exists;
+  // null asks the owner to retain its actual base. SpeedMult starts at 100.
+  original.Set("carryWeight", env.Null());
+  original.Set("speedMult", Napi::Number::New(env, 100));
+  const auto resolved = world.PlayerBaseFieldsFor(race);
+  auto carry = resolved.find(AV::CarryWeight);
+  auto speed = resolved.find(AV::SpeedMult);
+  value.Set("carryWeight", carry == resolved.end() ? env.Null() : Napi::Value(Napi::Number::New(env, carry->second)));
+  value.Set("speedMult", Napi::Number::New(env, speed == resolved.end() ? 100.f : speed->second));
+  row.Set("original", original);
+  row.Set("value", value);
+  row.Set("overrides", OverrideRow(env, overrides));
+}
+}
+
+Napi::Value ScampServer::SupportsPlayerBaseMovement(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
+Napi::Value ScampServer::GetPlayerBaseCatalog(const Napi::CallbackInfo& info)
+{
+  try {
+    auto env = info.Env();
+    auto result = Napi::Object::New(env);
+    auto races = Napi::Array::New(env);
+    auto& world = partOne->worldState;
+    auto& browser = partOne->GetEspm().GetBrowser();
+    uint32_t index = 0;
+    for (const auto& lookup : browser.GetDistinctRecordsByType(espm::RACE::kType)) {
+      const auto id = lookup.ToGlobalId(lookup.rec->GetId());
+      if (!world.IsPlayableRace(id)) continue;
+      auto row = Napi::Object::New(env);
+      SetCommonRow(env, row, id, lookup.rec, world);
+      PutPlayerValues(env, row, world, id, {}, OptionsFor(world, id));
+      races.Set(index++, row);
+    }
+    result.Set("global", OverrideRow(env, OptionsFor(world, 0)));
+    result.Set("races", races);
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SetPlayerBaseOverrides(const Napi::CallbackInfo& info)
+{
+  try {
+    auto& world = partOne->worldState;
+    const auto rows = NapiHelper::ExtractArray(info[0], "overrides");
+    if (rows.Length() > kMaxOverrides) throw std::runtime_error("Too many player base rows");
+    WorldState::PlayerBaseOverrides values;
+    for (uint32_t i = 0; i < rows.Length(); ++i) {
+      const auto row = NapiHelper::ExtractObject(rows.Get(i), "override");
+      const auto desc = NapiHelper::ExtractString(row.Get("desc"), "race descriptor");
+      uint32_t id = 0;
+      if (desc != "*") {
+        id = FormDesc::FromString(desc).ToFormId(world.espmFiles);
+        if (!id || FormDesc::FromFormId(id, world.espmFiles).ToString() != desc) {
+          throw std::runtime_error("Noncanonical player race descriptor");
+        }
+      }
+      const auto value = NapiHelper::ExtractObject(row.Get("value"), "base values");
+      const auto keys = value.GetPropertyNames();
+      WorldState::PlayerBaseFields fields;
+      for (uint32_t j = 0; j < keys.Length(); ++j) {
+        const auto key = NapiHelper::ExtractString(keys.Get(j), "field");
+        const auto it = std::find_if(std::begin(kPlayerBaseFields), std::end(kPlayerBaseFields),
+          [&](const auto& field) { return key == field.first; });
+        if (it == std::end(kPlayerBaseFields)) throw std::runtime_error("Unknown player base field");
+        fields.emplace(it->second, NapiHelper::ExtractFloat(value.Get(key), "base value"));
+      }
+      if (!values.emplace(id, std::move(fields)).second) throw std::runtime_error("Duplicate player base race");
+    }
+    world.ReplacePlayerBaseOverrides(std::move(values));
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::GetPlayerBaseValues(const Napi::CallbackInfo& info)
+{
+  try {
+    auto env = info.Env();
+    auto& world = partOne->worldState;
+    const auto id = NapiHelper::ExtractUInt32(info[0], "actor id");
+    auto& actor = world.GetFormAt<MpActor>(id);
+    if (actor.GetBaseId() != 0x7) return env.Null();
+    const auto race = actor.GetRaceId();
+    auto row = Napi::Object::New(env);
+    PutPlayerValues(env, row, world, race, actor.GetTemplateChain(), world.PlayerBaseFieldsFor(race));
+    return row;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::GetCombatRuleOverrides(const Napi::CallbackInfo& info)
+{
+  auto env = info.Env();
+  auto row = Napi::Object::New(env);
+  const auto& rules = partOne->worldState.GetCombatRuleOverrides();
+  row.Set("playerToPlayer", Napi::Number::New(env, rules.playerToPlayer));
+  row.Set("playerToNpc", Napi::Number::New(env, rules.playerToNpc));
+  row.Set("npcToPlayer", Napi::Number::New(env, rules.npcToPlayer));
+  row.Set("sneakAttack", Napi::Number::New(env, rules.sneakAttack));
+  return row;
+}
+
+Napi::Value ScampServer::SetCombatRuleOverrides(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto row = NapiHelper::ExtractObject(info[0], "combat rules");
+    if (row.GetPropertyNames().Length() != 4) {
+      throw std::runtime_error("Expected the four combat rule percentages");
+    }
+    WorldState::CombatRuleOverrides rules;
+    rules.playerToPlayer = NapiHelper::ExtractFloat(row.Get("playerToPlayer"), "playerToPlayer");
+    rules.playerToNpc = NapiHelper::ExtractFloat(row.Get("playerToNpc"), "playerToNpc");
+    rules.npcToPlayer = NapiHelper::ExtractFloat(row.Get("npcToPlayer"), "npcToPlayer");
+    rules.sneakAttack = NapiHelper::ExtractFloat(row.Get("sneakAttack"), "sneakAttack");
+    partOne->worldState.SetCombatRuleOverrides(rules);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
 
 Napi::Value ScampServer::GetSpellDamageCatalog(const Napi::CallbackInfo& info)
 {

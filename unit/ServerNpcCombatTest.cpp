@@ -1762,3 +1762,58 @@ TEST_CASE("NPC combat stats refuse people, unknown keys and values out of "
     f.Human().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 2 } }));
   f.Npc().SetNpcCombatStats(nullptr);
 }
+
+TEST_CASE("Realm combat rules scale both native damage paths without changing healing or NPC tiers",
+          "[CombatRules][ServerNpcCombat][espm]")
+{
+  CombatFixture f;
+  auto& world = f.p.worldState;
+  const auto previous = world.GetCombatRuleOverrides();
+  struct RestoreRules {
+    WorldState& world;
+    WorldState::CombatRuleOverrides previous;
+    ~RestoreRules() { world.SetCombatRuleOverrides(previous); }
+  } restore{world, previous};
+  world.SetCombatRuleOverrides({});
+  HitData weapon;
+  weapon.source = kDagger;
+  SpellCastData attack;
+  attack.spell = 0x12fcd; // Flames
+  SpellCastData healing;
+  healing.spell = 0x12fcc;
+  const auto pvp = f.p.CalculateDamage(f.Human(), f.Human(), weapon);
+  const auto pvn = f.p.CalculateDamage(f.Human(), f.Npc(), weapon);
+  const auto nvp = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  const auto nvn = f.p.CalculateDamage(f.Npc(), f.Npc(), weapon);
+  const auto pvpSpell = f.p.CalculateDamage(f.Human(), f.Human(), attack);
+  const auto pvnSpell = f.p.CalculateDamage(f.Human(), f.Npc(), attack);
+  const auto nvpSpell = f.p.CalculateDamage(f.Npc(), f.Human(), attack);
+  REQUIRE(pvp > 0.f);
+  REQUIRE(pvn > 0.f);
+  REQUIRE(nvp > 0.f);
+  REQUIRE(pvpSpell > 0.f);
+  REQUIRE(pvnSpell > 0.f);
+  REQUIRE(nvpSpell > 0.f);
+  REQUIRE(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  world.SetCombatRuleOverrides({50.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Npc(), weapon) == Catch::Approx(nvn));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), attack) == Catch::Approx(pvnSpell * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  f.Npc().SetNpcDifficultyTier(5);
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f * 1.5f));
+  REQUIRE_THROWS(world.SetCombatRuleOverrides({0.f, 100.f, 100.f, -1.f}));
+  CHECK(world.GetCombatRuleOverrides().playerToPlayer == 50.f);
+  world.SetCombatRuleOverrides({0.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  world.SetCombatRuleOverrides({});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell));
+}

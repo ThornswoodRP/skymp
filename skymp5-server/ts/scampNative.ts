@@ -72,6 +72,7 @@ export interface ScampServer {
    */
   completeSavesForShutdown(timeoutMs: number): SaveCompletionResult;
   tick(): void;
+  validateInventoryAdmission(formId: number, replacement: InventorySnapshot): boolean;
   compareAndSetInventory(formId: number, expected: InventorySnapshot,
     expectedReceipt: string, replacement: InventorySnapshot, sequence: number,
     expectedProfileId: number): boolean;
@@ -86,6 +87,8 @@ export interface ScampServer {
       expectedRuntimeIdentity?: string}): boolean;
   /** Process-local actor/session revision; never persisted or supplied by clients. */
   getActorRuntimeIdentity(formId: number): string;
+  supportsMountAuthority(): boolean;
+  supportsHeavyArmourSwimming(): boolean;
   /** Queues one hidden custom property's full character snapshot without
    * editing inventory, equipment or its receipt. Native underscore-prefixed
    * fields are forbidden. Both values are limited to 16 KiB serialized JSON.
@@ -147,8 +150,16 @@ export interface ScampServer {
   };
   setNpcServerControlled(formId: number, controlled: boolean): void;
   setNpcDifficultyTier(formId: number, tier: number): void;
+  getRealmClock(): { realMs: number; gameMs: number; rate: number };
+  setRealmClock(realMs: number, gameMs: number, rate: number): void;
   // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
   // cpp/addon/CraftingEditorApi.cpp).
+  getCombatRuleOverrides(): { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number };
+  setCombatRuleOverrides(rules: { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number }): void;
+  supportsPlayerBaseMovement(): boolean;
+  getPlayerBaseCatalog(): { global: Record<string, number>; races: { id: number; desc: string; editorId?: string; name?: string; original: Record<string, number | null>; value: Record<string, number | null>; overrides: Record<string, number> }[] };
+  setPlayerBaseOverrides(overrides: { desc: string; value: Record<string, number> }[]): void;
+  getPlayerBaseValues(actorId: number): { original: Record<string, number | null>; value: Record<string, number | null>; overrides: Record<string, number> } | null;
   getSpellDamageCatalog(): { id: number; desc: string; editorId?: string; name?: string; original: number }[];
   setSpellDamageOverrides(overrides: { id: number; value: number }[]): void;
   getEquipmentBaseCatalog(): { id: number; desc: string; kind: "WEAP" | "AMMO"; editorId?: string; name?: string; original: number }[];

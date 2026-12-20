@@ -172,6 +172,7 @@ export class RemoteServer extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
 
+    this.controller.on("update", () => this.reconcileMounts());
     this.controller.emitter.on("hostStartMessage", (e) => this.onHostStartMessage(e));
     this.controller.emitter.on("hostStopMessage", (e) => this.onHostStopMessage(e));
     this.controller.emitter.on("setInventoryMessage", (e) => this.onSetInventoryMessage(e));
@@ -259,6 +260,85 @@ export class RemoteServer extends ClientListener {
         pcInvLastApply = 0;
       }
     });
+  }
+
+  // A mount is authorized by the server for a particular rider and horse.
+  // Each client resolves both references in the current frame and uses the
+  // engine's real relation, never a last-ridden-horse guess.
+  readonly currentMountForView = (localId: number): number => {
+    const read = (this.sp as any).getCurrentMount;
+    return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
+  };
+  private lastMountHeartbeat = 0;
+  private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
+  private mountedLocals = new Map<number, number>();
+  private reconcileMounts(): void {
+    const currentMount = (this.sp as any).getCurrentMount;
+    if (typeof currentMount !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastMountHeartbeat < 500) return;
+    this.lastMountHeartbeat = now;
+    const own = this.getMyRemoteRefrId();
+    if (!own) { this.mountAttempts.clear(); this.mountedLocals.clear(); return; }
+    const alive = new Set<number>();
+    for (const form of this.worldModel.forms) {
+      if (!form?.refrId) continue;
+      const remoteId = form.refrId;
+      const mine = remoteId === own;
+      const desired = form.thornswoodMount || 0;
+      const knownMount = this.mountedLocals.has(remoteId) || this.mountAttempts.has(remoteId);
+      // Also inspect the owner when no lease exists: an unauthorized local
+      // mount (for example an unmanaged horse) must be dismounted.
+      if (!mine && form.thornswoodMount === undefined && !knownMount) continue;
+      if (!desired && !knownMount && !mine) continue;
+      alive.add(remoteId);
+      const localId = mine ? 0x14 : remoteIdToLocalId(remoteId);
+      const rider = localId ? Actor.from(Game.getFormEx(localId)) : null;
+      if (!rider || !rider.is3DLoaded()) continue;
+      const localHorse = desired ? remoteIdToLocalId(desired) : 0;
+      // Reapply the relationship after the rider or horse is streamed in
+      // with a new local reference. The own rider is allowed to dismount.
+      const attempt = this.mountAttempts.get(remoteId);
+      if (attempt && (attempt.horse !== desired || attempt.riderLocal !== localId || attempt.horseLocal !== localHorse)) {
+        this.mountAttempts.delete(remoteId);
+        this.mountedLocals.delete(remoteId);
+      }
+      const actual = Number(currentMount(localId)) || 0;
+      if (!mine && !actual) {
+        // An observer's clone can unload and respawn without changing the
+        // desired remote horse. Permit another local attach after it has
+        // disappeared, or when an earlier engine request did not complete.
+        this.mountedLocals.delete(remoteId);
+        const pending = this.mountAttempts.get(remoteId);
+        if (pending && now - pending.at >= 1500) this.mountAttempts.delete(remoteId);
+      }
+      if (actual && (!desired || (localHorse && actual !== localHorse))) {
+        rider.dismount();
+      } else if (desired && localHorse && !actual && !this.mountAttempts.has(remoteId) && !this.mountedLocals.has(remoteId)) {
+        const horse = Actor.from(Game.getFormEx(localHorse));
+        if (horse && horse.is3DLoaded()) {
+          this.mountAttempts.set(remoteId, { horse: desired, riderLocal: localId, horseLocal: localHorse, at: now });
+          horse.activate(rider, true);
+        }
+      }
+      if (desired && actual && actual === localHorse) {
+        this.mountedLocals.set(remoteId, actual);
+      }
+      if (!desired) {
+        this.mountAttempts.delete(remoteId);
+        this.mountedLocals.delete(remoteId);
+      }
+      if (mine && (desired || actual || knownMount || this.mountAttempts.has(remoteId))) {
+        this.controller.emitter.emit("sendMessage", {
+          message: { t: messages.MsgType.CustomPacket, contentJsonDump: JSON.stringify({
+            customPacketType: "mountState", horseId: desired && actual === localHorse && actual
+              ? desired % 0x100000000 : 0
+          }) }, reliability: "reliable"
+        });
+      }
+    }
+    this.mountAttempts.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountAttempts.delete(remoteId); });
+    this.mountedLocals.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountedLocals.delete(remoteId); });
   }
 
   private onOpenContainerMessage(event: ConnectionMessage<OpenContainerMessage>): void {
@@ -1036,6 +1116,10 @@ export class RemoteServer extends ClientListener {
                 }
               }
             });
+            // A derived view may already have arrived while spawning. This
+            // native bootstrap has just replaced the base, so reapply the
+            // current skill totals on the first ready frame.
+            (globalThis as any).Thornswood?.playerBaseBootstrapped?.();
           }
         }
       });
@@ -1522,8 +1606,14 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.mountAttempts.clear();
+    this.mountedLocals.clear();
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
+    // Owner-native base/percentage bootstrap runs for each new character.
+    // Let the front discard additions and overrides belonging to an old one.
+    const front = (globalThis as any).Thornswood;
+    front?.resetPlayerBase?.();
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
     this.finishOwnerSpawn?.(false);

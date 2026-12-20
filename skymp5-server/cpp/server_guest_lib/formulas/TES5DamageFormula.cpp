@@ -667,7 +667,7 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
   }
   return PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModSneakAttackMult, aggressor, BlowTabs(),
-    mult);
+    mult) * (espmProvider->GetCombatRuleOverrides().sneakAttack / 100.f);
 }
 
 // What of the blow gets through the target's armour (upstream skymp #458).
