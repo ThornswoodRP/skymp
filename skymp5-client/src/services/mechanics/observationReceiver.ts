@@ -2,7 +2,7 @@ import { ObservationFrame, ObservationFrames, observationFormId, observationSess
 
 /** A renderer owns a camera/input lease and can refuse unsupported scenes. */
 export interface ObservationRenderer {
-    begin(target: number): boolean;
+    begin(target: number, detached?: boolean, session?: string): boolean;
     render(frame: ObservationFrame): boolean;
     end(): void;
 }
@@ -32,7 +32,7 @@ export class ObservationReceiver {
             this.latestStart = packet.session;
             if (!this.frames.arm(packet.session, packet.target, now)) return;
             try {
-                if (this.renderer.begin(packet.target)) this.session = packet.session;
+                if (this.renderer.begin(packet.target, packet.detached === true, packet.session)) this.session = packet.session;
                 else {
                     this.frames.clear();
                     this.renderer.end();

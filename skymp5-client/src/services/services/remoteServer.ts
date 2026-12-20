@@ -971,6 +971,9 @@ export class RemoteServer extends ClientListener {
               logTrace(this, 'Owner inventory and outfit ready at attempt', attempt);
               this.recordOwnerOutfit('outfit-ready');
               this.ownerSpawnSettled = true;
+              if ((globalThis as any).__thornswoodObservationStage === 'restoring') {
+                (globalThis as any).__thornswoodObservationOwnerReady = true;
+              }
               delete (globalThis as any).__thornswoodSelectionStage;
               this.finishOwnerSpawn?.(true);
               if (!this.raceMenuRequested) { delete storage['ownerInventorySettling']; }
@@ -1170,7 +1173,7 @@ export class RemoteServer extends ClientListener {
             let alreadyInAGame = false;
             try {
               const g = globalThis as any;
-              alreadyInAGame = !!g.__thornswoodSelectionStage || !!g.__thornswoodInWorld ||
+              alreadyInAGame = !!g.__thornswoodObservationStage || !!g.__thornswoodSelectionStage || !!g.__thornswoodInWorld ||
                                (Number(g.__thornswoodUncausedLoad) || 0) > 0;
             } catch (e) {
               alreadyInAGame = false;
@@ -1573,6 +1576,17 @@ export class RemoteServer extends ClientListener {
       }
       this.controller.emitter.emit("applyKillMoveEvent", { attacker, target, idle: msg.idle });
     });
+  }
+
+  suspendForDetachedObservation(): void {
+    this.cancelOwnerSpawn();
+    this.teleportsOnTheirWay.clear();
+    this.worldModel.forms = [];
+    this.worldModel.playerCharacterFormIdx = -1;
+    this.worldModel.playerCharacterRefrId = 0;
+    storage["hosted"] = [];
+    storage["idManager"] = new IdManager();
+    storage["ownerInventorySettling"] = true;
   }
 
   private handleConnectionAccepted(): void {

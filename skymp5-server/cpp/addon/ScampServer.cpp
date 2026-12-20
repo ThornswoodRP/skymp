@@ -186,6 +186,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
       InstanceMethod("beginObservation", &ScampServer::BeginObservation),
+      InstanceMethod("supportsDetachedObservation", &ScampServer::SupportsDetachedObservation),
+      InstanceMethod("isObservationActive", &ScampServer::IsObservationActive),
       InstanceMethod("renewObservation", &ScampServer::RenewObservation),
       InstanceMethod("endObservation", &ScampServer::EndObservation),
       InstanceMethod("supportsMountAuthority", &ScampServer::SupportsMountAuthority),
@@ -2512,12 +2514,24 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
   }
 }
 
+Napi::Value ScampServer::IsObservationActive(const Napi::CallbackInfo& info)
+{
+  const auto actor=info[0].As<Napi::Number>().Uint32Value();
+  return Napi::Boolean::New(info.Env(),partOne->IsObserving(partOne->GetUserByActor(actor)));
+}
+
+Napi::Value ScampServer::SupportsDetachedObservation(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
 Napi::Value ScampServer::BeginObservation(const Napi::CallbackInfo& info)
 {
   try {
     const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetActor");
-    return Napi::Boolean::New(info.Env(), partOne->BeginObservation(partOne->GetUserByActor(owner), target));
+    return Napi::Boolean::New(info.Env(), partOne->BeginObservation(partOne->GetUserByActor(owner), target,
+      info.Length()>2&&info[2].IsBoolean()&&info[2].As<Napi::Boolean>().Value()));
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }

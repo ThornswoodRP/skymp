@@ -263,7 +263,9 @@ export interface ScampServer {
   getUnreadableChangeForms(profileId: number): number[];
   createBot(): Bot;
   getUserByActor(formId: number): number;
-  beginObservation(ownerActor: number, targetActor: number): boolean;
+  supportsDetachedObservation?(): boolean;
+  isObservationActive?(ownerActor: number): boolean;
+  beginObservation(ownerActor: number, targetActor: number, detached?: boolean): boolean;
   renewObservation(ownerActor: number, targetActor: number): boolean;
   endObservation(ownerActor: number): boolean;
   getUserIp(userId: number): string;

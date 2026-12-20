@@ -31,16 +31,20 @@ class PartOneSendTargetWrapper : public Networking::ISendTarget
 {
 public:
   explicit PartOneSendTargetWrapper(
-    Networking::ISendTarget& underlyingSendTarget_);
+    Networking::ISendTarget& underlyingSendTarget_,
+    std::function<bool(Networking::UserId)> blocked_ = {});
 
   void Send(Networking::UserId targetUserId, Networking::PacketData data,
             size_t length, bool reliable) override;
 
   void Send(Networking::UserId targetUserId, const IMessageBase& message,
             bool reliable);
+  void SendObservation(Networking::UserId targetUserId, const IMessageBase& message, bool reliable);
+  void CloseObservationConnection(Networking::UserId targetUserId);
 
 private:
   Networking::ISendTarget& underlyingSendTarget;
+  std::function<bool(Networking::UserId)> blocked;
 };
 
 class PartOne
@@ -85,10 +89,11 @@ public:
                         const std::string& jContent);
   // Server-only, read-only observer data channel; never attaches an actor as
   // a listener, moves the owner's character, or starts a cell load.
-  bool BeginObservation(Networking::UserId userId, uint32_t targetActor);
+  bool BeginObservation(Networking::UserId userId, uint32_t targetActor, bool detached = false);
   bool RenewObservation(Networking::UserId userId, uint32_t targetActor);
   bool EndObservation(Networking::UserId userId);
   bool IsObserving(Networking::UserId userId) const;
+  bool IsDetachedObserving(Networking::UserId userId) const;
   bool CloseObservationFromClient(Networking::UserId userId, std::string_view session);
 
   std::string GetActorName(uint32_t actorFormId);
@@ -169,6 +174,9 @@ private:
   void TickPacketHistoryPlaybacks();
   void TickDeferredMessages();
   void TickObservations();
+  bool RestoreObservationFromClient(Networking::UserId userId, std::string_view session);
+  bool FinishObservationRestore(Networking::UserId userId, std::string_view session);
+  void SendObservationPacket(Networking::UserId userId, const nlohmann::json& packet, bool reliable);
 
   std::string SignJavaScriptSources(const std::string& src) const;
 

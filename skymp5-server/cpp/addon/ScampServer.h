@@ -124,6 +124,8 @@ public:
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
+  Napi::Value IsObservationActive(const Napi::CallbackInfo& info);
+  Napi::Value SupportsDetachedObservation(const Napi::CallbackInfo& info);
   Napi::Value BeginObservation(const Napi::CallbackInfo& info);
   Napi::Value RenewObservation(const Napi::CallbackInfo& info);
   Napi::Value EndObservation(const Napi::CallbackInfo& info);

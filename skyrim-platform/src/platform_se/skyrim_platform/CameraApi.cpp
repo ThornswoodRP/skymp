@@ -501,7 +501,14 @@ struct LoadedObservation {
   Clock::time_point refreshed;
 };
 std::optional<LoadedObservation> loadedObservation;
-bool loadedObservationActive() { return loadedObservation.has_value(); }
+std::optional<std::array<bool, kObservationControls.size()>> stageControls;
+void ApplyObservationStageControls()
+{
+  if (!stageControls) return;
+  if (auto* controls=RE::ControlMap::GetSingleton())
+    for(auto flag:kObservationControls) controls->ToggleControls(flag,false);
+}
+bool loadedObservationActive() { return loadedObservation.has_value() || stageControls.has_value(); }
 
 bool ObservationSafe(RE::PlayerCamera* camera, RE::Actor* owner, RE::Actor* target)
 {
@@ -536,7 +543,7 @@ void CameraApi::ClearLoadedObservation(bool restoreMode)
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* owner = RE::PlayerCharacter::GetSingleton();
   auto* controls = RE::ControlMap::GetSingleton();
-  if (controls) {
+  if (controls && !stageControls) {
     for (size_t i = 0; i < kObservationControls.size(); ++i)
       if (state.controls[i]) controls->ToggleControls(kObservationControls[i], true);
   }
@@ -550,6 +557,7 @@ void CameraApi::ClearLoadedObservation(bool restoreMode)
 
 void CameraApi::CheckLoadedObservation()
 {
+  ApplyObservationStageControls();
   if (!loadedObservation) return;
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* owner = RE::PlayerCharacter::GetSingleton();
@@ -603,8 +611,8 @@ Napi::Value CameraApi::ObserveLoadedActor(const Napi::CallbackInfo& info)
       (!camera->IsInFirstPerson() && !camera->IsInThirdPerson())) return answer(false);
   // Do not borrow a character who already has movement or combat disabled
   // by an injury, furniture, another tool, or a game transition.
-  if (!controls->IsMovementControlsEnabled() || !controls->IsFightingControlsEnabled() ||
-      !controls->IsActivateControlsEnabled()) return answer(false);
+  if (!stageControls && (!controls->IsMovementControlsEnabled() || !controls->IsFightingControlsEnabled() ||
+      !controls->IsActivateControlsEnabled())) return answer(false);
   std::array<bool, kObservationControls.size()> saved;
   for (size_t i=0; i<kObservationControls.size(); ++i) saved[i] = controls->AreControlsEnabled(kObservationControls[i]);
   const auto now = Clock::now();
@@ -614,6 +622,27 @@ Napi::Value CameraApi::ObserveLoadedActor(const Napi::CallbackInfo& info)
   for (auto flag : kObservationControls) controls->ToggleControls(flag, false);
   camera->allowAutoVanityMode = false;
   camera->cameraTarget = target;
+  return answer(true);
+}
+
+Napi::Value CameraApi::SetObservationStageControls(const Napi::CallbackInfo& info)
+{
+  auto answer=[&](bool value){return Napi::Boolean::New(info.Env(),value);};
+  const bool enabled=info[0].IsBoolean() && info[0].As<Napi::Boolean>().Value();
+  auto* controls=RE::ControlMap::GetSingleton();
+  if(!controls||REL::Module::IsVR())return answer(false);
+  if(enabled){
+    if(stageControls)return answer(true);
+    if(!controls->IsMovementControlsEnabled()||!controls->IsFightingControlsEnabled()||!controls->IsActivateControlsEnabled())return answer(false);
+    std::array<bool,kObservationControls.size()> saved;
+    for(size_t i=0;i<saved.size();++i)saved[i]=controls->AreControlsEnabled(kObservationControls[i]);
+    stageControls=saved;ApplyObservationStageControls();return answer(true);
+  }
+  ClearLoadedObservation();
+  if(stageControls){
+    for(size_t i=0;i<stageControls->size();++i)if((*stageControls)[i])controls->ToggleControls(kObservationControls[i],true);
+    stageControls.reset();
+  }
   return answer(true);
 }
 
