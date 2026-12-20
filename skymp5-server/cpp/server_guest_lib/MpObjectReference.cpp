@@ -1,4 +1,5 @@
 #include "MpObjectReference.h"
+#include "FerryDeckPose.h"
 #include "ChangeFormGuard.h"
 #include "EvaluateTemplate.h"
 #include "FormCallbacks.h"
@@ -269,6 +270,45 @@ void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
     Mode::NoRequestSave);
 }
 
+void MpObjectReference::PrepareFerryDeck(const std::string& marker)
+{
+  if (GetParent() || AsActor() || GetBaseType() != "STAT" || !FerryDeckPose::ValidMarker(marker) ||
+      !FerryDeckPose::ValidPosition(GetPos()) || GetAngle().x != 0 ||
+      GetAngle().y != 0 || !FerryDeckPose::ValidYaw(GetAngle().z)) {
+    throw std::invalid_argument("Invalid ferry deck placement");
+  }
+  const auto value = nlohmann::json(marker).dump();
+  EditChangeForm([&](MpChangeFormREFR& changeForm) {
+    changeForm.dynamicFields.SetValueDump(kFerryDeckMarker, value);
+    changeForm.isDisabled = true;
+  }, Mode::NoRequestSave);
+}
+
+bool MpObjectReference::IsFerryDeck(const std::string& marker) const
+{
+  return FerryDeckPose::ValidMarker(marker) && !IsEspmForm() && !AsActor() && !IsDeleted() &&
+    GetBaseType() == "STAT" &&
+    GetDynamicFields().GetValueDump(kFerryDeckMarker) == nlohmann::json(marker).dump();
+}
+
+void MpObjectReference::MoveFerryDeck(const std::string& marker,
+                                     const NiPoint3& pos, float yaw)
+{
+  if (!GetParent() || !IsFerryDeck(marker) || IsDisabled() ||
+      !FerryDeckPose::ValidPosition(GetPos()) ||
+      !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw) ||
+      (pos - GetPos()).SqrLength() > 1024.f * 1024.f) {
+    throw std::invalid_argument("Invalid active ferry deck movement");
+  }
+  const NiPoint3 rotation{ 0, 0, yaw };
+  if (pos == GetPos() && rotation == GetAngle()) return;
+  // Set the angle before updating position: subscriptions created by the
+  // new grid position immediately receive the complete new pose.
+  SetAngle(rotation, SetAngleMode::CalledByUpdateMovement);
+  SetPos(pos, SetPosMode::CalledByUpdateMovement);
+  SendPlacedTransform();
+}
+
 void MpObjectReference::PrepareInitiallyDisabled()
 {
   if (GetParent()) {
@@ -520,6 +560,9 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   // checked by a caller (PartOne.cpp in this case)
   ChangeForm().dynamicFields.ForEachValueDump(
     [&](const std::string& propName, const std::string& valueDump) {
+      // A persisted deck identity remains private even before the gamemode
+      // has registered its property after a restart.
+      if (propName == kFerryDeckMarker) return;
       CustomPropsEntry customPropsEntry;
       customPropsEntry.propName = propName;
       customPropsEntry.propValueJsonDump = valueDump;
@@ -1199,6 +1242,9 @@ void MpObjectReference::SetPropertyValueDump(const std::string& propertyName,
                                              bool isVisibleByOwner,
                                              bool isVisibleByNeighbor)
 {
+  if (propertyName == kFerryDeckMarker) {
+    throw std::runtime_error("Ferry deck markers are set only when placing a deck");
+  }
   if (propertyName == kInventoryReceiptProperty) {
     throw std::runtime_error("Inventory receipts require an atomic transaction");
   }

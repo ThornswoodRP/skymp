@@ -242,3 +242,38 @@ TEST_CASE("Changes are transferred to SaveStorage", "[save]")
     }
   }
 }
+
+TEST_CASE("A server restart retires transient ferry decks before boarding resumes", "[save][FerryDeck]")
+{
+  constexpr uint32_t base = 0xe87;
+  constexpr auto marker = "12345678-1234-1234-1234-123456789abc";
+  auto storagesToTest = MakeSaveStorages();
+  for (const auto& storage : storagesToTest) {
+    SECTION(storage->GetName())
+    {
+      PartOne initial;
+      AttachSkyrimFiles(initial);
+      auto deck = std::make_unique<MpObjectReference>(
+        LocationalData{ { 100, 200, 30 }, { 0, 0, 90 }, FormDesc::Tamriel() },
+        initial.CreateFormCallbacks(), base, "STAT");
+      deck->PrepareFerryDeck(marker);
+      const auto id = initial.worldState.GenerateFormId();
+      initial.worldState.AddForm(std::move(deck), id);
+      auto& staged = initial.worldState.GetFormAt<MpObjectReference>(id);
+      staged.Enable();
+      auto normal = staged.GetChangeForm();
+      const auto normalId = initial.worldState.GenerateFormId();
+      normal.formDesc = FormDesc::FromFormId(normalId, initial.worldState.espmFiles);
+      normal.dynamicFields.SetValueDump(MpObjectReference::kFerryDeckMarker, "null");
+      UpsertSync(*storage, { staged.GetChangeForm(), normal });
+
+      PartOne restarted;
+      AttachSkyrimFiles(restarted);
+      restarted.AttachSaveStorage(storage);
+      CHECK(restarted.worldState.FindFerryDeck(base, marker) == 0);
+      const auto& normalRef = restarted.worldState.GetFormAt<MpObjectReference>(normalId);
+      CHECK_FALSE(normalRef.IsDisabled());
+      CHECK_FALSE(normalRef.IsDeleted());
+    }
+  }
+}

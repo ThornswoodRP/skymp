@@ -1380,9 +1380,29 @@ export class RemoteServer extends ClientListener {
     this.changed(form);
   }
 
+  private onFerryCarryPose(msg: UpdatePropertyMessage, data: unknown): void {
+    const owner = this.getMyRemoteRefrId();
+    if (!owner || (msg.refrId !== owner && msg.refrId + 0x100000000 !== owner) || !data || typeof data !== 'object') return;
+    const { pos, worldOrCell, teleportSeq } = data as { pos?: unknown; worldOrCell?: number; teleportSeq?: number };
+    if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite) ||
+        typeof worldOrCell !== 'number' || !Number.isInteger(worldOrCell) ||
+        typeof teleportSeq !== 'number' || !Number.isInteger(teleportSeq)) return;
+    once('update', () => {
+      if (this.getMyRemoteRefrId() !== owner || teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+      const world = WorldSpace.from(Game.getFormEx(worldOrCell));
+      // The front compiles against the previous public SP type package during
+      // CI; this newly paired native is present in the release's actual DLL.
+      const carry = (TESModPlatform as unknown as { carryFerryPlayer?: (world: WorldSpace, x: number, y: number, z: number) => boolean }).carryFerryPlayer;
+      if (world && carry && carry(world, pos[0], pos[1], pos[2])) {
+        storage[carriedOutTeleportSeqKey] = teleportSeq;
+      }
+    });
+  }
+
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === 'ferryCarryPose') { this.onFerryCarryPose(msg, msgData); return; }
     if (msg.propName === "serverNpcHealth") {
       const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
       if (typeof msg.refrId === "number" && form &&

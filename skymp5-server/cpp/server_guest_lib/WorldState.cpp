@@ -598,6 +598,42 @@ uint32_t WorldState::FindFurniturePlacement(uint32_t baseId,
   return found;
 }
 
+uint32_t WorldState::FindFerryDeck(uint32_t baseId,
+                                   const std::string& marker) const
+{
+  const auto dump = nlohmann::json(marker).dump();
+  uint32_t found = 0;
+  for (const auto& [id, form] : forms) {
+    const auto* ref = form->AsObjectReference();
+    if (!ref || ref->GetDynamicFields().GetValueDump(
+          MpObjectReference::kFerryDeckMarker) != dump || ref->IsDeleted()) continue;
+    if (found || !ref->IsFerryDeck(marker) || ref->GetBaseId() != baseId) {
+      throw std::runtime_error("Ferry deck marker matches an unexpected reference");
+    }
+    found = id;
+  }
+  return found;
+}
+
+void WorldState::CleanupFerryDecks(const std::string& markerPrefix)
+{
+  std::vector<std::shared_ptr<MpForm>> expired;
+  for (const auto& [id, form] : forms) {
+    auto* ref = form->AsObjectReference();
+    if (!ref || ref->IsDeleted()) continue;
+    const auto value = nlohmann::json::parse(ref->GetDynamicFields().GetValueDump(
+      MpObjectReference::kFerryDeckMarker), nullptr, false);
+    if (!value.is_string()) continue;
+    const auto marker = value.get<std::string>();
+    if (marker.starts_with(markerPrefix) && ref->IsFerryDeck(marker)) expired.push_back(form);
+  }
+  for (const auto& form : expired) {
+    auto* ref = form->AsObjectReference();
+    ref->Disable();
+    ref->Delete();
+  }
+}
+
 void WorldState::EnsureTickAllowed() const
 {
   if (pImpl->completionPhase != Impl::CompletionPhase::Active) {

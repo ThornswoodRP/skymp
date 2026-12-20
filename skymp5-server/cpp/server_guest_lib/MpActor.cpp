@@ -3103,6 +3103,38 @@ void MpActor::Teleport(const LocationalData& position)
   SetAngle(position.rot);
 }
 
+void MpActor::CarryWithFerry(const NiPoint3& position)
+{
+  if (!IsCreatedAsPlayer() || IsDead() || IsDisabled() || IsDeleted() ||
+      IsRaceMenuOpen() || GetUserId() == Networking::InvalidUserId ||
+      !std::isfinite(position.x) || !std::isfinite(position.y) ||
+      !std::isfinite(position.z) || (position - GetPos()).Length() > 4096.f) {
+    throw std::invalid_argument("Invalid ferry passenger translation");
+  }
+  if (position == GetPos()) return;
+  // The owner acknowledges the same fence as an ordinary teleport, but the
+  // client applies this as a same-world position update, without the loading
+  // and ragdoll sequence of a door or world-space transition.
+  const auto sequence = NumberTeleportForOwnClient();
+  if (!sequence) return;
+  SetPos(position, SetPosMode::CalledByUpdateMovement);
+  auto move = GetServerMovementMessage();
+  move.data.moveSeq = NumberRelayedMove();
+  move.data.settled = true;
+  VisitCurrentActorListeners([&](MpActor& listener) {
+    if (&listener != this && listener.GetUserId() != Networking::InvalidUserId) {
+      listener.SendToUser(move, true);
+    }
+  });
+  UpdatePropertyMessage owner;
+  owner.idx = GetIdx();
+  owner.refrId = GetFormId();
+  owner.propName = "ferryCarryPose";
+  owner.dataDump = nlohmann::json{{"pos", move.data.pos},
+    {"worldOrCell", move.data.worldOrCell}, {"teleportSeq", *sequence}}.dump();
+  SendToUser(owner, true);
+}
+
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
