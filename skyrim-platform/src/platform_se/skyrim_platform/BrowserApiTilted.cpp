@@ -154,8 +154,8 @@ public:
       return RE::BSEventNotifyControl::kContinue;
     }
     if (event->menuName == RE::LoadingMenu::MENU_NAME) {
-      if (event->opening) CameraApi::ClearLoadedObservation(false);
       BrowserApiTilted::OnLoadingMenu(event->opening);
+      if (event->opening) CameraApi::ClearLoadedObservation(false);
     } else if (event->menuName == RE::CursorMenu::MENU_NAME) {
       LogCursor(event->opening ? "Cursor Menu opening"
                                : "Cursor Menu closing");
