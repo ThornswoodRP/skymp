@@ -27,6 +27,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -55,14 +56,17 @@ void Check(bool value, const std::string& what)
 
 // ----------------------------------------------------------------- child --
 
-std::wstring g_out;
+// A plain array, not a std::wstring: std::exit destroys this program's
+// statics before it calls ExitProcess, so a string here would be gone by the
+// time the goodbye writes its line (the crt-exit case, job 151299671633).
+wchar_t g_out[MAX_PATH * 4] = {};
 HANDLE g_ask = nullptr;
 HANDLE g_answer = nullptr;
 
 void Append(const std::string& line)
 {
-  HANDLE f = CreateFileW(g_out.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
-                         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE f = CreateFileW(g_out, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (f == INVALID_HANDLE_VALUE) {
     return;
   }
@@ -105,7 +109,7 @@ thread_local EndsAtDetach* g_detach = nullptr;
 
 int Child(const std::string& mode, const fs::path& out, const fs::path& self)
 {
-  g_out = out.wstring();
+  wcsncpy_s(g_out, out.wstring().c_str(), _TRUNCATE);
   g_ask = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   g_answer = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   CreateThread(nullptr, 0, Answerer, nullptr, 0, nullptr);
@@ -252,7 +256,8 @@ int main(int argc, char* argv[])
           "crt-exit: ended with its code (" + std::to_string(r.code) + ")");
     Check(r.out == Expect("ExitProcess"),
           "crt-exit: the C runtime's exit, as a WinMain that returns, is "
-          "covered");
+          "covered (the child wrote: " +
+            r.out + ")");
   }
   {
     const Run r = RunChild(self, "other", dir);
