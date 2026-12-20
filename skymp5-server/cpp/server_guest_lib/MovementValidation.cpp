@@ -4,9 +4,17 @@
 #include "PartOne.h"
 #include "TeleportMessage2.h"
 #include <nlohmann/json.hpp>
+#include <cmath>
 #include <string>
 
 namespace MovementValidation {
+
+bool FinitePose(const NiPoint3& position, const NiPoint3& rotation)
+{
+  return std::isfinite(position.x) && std::isfinite(position.y) &&
+    std::isfinite(position.z) && std::isfinite(rotation.x) &&
+    std::isfinite(rotation.y) && std::isfinite(rotation.z);
+}
 
 bool IsReturnFromUnderTheWorld(PartOne& partOne, const NiPoint3& currentPos,
                                const FormDesc& currentCellOrWorld,
@@ -19,7 +27,8 @@ bool IsReturnFromUnderTheWorld(PartOne& partOne, const NiPoint3& currentPos,
   // walkable point are not.
   constexpr float kBody = 128.f;
 
-  if (currentCellOrWorld != newCellOrWorld) {
+  if (!FinitePose(currentPos, {}) || !FinitePose(newPos, {}) ||
+      currentCellOrWorld != newCellOrWorld) {
     return false;
   }
   const uint32_t place = newCellOrWorld.ToFormId(espmFiles);
@@ -39,7 +48,7 @@ bool Validate(PartOne& partOne, const NiPoint3& currentPos,
 
   PartOneSendTargetWrapper& sendTarget = partOne.GetSendTarget();
 
-  if (currentCellOrWorld != newCellOrWorld ||
+  if (!FinitePose(newPos, {}) || currentCellOrWorld != newCellOrWorld ||
       (currentPos - newPos).SqrLength() >= kSqrMaxDistance) {
 
     // Not doing this to any NPCs at this moment, yet we might consider to
