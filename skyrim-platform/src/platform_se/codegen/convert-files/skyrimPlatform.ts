@@ -3427,6 +3427,7 @@ export declare class TESModPlatform extends PapyrusObject {
   static getNthVtableElement(pointer: Form | null, pointerOffset: number, elementIndex: number): number
   static getSkinColor(base: ActorBase | null): ColorForm | null
   static isPlayerRunningEnabled(): boolean
+  static carryFerryPlayer(world: WorldSpace, x: number, y: number, z: number): boolean
   static moveRefrToPosition(refr: ObjectReference | null, cell: Cell | null, world: WorldSpace | null, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number): void
   static pushOwnerState(ownerId: number): void
   static pushTintMask(targetActor: Actor | null, type: number, argb: number, texturePath: string): void

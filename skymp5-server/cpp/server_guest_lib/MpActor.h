@@ -299,6 +299,8 @@ public:
   void Respawn(bool shouldTeleport = true);
   void RespawnWithDelay(bool shouldTeleport = true);
   void Teleport(const LocationalData& position);
+  // A bounded translation on the same exterior world does not reload the player.
+  void CarryWithFerry(const NiPoint3& position);
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it

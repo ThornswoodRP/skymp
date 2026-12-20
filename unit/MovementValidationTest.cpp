@@ -250,6 +250,41 @@ TEST_CASE("Rejected client movements never reach observing peers", "[MovementVal
   CHECK(relayed->reliable);
 }
 
+TEST_CASE("Ferry carrying fences stale owner moves and reaches nearby peers", "[FerryDeck]")
+{
+  PartOne server;
+  for (unsigned user : { 0u, 1u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000020 + user, { 100, 200, 30 }, 0, 0x3c);
+    auto& person = server.worldState.GetFormAt<MpActor>(0xff000020 + user);
+    GiveStoredAppearance(person);
+    server.SetUserActor(user, person.GetFormId());
+  }
+  auto& rider = server.worldState.GetFormAt<MpActor>(0xff000020);
+  server.Messages().clear();
+  rider.CarryWithFerry({ 150, 225, 30 });
+  REQUIRE(rider.GetPos() == NiPoint3{ 150, 225, 30 });
+  REQUIRE(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  CHECK(CountSent(server, MsgType::Teleport2) == 0);
+  const auto pose = std::find_if(server.Messages().begin(), server.Messages().end(),
+    [](const PartOne::Message& message) { return message.userId == 0 &&
+      message.j.value("propName", std::string{}) == "ferryCarryPose"; });
+  REQUIRE(pose != server.Messages().end());
+  REQUIRE(pose->reliable);
+  const auto data = nlohmann::json::parse(pose->j.at("dataDump").get<std::string>());
+  CHECK(data["pos"] == nlohmann::json::array({ 150, 225, 30 }));
+  const auto sequence = data.at("teleportSeq").get<uint32_t>();
+  REQUIRE(sequence > 0);
+  server.Messages().clear();
+  SendMovement(server, rider, 0x3c, { 100, 200, 30 }, sequence - 1);
+  CHECK(rider.GetPos() == NiPoint3{ 150, 225, 30 });
+  CHECK(CountSent(server, MsgType::UpdateMovement, 1) == 0);
+  SendMovement(server, rider, 0x3c, { 151, 226, 30 }, sequence);
+  CHECK(rider.GetPos() == NiPoint3{ 151, 226, 30 });
+  CHECK(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  CHECK_THROWS(rider.CarryWithFerry({ 15000, 0, 0 }));
+}
+
 TEST_CASE("A new connection to a character has no teleport outstanding",
           "[MovementValidation]")
 {

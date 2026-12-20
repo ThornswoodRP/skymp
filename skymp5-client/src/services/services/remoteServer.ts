@@ -1382,6 +1382,21 @@ export class RemoteServer extends ClientListener {
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === 'ferryCarryPose') {
+      const owner = this.getMyRemoteRefrId();
+      if (!owner || (msg.refrId !== owner && msg.refrId + 0x100000000 !== owner) || !msgData) return;
+      const { pos, worldOrCell, teleportSeq } = msgData;
+      if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite) ||
+          !Number.isInteger(worldOrCell) || !Number.isInteger(teleportSeq)) return;
+      once('update', () => {
+        if (this.getMyRemoteRefrId() !== owner || teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+        const world = WorldSpace.from(Game.getFormEx(worldOrCell));
+        if (world && TESModPlatform.carryFerryPlayer(world, pos[0], pos[1], pos[2])) {
+          storage[carriedOutTeleportSeqKey] = teleportSeq;
+        }
+      });
+      return;
+    }
     if (msg.propName === "serverNpcHealth") {
       const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
       if (typeof msg.refrId === "number" && form &&

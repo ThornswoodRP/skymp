@@ -304,8 +304,8 @@ void MpObjectReference::MoveFerryDeck(const std::string& marker,
   if (pos == GetPos() && rotation == GetAngle()) return;
   // Set the angle before updating position: subscriptions created by the
   // new grid position immediately receive the complete new pose.
-  SetAngle(rotation);
-  SetPos(pos);
+  SetAngle(rotation, SetAngleMode::CalledByUpdateMovement);
+  SetPos(pos, SetPosMode::CalledByUpdateMovement);
   SendPlacedTransform();
 }
 

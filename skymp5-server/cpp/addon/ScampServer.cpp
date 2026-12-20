@@ -142,6 +142,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("place", &ScampServer::Place),
       InstanceMethod("placeFerryDeck", &ScampServer::PlaceFerryDeck),
       InstanceMethod("moveFerryDeck", &ScampServer::MoveFerryDeck),
+      InstanceMethod("carryFerryPassengers", &ScampServer::CarryFerryPassengers),
+      InstanceMethod("retireFerryDeck", &ScampServer::RetireFerryDeck),
       InstanceMethod("projectFerryPassenger", &ScampServer::ProjectFerryPassenger),
       InstanceMethod("placeDisabledFurniture",
                      &ScampServer::PlaceDisabledFurniture),
@@ -2049,6 +2051,75 @@ Napi::Value ScampServer::MoveFerryDeck(const Napi::CallbackInfo& info)
     const auto yaw = NapiHelper::ExtractFloat(info[3], "yaw");
     auto& deck = partOne->worldState.GetFormAt<MpObjectReference>(id);
     deck.MoveFerryDeck(marker, pos, yaw);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// Move the boat and eligible passengers in the same server turn. Tickets and
+// the route clock are held in the gamemode. Clients cannot call this API.
+Napi::Value ScampServer::CarryFerryPassengers(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto deckId = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto pos = NapiHelper::ExtractNiPoint3(info[2], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[3], "yaw");
+    const auto lo = NapiHelper::ExtractNiPoint3(info[4], "minimum");
+    const auto hi = NapiHelper::ExtractNiPoint3(info[5], "maximum");
+    if (!info[6].IsArray()) throw std::invalid_argument("Invalid ferry passengers");
+    const auto passengers = info[6].As<Napi::Array>();
+    if (passengers.Length() > 64) throw std::invalid_argument("Too many ferry passengers");
+    auto& world = partOne->worldState;
+    auto& deck = world.GetFormAt<MpObjectReference>(deckId);
+    if (!deck.IsFerryDeck(marker) || deck.IsDisabled() || !FerryDeckPose::ValidPosition(pos) ||
+        !FerryDeckPose::ValidYaw(yaw) || (pos - deck.GetPos()).SqrLength() > 1024.f * 1024.f) {
+      throw std::invalid_argument("Invalid active ferry deck movement");
+    }
+    std::vector<std::pair<MpActor*, NiPoint3>> moves;
+    std::set<uint32_t> seen;
+    for (uint32_t i = 0; i < passengers.Length(); ++i) {
+      auto row = passengers.Get(i);
+      if (!row.IsObject()) throw std::invalid_argument("Invalid ferry passenger");
+      const auto obj = row.As<Napi::Object>();
+      const auto actorId = NapiHelper::ExtractUInt32(obj.Get("actorId"), "actorId");
+      const auto runtime = NapiHelper::ExtractString(obj.Get("runtimeIdentity"), "runtimeIdentity", "0123456789", {1,20});
+      if (!seen.insert(actorId).second) throw std::invalid_argument("Duplicate ferry passenger");
+      const auto ref = world.LookupFormByIdNoLoad(actorId);
+      auto* actor = ref ? ref->AsActor() : nullptr;
+      if (!actor || !actor->IsCreatedAsPlayer() || actor->GetProfileId() < 0 ||
+          actor->IsDead() || actor->IsDisabled() || actor->IsDeleted() || actor->IsRaceMenuOpen() ||
+          actor->GetUserId() == Networking::InvalidUserId ||
+          !actor->HasRuntimeIdentity(actor->GetRuntimeIdentity()) ||
+          std::to_string(actor->GetRuntimeIdentity()) != runtime ||
+          actor->GetCellOrWorld() != deck.GetCellOrWorld() || partOne->mounts.IsMounted(actorId)) continue;
+      const auto moved = FerryDeckPose::CarryPosition(actor->GetPos(), deck.GetPos(),
+        deck.GetAngle().z, pos, yaw, lo, hi);
+      if (moved && (*moved - actor->GetPos()).Length() <= 4096.f) moves.emplace_back(actor, *moved);
+    }
+    deck.MoveFerryDeck(marker, pos, yaw);
+    auto carried = Napi::Array::New(info.Env(), moves.size());
+    uint32_t index = 0;
+    for (auto& [actor, position] : moves) {
+      actor->CarryWithFerry(position);
+      carried.Set(index++, Napi::Number::New(info.Env(), actor->GetFormId()));
+    }
+    return carried;
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::RetireFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    auto& deck = partOne->worldState.GetFormAt<MpObjectReference>(id);
+    if (!deck.IsFerryDeck(marker)) throw std::invalid_argument("Invalid ferry deck identity");
+    deck.Disable();
+    deck.Delete();
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
