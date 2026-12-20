@@ -49,4 +49,12 @@ TEST_CASE("THORNSWOOD: a horse has one trained rider and a separate saddle comba
   REQUIRE_FALSE(server.mounts.HoldsHorse(horseId));
   REQUIRE(first.GetSessionPropertyValueDump("thornswoodMount") == "null");
   REQUIRE(horse.GetSessionPropertyValueDump("thornswoodRider") == "null");
+  set(first, R"({"mountPolicy":1,"mountTest":{"ride":true,"saddle":false},"unlocks":{}})");
+  REQUIRE(server.mounts.Begin(server, first, horse));
+  REQUIRE(server.mounts.Confirm(server, first, horseId));
+  REQUIRE_FALSE(server.mounts.CanAttack(first));
+  REQUIRE_FALSE(first.HasSkillUnlock("ride"));
+  set(first, R"({"mountPolicy":1,"mountTest":{"ride":true,"saddle":true},"unlocks":{}})");
+  REQUIRE(server.mounts.CanAttack(first));
+  REQUIRE_FALSE(first.HasSkillUnlock("saddle"));
 }

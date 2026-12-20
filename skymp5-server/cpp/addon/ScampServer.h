@@ -109,6 +109,7 @@ public:
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
+  Napi::Value SupportsMountAuthority(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
   Napi::Value StaggerNpc(const Napi::CallbackInfo& info);

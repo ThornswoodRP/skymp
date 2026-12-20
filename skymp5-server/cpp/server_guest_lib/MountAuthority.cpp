@@ -29,6 +29,20 @@ bool HasMountPolicy(const MpActor& actor)
     state.contains("mountPolicy") && state["mountPolicy"] == 1;
 }
 
+bool MountTestSkill(const MpActor& actor, const char* name)
+{
+  const auto state = nlohmann::json::parse(
+    actor.GetDynamicFields().GetValueDump("thornswoodCharacter"), nullptr, false);
+  if (!state.is_object() || !state.contains("mountTest") || !state["mountTest"].is_object()) return false;
+  const auto it = state["mountTest"].find(name);
+  return it != state["mountTest"].end() && it->is_boolean() && it->get<bool>();
+}
+
+bool MountSkill(const MpActor& actor, const char* name)
+{
+  return actor.HasSkillUnlock(name) || MountTestSkill(actor, name);
+}
+
 void MountNotify(MpActor& rider, const char* message)
 {
   std::vector<std::optional<std::variant<bool, double, std::string, SpSnippetObjectArgument>>> args;
@@ -75,14 +89,14 @@ bool MountAuthority::CanAttack(const MpActor& actor) const
 {
   // No attacks during the transition itself. The saddle unlock is separate.
   const auto it = riders.find(actor.GetFormId());
-  return it == riders.end() || (it->second.confirmed && actor.HasSkillUnlock("saddle"));
+  return it == riders.end() || (it->second.confirmed && MountSkill(actor, "saddle"));
 }
 
 bool MountAuthority::Begin(PartOne& server, MpActor& rider, MpActor& horse)
 {
   Tick(server);
   if (!HasMountPolicy(rider)) return false;
-  if (!rider.HasSkillUnlock("ride")) {
+  if (!MountSkill(rider, "ride")) {
     MountNotify(rider, "Learn Ride a horse before mounting.");
     return false;
   }
@@ -154,7 +168,7 @@ void MountAuthority::Tick(PartOne& server)
     const auto* rider = MountLookup(server, id);
     const auto* horse = MountLookup(server, lease.horseId);
     if (!rider || !horse || !rider->HasRuntimeIdentity(lease.riderRuntime) ||
-        !horse->HasRuntimeIdentity(lease.horseRuntime) || !rider->HasSkillUnlock("ride") ||
+        !horse->HasRuntimeIdentity(lease.horseRuntime) || !MountSkill(*rider, "ride") ||
         !ActiveMountActor(*rider) || !ActiveMountActor(*horse) ||
         !horse->IsServerControlled() || rider->GetUserId() == Networking::InvalidUserId ||
         rider->IsRaceMenuOpen() || !HasMountPolicy(*rider) ||
