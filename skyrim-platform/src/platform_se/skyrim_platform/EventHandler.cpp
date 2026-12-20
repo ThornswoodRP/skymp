@@ -1,5 +1,6 @@
 #include "EventHandler.h"
 #include "BrowserApiTilted.h"
+#include "CameraApi.h"
 #include "CastDurationsGame.h"
 #include "EventManager.h"
 #include "EventsApi.h"
@@ -109,10 +110,12 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("skyrimLoaded");
     } break;
     case SKSE::MessagingInterface::kNewGame:
+      CameraApi::ClearCharacterPortrait(false);
       GameplayMenuUnpaused::WorldLoaded(true);
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
+      CameraApi::ClearCharacterPortrait(false);
       GameplayMenuUnpaused::WorldLoading();
       SendSimpleEventOnTick("preLoadGame");
       break;

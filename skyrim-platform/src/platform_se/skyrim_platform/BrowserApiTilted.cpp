@@ -1,6 +1,7 @@
 #include <NirnLabUIPlatformAPI/API.h>
 
 #include "BrowserApiTilted.h"
+#include "CameraApi.h"
 #include "EventHandler.h"
 #include "NullPointerException.h"
 #include "PageFocusMenu.h"
@@ -169,6 +170,7 @@ public:
                    ui ? static_cast<int>(ui->numPausesGame) : -1);
       // The paused title may never deliver the normal Papyrus menu event.
       if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
+        CameraApi::ClearCharacterPortrait(false);
         EventHandler::SendSimpleEventOnTick("mainMenuOpened");
       }
     }

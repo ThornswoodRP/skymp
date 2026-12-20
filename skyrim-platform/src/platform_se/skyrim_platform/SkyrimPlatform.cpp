@@ -221,6 +221,7 @@ private:
     nativeCallRequirements.jsThrQ->Update(env);
     jsPromiseTaskQueue.Update(env);
     TextApi::OnUpdate();
+    CameraApi::CheckCharacterPortrait();
     playerWoodChopSink.Update();
     // THORNSWOOD PATCH (Thornswood #8993)
     ArrowLandedHook::SendLandings(env);
@@ -444,6 +445,7 @@ private:
 
   void ClearState()
   {
+    CameraApi::ClearCharacterPortrait();
     playerWoodChopSink.Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();
