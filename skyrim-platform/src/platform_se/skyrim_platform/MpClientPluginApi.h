@@ -10,9 +10,10 @@ Napi::Value Tick(const Napi::CallbackInfo& info);
 Napi::Value Send(const Napi::CallbackInfo& info);
 Napi::Value SendRaw(const Napi::CallbackInfo& args);
 
-// Thornswood #7686: says goodbye to the game server as the game's main ends,
-// however the game was quit. Called from SkyrimPlatformApp::EndMain.
-void CloseAtGameEnd();
+// Thornswood #7686, #8957: says goodbye to the game server as the game's
+// process ends, however the game was quit. Called once, by ProcessEndHook, on
+// the thread that ends the process; `how` is the function it ends through.
+void CloseAtGameEnd(const char* how);
 
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
