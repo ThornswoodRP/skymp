@@ -10,6 +10,7 @@
 #include "MessageBase.h"
 #include "HostStopMessage.h"
 #include "MpActor.h"
+#include "Quests.h"
 #include "MpChangeForms.h"
 #include "Explosions.h"
 #include "MsgType.h"
@@ -883,6 +884,21 @@ bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
   // THORNSWOOD (Thornswood #8405). Before the gamemode is asked, as it
   // arrives (Thornswood #9080, OwnerOfPut).
   ac.CheckCanGive({ e }, this, ArrivalOfPut(ac));
+
+  // THORNSWOOD (Thornswood #8424). The game refuses to put away an item a
+  // running quest keeps as a quest object. A put that the actor's other
+  // items of its kind cover takes those (Inventory::ResolveReferences); one
+  // that needs the quest object is refused, and the client, which moved it
+  // on its own screen first, is answered as for any move the engine
+  // refuses.
+  if (!ac.GetInventory().References().empty() &&
+      GetParent()->GetQuests().HasQuestObject(
+        ac.GetInventory().ResolveReferences({ e }))) {
+    throw std::runtime_error(
+      fmt::format("MpObjectReference::PutItem {:x} - {:x} would put away a "
+                  "quest object, which is not put away",
+                  GetFormId(), ac.GetFormId()));
+  }
 
   PutItemEvent putItemEvent(&ac, this, e);
   return putItemEvent.Fire(GetParent());

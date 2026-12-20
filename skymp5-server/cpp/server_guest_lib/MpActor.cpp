@@ -2,6 +2,7 @@
 #include <cmath>
 #include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
+#include "Quests.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
 #include "ChangeFormGuard.h"
@@ -3528,6 +3529,16 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 {
   if (!IsCreatedAsPlayer() && entry.npcEquipment.value_or(false))
     throw std::runtime_error("Inherited NPC equipment cannot be dropped");
+  // THORNSWOOD (Thornswood #8424). The game refuses to drop an item a
+  // running quest keeps as a quest object. The client dropped it on its own
+  // screen first, and is answered as for any drop the engine refuses.
+  if (auto world = GetParent();
+      world && world->GetQuests().HasQuestObject({ entry })) {
+    throw std::runtime_error(
+      fmt::format("MpActor::DropItem {:x} - {:x} is a quest object, which "
+                  "is not dropped",
+                  GetFormId(), *entry.reference));
+  }
   constexpr float kDeletionTimeSeconds = 2 * 60;
   constexpr size_t kDroppedItemsQueueMax = 10;
 
