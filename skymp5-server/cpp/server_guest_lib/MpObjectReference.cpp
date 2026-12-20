@@ -2340,6 +2340,7 @@ MpObjectReference::LockState MpObjectReference::OwnLock() const
   res.level = changeForm.lockLevel.value_or(plugin.level);
   res.key = plugin.key;
   res.holderId = GetFormId();
+  res.turned = changeForm.isLocked.has_value();
   return res;
 }
 
@@ -2375,6 +2376,7 @@ MpObjectReference::LockState MpObjectReference::PartnerLock() const
   res.level = savedLevel.value_or(plugin.level);
   res.key = plugin.key;
   res.holderId = destination;
+  res.turned = savedLocked.has_value();
   return res;
 }
 
@@ -2441,8 +2443,11 @@ void MpObjectReference::SetLocked(bool locked)
     return;
   }
   const auto lock = ReadLock();
-  if (lock.has ? lock.locked == locked : !locked) {
-    return; // already so, or no lock to open
+  // Already so, or no lock to open. A plugin's lock that is asked to lock
+  // is kept as turned all the same: a lock the server locks is the pair's,
+  // and the far half's plugin latch (HasPluginLatch) ends with it.
+  if (lock.has ? lock.locked == locked && lock.turned : !locked) {
+    return;
   }
   auto& holder = LockHolder();
   holder.EditChangeForm(
@@ -2451,6 +2456,7 @@ void MpObjectReference::SetLocked(bool locked)
   if (auto* partner = holder.LoadedLockPartner();
       partner && partner != &holder) {
     partner->SendLockProperty();
+    partner->SendLockLatchProperty();
   }
 }
 
@@ -2476,14 +2482,38 @@ void MpObjectReference::SetLockLatch(bool latch)
   }
   EditChangeForm(
     [&](MpChangeFormREFR& changeForm) { changeForm.lockLatch = latch; });
-  SendMessageToActorListeners(
-    CreatePropertyMessage_(this, "lockLatch", HasLockLatch() ? "true" : "false"),
-    true);
+  SendLockLatchProperty();
 }
 
 bool MpObjectReference::HasLockLatch() const
 {
-  return ChangeForm().lockLatch && ReadTeleportDestination(*this) != 0;
+  if (ReadTeleportDestination(*this) == 0) {
+    return false;
+  }
+  return ChangeForm().lockLatch || HasPluginLatch();
+}
+
+/*
+  Thornswood #9550. This half of a load door has no lock of its own, and the
+  far half holds the lock its plugin placed, untouched by the server. The
+  game reads that lock for both halves (one lock for both, measured on
+  Thornswood #7029), so without this a barred door (Requires Key, on its
+  outside half only) was shut from inside as well, for good.
+*/
+bool MpObjectReference::HasPluginLatch() const
+{
+  if (!MayHaveLock(*this) || OwnLock().has) {
+    return false;
+  }
+  const auto partner = PartnerLock();
+  return partner.has && !partner.turned;
+}
+
+void MpObjectReference::SendLockLatchProperty()
+{
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "lockLatch", HasLockLatch() ? "true" : "false"),
+    true);
 }
 
 bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
