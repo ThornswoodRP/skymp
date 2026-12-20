@@ -279,3 +279,14 @@ Napi::Value LoadGameApi::GetExteriorCellCoordinates(const Napi::CallbackInfo& in
   result.Set(uint32_t(1), coordinates->cellY);
   return result;
 }
+
+// The title screen has no Papyrus VM. Verify the form against the loaded
+// plugin collection without exposing an actor or mutating any game record.
+Napi::Value LoadGameApi::GetPreviewFormType(const Napi::CallbackInfo& info)
+{
+  const auto id = NapiHelper::ExtractUInt32(info[0], "previewFormId");
+  if (!id || id >= 0xff000000) return info.Env().Undefined();
+  const auto form = RE::TESForm::LookupByID(id);
+  if (!form) return info.Env().Undefined();
+  return Napi::Number::New(info.Env(), static_cast<uint32_t>(form->GetFormType()));
+}
