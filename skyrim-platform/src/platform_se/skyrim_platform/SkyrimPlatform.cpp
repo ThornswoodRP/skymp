@@ -449,6 +449,7 @@ private:
 
   void ClearState()
   {
+    CameraApi::ClearRoomCamera();
     CameraApi::ClearCharacterPortrait();
     playerWoodChopSink.Clear();
     ConsoleApi::Clear();
