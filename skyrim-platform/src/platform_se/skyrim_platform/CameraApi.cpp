@@ -2,6 +2,9 @@
 #include "CameraFov.h"
 #include "BrowserApi.h"
 #include "CallNativeApi.h"
+#include "SkyrimPlatform.h"
+#include <atomic>
+#include <array>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -127,6 +130,176 @@ struct RoomCameraLease
 };
 std::optional<RoomCameraLease> roomCamera;
 constexpr float kRoomCameraRadius = 4096.f;
+// Preview state belongs exclusively to the SKSE game-task thread. Invalidate
+// queued requests before a camera lease closes, even if the browser disappears.
+std::atomic<uint64_t> roomGeneration{0};
+std::atomic<bool> previewPending{false};
+bool SafeRoomCamera(RE::PlayerCamera*, RE::PlayerCharacter*);
+struct RoomPreview {
+  uint64_t generation = 0;
+  uint32_t base = 0;
+  RE::NiPointer<RE::NiNode> parent;
+  RE::NiPointer<RE::NiAVObject> node;
+};
+RoomPreview roomPreview;
+
+void ClearPreviewOnGameTask(uint64_t generation)
+{
+  if (!roomPreview.node || roomPreview.generation > generation) return;
+  if (roomPreview.node->parent == roomPreview.parent.get()) {
+    roomPreview.parent->DetachChild(roomPreview.node.get());
+  }
+  roomPreview = {};
+}
+
+void InvalidatePreview()
+{
+  const auto generation = roomGeneration.fetch_add(1);
+  if (auto* tasks = SKSE::GetTaskInterface()) {
+    tasks->AddTask([generation]() { ClearPreviewOnGameTask(generation); });
+  }
+}
+
+// Clones are render-only: no collision, no reference userdata, and no
+// Papyrus identity. Never attach the model database's shared node itself.
+void StripPreviewCollision(RE::NiAVObject* node)
+{
+  node->collisionObject = nullptr;
+  node->SetUserData(nullptr);
+  if (auto* group = node->AsNode()) {
+    for (const auto& child : group->GetChildren()) {
+      if (child) StripPreviewCollision(child.get());
+    }
+  }
+}
+
+const char* FurnitureModel(uint32_t baseId)
+{
+  auto* form = RE::TESForm::LookupByID(baseId);
+  if (!form || form->IsDeleted()) return nullptr;
+  if (auto* furniture = form->As<RE::TESFurniture>()) return furniture->GetModel();
+  if (auto* container = form->As<RE::TESObjectCONT>()) return container->GetModel();
+  if (auto* object = form->As<RE::TESObjectSTAT>()) return object->GetModel();
+  return nullptr;
+}
+
+struct PreviewRequest {
+  uint64_t generation;
+  uint32_t cell;
+  uint32_t base;
+  bool ray;
+  float x, y, angle;
+  RE::NiPoint3 position, origin;
+};
+struct PreviewResult { const char* status; RE::NiPoint3 position{}; };
+
+std::optional<RE::NiPoint3> RoomRay(RE::TESObjectCELL& cell, float x, float y)
+{
+  auto* camera = RE::Main::WorldRootCamera();
+  if (!camera) return std::nullopt;
+  // Calibrate the active projection from its own camera basis. This avoids
+  // assuming a particular Havok/NetImmerse axis or matrix storage convention.
+  const auto from = camera->world.translate;
+  const auto project = [&](const RE::NiPoint3& point, float& px, float& py) {
+    float depth = 0.f;
+    RE::NiCamera::WorldPtToScreenPt3(camera->GetRuntimeData().worldToCam,
+      camera->GetRuntimeData2().port, point, px, py, depth, 1.f);
+    return depth > 0.f && std::isfinite(px) && std::isfinite(py);
+  };
+  const std::array<RE::NiPoint3,3> axes{RE::NiPoint3(1,0,0), RE::NiPoint3(0,1,0), RE::NiPoint3(0,0,1)};
+  RE::NiPoint3 forward, u, v;
+  float best = .001f, centerX = 0.f, centerY = 0.f;
+  for (size_t i=0; i<axes.size(); ++i) for (const float sign : {1.f,-1.f}) {
+    const auto candidate = camera->world.rotate * axes[i] * sign;
+    float px, py;
+    if (!project(from + candidate*128.f, px, py)) continue;
+    const float error = (px-.5f)*(px-.5f)+(py-.5f)*(py-.5f);
+    if (error < best) {
+      best=error; forward=candidate; centerX=px;centerY=py;
+      u=camera->world.rotate*axes[(i+1)%3]; v=camera->world.rotate*axes[(i+2)%3];
+    }
+  }
+  if (forward.Length() < .001f) return std::nullopt;
+  float ux, uy, vx, vy;
+  const auto center = from + forward*128.f;
+  if (!project(center+u*128.f,ux,uy) || !project(center+v*128.f,vx,vy)) return std::nullopt;
+  ux-=centerX;uy-=centerY;vx-=centerX;vy-=centerY;
+  const float determinant=ux*vy-uy*vx;
+  if (!std::isfinite(determinant) || std::abs(determinant)<.00001f) return std::nullopt;
+  x-=centerX;y=1.f-y-centerY;
+  auto direction=forward+u*((x*vy-y*vx)/determinant)+v*((ux*y-uy*x)/determinant);
+  const float length=direction.Length();
+  if (!std::isfinite(length) || length<.00001f) return std::nullopt;
+  const auto to = from + direction*(kRoomCameraRadius/length);
+  RE::NiPointer<RE::bhkWorld> world{cell.GetbhkWorld()};
+  if (!world) return std::nullopt;
+  RE::BSReadLockGuard lock(world->worldLock);
+  const auto* havok = world->GetWorld1();
+  if (!cell.IsAttached() || !havok || !havok->broadPhase ||
+      !havok->collisionFilter || !havok->collisionDispatcher) return std::nullopt;
+  const auto scale = RE::bhkWorld::GetWorldScale();
+  RE::hkpWorldRayCastInput input{};
+  RE::hkpWorldRayCastOutput output{};
+  input.from = RE::hkVector4(from.x*scale, from.y*scale, from.z*scale, 0.f);
+  input.to = RE::hkVector4(to.x*scale, to.y*scale, to.z*scale, 0.f);
+  input.filterInfo = static_cast<uint32_t>(RE::COL_LAYER::kLOS);
+  input.enableShapeCollectionFilter = true;
+  output.Reset();
+  havok->CastRay(input, output);
+  if (!output.HasHit() || !std::isfinite(output.hitFraction) ||
+      output.hitFraction < 0.f || output.hitFraction > 1.f) return std::nullopt;
+  return from + (to - from)*output.hitFraction;
+}
+
+PreviewResult PreviewOnGameTask(const PreviewRequest& request)
+{
+  if (request.generation != roomGeneration.load()) return {"closed"};
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* cell = actor ? actor->GetParentCell() : nullptr;
+  if (!SafeRoomCamera(camera, actor) || !camera->IsInFreeCameraMode() ||
+      !cell || cell->GetFormID() != request.cell || !cell->IsAttached()) {
+    ClearPreviewOnGameTask(request.generation);
+    return {"unavailable"};
+  }
+  auto position = request.position;
+  if (request.ray) {
+    const auto hit = RoomRay(*cell, request.x, request.y);
+    if (!hit) return {"no-hit"};
+    position = *hit;
+  }
+  if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+      !std::isfinite(position.z) || request.origin.GetDistance(position) > kRoomCameraRadius)
+    return {"unavailable"};
+  if (!request.base) {
+    ClearPreviewOnGameTask(request.generation);
+    return {"hit", position};
+  }
+  auto* data = cell->GetRuntimeData().loadedData;
+  auto* parent = data ? data->cell3D.get() : nullptr;
+  if (!parent) return {"unavailable"};
+  if (roomPreview.base != request.base || roomPreview.parent.get() != parent ||
+      roomPreview.generation != request.generation || !roomPreview.node) {
+    ClearPreviewOnGameTask(request.generation);
+    auto model = FurnitureModel(request.base);
+    RE::NiPointer<RE::NiNode> source;
+    if (!model || !*model || RE::BSModelDB::Demand(model, source, {}) != RE::BSResource::ErrorCode::kNone || !source)
+      return {"model-unavailable"};
+    RE::NiPointer<RE::NiAVObject> node{source->Clone()};
+    if (!node || node.get() == source.get() || node->parent) return {"model-unavailable"};
+    StripPreviewCollision(node.get());
+    roomPreview = {request.generation, request.base, RE::NiPointer<RE::NiNode>{parent}, node};
+    parent->AttachChild(node.get());
+  }
+  RE::NiTransform transform;
+  transform.translate = position;
+  transform.rotate.SetEulerAnglesXYZ(0.f, 0.f, request.angle * kPi / 180.f);
+  roomPreview.node->local = parent->world.Invert() * transform;
+  RE::NiUpdateData update{};
+  update.flags = RE::NiUpdateData::Flag::kDisableCollision;
+  roomPreview.node->Update(update);
+  return {"preview", position};
+}
 
 bool SafeRoomCamera(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
 {
@@ -284,6 +457,7 @@ void CameraApi::ClearRoomCamera(bool restoreMode)
   if (!roomCamera) return;
   auto saved = std::move(*roomCamera);
   roomCamera.reset();
+  InvalidatePreview();
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* actor = RE::PlayerCharacter::GetSingleton();
   if (camera != saved.camera || !camera ||
@@ -348,6 +522,7 @@ Napi::Value CameraApi::SetExperimentalRoomCamera(const Napi::CallbackInfo& info)
     if (!free) return answer("unavailable");
     const auto origin = actor->GetPosition();
     if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z)) return answer("unavailable");
+    roomGeneration.fetch_add(1);
     roomCamera = RoomCameraLease{session, actor, actor->GetParentCell(), camera, free,
       camera->currentState, origin, free->IsInputEventHandlingEnabled(), Clock::now()};
     camera->ToggleFreeCameraMode(false);
@@ -365,4 +540,58 @@ Napi::Value CameraApi::SetExperimentalRoomCamera(const Napi::CallbackInfo& info)
   roomCamera->free->rotation.y = static_cast<float>(yaw);
   roomCamera->refreshed = Clock::now();
   return answer("live");
+}
+
+
+Napi::Value CameraApi::UpdateRoomPreview(const Napi::CallbackInfo& info)
+{
+  if (!g_nativeCallRequirements.vm) throw std::runtime_error("Room preview requires the update context");
+  const auto session = NapiHelper::ExtractString(info[0], "sessionId");
+  const auto action = NapiHelper::ExtractString(info[1], "action");
+  if (!roomCamera || roomCamera->session != session ||
+      (action != "ray" && action != "preview" && action != "clear"))
+    throw std::runtime_error("No active room camera lease");
+  const auto base = NapiHelper::ExtractUInt32(info[2], "baseId");
+  const auto x = NapiHelper::ExtractDouble(info[3], "screenX");
+  const auto y = NapiHelper::ExtractDouble(info[4], "screenY");
+  const auto values = NapiHelper::ExtractNiPoint3(info[5], "position");
+  const auto angle = NapiHelper::ExtractDouble(info[6], "angle");
+  if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1 ||
+      !std::isfinite(angle) || std::abs(angle) > 360.f)
+    throw std::runtime_error("Invalid room preview request");
+  auto* tasks = SKSE::GetTaskInterface();
+  if (!tasks || previewPending.exchange(true)) throw std::runtime_error("Room preview task is busy");
+  const auto deferred = Napi::Promise::Deferred::New(info.Env());
+  const PreviewRequest request{roomGeneration.load(), roomCamera->cell->GetFormID(),
+    action == "clear" ? 0u : base, action == "ray", static_cast<float>(x), static_cast<float>(y),
+    static_cast<float>(angle), {values[0], values[1], values[2]}, roomCamera->origin};
+  const auto caller = GetCurrentThreadId();
+  const auto requestedAt = Clock::now();
+  try {
+    tasks->AddTask([deferred, request, action, caller, requestedAt]() {
+      PreviewResult result{"unavailable"};
+      try {
+        if (caller == GetCurrentThreadId()) throw std::runtime_error("Room preview did not reach the game task thread");
+        if (Clock::now()-requestedAt > std::chrono::seconds(2)) result = {"closed"};
+        else if (action == "clear") {
+          ClearPreviewOnGameTask(request.generation);
+          result = {"closed"};
+        } else result = PreviewOnGameTask(request);
+      } catch (const std::exception& error) {
+        spdlog::warn("Designer preview: {}", error.what());
+        ClearPreviewOnGameTask(request.generation);
+      }
+      SkyrimPlatform::GetSingleton()->AddUpdateTask([deferred, result](Napi::Env env) {
+        if (static_cast<napi_env>(env) != static_cast<napi_env>(deferred.Env())) return;
+        auto value = Napi::Object::New(env);
+        value.Set("status", result.status);
+        auto pos = Napi::Array::New(env, 3);
+        pos.Set(uint32_t(0), result.position.x); pos.Set(uint32_t(1), result.position.y); pos.Set(uint32_t(2), result.position.z);
+        value.Set("position", pos);
+        deferred.Resolve(value);
+      });
+      previewPending.store(false);
+    });
+    return deferred.Promise();
+  } catch (...) { previewPending.store(false); throw; }
 }
