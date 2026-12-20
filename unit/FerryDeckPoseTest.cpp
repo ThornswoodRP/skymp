@@ -29,3 +29,14 @@ TEST_CASE("Ferry passengers retain their upright deck-local position", "[FerryDe
   CHECK_FALSE(FerryDeckPose::ValidPosition({ 1e10f, 0, 0 }));
   CHECK_FALSE(FerryDeckPose::ValidYaw(360));
 }
+TEST_CASE("Only measured ferry boat base records can be authored dynamically", "[FerryDeck]")
+{
+  using FerryDeckPose::ApprovedBase;
+  CHECK(ApprovedBase("Skyrim.esm", 0x50368, "ShipRowBoat01"));
+  CHECK(ApprovedBase("Skyrim.esm", 0x97ed4, "ShipLongBoat02"));
+  CHECK(ApprovedBase("Thornswood-Content.esp", 0x29010, "ThornswoodFerryDeckSmall"));
+  CHECK(ApprovedBase("Thornswood-Content.esp", 0x29011, "ThornswoodFerryDeckLarge"));
+  CHECK_FALSE(ApprovedBase("Skyrim.esm", 0x97ed4, "ShipRowBoat01"));
+  CHECK_FALSE(ApprovedBase("Other.esp", 0x50368, "ShipRowBoat01"));
+  CHECK_FALSE(ApprovedBase("Thornswood-Content.esp", 0x29012, "ThornswoodFerryDeckOther"));
+}

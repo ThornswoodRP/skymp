@@ -2,6 +2,7 @@
 #include "NiPoint3.h"
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -9,6 +10,16 @@
 // This computes an authoritative deck-relative passenger position without
 // moving an actor, loading cells, or asking the client to supply the boat pose.
 namespace FerryDeckPose {
+inline bool ApprovedBase(std::string_view plugin, uint32_t id, std::string_view editorId)
+{
+  if (plugin == "Skyrim.esm") {
+    return (id == 0x50368 && editorId == "ShipRowBoat01") ||
+      (id == 0x97ed4 && editorId == "ShipLongBoat02");
+  }
+  return plugin == "Thornswood-Content.esp" &&
+    ((id == 0x29010 && editorId == "ThornswoodFerryDeckSmall") ||
+     (id == 0x29011 && editorId == "ThornswoodFerryDeckLarge"));
+}
 inline bool ValidMarker(std::string_view marker)
 {
   if (marker.size() != 36) return false;

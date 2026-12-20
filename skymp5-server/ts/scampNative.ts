@@ -145,6 +145,7 @@ export interface ScampServer {
   /** Server-owned exterior ferry transport. */
   placeFerryDeck(baseId: number, marker: string, world: string,
     position: [number, number, number], yaw: number): number;
+  canPlaceFerryDeck(baseId: number): boolean;
   moveFerryDeck(deckId: number, marker: string,
     position: [number, number, number], yaw: number): void;
   carryFerryPassengers(deckId: number, marker: string,
