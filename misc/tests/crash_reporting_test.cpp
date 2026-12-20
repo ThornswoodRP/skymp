@@ -193,19 +193,138 @@ std::string After(const std::string& event, const std::string& label)
   return event.substr(at, end - at);
 }
 
-// How long WER's 1001 events are looked for after the child ends. CMake
-// passes it in and sets the test's time limit from it (unit/CMakeLists.txt),
-// so the two cannot drift apart.
+// How long WER's own record of the report is looked for after the child
+// ends. CMake passes it in and sets the test's time limit from it
+// (unit/CMakeLists.txt), so the two cannot drift apart.
 constexpr ULONGLONG kReportWindowMs = CRASH_REPORT_WINDOW_SECONDS * 1000ULL;
 
-// Thornswood #8428, measuring only: the dump count and its check above are
-// taken the moment the child ends, and on 14 Dec one run counted 0 with the
-// crash in the Application log (event 1000, a Report Id) and WerSvc running.
-// This says whether the dump turns up once WER finishes that report: it
-// finds the Report Id in the child's event 1000, looks for the event 1001
-// that names it until it is logged or the window ends, then lists the
-// folder again, and prints both listings. Nothing here changes what the test
-// checks.
+// Free space on the volume that holds `path`, in megabytes, or -1.
+long long FreeMb(const fs::path& path)
+{
+  ULARGE_INTEGER free{};
+  if (!GetDiskFreeSpaceExW(path.c_str(), &free, nullptr, nullptr)) {
+    return -1;
+  }
+  return static_cast<long long>(free.QuadPart / (1024ULL * 1024ULL));
+}
+
+// A folder named by an environment variable, or empty.
+fs::path FromEnv(const wchar_t* name)
+{
+  wchar_t value[MAX_PATH];
+  DWORD n = GetEnvironmentVariableW(name, value, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) {
+    return {};
+  }
+  return fs::path(value);
+}
+
+// A Report.wer as text: WER writes it in UTF-16, little end first, with a
+// byte order mark.
+std::string ReadReportWer(const fs::path& file)
+{
+  HANDLE h = CreateFileW(file.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE |
+                           FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return "";
+  }
+  std::string bytes;
+  char buffer[4096];
+  DWORD got = 0;
+  while (ReadFile(h, buffer, sizeof(buffer), &got, nullptr) && got > 0) {
+    bytes.append(buffer, got);
+  }
+  CloseHandle(h);
+  size_t start = bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) ==
+        0xFF && static_cast<unsigned char>(bytes[1]) == 0xFE
+    ? 2
+    : 0;
+  std::wstring wide;
+  for (size_t i = start; i + 1 < bytes.size(); i += 2) {
+    wide.push_back(static_cast<wchar_t>(
+      static_cast<unsigned char>(bytes[i]) |
+      (static_cast<unsigned char>(bytes[i + 1]) << 8)));
+  }
+  int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                 static_cast<int>(wide.size()), nullptr, 0,
+                                 nullptr, nullptr);
+  std::string text(size > 0 ? static_cast<size_t>(size) : 0, '\0');
+  if (size > 0) {
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                        static_cast<int>(wide.size()), text.data(), size,
+                        nullptr, nullptr);
+  }
+  return text;
+}
+
+// The places WER keeps its reports: the machine's, and the user's the crash
+// ran as.
+std::vector<fs::path> WerReportFolders()
+{
+  std::vector<fs::path> folders;
+  for (const wchar_t* root : { L"ProgramData", L"LOCALAPPDATA" }) {
+    fs::path base = FromEnv(root);
+    if (base.empty()) {
+      continue;
+    }
+    for (const wchar_t* kind :
+         { L"ReportArchive", L"ReportQueue", L"Temp" }) {
+      folders.push_back(base / L"Microsoft" / L"Windows" / L"WER" / kind);
+    }
+  }
+  return folders;
+}
+
+// The report folder whose Report.wer names `reportId`, and that file's
+// text, or empty when none does yet.
+fs::path FindReport(const std::string& reportId, std::string& text)
+{
+  std::string want = Lower(reportId);
+  for (const auto& folder : WerReportFolders()) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+      fs::path wer = entry.path() / L"Report.wer";
+      if (!fs::exists(wer, ec)) {
+        continue;
+      }
+      std::string found = ReadReportWer(wer);
+      if (Lower(found).find(want) != std::string::npos) {
+        text = found;
+        return entry.path();
+      }
+    }
+  }
+  return {};
+}
+
+void PrintFolder(const std::string& name, const fs::path& dir)
+{
+  Listing listing = List(dir);
+  std::cout << "      " << name << " (" << dir.string() << "), listed at "
+            << listing.at << ":\n";
+  if (listing.lines.empty()) {
+    std::cout << "        (no files)\n";
+  }
+  for (const auto& line : listing.lines) {
+    std::cout << "        " << line << "\n";
+  }
+}
+
+// Thornswood #8428, measuring only. What the earlier measurement settled:
+// on 20 Dec (a merge group run, 2:46 AM UTC) the test missed its dump again,
+// and listed LocalDumps again 120 s later: still no file. So the dump is not
+// written late; it is not written at all. Event 1001 was not logged for that
+// report, and it is not logged on the runs that keep their dump either, so
+// it says nothing and the 120 s wait for it is gone. Event 1000 is logged on
+// both. What is left to read is what WER itself did with the report: the
+// report folder WER keeps for that Report Id, its files (a dump it attached
+// to the report, or none) and the Report.wer that describes it, the room on
+// the dump folder's volume and the system's, and %LOCALAPPDATA%\CrashDumps,
+// where LocalDumps writes when it cannot use its DumpFolder. Printed on
+// every Windows run, so a miss can be set beside a pass. Nothing here changes
+// what the test checks.
 void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
                      const Listing& atCount)
 {
@@ -238,44 +357,69 @@ void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
             << (reportId.empty() ? std::string("not found") : reportId)
             << "\n";
 
-  std::string report;
+  fs::path systemDrive = FromEnv(L"SystemDrive");
+  std::cout << "      free space: " << FreeMb(dir) << " MB on the dump "
+            << "folder's volume, " << FreeMb(systemDrive / L"\\")
+            << " MB on " << systemDrive.string() << "\n";
+
+  // WER writes the report's folder while it handles the crash, so it is
+  // normally there when the child has ended; it is looked for until the
+  // window ends, which only bounds this print.
+  std::string text;
+  fs::path report;
   ULONGLONG deadline = endedTick + kReportWindowMs;
   for (;;) {
     if (!reportId.empty()) {
-      for (const auto& event : Events(
-             Run("wevtutil qe Application /rd:true /c:20 /f:text "
-                 "\"/q:*[System[Provider[@Name='Windows Error Reporting'] "
-                 "and (EventID=1001) and TimeCreated[timediff(@SystemTime) "
-                 "<= 300000]]]\" 2>&1"))) {
-        if (Lower(event).find(Lower(reportId)) != std::string::npos) {
-          report = event;
-          break;
-        }
-      }
+      report = FindReport(reportId, text);
     }
-    if (!report.empty() || GetTickCount64() >= deadline) {
+    if (!report.empty() || reportId.empty() ||
+        GetTickCount64() >= deadline) {
       break;
     }
-    Sleep(1000);
+    Sleep(500);
   }
   ULONGLONG waited = GetTickCount64() - endedTick;
   if (!report.empty()) {
-    std::cout << "      event 1001 for that report was logged, found "
-              << waited << " ms after the child ended:\n";
-    std::istringstream lines(report);
+    PrintFolder("WER's folder for that report, found " +
+                  std::to_string(waited) + " ms after the child ended",
+                report);
+    std::cout << "      its Report.wer:\n";
+    std::istringstream lines(text);
     std::string line;
-    while (std::getline(lines, line)) {
+    int shown = 0;
+    while (std::getline(lines, line) && shown < 120) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      // The modules the process had loaded say nothing about the dump.
+      if (line.rfind("LoadedModule[", 0) == 0) {
+        continue;
+      }
       std::cout << "        " << line << "\n";
+      ++shown;
     }
   } else {
-    std::cout << "      no event 1001 for that report by the end of its "
-              << kReportWindowMs / 1000 << " s window (" << waited
-              << " ms after the child ended)\n";
+    std::cout << "      no report folder of WER's names that Report Id ("
+              << waited << " ms after the child ended); the folders read:\n";
+    for (const auto& folder : WerReportFolders()) {
+      std::error_code ec;
+      int n = 0;
+      for (const auto& entry : fs::directory_iterator(folder, ec)) {
+        (void)entry;
+        ++n;
+      }
+      std::cout << "        " << folder.string() << ": "
+                << (ec ? "could not be read" : std::to_string(n) + " entries")
+                << "\n";
+    }
   }
 
   Print(atCount, "when the test counted, straight after the child ended");
-  Print(List(dir), report.empty() ? "again at the end of the window"
-                                  : "again after event 1001");
+  Print(List(dir), "again after looking for WER's report");
+  fs::path local = FromEnv(L"LOCALAPPDATA");
+  if (!local.empty()) {
+    PrintFolder("%LOCALAPPDATA%\\CrashDumps", local / L"CrashDumps");
+  }
 }
 
 // What Windows recorded about crashes in the last two minutes: the
