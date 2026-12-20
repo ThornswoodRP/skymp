@@ -361,6 +361,8 @@ public:
   void SetActorValues(const ActorValues& actorValues);
 
   BaseActorValues GetBaseValues();
+  void RefreshPlayerBase();
+  void RefreshPlayerBase(const BaseActorValues& base);
   BaseActorValues GetMaximumValues();
 
   // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
