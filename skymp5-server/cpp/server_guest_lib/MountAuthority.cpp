@@ -133,13 +133,13 @@ void MountAuthority::Release(PartOne& server, uint32_t riderId)
   const auto reservation = it->second;
   riders.erase(it);
   if (auto* horse = MountLookup(server, reservation.horseId);
-      horse && horse->HasRuntimeIdentity(reservation.horseRuntime)) {
+      horse && horse->GetSessionPropertyValueDump("thornswoodRider") == std::to_string(riderId)) {
     horse->SetSessionPropertyValueDump("thornswoodRider", "null", true, true);
     if (horse->IsServerControlled() && ActiveMountActor(*horse)) horse->StopServerMovement();
-    if (!reservation.wasServerControlled && horse->IsServerControlled() && ActiveMountActor(*horse)) horse->SetServerControlled(false);
+    if (horse->HasRuntimeIdentity(reservation.horseRuntime) && !reservation.wasServerControlled && horse->IsServerControlled() && ActiveMountActor(*horse)) horse->SetServerControlled(false);
   }
   if (auto* rider = MountLookup(server, riderId);
-      rider && rider->HasRuntimeIdentity(reservation.riderRuntime)) {
+      rider && rider->GetSessionPropertyValueDump("thornswoodMount") == std::to_string(NetworkMountId(reservation.horseId))) {
     rider->SetSessionPropertyValueDump("thornswoodMount", "null", true, true);
   }
 }

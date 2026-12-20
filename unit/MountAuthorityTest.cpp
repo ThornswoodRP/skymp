@@ -42,4 +42,11 @@ TEST_CASE("THORNSWOOD: a horse has one trained rider and a separate saddle comba
   server.SetUserActor(1, 0);
   REQUIRE_FALSE(server.mounts.HoldsHorse(horseId));
   REQUIRE_FALSE(server.mounts.IsMounted(secondId));
+  REQUIRE(server.mounts.Begin(server, first, horse));
+  REQUIRE(server.mounts.Confirm(server, first, horseId));
+  first.InvalidateRuntimeIdentity();
+  server.mounts.Tick(server);
+  REQUIRE_FALSE(server.mounts.HoldsHorse(horseId));
+  REQUIRE(first.GetSessionPropertyValueDump("thornswoodMount") == "null");
+  REQUIRE(horse.GetSessionPropertyValueDump("thornswoodRider") == "null");
 }
