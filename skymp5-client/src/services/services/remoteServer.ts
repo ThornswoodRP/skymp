@@ -1079,7 +1079,14 @@ export class RemoteServer extends ClientListener {
                   ownerArrived = false;
                   ownerArrivalCell = 0;
                 }
-                if (ownerIsLoaded()) { await settleOwner(); return; }
+                if (ownerIsLoaded()) {
+                  // THORNSWOOD PATCH (Thornswood #9522). No save was loaded, so
+                  // nothing else tells the game's menus that a live world began:
+                  // after a return to the main menu every menu paused the game.
+                  this.sp.mpClientPlugin.worldEntered();
+                  await settleOwner();
+                  return;
+                }
               }
             } catch (e) { logError(this, 'Owner movement failed', e); }
             if (ownerIsCurrent()) {

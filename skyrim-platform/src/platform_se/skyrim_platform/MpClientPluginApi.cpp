@@ -142,6 +142,21 @@ Napi::Value MpClientPluginApi::DestroyClient(const Napi::CallbackInfo& info)
   return info.Env().Undefined();
 }
 
+// Thornswood #9522. The client placed its character in the world by moving
+// it, with no save loaded. Thornswood brings a character back from the main
+// menu that way (Change character, a dropped connection, the pick after the
+// game's own start): the client's update path moves the character there with
+// moveRefrToPosition, and no kPostLoadGame follows. Showing the main menu ended
+// the live world (GameplayMenuUnpaused's Title), and only a finished load began
+// it again, so after any such return every menu paused the game for the rest
+// of the session ("live 0", "pauses 1" in a tester's log on Main, 17 Dec).
+// An arrival by a move begins the live world the way a finished load does.
+Napi::Value MpClientPluginApi::WorldEntered(const Napi::CallbackInfo& info)
+{
+  GameplayMenuUnpaused::WorldLoaded(true);
+  return info.Env().Undefined();
+}
+
 Napi::Value MpClientPluginApi::IsConnected(const Napi::CallbackInfo& info)
 {
   typedef bool (*IsConnected)();

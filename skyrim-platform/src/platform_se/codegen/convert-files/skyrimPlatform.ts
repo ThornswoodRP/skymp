@@ -109,6 +109,9 @@ interface MpClientPlugin {
   createClient(host: string, port: number): void
   destroyClient(): void
   isConnected(): boolean
+  /** Thornswood #9522: the character was placed in the world by a move, with no save loaded.
+   * Begins the live world for the game's menus, as a finished load does. */
+  worldEntered(): void
   tick(tickHandler: (packetType: PacketType, rawContent: ArrayBuffer | null, error: string) => void): void
   send(jsonContent: string, reliable: boolean): void
   sendRaw(data: ArrayBuffer, size: number, reliable: boolean): void

@@ -9,6 +9,12 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    // Thornswood #9522. The character was placed in the world by a move, with
+    // no save loaded: begins the live world for the game's menus, as a
+    // finished load does.
+    interface MpClientPlugin {
+        worldEntered(): void;
+    }
     // Poll completion of work queued before this call. It does not imply
     // successful mutation: compare inventory after completion and retry.
     function getInventoryQueueFence(): () => boolean;
