@@ -42,6 +42,8 @@ public:
   Napi::Value WritePrivateEconomyLedger(const Napi::CallbackInfo& info);
   Napi::Value WriteFileWhole(const Napi::CallbackInfo& info);
   Napi::Value Tick(const Napi::CallbackInfo& info);
+  Napi::Value GetRealmClock(const Napi::CallbackInfo& info);
+  Napi::Value SetRealmClock(const Napi::CallbackInfo& info);
   Napi::Value On(const Napi::CallbackInfo& info);
   Napi::Value CreateActor(const Napi::CallbackInfo& info);
   Napi::Value SetUserActor(const Napi::CallbackInfo& info);

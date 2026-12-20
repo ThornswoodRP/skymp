@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <stdexcept>
 
 // THORNSWOOD (Thornswood #8449). The server's game clock, the same one the
 // client's TimeService sets the game's calendar from: today's date in UTC,
@@ -84,6 +85,56 @@ inline Calendar Now()
 {
   return At(std::chrono::system_clock::now());
 }
+
+// Realm clock anchors are explicit and durable in the gamemode's private store.
+// Elapsed real-time systems continue using their own steady/system clocks.
+class RealmClock
+{
+public:
+  struct Settings
+  {
+    int64_t realMs = 0;
+    int64_t gameMs = 0;
+    uint32_t rate = 1;
+  };
+
+  // Both clocks are milliseconds since the Unix epoch. The bound permits
+  // centuries of normal operation while keeping arithmetic and JS exact.
+  static constexpr int64_t kMaxAnchorMs = 100000000000000LL;
+  static bool Valid(const Settings& s)
+  {
+    return s.realMs >= 0 && s.realMs <= kMaxAnchorMs && s.gameMs >= 0 &&
+      s.gameMs <= kMaxAnchorMs && s.rate >= 1 && s.rate <= 60 &&
+      (s.realMs != 0 || (s.gameMs == 0 && s.rate == 1));
+  }
+
+  void Set(const Settings& settings)
+  {
+    if (!Valid(settings)) throw std::invalid_argument("Invalid realm clock settings");
+    settings_ = settings;
+  }
+
+  const Settings& Get() const { return settings_; }
+
+  static int64_t RealNowMs()
+  {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+
+  int64_t AtRealMs(int64_t realMs) const
+  {
+    if (settings_.realMs == 0) return realMs;
+    const auto elapsed = realMs >= settings_.realMs ? realMs - settings_.realMs : 0;
+    return settings_.gameMs + elapsed * settings_.rate;
+  }
+
+  int64_t UnixMsNow() const { return AtRealMs(RealNowMs()); }
+  Calendar Now() const { return AtUnixMs(UnixMsNow()); }
+
+private:
+  Settings settings_;
+};
 
 // The value of a calendar global now, or false when the id is not one.
 inline bool GlobalValue(uint32_t globalId, const Calendar& c, double& out)
