@@ -270,7 +270,7 @@ export class RemoteServer extends ClientListener {
     return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
   };
   private lastMountHeartbeat = 0;
-  private mountAttempts = new Map<number, number>();
+  private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
   private mountedLocals = new Map<number, number>();
   private reconcileMounts(): void {
     const currentMount = (this.sp as any).getCurrentMount;
@@ -287,7 +287,9 @@ export class RemoteServer extends ClientListener {
       const mine = remoteId === own;
       const desired = form.thornswoodMount || 0;
       const knownMount = this.mountedLocals.has(remoteId) || this.mountAttempts.has(remoteId);
-      if (form.thornswoodMount === undefined && !knownMount) continue;
+      // Also inspect the owner when no lease exists: an unauthorized local
+      // mount (for example an unmanaged horse) must be dismounted.
+      if (!mine && form.thornswoodMount === undefined && !knownMount) continue;
       if (!desired && !knownMount && !mine) continue;
       alive.add(remoteId);
       const localId = mine ? 0x14 : remoteIdToLocalId(remoteId);
@@ -296,17 +298,26 @@ export class RemoteServer extends ClientListener {
       const localHorse = desired ? remoteIdToLocalId(desired) : 0;
       // Reapply the relationship after the rider or horse is streamed in
       // with a new local reference. The own rider is allowed to dismount.
-      if (!mine && this.mountedLocals.get(remoteId) && this.mountedLocals.get(remoteId) !== localHorse) {
-        this.mountedLocals.delete(remoteId);
+      const attempt = this.mountAttempts.get(remoteId);
+      if (attempt && (attempt.horse !== desired || attempt.riderLocal !== localId || attempt.horseLocal !== localHorse)) {
         this.mountAttempts.delete(remoteId);
+        this.mountedLocals.delete(remoteId);
       }
       const actual = Number(currentMount(localId)) || 0;
+      if (!mine && !actual) {
+        // An observer's clone can unload and respawn without changing the
+        // desired remote horse. Permit another local attach after it has
+        // disappeared, or when an earlier engine request did not complete.
+        this.mountedLocals.delete(remoteId);
+        const pending = this.mountAttempts.get(remoteId);
+        if (pending && now - pending.at >= 1500) this.mountAttempts.delete(remoteId);
+      }
       if (actual && (!desired || (localHorse && actual !== localHorse))) {
         rider.dismount();
       } else if (desired && localHorse && !actual && !this.mountAttempts.has(remoteId) && !this.mountedLocals.has(remoteId)) {
         const horse = Actor.from(Game.getFormEx(localHorse));
         if (horse && horse.is3DLoaded()) {
-          this.mountAttempts.set(remoteId, desired);
+          this.mountAttempts.set(remoteId, { horse: desired, riderLocal: localId, horseLocal: localHorse, at: now });
           horse.activate(rider, true);
         }
       }
@@ -316,10 +327,8 @@ export class RemoteServer extends ClientListener {
       if (!desired) {
         this.mountAttempts.delete(remoteId);
         this.mountedLocals.delete(remoteId);
-      } else if (this.mountAttempts.get(remoteId) !== desired) {
-        this.mountAttempts.delete(remoteId);
       }
-      if (mine && (desired || actual || this.mountAttempts.has(remoteId))) {
+      if (mine && (desired || actual || knownMount || this.mountAttempts.has(remoteId))) {
         this.controller.emitter.emit("sendMessage", {
           message: { t: messages.MsgType.CustomPacket, contentJsonDump: JSON.stringify({
             customPacketType: "mountState", horseId: desired && actual === localHorse && actual
@@ -1593,6 +1602,8 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.mountAttempts.clear();
+    this.mountedLocals.clear();
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
     this.raceMenuRequest++;
