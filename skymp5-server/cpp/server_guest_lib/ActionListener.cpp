@@ -171,6 +171,15 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   // from a bench: its menu closed. The crafts still being worked for them
   // stop. See CraftService::OnCraftItem.
   auto packetType = content["customPacketType"].get_string();
+  if (!packetType.error() && packetType.value() == "mountState") {
+    auto horse = content["horseId"].get_uint64();
+    if (!horse.error() && horse.value() <= std::numeric_limits<uint32_t>::max()) {
+      if (auto* rider = partOne.serverState.ActorByUser(rawMsgData.userId)) {
+        partOne.mounts.Confirm(partOne, *rider, static_cast<uint32_t>(horse.value()));
+      }
+    }
+    return;
+  }
   if (!packetType.error() && packetType.value() == "craftLeave") {
     craftService->StopWork(rawMsgData.userId);
     return;
@@ -255,6 +264,7 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       return;
     }
 
+    if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
     if (actor == myActor) {
       HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
         NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});
@@ -932,6 +942,13 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  if (msg.data.caster == 0x14 && !msg.data.isSecondActivation &&
+      !msg.data.robbery.value_or(false)) {
+    if (auto* horse = targetPtr->AsActor(); horse && partOne.mounts.EnabledHorse(*horse)) {
+      partOne.mounts.Begin(partOne, *ac, *horse);
+      return;
+    }
+  }
   // Ordinary activation and deliberate robbery are distinct actions.
   // Absent preserves the older client's activation protocol. A requested
   // robbery can only come from the connected person's own character and
@@ -1149,6 +1166,8 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
     return spdlog::error("Unable to shot from user with id: {}.",
                          rawMsgData.userId);
   }
+
+  if (!partOne.mounts.CanAttack(*ac)) return;
 
   auto worldState = ac->GetParent();
   if (!worldState) {
@@ -1901,6 +1920,8 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     }
   }
 
+  if (!partOne.mounts.CanAttack(*aggressor)) return;
+
   if (hitData.target == 0x14) {
     hitData.target = myActor->GetFormId();
   }
@@ -2304,6 +2325,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
     return;
   }
+
+  if (!partOne.mounts.CanAttack(*caster)) return;
 
   if (caster->IsDead()) {
     spdlog::info(fmt::format("{:x} actor is dead and can't spell cast. "

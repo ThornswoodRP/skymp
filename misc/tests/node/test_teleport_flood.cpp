@@ -197,9 +197,17 @@ struct PartOneSendTargetWrapper
   }
 };
 
+// The replay contains no mount reservation; native MountAuthorityTest
+// covers the active horse and rider path separately.
+struct MountAuthority
+{
+  void UpdateHorse(struct PartOne&, MpActor&, const UpdateMovementMessage&) {}
+};
+
 struct PartOne
 {
   ServerState serverState;
+  MountAuthority mounts;
   WorldState worldState;
   PartOneSendTargetWrapper sendTarget;
   PartOneSendTargetWrapper& GetSendTarget() { return sendTarget; }

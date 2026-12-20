@@ -4,6 +4,7 @@
 #include "GamemodeApi.h"
 #include "HitData.h"
 #include "KnownNames.h"
+#include "MountAuthority.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
 #include "NiPoint3.h"
@@ -111,6 +112,7 @@ public:
   AnimationSystem animationSystem;
   // THORNSWOOD (Thornswood #7476): whose name each person's game is told.
   KnownNames knownNames;
+  MountAuthority mounts;
 
   PartOneSendTargetWrapper& GetSendTarget() const;
 

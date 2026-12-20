@@ -191,6 +191,8 @@ export interface InventoryEntry {
   count: number
   baseId: number
 }
+// The live mount relationship; last-ridden horses are not active mounts.
+export declare function getCurrentMount(actorId: number): number | null
 export declare let getContainer: (baseId: number) => InventoryEntry[]
 // Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
 export declare function getFavorites(): number[]

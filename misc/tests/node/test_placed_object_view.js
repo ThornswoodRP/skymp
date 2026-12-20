@@ -132,3 +132,48 @@ for (const transform of [
   assert.deepEqual(clients.map(({ form }) => form.movement.pos), [transform.pos, transform.pos]);
 }
 console.log('PASS: both existing client views move and rotate once per update and retain the latest spawn transform');
+
+// The mount relation is an owner-authorized server lease. A mocked native
+// relation provides the same GetMount result that the real client queries;
+// this checks the actual RemoteServer method without running Skyrim.
+{
+  let now=1000;
+  const own=0xff000100, other=0xff000200, horse=0x100000789;
+  const locals=new Map([[other,0xff000020],[horse,0xff000030]]);
+  const relations=new Map(), activates=[], dismounts=[], packets=[];
+  const actors=new Map();
+  for (const id of [0x14,0xff000020,0xff000030,0xff000021]) actors.set(id, {
+    id,is3DLoaded:()=>true,
+    activate(rider){activates.push([id,rider.id]);relations.set(rider.id,id);},
+    dismount(){dismounts.push(id);relations.delete(id);}
+  });
+  const reconcile=method('services/services/remoteServer.ts','reconcileMounts',{
+    Date:{now:()=>now}, Actor:{from:x=>x},Game:{getFormEx:id=>actors.get(id)},
+    remoteIdToLocalId:id=>locals.get(id)||0,messages:{MsgType:{CustomPacket:1}}
+  });
+  const context={sp:{getCurrentMount:id=>relations.get(id)||0},lastMountHeartbeat:0,
+    mountAttempts:new Map(),mountedLocals:new Map(),getMyRemoteRefrId:()=>own,
+    controller:{emitter:{emit(_n,e){packets.push(JSON.parse(e.message.contentJsonDump));}}},
+    worldModel:{forms:[{refrId:own},{refrId:other},{refrId:horse}]}};
+  const step=()=>{now+=500;reconcile.call(context);};
+  const [owner,observed]=context.worldModel.forms;
+  relations.set(0x14,0xff000030);step();
+  assert.deepEqual(dismounts,[0x14],'native ride without an authorized lease is removed');
+  owner.thornswoodMount=horse;step();step();
+  assert.deepEqual(activates,[[0xff000030,0x14]],'authorized owner attaches once');
+  assert.equal(packets.at(-1).horseId,0x789,'heartbeat uses the server horse ID');
+  relations.delete(0x14);step();
+  assert.equal(packets.at(-1).horseId,0,'owner dismount reports no horse');
+  assert.equal(activates.length,1,'dismount never retries the owner mount');
+  owner.thornswoodMount=null;step();
+  observed.thornswoodMount=horse;step();step();
+  assert.deepEqual(activates.at(-1),[0xff000030,0xff000020],'observer attaches to the streamed horse');
+  assert.equal(activates.length,2);
+  locals.set(other,0xff000021);step();step();
+  assert.deepEqual(activates.at(-1),[0xff000030,0xff000021],'observer reattaches a newly streamed clone');
+  assert.equal(activates.length,3);
+  observed.thornswoodMount=null;step();
+  assert.equal(dismounts.at(-1),0xff000021,'lease release dismounts the current observer clone');
+  const n=activates.length;step();assert.equal(activates.length,n,'released lease cannot remount');
+  console.log('PASS: mounted owner, actual horse heartbeat, dismount, observer stream and lease release');
+}
