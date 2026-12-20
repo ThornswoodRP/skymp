@@ -115,11 +115,30 @@ const { ModelApplyUtils } = load(path.join(SRC, 'view', 'modelApplyUtils.ts'), {
 const remoteOf = { 0xff000a01: 0xff000123, 0xff000a02: 0xff000456 };
 function localIdToRemoteId(id) { return id < 0xff000000 ? id : (remoteOf[id] || 0); }
 
+// The real count of what the server's pack moved in this person's own pack
+// (inventory.ts, Thornswood #9544), lifted out of the file whole: packMoved
+// is what takeAway and the add loop call, by base id, on the player.
+const PACK = (function () {
+  const src = fs.readFileSync(path.join(SRC, 'sync', 'inventory.ts'), 'utf8').split('\r').join('');
+  const a = src.indexOf('const packTook = new Map');
+  const b = src.indexOf('\n', src.indexOf('export const packNetOnPlayer'));
+  if (a < 0 || b < 0) { return null; }
+  const js = stripTypes(src.slice(a, b)).replace(/^export\s+/gm, '');
+  return new Function(js + '\nreturn { packMoved: packMoved, ownRemovals: ownRemovals, packNetOnPlayer: packNetOnPlayer };')();
+})();
+yes('the count of the server pack\'s moves is in inventory.ts', !!PACK);
+const takeAwayCounts = /removeInventoryItems\(refr\.getFormID\(\)[\s\S]{0,400}?if \(refr\.getFormID\(\) === 0x14\) \{\s*packMoved\(baseId, -counts\.reduce/.test(
+  fs.readFileSync(path.join(SRC, 'sync', 'inventory.ts'), 'utf8'));
+const addCounts = /TESModPlatform\.addItemEx\(\.\.\.addItemExArgs\);\s*\}\s*if \(refr\.getFormID\(\) === 0x14\) \{\s*packMoved\(e\.baseId, e\.count\);/.test(
+  fs.readFileSync(path.join(SRC, 'sync', 'inventory.ts'), 'utf8'));
+yes('and takeAway and the add loop count what they move on the player', takeAwayCounts && addCounts);
+
 const { ActivationService } = load(path.join(SRC, 'services', 'services', 'activationService.ts'), {
   'skyrimPlatform': { FormType: FormType, Actor: {}, Form: {} },
   './clientListener': { ClientListener: function () { } },
   '../../messages': { MsgType: { Activate: ACTIVATE, OpenLock: OPEN_LOCK, BreakLockpick: BREAK_LOCKPICK } },
-  '../../sync/inventory': { getInventory: function () { return { entries: [] }; } },
+  '../../sync/inventory': { getInventory: function () { return { entries: [] }; },
+    ownRemovals: PACK.ownRemovals, packNetOnPlayer: PACK.packNetOnPlayer },
   '../../view/worldViewMisc': { localIdToRemoteId: localIdToRemoteId },
   './lastInvService': { LastInvService: function () { } },
   '../../logging': { logError: function () { }, logTrace: function () { } },
@@ -174,6 +193,21 @@ function rig() {
     w.handlers['containerChanged']({ oldContainer: from === undefined ? me : from, newContainer: to || null,
       baseObj: { getFormID: function () { return baseId; } }, numItems: count, uniqueID: 0, reference: null });
   };
+  // The server's pack applied here: n picks taken away (an event follows,
+  // after the count, as the game queues it) or given (addItemEx; the game's
+  // event for an add has no old container and is not a pick that left).
+  w.packTakes = function (n, eventLater) {
+    PACK.packMoved(0xa, -n);
+    w.picks -= n;
+    const fire = function () {
+      w.handlers['containerChanged']({ oldContainer: me, newContainer: null,
+        baseObj: { getFormID: function () { return 0xa; } }, numItems: n, uniqueID: 0, reference: null });
+    };
+    if (eventLater) { return fire; }
+    fire();
+    return null;
+  };
+  w.packGives = function (n) { PACK.packMoved(0xa, n); w.picks += n; };
   return w;
 }
 
@@ -433,6 +467,46 @@ function loadCell(refs) {
   ServerLocks.setLatch(DOOR + 2, DOOR + 2, true);
   realDealWithRef(d, base);
   yes('L7 a latched one stays blocked, so its press is the server\'s', d.blocked === true);
+}
+
+// The server's pack applied while the lockpicking game is open (#9544).
+// Measured on Main, 18 December: every pack the server sent took one pick
+// away here, and each was told as a break, one a second and a half.
+{
+  const w = rig();
+  const c = ref(CHEST + 9, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 9, true);
+  w.press(c);
+  w.picks = 12;
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  yes('Q1 a pick that breaks is told', w.sent.length === 1);
+  w.packGives(1);              // a pack sent before the spend hands it back
+  for (let i = 0; i < 8; i++) { w.packTakes(1); }   // each spend's pack takes one
+  yes('Q2 the picks the server\'s pack takes away are not told as breaks', w.sent.length === 1);
+  const late = w.packTakes(1, true);
+  w.changed(LOCKPICK, 1);      // a real break whose event comes before the pack's
+  late();
+  yes('Q3 a break between a pack\'s take and its event is told once, and the take not at all',
+    w.sent.length === 2 && w.sent[1].message.count === 1);
+  w.packGives(1);
+  w.packTakes(1);
+  w.picks -= 1;                // the last break, its event after the close
+  w.menu(PICKING, false);
+  yes('Q4 at the close the pack\'s moves are left out of the picks that went unheard',
+    w.sent.length === 3 && w.sent[2].message.count === 1);
+}
+{
+  const w = rig();
+  const c = ref(CHEST + 10, FormType.Container, true);
+  ModelApplyUtils.applyModelIsLocked(c, CHEST + 10, true);
+  w.packTakes(2);              // outside any menu
+  w.press(c);
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  yes('Q5 a take outside the menu is matched with its own event, so a later break is still told',
+    w.sent.length === 1 && w.sent[0].message.count === 1);
+  w.menu(PICKING, false);
 }
 
 console.log('');

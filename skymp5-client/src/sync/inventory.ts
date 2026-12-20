@@ -890,9 +890,60 @@ const takeAway = (refr: ObjectReference, entries: Entry[]): void => {
         `[thornswood] inventory: the game refused to take away ${baseId.toString(16)} ` +
         `(paused, or its lists changed since they were read)`
       );
+      return;
+    }
+    if (refr.getFormID() === 0x14) {
+      packMoved(baseId, -counts.reduce((a, b) => a + b, plainCount));
     }
   });
 };
+
+/*
+  THORNSWOOD PATCH (Thornswood #9544). What the server's pack moves in this
+  person's own pack is kept count of, so it is not taken for what the game did.
+
+  The game takes a broken lockpick away with no container to go to, and so
+  does takeAway when the server's pack holds fewer: to a containerChanged
+  handler the two are the same. The lockpicking game does not put the game in
+  menu mode, so the server's pack is applied while it is open, and the pick
+  the server took for a break was taken here again and counted as another
+  break: one a second and a half, one for each pack the server sent, until
+  the menu closed or the picks ran out (measured on Main, 18 December: every
+  removeInventoryItems(14, a, 0, [], 1) followed by a break 17 ms later).
+
+  So every unit the apply takes off the player is counted by base id before
+  the game's event for it is delivered (the event is queued; this runs
+  first), and ownRemovals takes that many off the next such events. The net
+  the apply moved is kept as well, for a count of the pack taken at a
+  menu's open and close (ActivationService.tellUnheardBreaks).
+*/
+const packTook = new Map<number, number>();
+const packNet = new Map<number, number>();
+
+const packMoved = (baseId: number, n: number): void => {
+  if (!n) {
+    return;
+  }
+  packNet.set(baseId, (packNet.get(baseId) || 0) + n);
+  if (n < 0) {
+    packTook.set(baseId, (packTook.get(baseId) || 0) - n);
+  }
+};
+
+// Of n units of baseId that just left the player for nowhere, how many the
+// server's pack took away. Each is counted once.
+export const ownRemovals = (baseId: number, n: number): number => {
+  const took = packTook.get(baseId) || 0;
+  const mine = Math.min(took, Math.max(0, n));
+  if (mine > 0) {
+    packTook.set(baseId, took - mine);
+  }
+  return mine;
+};
+
+// What the server's pack has added to the player, less what it took, since
+// this client started: two readings of it give what it moved between them.
+export const packNetOnPlayer = (baseId: number): number => packNet.get(baseId) || 0;
 
 export const applyInventory = (
   refr: ObjectReference,
@@ -1160,6 +1211,9 @@ export const applyInventory = (
       );
 
       TESModPlatform.addItemEx(...addItemExArgs);
+    }
+    if (refr.getFormID() === 0x14) {
+      packMoved(e.baseId, e.count);
     }
 
     if (queueNiNodeUpdateNeeded) {
