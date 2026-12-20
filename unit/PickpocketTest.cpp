@@ -6,6 +6,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <limits>
+#include <optional>
 
 #include "Messages.h"
 #include "TestFormIds.h"
@@ -131,12 +132,41 @@ TEST_CASE("Pickpocketing needs two people, a sneak and reach",
   Sneak(w.thief, true);
   REQUIRE(MpActor::MayPickpocket(w.thief, w.mark));
   REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.thief));
+  w.thief.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.mark));
+  w.thief.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"rob":2}})", false, false);
+  REQUIRE(MpActor::MayPickpocket(w.thief, w.mark));
 
   w.thief.SetPos({ 1000, 0, 0 });
   REQUIRE_FALSE(MpActor::MayPickpocket(w.thief, w.mark));
   w.thief.SetPos({ 0, 0, 0 });
   REQUIRE(MpActor::MayPickpocket(w.thief, w.mark));
 
+  Done(w);
+}
+
+TEST_CASE("Only a deliberate robbery action opens a player's pack",
+          "[Thornswood6622][espm]")
+{
+  auto w = TwoPeople();
+  const auto press = [&](std::optional<bool> robbery) {
+    nlohmann::json data = { { "caster", 0x14 }, { "target", kMark },
+                            { "isSecondActivation", false } };
+    if (robbery.has_value()) data["robbery"] = robbery.value();
+    w.p.Messages().clear();
+    DoMessage(w.p, 0, nlohmann::json{ { "t", MsgType::Activate },
+                                    { "data", data } });
+    return OpenedFor(w.p, kMark);
+  };
+  Sneak(w.thief, true);
+  REQUIRE_FALSE(press(false));
+  Sneak(w.thief, false);
+  REQUIRE_FALSE(press(true));
+  Sneak(w.thief, true);
+  w.thief.SetPos({ 1000, 0, 0 });
+  REQUIRE_FALSE(press(true));
+  w.thief.SetPos({ 0, 0, 0 });
+  REQUIRE(press(true));
   Done(w);
 }
 

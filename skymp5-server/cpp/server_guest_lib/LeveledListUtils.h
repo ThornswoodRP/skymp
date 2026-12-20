@@ -34,7 +34,22 @@ public:
     const espm::CombineBrowser& br, const espm::LookupResult& headNpc,
     uint32_t pcLevel);
 
+  // THORNSWOOD (Thornswood #9465). Whether a template chain an actor saved
+  // is still one its base makes: it starts at the base, each NPC's template
+  // is the next element or a leveled list that can draw it, and it stops
+  // only where EvaluateTemplateChain stops (no template, or a template no
+  // plugin has). A plugin that changes a
+  // placed actor's base, or an NPC's template, leaves a saved chain that
+  // fails this, and the chain is evaluated again.
+  static bool TemplateChainHolds(const espm::CombineBrowser& br,
+                                 uint32_t baseId,
+                                 const std::vector<uint32_t>& chain);
+
 private:
+  static bool ListCanDraw(const espm::CombineBrowser& br,
+                          const espm::LookupResult& list, uint32_t target,
+                          int depth);
+
   static const espm::NPC_* ConvertToNpc(
     const espm::LookupResult& lookupResult);
 

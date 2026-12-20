@@ -81,8 +81,20 @@ export declare function getExteriorCellCoordinates(cellId: number): number[] | u
 export declare function loadGame(pos: number[], angle: number[], worldOrCell: number, changeFormNpc?: ChangeFormNpc, loadOrder?: string[], time?: { seconds: number, minutes: number, hours: number }, inventory?: InitialInventory, lightLoadOrder?: string[]): void
 
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
+/** Pan the active native map in its own worldspace; never changes the shown world. */
+export declare function centerWorldMap(worldId: number, x: number, y: number): "centered" | "pending" | "other-world" | "unavailable"
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
+/** Bounded same-room furniture designer camera lease. */
+export declare function setExperimentalRoomCamera(sessionId: string, action: "begin" | "frame" | "end",
+  offsetX: number, offsetY: number, offsetZ: number, yaw: number, pitch: number): "live" | "closed" | "unavailable"
+
+/** Render-only furniture preview and loaded-cell collision ray. Call in update. */
+export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
+  baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
+
+export declare function setCharacterPortraitCamera(angle: number | null): "live" | "pending" | "closed" | "unavailable"
 /** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
  * the day of the week from them (whole days modulo 7, Sundas first) and writes the
  * GameDaysPassed global from them every frame, so a write of that global alone is lost.
@@ -187,6 +199,8 @@ export interface InventoryEntry {
   count: number
   baseId: number
 }
+// The live mount relationship; last-ridden horses are not active mounts.
+export declare function getCurrentMount(actorId: number): number | null
 export declare let getContainer: (baseId: number) => InventoryEntry[]
 // Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
 export declare function getFavorites(): number[]
@@ -1578,12 +1592,30 @@ export const enum SpriteEffects {
   FlipVertically = 2
 }
 
+// Thornswood #9057. hooks.<name>.add takes a hook script or a handler.
+//
+// A hook script is JavaScript source text that defines enter(ctx) and/or
+// leave(ctx). It runs on the game thread that sent the event, in a small
+// engine of its own, so the game never waits for the script thread. It sees
+// only its ctx, hooksStorage and the variables it declares itself (those keep
+// their values between events). Setting ctx.animEventName in enter changes
+// the event, and '' blanks it.
+//
+// A handler (an object with enter and/or leave) is told about the event after
+// the game has finished it, on the script thread, with the name the game got.
+// It cannot change the event.
 export declare namespace SendAnimationEventHook {
   class Context {
     readonly selfId: number
     animEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only: when the game finished the event, as Date.now() reads.
+    readonly time?: number
+    // Handlers only: the name the game sent, before any hook script changed
+    // or blanked it.
+    readonly originalEventName?: string
   }
 
   class LeaveContext extends Context {
@@ -1591,12 +1623,13 @@ export declare namespace SendAnimationEventHook {
   }
 
   class Handler {
-    enter(ctx: Context): void
-    leave(ctx: LeaveContext): void
+    enter?(ctx: Context): void
+    leave?(ctx: LeaveContext): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1608,14 +1641,20 @@ export declare namespace SendPapyrusEventHook {
     readonly papyrusEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only, as for sendAnimationEvent.
+    readonly time?: number
+    readonly originalEventName?: string
   }
 
   class Handler {
-    enter(ctx: Context): void
+    enter?(ctx: Context): void
+    leave?(ctx: Context): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1627,6 +1666,29 @@ export declare class Hooks {
 }
 
 export declare let hooks: Hooks
+
+// What the client tells its hook scripts and they tell it (Thornswood #9057).
+// Booleans, numbers and strings; setting undefined erases the key. Cleared
+// when the scripts are reloaded.
+export type HooksStorageValue = boolean | number | string
+
+export declare class HooksStorage {
+  get(key: string): HooksStorageValue | undefined
+  set(key: string, value: HooksStorageValue | undefined): void
+  has(key: string): boolean
+  erase(key: string): void
+  // In one step, as the client and a game thread may count the same key:
+  // add puts delta (default 1) on the number there and drops the key at 0 or
+  // below; take uses up one (true when there was one to take).
+  add(key: string, delta?: number): number
+  take(key: string): boolean
+  // append adds text to the end of the string there; pop returns what is
+  // there and erases it, in one step: lines a hook script hands the client.
+  append(key: string, text: string): void
+  pop(key: string): HooksStorageValue | undefined
+}
+
+export declare let hooksStorage: HooksStorage
 
 // status 0 means no answer came: error says why (httplib's error, such as
 // "Read" or "ConnectionTimeout", or the exception's message).
@@ -3373,6 +3435,7 @@ export declare class TESModPlatform extends PapyrusObject {
   static getNthVtableElement(pointer: Form | null, pointerOffset: number, elementIndex: number): number
   static getSkinColor(base: ActorBase | null): ColorForm | null
   static isPlayerRunningEnabled(): boolean
+  static carryFerryPlayer(world: WorldSpace, x: number, y: number, z: number): boolean
   static moveRefrToPosition(refr: ObjectReference | null, cell: Cell | null, world: WorldSpace | null, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number): void
   static pushOwnerState(ownerId: number): void
   static pushTintMask(targetActor: Actor | null, type: number, argb: number, texturePath: string): void

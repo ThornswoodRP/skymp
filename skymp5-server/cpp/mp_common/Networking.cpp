@@ -176,6 +176,14 @@ public:
     }
     peer->SetMaximumIncomingConnections(maxConnections);
     peer->SetTimeoutTime(timeoutTimeMs, {});
+    // THORNSWOOD PATCH (Thornswood #9081). SLikeNet pings a connection only
+    // until its first answer unless occasional pings are on, so GetLastPing,
+    // GetAveragePing and the per-slot gauge in UpdateMetrics kept the ping
+    // measured as somebody connected for their whole session: 440 of 440
+    // "net:" lines on main from 10 to 13 Dec read last == lowest, one person
+    // 18 ms for 74 minutes straight. On, the peer pings every connection
+    // every 5 s (RakPeer's own beat, one unreliable message each way).
+    peer->SetOccasionalPing(true);
     if (!password.empty()) {
       peer->SetIncomingPassword(password.data(),
                                 static_cast<int>(password.size()));

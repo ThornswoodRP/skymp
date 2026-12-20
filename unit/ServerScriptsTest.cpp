@@ -1,3 +1,4 @@
+#include "MerchantTransferController.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
@@ -8,18 +9,20 @@
 #include "MpChangeForms.h"
 #include "Quests.h"
 #include "database_drivers/FileDatabase.h"
+#include "libespm/QUST.h"
 #include "save_storages/AsyncSaveStorage.h"
 #include "script_objects/MpFormGameObject.h"
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
-#include "libespm/QUST.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <set>
+#include <spdlog/sinks/ostream_sink.h>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -573,10 +576,14 @@ struct WorldFolder
 };
 
 // Stops the server's world the way the server stops: every save it accepted
-// is written before it goes.
+// is written before it goes, within the server's own limit, kSaveTimeoutMs in
+// skymp5-server/ts/serverStop.ts (Thornswood #9095). Restarting every quest
+// that starts with the game leaves 431 change forms to write, each flushed
+// and moved into place on its own: 3.7 s on a quiet Windows runner, over the
+// 10 s this once gave when the unit tests share the runner's disk.
 void StopWorld(PartOne& partOne)
 {
-  const auto result = partOne.worldState.CompleteSavesForShutdown(10000);
+  const auto result = partOne.worldState.CompleteSavesForShutdown(25000);
   REQUIRE(result.phase ==
           WorldState::SaveCompletionResult::Phase::WritesCompleted);
 }
@@ -822,31 +829,92 @@ TEST_CASE("Quest aliases are filled from a location's references, by their "
           std::vector<uint32_t>{ book });
   REQUIRE(world.GetItemHolder(book) == person.GetFormId());
 
-  // Dropped, the reference is back in the world where the person stands.
-  auto held = std::find_if(
+  // The Book alias is a Quest Object (Thornswood #8424): it is not dropped.
+  REQUIRE(quests.IsQuestObject(book));
+  auto heldBook = std::find_if(
     person.GetInventory().entries.begin(), person.GetInventory().entries.end(),
     [&](const Inventory::Entry& entry) { return entry.reference == book; });
-  REQUIRE(held != person.GetInventory().entries.end());
-  person.DropItem(bookBase, Inventory::Entry(*held));
-  REQUIRE(person.GetInventory().References().empty());
-  REQUIRE_FALSE(bookRef.IsDisabled());
-  REQUIRE(world.GetItemHolder(book) == 0);
-  REQUIRE(bookRef.GetPickupExtra());
-  REQUIRE(bookRef.GetPickupExtra()->reference == book);
-
-  // Picked up, it leaves the world and is in the pack again.
-  bookRef.Activate(person);
-  REQUIRE(bookRef.IsDisabled());
-  REQUIRE_FALSE(bookRef.IsDeleted());
+  REQUIRE(heldBook != person.GetInventory().entries.end());
+  REQUIRE_THROWS_AS(person.DropItem(bookBase, Inventory::Entry(*heldBook)),
+                    std::runtime_error);
   REQUIRE(person.GetInventory().References() ==
           std::vector<uint32_t>{ book });
+  REQUIRE(bookRef.IsDisabled());
   REQUIRE(world.GetItemHolder(book) == person.GetFormId());
 
+  // Nor sold to a merchant. The merchant is made from Hulda's base record:
+  // an actor's default base 0x7 is a person, whom the server never runs.
+  auto hulda = world.LookupFormById(0x1a66e);
+  REQUIRE(hulda);
+  REQUIRE(hulda->AsActor());
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ chest.GetPos(), NiPoint3(),
+                                  chest.GetCellOrWorld() },
+                  FormCallbacks::DoNothing(), hulda->AsActor()->GetBaseId()),
+                0xff0ffff1);
+  auto& merchant = world.GetFormAt<MpActor>(0xff0ffff1);
+  merchant.SetServerControlled(true);
+  merchant.AddItem(0xf, 100);
+  Inventory soldBook;
+  soldBook.AddItem(bookBase, 1);
+  Inventory price;
+  price.AddItem(0xf, 5);
+  auto sale = world.GetMerchantTransfers().Begin(
+    person, merchant, soldBook, price,
+    person.GetInventory().WithoutReferences(),
+    person.GetInventoryReceiptDump(), 1);
+  REQUIRE_FALSE(sale.ok);
+  REQUIRE(sale.reason == "a quest object is not sold");
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+
+  // DarkBrotherhood's PoisonAlias (alias 48) is created in alias 49's
+  // DB03BarrellRef and is no quest object: it is dropped, picked up and
+  // used up as an item, as itself.
+  constexpr uint32_t kBarrel = 0x97f79;
+  auto brotherhood = quests.Get(0x1ea5c);
+  REQUIRE(brotherhood->IsRunning());
+  REQUIRE(brotherhood->GetAlias(49)->GetFilledId() == kBarrel);
+  const uint32_t poison = brotherhood->GetAlias(48)->GetFilledId();
+  REQUIRE(poison >= 0xff000000);
+  REQUIRE_FALSE(quests.IsQuestObject(poison));
+  auto& poisonRef = world.GetFormAt<MpObjectReference>(poison);
+  const uint32_t poisonBase = poisonRef.GetBaseId();
+  auto& barrel = world.GetFormAt<MpObjectReference>(kBarrel);
+  REQUIRE(world.GetItemHolder(poison) == kBarrel);
+  auto inBarrel = std::find_if(
+    barrel.GetInventory().entries.begin(),
+    barrel.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == poison; });
+  REQUIRE(inBarrel != barrel.GetInventory().entries.end());
+  barrel.RemoveItems({ Inventory::Entry(*inBarrel) }, &person);
+  REQUIRE(world.GetItemHolder(poison) == person.GetFormId());
+
+  // Dropped, the reference is back in the world where the person stands.
+  auto heldPoison = std::find_if(
+    person.GetInventory().entries.begin(), person.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == poison; });
+  REQUIRE(heldPoison != person.GetInventory().entries.end());
+  REQUIRE(person.DropItem(poisonBase, Inventory::Entry(*heldPoison)));
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
+  REQUIRE_FALSE(poisonRef.IsDisabled());
+  REQUIRE(world.GetItemHolder(poison) == 0);
+  REQUIRE(poisonRef.GetPickupExtra());
+  REQUIRE(poisonRef.GetPickupExtra()->reference == poison);
+
+  // Picked up, it leaves the world and is in the pack again.
+  poisonRef.Activate(person);
+  REQUIRE(poisonRef.IsDisabled());
+  REQUIRE_FALSE(poisonRef.IsDeleted());
+  REQUIRE(world.GetItemHolder(poison) == person.GetFormId());
+
   // Used up (taken to nowhere), it is deleted, as the game deletes it.
-  person.RemoveItems({ Inventory::Entry(bookBase, 1) });
-  REQUIRE(person.GetInventory().References().empty());
-  REQUIRE(bookRef.IsDeleted());
-  REQUIRE_FALSE(world.GetItemHolder(book));
+  person.RemoveItems({ Inventory::Entry(poisonBase, 1) });
+  REQUIRE(poisonRef.IsDeleted());
+  REQUIRE_FALSE(world.GetItemHolder(poison));
+  REQUIRE(person.GetInventory().References() ==
+          std::vector<uint32_t>{ book });
 }
 
 TEST_CASE("A magic effect's own script starts and finishes with the effect",
@@ -1256,4 +1324,54 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
                    { LogCondition(136, 0x00, 1.f, kMarker) }) == Kind::kHolds);
   REQUIRE(answerOn(0x13163, true, { LogCondition(136, 0x00, 1.f, kMarker) }) ==
           Kind::kFails);
+}
+
+TEST_CASE("A script the storage lacks is said once per name, not on every "
+          "load",
+          "[Papyrus][espm]")
+{
+  // THORNSWOOD (Thornswood #9060). Every load of every reference warned
+  // again for each of its scripts the storage did not have, which buried
+  // what the warning is for: which game scripts the server still lacks.
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "missing-scripts", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  server.partOne->AttachLogger(logger);
+
+  // The critter spawner from the test above, with no CritterSpawn given.
+  auto& critters = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  auto& visitor = server.AddPerson(critters, 0xff000000);
+  MpObjectReference::Subscribe(&critters, &visitor);
+  REQUIRE_FALSE(critters.HasScript("CritterSpawn"));
+
+  auto said = [&out](const std::string& line) {
+    const auto text = out.str();
+    size_t count = 0;
+    for (auto at = text.find(line); at != std::string::npos;
+         at = text.find(line, at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+  // The names are said as the reference's record gives them: the critter
+  // spawner holds critterSpawn01 and critterspawn.
+  INFO("The world said: " << out.str());
+  REQUIRE(said("Script 'critterspawn' not found in the script storage") == 1);
+  REQUIRE(said("Script 'critterSpawn01' not found in the script storage") ==
+          1);
+  REQUIRE_THAT(out.str(),
+               Catch::Matchers::ContainsSubstring(
+                 "first on 77d2f; said once per script"));
+
+  // Any later asker, under any case, is not told to say it again; another
+  // name is, once; and another world starts again.
+  REQUIRE_FALSE(server.World().FirstAskForMissingScript("critterspawn"));
+  REQUIRE(server.World().FirstAskForMissingScript("ThornswoodNotAScript"));
+  REQUIRE_FALSE(
+    server.World().FirstAskForMissingScript("ThornswoodNotAScript"));
+  WorldState another;
+  REQUIRE(another.FirstAskForMissingScript("CritterSpawn"));
 }

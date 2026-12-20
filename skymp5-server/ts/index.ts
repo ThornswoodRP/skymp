@@ -48,6 +48,7 @@ import { createScampServer } from "./scampNative";
 import { recordClientScripts } from "./gamemodeClientScripts";
 import { requireUncached } from "./gamemodeLoad";
 import { MetricsSystem, tickDurationHistogram, tickDurationSummary } from "./systems/metricsSystem";
+import { ServerStop } from "./serverStop";
 
 const setupStreams = (scampNative: any) => {
   class LogsStream {
@@ -178,6 +179,22 @@ const main = async () => {
 
   console.log(`Current process ID is ${pid}`);
 
+  // Thornswood #9056: asked to stop, the server writes every save and then
+  // ends (serverStop.ts). Each check runs between two ticks.
+  const stopper = ServerStop.inDataDir(settingsObject.dataDir, pid, {
+    log: console.log,
+    error: console.error,
+    exit: (code) => process.exit(code),
+  });
+  setInterval(() => {
+    if (stopper.askedByFile()) {
+      stopper.stop(server, "stop.json asked");
+    }
+  }, 500);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => stopper.stop(server, signal));
+  }
+
   // Each tick is timed only when /metrics can serve the times (Thornswood
   // #3181). Without metricsAuth nobody can read them, and on 22 Oct 2026 a
   // 120 s profile of the dev server with nobody on found the two timers, the
@@ -185,7 +202,7 @@ const main = async () => {
   // JavaScript thread was busy.
   const timeTicks = ui.metricsServed();
   (async () => {
-    while (1) {
+    while (!stopper.isStopping) {
       const endTimerHistogram = timeTicks ? tickDurationHistogram.startTimer() : null;
       const endTimerSummary = timeTicks ? tickDurationSummary.startTimer() : null;
       try {
@@ -207,7 +224,7 @@ const main = async () => {
     log(`Initialized ${system.systemName}`);
     if (system.updateAsync)
       (async () => {
-        while (1) {
+        while (!stopper.isStopping) {
           await new Promise((r) => setTimeout(r, 1));
           try {
             await system.updateAsync(ctx);
@@ -260,8 +277,34 @@ const main = async () => {
     }
   });
 
-  server.on("customPacket", (userId: number, content: string) => {
-    // At this moment we don't have any custom packets
+  // THORNSWOOD (the Server Mechanics package's panels). A custom packet also
+  // reaches the gamemode when it has set mp.onCustomPacket(userId, type,
+  // content): the package's panels and services speak custom packets
+  // (ownerPanel*, equipmentBalanceSync, craftingEditorSync, fishing*), and
+  // their server half is the gamemode. Each gets its own parse of the packet,
+  // so nothing one system does to it reaches the other. A packet that does
+  // not parse reaches neither; the systems' handler above has said so.
+  server.on("customPacket", (userId: number, rawContent: string) => {
+    const handler = (server as unknown as Record<string, unknown>)["onCustomPacket"];
+    if (typeof handler !== "function") {
+      return;
+    }
+    let content: Record<string, unknown>;
+    try {
+      content = JSON.parse(rawContent);
+    } catch (e) {
+      return;
+    }
+    if (!content || typeof content !== "object" || Array.isArray(content)) {
+      return;
+    }
+    const type = `${content.customPacketType}`;
+    delete content.customPacketType;
+    try {
+      handler.call(server, userId, type, content);
+    } catch (e) {
+      console.error(`[gamemode] onCustomPacket ${type} from user ${userId}:`, e);
+    }
   });
 
   // It's important to call this before gamemode

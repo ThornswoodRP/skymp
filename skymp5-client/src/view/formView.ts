@@ -18,6 +18,7 @@ import { ModelApplyUtils } from "./modelApplyUtils";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
+import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
 export interface ScreenResolution {
@@ -654,6 +655,15 @@ export class FormView {
       this.openSet = open;
       this.openSetOn = this.refrId;
     }
+    // THORNSWOOD (Thornswood #9062). The lock as the server keeps it, when
+    // this view takes a reference and each time the server says it.
+    const lockNews = model.numLockChanges || 0;
+    if (this.opens && (this.lockSetOn !== this.refrId || this.lockSeen !== lockNews)) {
+      this.lockSetOn = this.refrId;
+      this.lockSeen = lockNews;
+      ModelApplyUtils.applyModelIsLocked(refr, model.refrId || 0, model.isLocked);
+      ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
+    }
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -738,8 +748,18 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone,
-              !model.serverNpcHealth, !!model.serverNpcHealth);
+            // A rider attached to a horse already has an engine transform,
+            // and the owner's game drives its own mounted horse locally.
+            let mountedLocally = false;
+            if (model.thornswoodMount || model.thornswoodRider) {
+              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
+                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
+            }
+            if (!mountedLocally) {
+              applyMovement(refr, model.movement, !!model.isMyClone,
+                !model.serverNpcHealth, !!model.serverNpcHealth);
+            }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);
@@ -1207,6 +1227,10 @@ export class FormView {
   private harvestedSetOn = 0;
   private openSet: boolean | undefined = undefined;
   private openSetOn = 0;
+  // THORNSWOOD (Thornswood #9062). The reference and FormModel.numLockChanges
+  // the lock was last set for.
+  private lockSetOn = 0;
+  private lockSeen = -1;
   private noted = new Set<string>();
   private wasHostedHere = false;
   private static readonly openEveryMs = 133;

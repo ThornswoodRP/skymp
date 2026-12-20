@@ -154,7 +154,10 @@ export class SettingsService extends ClientListener {
         const manifest = JSON.parse(res.body) as ServerManifest;
         if (manifest.versionMajor !== 1) {
           printConsole(`server manifest version is ${manifest.versionMajor}, we expect 1`);
-          return { mods: [] };
+          throw new Error('Unsupported server manifest version');
+        }
+        if (!Array.isArray(manifest.mods) || (manifest.light !== undefined && !Array.isArray(manifest.light))) {
+          throw new Error('Server manifest has no valid plugin lists');
         }
         return { mods: manifest.mods, light: manifest.light };
       } catch (e) {
@@ -163,9 +166,8 @@ export class SettingsService extends ClientListener {
       }
     }
 
-    // Unreachable after retries: null, never empty lists. An empty mods list
-    // means the server answered with no mods (or an unsupported manifest
-    // version).
+    // Unreachable after retries, including unusable responses: null, never
+    // an invented empty list that would look like a real plugin count.
     return null;
   };
 

@@ -40,6 +40,10 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS unit)
   # THORNSWOOD: compiled in batches (Thornswood #7247, cmake/thornswood_unity_build.cmake says why)
   thornswood_unity_build(TARGETS unit)
+  # THORNSWOOD (Thornswood #9081): its relay's socket headers have to come
+  # before anything that includes windows.h, so it is not batched.
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/NetworkingPingTest.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
   list(APPEND VCPKG_DEPENDENT unit)
 
   if(SKYRIM_SE)
@@ -119,6 +123,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS draw-group-count-test)
   add_test(NAME draw_group_count COMMAND draw-group-count-test)
+
+  # The snow and rain pass runs only when snow or rain can fall (Thornswood
+  # #8967), checked against the game's own sky test.
+  add_executable(precipitation-occlusion-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/precipitation_occlusion_patch_test.cpp")
+  target_include_directories(precipitation-occlusion-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS precipitation-occlusion-patch-test)
+  add_test(NAME precipitation_occlusion_patch COMMAND precipitation-occlusion-patch-test)
 
   # Only a person's character offers Pickpocket (Thornswood #8331), run on
   # the game's own bytes.
@@ -217,7 +228,36 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   endif()
   apply_default_settings(TARGETS crash-reporting-test)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
-  set_tests_properties(crash_reporting PROPERTIES TIMEOUT 120)
+  # The test waits up to this many seconds after its crash for Windows Error
+  # Reporting to log the report (Thornswood #8428), so its time limit is that
+  # window and a minute for the rest, which runs in under a second.
+  set(CRASH_REPORT_WINDOW_SECONDS 120)
+  target_compile_definitions(crash-reporting-test PRIVATE
+    CRASH_REPORT_WINDOW_SECONDS=${CRASH_REPORT_WINDOW_SECONDS})
+  math(EXPR CRASH_REPORTING_TIMEOUT "${CRASH_REPORT_WINDOW_SECONDS} + 60")
+  set_tests_properties(crash_reporting PROPERTIES TIMEOUT ${CRASH_REPORTING_TIMEOUT})
+
+  # Hook scripts on the game thread (Thornswood #9057): the same files the
+  # game's SkyrimPlatform is built from, with QuickJS, many threads at once.
+  find_package(qjs CONFIG REQUIRED)
+  set(hook_dir "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+  add_executable(hook-scripts-test
+    "${CMAKE_SOURCE_DIR}/misc/tests/hook_scripts_test.cpp"
+    "${hook_dir}/HookCore.cpp"
+    "${hook_dir}/QuickJSHookEngine.cpp"
+    "${hook_dir}/HooksStorage.cpp"
+    "${hook_dir}/HookFilter.cpp"
+    "${hook_dir}/HookPattern.cpp"
+  )
+  # The folder above the sources, not the sources' own: there ConsoleApi.h
+  # would stand in for the SDK's consoleapi.h that Windows.h reads (Windows
+  # file names ignore case), and it pulls in Node's headers.
+  target_include_directories(hook-scripts-test PRIVATE "${hook_dir}/..")
+  find_package(Threads REQUIRED)
+  target_link_libraries(hook-scripts-test PRIVATE qjs Threads::Threads)
+  apply_default_settings(TARGETS hook-scripts-test)
+  add_test(NAME hook_scripts COMMAND hook-scripts-test)
+  set_tests_properties(hook_scripts PROPERTIES TIMEOUT 120)
 
   # This contract runner must not use unit/main.cpp, which loads game plugins.
   add_executable(save-capability-test "${CMAKE_SOURCE_DIR}/misc/tests/save_capability_test.cpp")

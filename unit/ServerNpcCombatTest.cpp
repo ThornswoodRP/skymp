@@ -173,6 +173,34 @@ TEST_CASE("Server NPC attacks use owned equipped weapons or unarmed damage",
   }
 }
 
+TEST_CASE("A server NPC stagger stops movement and attacks and broadcasts reliably",
+          "[ServerNpcCombat][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto pos = f.Npc().GetPos();
+  REQUIRE(f.Npc().StaggerServerNpc());
+  REQUIRE(f.Npc().IsServerNpcStaggered());
+  REQUIRE_FALSE(f.Attack());
+  REQUIRE(f.damage->calls == 0);
+  f.Npc().UpdateServerMovement({ pos.x + 5, pos.y, pos.z }, f.Npc().GetAngle(), 1);
+  REQUIRE(f.Npc().GetPos() == pos);
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "staggerStart");
+  if (f.p.IsConnected(0)) {
+    bool received = false;
+    for (const auto& sent : f.p.Messages()) {
+      auto animation = dynamic_cast<UpdateAnimationMessage*>(sent.message.get());
+      received |= sent.userId == 0 && animation &&
+        animation->idx == f.Npc().GetIdx() &&
+        animation->data.animEventName == "staggerStart";
+    }
+    REQUIRE(received);
+  }
+  REQUIRE_FALSE(f.Human().StaggerServerNpc());
+  f.Npc().SetIsDead(true);
+  REQUIRE_FALSE(f.Npc().StaggerServerNpc());
+  REQUIRE_FALSE(f.Npc().IsServerNpcStaggered());
+}
+
 namespace {
 // The swing event the last accepted server attack sent, or empty.
 std::string SentSwing(CombatFixture& f)
@@ -1683,4 +1711,109 @@ TEST_CASE("The server's own NPC movement never asks for a save on a timer",
           false, SetPosMode::CalledByUpdateMovement) == Mode::NoRequestSave);
   CHECK(MpObjectReference::SaveModeFor(false, SetPosMode::Other) ==
         Mode::RequestSave);
+}
+
+// THORNSWOOD (Thornswood #9179, the dungeon port): a dungeon's own health
+// and damage multipliers on one of its NPCs, on top of its difficulty tier.
+TEST_CASE("NPC combat stats multiply the tier's health and damage and clear "
+          "with null",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage][espm]")
+{
+  CombatFixture f;
+  HitData weapon;
+  weapon.aggressor = kCombatNpc;
+  weapon.target = kCombatHuman;
+  weapon.source = kDagger;
+  f.Npc().SetNpcDifficultyTier(3);
+  const auto health = f.Npc().GetBaseValues().health;
+  const auto blow = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  REQUIRE(blow > 0);
+  f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "healthMultiplier", 2 }, { "damageMultiplier", 0.5 } });
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 2.f, 0.5f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health * 2, 0.001));
+  REQUIRE_THAT(f.p.CalculateDamage(f.Npc(), f.Human(), weapon),
+               Catch::Matchers::WithinAbs(blow * 0.5, 0.001));
+  f.Npc().SetNpcCombatStats(nullptr);
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 1.f, 1.f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health, 0.001));
+  f.Npc().SetNpcDifficultyTier(0);
+}
+
+TEST_CASE("NPC combat stats refuse people, unknown keys and values out of "
+          "range without a change",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage]")
+{
+  CombatFixture f;
+  f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 3 } });
+  const auto saved =
+    f.Npc().GetDynamicFields().GetValueDump("_skympNpcCombatStats");
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json{ { "speed", 2 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 1000 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "damageMultiplier", 0 } }));
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json::array()));
+  REQUIRE(f.Npc().GetDynamicFields().GetValueDump(
+            "_skympNpcCombatStats") == saved);
+  REQUIRE_THROWS(
+    f.Human().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 2 } }));
+  f.Npc().SetNpcCombatStats(nullptr);
+}
+
+TEST_CASE("Realm combat rules scale both native damage paths without changing healing or NPC tiers",
+          "[CombatRules][ServerNpcCombat][espm]")
+{
+  CombatFixture f;
+  auto& world = f.p.worldState;
+  const auto previous = world.GetCombatRuleOverrides();
+  struct RestoreRules {
+    WorldState& world;
+    WorldState::CombatRuleOverrides previous;
+    ~RestoreRules() { world.SetCombatRuleOverrides(previous); }
+  } restore{world, previous};
+  world.SetCombatRuleOverrides({});
+  HitData weapon;
+  weapon.source = kDagger;
+  SpellCastData attack;
+  attack.spell = 0x12fcd; // Flames
+  SpellCastData healing;
+  healing.spell = 0x12fcc;
+  const auto pvp = f.p.CalculateDamage(f.Human(), f.Human(), weapon);
+  const auto pvn = f.p.CalculateDamage(f.Human(), f.Npc(), weapon);
+  const auto nvp = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  const auto nvn = f.p.CalculateDamage(f.Npc(), f.Npc(), weapon);
+  const auto pvpSpell = f.p.CalculateDamage(f.Human(), f.Human(), attack);
+  const auto pvnSpell = f.p.CalculateDamage(f.Human(), f.Npc(), attack);
+  const auto nvpSpell = f.p.CalculateDamage(f.Npc(), f.Human(), attack);
+  REQUIRE(pvp > 0.f);
+  REQUIRE(pvn > 0.f);
+  REQUIRE(nvp > 0.f);
+  REQUIRE(pvpSpell > 0.f);
+  REQUIRE(pvnSpell > 0.f);
+  REQUIRE(nvpSpell > 0.f);
+  REQUIRE(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  world.SetCombatRuleOverrides({50.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Npc(), weapon) == Catch::Approx(nvn));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), attack) == Catch::Approx(pvnSpell * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  f.Npc().SetNpcDifficultyTier(5);
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f * 1.5f));
+  REQUIRE_THROWS(world.SetCombatRuleOverrides({0.f, 100.f, 100.f, -1.f}));
+  CHECK(world.GetCombatRuleOverrides().playerToPlayer == 50.f);
+  world.SetCombatRuleOverrides({0.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  world.SetCombatRuleOverrides({});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell));
 }

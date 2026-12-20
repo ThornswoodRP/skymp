@@ -461,6 +461,66 @@ TEST_CASE("A placed board updates both existing listeners",
   }
 }
 
+TEST_CASE("Dynamic ferry deck pose reaches riders and later observers", "[FerryDeck]")
+{
+  constexpr auto marker = "12345678-1234-1234-1234-123456789abc";
+  PartOne server;
+  for (unsigned user : { 0u, 1u, 2u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000010 + user, { 100, 200, 30 }, 0, 0x3c);
+    if (user != 2) server.SetUserActor(user, 0xff000010 + user);
+  }
+  auto deck = std::make_unique<MpObjectReference>(
+    LocationalData{ { 100, 200, 30 }, {}, FormDesc::Tamriel() },
+    server.CreateFormCallbacks(), 0xe87, "STAT");
+  deck->PrepareFerryDeck(marker);
+  server.worldState.AddForm(std::move(deck), 0xff000100);
+  auto& ref = server.worldState.GetFormAt<MpObjectReference>(0xff000100);
+  REQUIRE(ref.IsDisabled());
+  REQUIRE(server.worldState.FindFerryDeck(ref.GetBaseId(), marker) == ref.GetFormId());
+  REQUIRE_THROWS(server.worldState.FindFerryDeck(0xe88, marker));
+  REQUIRE_THROWS(ref.MoveFerryDeck(marker, { 110, 210, 30 }, 90));
+  REQUIRE_THROWS(ref.SetPropertyValueDump(MpObjectReference::kFerryDeckMarker,
+                                         "null", false, false));
+  ref.Enable();
+  server.Messages().clear();
+  REQUIRE_THROWS(ref.MoveFerryDeck("other", { 110, 210, 30 }, 90));
+  REQUIRE_THROWS(ref.MoveFerryDeck(marker, { 10000, 0, 0 }, 90));
+  REQUIRE_THROWS(ref.MoveFerryDeck(marker, { 110, 210, 30 }, 360));
+  REQUIRE(server.Messages().empty());
+  ref.MoveFerryDeck(marker, { 110, 210, 30 }, 90);
+  for (unsigned user : { 0u, 1u }) {
+    size_t updates = 0;
+    for (const auto& m : server.Messages()) {
+      if (m.userId == user && m.j["t"] == MsgType::UpdateProperty &&
+          m.j["propName"] == "placedTransform") {
+        ++updates;
+        CHECK(m.reliable);
+        CHECK(m.j["refrId"] == ref.GetFormId());
+        const auto pose = nlohmann::json::parse(m.j.at("dataDump").get<std::string>());
+        CHECK(pose["pos"] == nlohmann::json::array({ 110, 210, 30 }));
+        CHECK(pose["rot"] == nlohmann::json::array({ 0, 0, 90 }));
+        CHECK(pose["worldOrCell"] == 0x3c);
+      }
+    }
+    CHECK(updates == 1);
+  }
+  server.Messages().clear();
+  ref.MoveFerryDeck(marker, { 110, 210, 30 }, 90);
+  REQUIRE(server.Messages().empty());
+  server.SetUserActor(2, 0xff000012);
+  size_t creates = 0;
+  for (const auto& m : server.Messages()) {
+    if (m.userId == 2 && m.j["t"] == MsgType::CreateActor && m.j["refrId"] == ref.GetFormId()) {
+      ++creates;
+      CHECK(m.reliable);
+      CHECK(m.j["transform"]["pos"] == nlohmann::json::array({ 110, 210, 30 }));
+      CHECK(m.j["transform"]["rot"] == nlohmann::json::array({ 0, 0, 90 }));
+    }
+  }
+  CHECK(creates == 1);
+}
+
 TEST_CASE("MoveTo", "[Papyrus][ObjectReference]")
 {
   PapyrusObjectReference papyrusObjectReference;

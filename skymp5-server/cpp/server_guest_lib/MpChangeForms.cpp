@@ -139,6 +139,17 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["destructionDamage"] = changeForm.destructionDamage;
   }
 
+  // Written only when the server changed the lock (Thornswood #9062).
+  if (changeForm.isLocked.has_value()) {
+    res["isLocked"] = *changeForm.isLocked;
+  }
+  if (changeForm.lockLevel.has_value()) {
+    res["lockLevel"] = *changeForm.lockLevel;
+  }
+  if (changeForm.lockLatch) {
+    res["lockLatch"] = true;
+  }
+
   if (changeForm.factions.has_value()) {
     auto factionsJson = nlohmann::json::array();
     for (int i = 0; i < static_cast<int>(changeForm.factions.value().size());
@@ -222,6 +233,9 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer droppedBy("droppedBy");
   static const JsonPointer owner("owner");
   static const JsonPointer destructionDamage("destructionDamage");
+  static const JsonPointer isLocked("isLocked");
+  static const JsonPointer lockLevel("lockLevel");
+  static const JsonPointer lockLatch("lockLatch");
   static const JsonPointer quest("quest");
 
   MpChangeForm res;
@@ -485,6 +499,25 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   if (element.at_pointer(destructionDamage.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, destructionDamage, &res.destructionDamage);
+  }
+
+  if (element.at_pointer(isLocked.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    bool locked = false;
+    ReadEx(element, isLocked, &locked);
+    res.isLocked = locked;
+  }
+
+  if (element.at_pointer(lockLevel.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    int32_t level = 0;
+    ReadEx(element, lockLevel, &level);
+    res.lockLevel = level;
+  }
+
+  if (element.at_pointer(lockLatch.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, lockLatch, &res.lockLatch);
   }
 
   if (element.at_pointer(quest.GetData()).error() ==

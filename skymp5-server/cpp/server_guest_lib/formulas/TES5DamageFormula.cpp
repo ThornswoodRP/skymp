@@ -24,6 +24,88 @@ bool IsUnarmedAttack(const uint32_t sourceFormId)
 }
 
 /*
+  THORNSWOOD (the Server Mechanics package's item damage panel). A weapon's
+  base damage is its record's, unless the gamemode set another for that
+  weapon (WorldState::equipmentBaseOverrides, ScampServer's
+  setEquipmentBaseOverrides). Every place the formula reads a weapon's
+  damage reads it here, so a hit, a bash and a block all see the same
+  number.
+*/
+float WeaponBaseDamageOf(const WorldState& world, uint32_t weaponId,
+                         const espm::WEAP::Data& data)
+{
+  if (const auto value = world.equipmentBaseOverrides.WeaponDamage(weaponId)) {
+    return *value;
+  }
+  return data.weapData ? static_cast<float>(data.weapData->damage) : 0.f;
+}
+
+/*
+  THORNSWOOD (the package's spell damage panel and its damage over time
+  fix). The effects of a spell that take health from its target, each with
+  its base damage: the magnitude, and for a spell that is not a
+  concentration spell the magnitude times its duration in seconds. A
+  fire-and-forget spell's damage effect is damage per second, and the
+  client reports its hit once, so the whole of it is counted at that hit;
+  a concentration spell keeps arriving as hits, a second at a time.
+  The panel's number for a spell is the sum of these, and an override
+  scales each one by the override over that sum, so perks and resistances
+  still apply to each effect as before.
+*/
+struct SpellDamageEffect
+{
+  uint32_t effectId = 0;
+  float base = 0.f;
+  espm::ActorValue resistValue = espm::ActorValue::None;
+};
+
+std::vector<SpellDamageEffect> SpellDamageEffectsOf(
+  WorldState& world, const espm::LookupResult& spell)
+{
+  std::vector<SpellDamageEffect> res;
+  const auto* spellRecord = espm::Convert<espm::SPEL>(spell.rec);
+  if (!spellRecord) {
+    return res;
+  }
+  auto& cache = world.GetEspmCache();
+  const auto spellData = spellRecord->GetData(cache);
+  const bool concentration = spellData.spellItem &&
+    spellData.spellItem->castType == espm::SPEL::CastType::Concentration;
+  for (const auto& effect : spell.GetGlobalEffects(cache)) {
+    if (effect.effectId == 0) {
+      continue;
+    }
+    const auto magicEffect = espm::GetData<espm::MGEF>(effect.effectId, &world);
+    const bool harmful =
+      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+    if (!harmful ||
+        magicEffect.data.effectType == espm::MGEF::EffectType::Paralysis ||
+        magicEffect.data.primaryAV != espm::ActorValue::Health) {
+      continue;
+    }
+    float base = effect.magnitude;
+    if (!concentration) {
+      base *= static_cast<float>(std::max(effect.duration, 1u));
+    }
+    if (!std::isfinite(base) || base <= 0.f) {
+      continue;
+    }
+    res.push_back({ effect.effectId, base, magicEffect.data.resistValue });
+  }
+  return res;
+}
+
+float SpellDamageSumOf(const std::vector<SpellDamageEffect>& effects)
+{
+  float sum = 0.f;
+  for (const auto& effect : effects) {
+    sum += effect.base;
+  }
+  return sum;
+}
+
+/*
   THORNSWOOD PATCH (#1384). A PIECE AT 120% CONDITION HITS AND HOLDS 5% HARDER.
 
   Thornswood's gamemode keeps a piece's condition on its name, the way the
@@ -401,7 +483,7 @@ float TES5DamageFormulaImpl::GetBaseWeaponDamage() const
     throw std::runtime_error(
       fmt::format("no weapData for {:#x}", hitData.source));
   }
-  return weapData.weapData->damage;
+  return WeaponBaseDamageOf(*espmProvider, hitData.source, weapData);
 }
 
 // THORNSWOOD PATCH (#1384, #3151). The weapon the hit was landed with is the
@@ -437,10 +519,16 @@ float TES5DamageFormulaImpl::CalcWeaponPieceMult() const
 // damage to the bow's, as the game's does.
 float TES5DamageFormulaImpl::CalcAmmoDamage() const
 {
-  const auto ammo = espm::Convert<espm::AMMO>(
-    ActorCombatValues::ShotAmmo(aggressor, hitData).rec);
+  const auto shot = ActorCombatValues::ShotAmmo(aggressor, hitData);
+  const auto ammo = espm::Convert<espm::AMMO>(shot.rec);
   if (!ammo) {
     return 0.f;
+  }
+  // THORNSWOOD (the package's item damage panel): an arrow's or a bolt's
+  // own damage, unless the gamemode set another for it.
+  if (const auto value = espmProvider->equipmentBaseOverrides.AmmoDamage(
+        shot.ToGlobalId(shot.rec->GetId()))) {
+    return *value;
   }
   const float damage = ammo->GetData(espmProvider->GetEspmCache()).damage;
   return std::isfinite(damage) ? damage : 0.f;
@@ -480,7 +568,7 @@ float TES5DamageFormulaImpl::CalcBashDamage() const
     if (right) {
       const auto weapon = espm::GetData<espm::WEAP>(right->baseId, espmProvider);
       if (weapon.weapData) {
-        base = static_cast<float>(weapon.weapData->damage) *
+        base = WeaponBaseDamageOf(*espmProvider, right->baseId, weapon) *
           ThornswoodPieceMultOf(*right);
       }
     }
@@ -535,6 +623,7 @@ float TES5DamageFormulaImpl::DetermineDamageFromSource(uint32_t source) const
 float TES5DamageFormulaImpl::CalcSneakMult() const
 {
   if (!hitData.isSneakAttack || !aggressor.IsCreatedAsPlayer() ||
+      !aggressor.HasSkillUnlock("sneak") ||
       !aggressor.GetAnimationVariableBool("IsSneaking")) {
     return 1.f;
   }
@@ -578,7 +667,7 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
   }
   return PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModSneakAttackMult, aggressor, BlowTabs(),
-    mult);
+    mult) * (espmProvider->GetCombatRuleOverrides().sneakAttack / 100.f);
 }
 
 // What of the blow gets through the target's armour (upstream skymp #458).
@@ -675,7 +764,7 @@ float TES5DamageFormulaImpl::CalcPercentBlocked() const
     float weapon = 0.f;
     if (!hitData.isBashAttack) {
       const auto data = espm::GetData<espm::WEAP>(hitData.source, espmProvider);
-      weapon = data.weapData ? static_cast<float>(data.weapData->damage) : 0.f;
+      weapon = WeaponBaseDamageOf(*espmProvider, hitData.source, data);
     }
     blocked = k * weapon * Setting("fBlockWeaponScaling", 0.2f) * 0.01f +
       Setting("fBlockWeaponBase", 0.3f);
@@ -775,40 +864,34 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
       fmt::format("Expected record {:#x} to be SPEL", spellCastData.spell));
   }
 
+  // THORNSWOOD (the package's spell damage panel): the effects and their
+  // base damage (SpellDamageEffectsOf), scaled to the spell's override.
+  const auto effects = SpellDamageEffectsOf(*espmProvider, spell);
+  float scale = 1.f;
+  const auto& overrides = espmProvider->spellDamageOverrides;
+  if (const auto it = overrides.find(spellCastData.spell);
+      it != overrides.end()) {
+    const float sum = SpellDamageSumOf(effects);
+    scale = sum > 0.f ? it->second / sum : 0.f;
+  }
+
   float damage = 0.f;
-
-  for (const auto& effect :
-       spell.GetGlobalEffects(espmProvider->GetEspmCache())) {
-
-    if (effect.effectId == 0) {
-      continue;
+  for (const auto& effect : effects) {
+    // THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on
+    // the effect (its power in the effect's school), then the target's
+    // magic resistance and the resistance the effect names. See the note
+    // above SkillOf.
+    float magnitude = PerkEntryPoints::Apply(
+      PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
+      { PerkEntryPoints::Subject::Actor(aggressor),
+        PerkEntryPoints::Subject::Effect(effect.effectId),
+        PerkEntryPoints::Subject::Actor(target) },
+      effect.base * scale);
+    magnitude *= ResistMult(target, espm::ActorValue::MagicResist);
+    if (effect.resistValue != espm::ActorValue::MagicResist) {
+      magnitude *= ResistMult(target, effect.resistValue);
     }
-
-    auto magicEffect =
-      espm::GetData<espm::MGEF>(effect.effectId, espmProvider);
-
-    const bool needAddDamage =
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
-
-    if (needAddDamage &&
-        magicEffect.data.primaryAV == espm::ActorValue::Health) {
-      // THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on
-      // the effect (its power in the effect's school), then the target's
-      // magic resistance and the resistance the effect names. See the note
-      // above SkillOf.
-      float magnitude = PerkEntryPoints::Apply(
-        PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
-        { PerkEntryPoints::Subject::Actor(aggressor),
-          PerkEntryPoints::Subject::Effect(effect.effectId),
-          PerkEntryPoints::Subject::Actor(target) },
-        effect.magnitude);
-      magnitude *= ResistMult(target, espm::ActorValue::MagicResist);
-      if (magicEffect.data.resistValue != espm::ActorValue::MagicResist) {
-        magnitude *= ResistMult(target, magicEffect.data.resistValue);
-      }
-      damage += magnitude;
-    }
+    damage += magnitude;
   }
   return damage;
 }
@@ -820,6 +903,13 @@ float TES5SpellDamageFormulaImpl::CalculateDamage() const
     ThornswoodDifficultyMultOn(target, *espmProvider);
 }
 
+}
+
+float TES5DamageFormula::GetBaseSpellDamage(WorldState& worldState,
+                                            const espm::LookupResult& spell)
+{
+  return internal::SpellDamageSumOf(
+    internal::SpellDamageEffectsOf(worldState, spell));
 }
 
 float TES5DamageFormula::CalculateDamage(const MpActor& aggressor,

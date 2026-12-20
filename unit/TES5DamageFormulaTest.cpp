@@ -948,6 +948,21 @@ TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
     AnimationVariableBool::kVariable_IsSneaking, true);
   // A dagger 3.
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f));
+  struct RestoreRules {
+    WorldState& world;
+    WorldState::CombatRuleOverrides previous;
+    ~RestoreRules() { world.SetCombatRuleOverrides(previous); }
+  } restore{*t.attacker->GetParent(), t.attacker->GetParent()->GetCombatRuleOverrides()};
+  restore.world.SetCombatRuleOverrides({100.f, 100.f, 100.f, 50.f});
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f * 0.5f));
+  hit.isSneakAttack = false;
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
+  hit.isSneakAttack = true;
+  restore.world.SetCombatRuleOverrides({});
+  t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
+  t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"sneak":2}})", false, false);
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f));
   hit.isSneakAttack = false;
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
 
@@ -1064,4 +1079,31 @@ TEST_CASE("THORNSWOOD: a race's attacks and an actor's size read from its "
   // A blow is multiplied by the reference's own scale only, which a person
   // does not have.
   REQUIRE(ActorCombatValues::ReferenceScale(*t.attacker) == 1.f);
+}
+
+// THORNSWOOD (the Server Mechanics package's equipment panel): a weapon's or
+// an arrow's base damage set at run time is the one a blow reads; the
+// plugin's is read again once the set is cleared.
+TEST_CASE("THORNSWOOD: an equipment override replaces a bow's and an "
+          "arrow's base damage",
+          "[TES5DamageFormula][MechanicsPackage]")
+{
+  DamageDuel t(GetPartOne());
+  auto& overrides = t.p.worldState.equipmentBaseOverrides;
+  struct Clear
+  {
+    EquipmentBaseOverrides& o;
+    ~Clear() { o.Replace({}, {}); }
+  } clear{ overrides };
+  const auto shot = DuelHit(kDuelHuntingBow);
+  DamageDuel::Wear(*t.attacker,
+                   { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
+  overrides.Replace({ { kDuelHuntingBow, 20.f } }, { { kDuelIronArrow, 4.f } });
+  REQUIRE(t.Blow(shot) == Catch::Approx((20.f + 4.f) * 1.075f * 1.5f));
+  overrides.Replace({}, {});
+  REQUIRE(t.Blow(shot) == Catch::Approx((7.f + 8.f) * 1.075f * 1.5f));
+  // A set with one bad value is refused whole and leaves the last one.
+  overrides.Replace({ { kDuelHuntingBow, 9.f } });
+  REQUIRE_THROWS(overrides.Replace({ { kDuelHuntingBow, 1.5f } }));
+  REQUIRE(overrides.WeaponDamage(kDuelHuntingBow) == 9.f);
 }

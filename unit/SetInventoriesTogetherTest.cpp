@@ -119,6 +119,56 @@ struct Fixture
 };
 }
 
+TEST_CASE("THORNSWOOD: bow capacity fences all pack mutations and paid delivery",
+          "[set-inventories-together][espm]")
+{
+  Fixture f;
+  auto& giver = f.Actor(kGiver);
+  auto& taker = f.Actor(kTaker);
+  constexpr uint32_t bow = 0x13985;
+  constexpr uint32_t longBow = 0x3b562;
+  auto one = Pack(50, 0);
+  one.AddItem(bow, 1);
+  taker.SetInventory(one);
+  auto give = Pack(100, 1);
+  give.AddItem(bow, 1);
+  giver.SetInventory(give);
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{}})", false, false);
+  auto two = one;
+  two.AddItem(longBow, 1);
+  auto stacked = one;
+  stacked.AddItem(bow, 1);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+  REQUIRE_THROWS(taker.AddItems({ Inventory::Entry(longBow, 1) }));
+  REQUIRE_THROWS(taker.SetInventory(two));
+  REQUIRE_THROWS(taker.CompareAndSetInventory(one, "null", stacked, 1));
+  REQUIRE_THROWS(giver.RemoveItem(bow, 1, &taker));
+  REQUIRE_THROWS(MpObjectReference::SetInventoriesTogether(giver, Pack(100, 1), taker, stacked));
+  REQUIRE(giver.GetInventory().ToJson() == give.ToJson());
+  REQUIRE(taker.GetInventory().ToJson() == one.ToJson());
+  REQUIRE(taker.GetInventoryReceiptDump() == "null");
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{"bow":1}})", false, false);
+  auto debit = one;
+  debit.RemoveItems({ Inventory::Entry(0xf, 10) });
+  MpObjectReference::InventoryPropertyChange reserve{
+    "thornswoodBowReservation", "null", "1", 0, std::nullopt };
+  REQUIRE(taker.CompareAndSetInventory(one, "null", debit, 1, &reserve));
+  REQUIRE_THROWS(taker.AddItem(longBow, 1));
+  auto delivered = debit;
+  delivered.AddItem(bow, 1);
+  MpObjectReference::InventoryPropertyChange finish{
+    "thornswoodBowReservation", "1", "null", 0, std::nullopt };
+  REQUIRE(taker.CompareAndSetInventory(debit, taker.GetInventoryReceiptDump(), delivered, 2, &finish));
+  REQUIRE(taker.GetInventory().GetItemCount(bow) == 2);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+  // An old character with two bows and no unlock can store a bow without
+  // losing existing gear. Unrelated changes to the overfull pack still work.
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{}})", false, false);
+  taker.AddItem(0xf, 1);
+  taker.RemoveItem(bow, 1, nullptr);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+}
+
 TEST_CASE("One pack at a time: a throw after the first leaves half a trade",
           "[set-inventories-together][espm]")
 {
@@ -150,6 +200,41 @@ TEST_CASE("Two packs are set together even when telling an owner throws",
   REQUIRE(f.storage->RowsOf(43) == 1);
   REQUIRE(f.storage->Row(42)->inv.ToJson() == Pack(110, 0).ToJson());
   REQUIRE(f.storage->Row(43)->inv.ToJson() == Pack(40, 1).ToJson());
+}
+
+TEST_CASE("A completed direct sale and its seller statistics share both saved packs",
+          "[set-inventories-together][espm]")
+{
+  Fixture f;
+  auto& giver = f.Actor(kGiver);
+  auto& taker = f.Actor(kTaker);
+  constexpr const char* property = "thornswoodCommittedActivity";
+  f.refuse.insert(kGiver);
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(110, 0), taker, Pack(40, 1), 1));
+  auto first = nlohmann::json::parse(giver.GetDynamicFields().GetValueDump(property));
+  REQUIRE(first["sold"] == 1);
+  REQUIRE(first["saleGold"] == 10);
+  REQUIRE(taker.GetDynamicFields().GetValueDump(property) == "null");
+  f.server.Tick();
+  REQUIRE(nlohmann::json::parse(f.storage->Row(42)->dynamicFields.GetValueDump(property)) == first);
+  REQUIRE_THROWS(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(110, 0), taker, Pack(40, 1), 1));
+  REQUIRE(giver.GetDynamicFields().GetValueDump(property) == first.dump());
+  // Inspect the next save batch, not the earlier captured snapshot for this profile.
+  f.storage->submitted.clear();
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(100, 1), taker, Pack(50, 0), 2));
+  auto second = nlohmann::json::parse(taker.GetDynamicFields().GetValueDump(property));
+  REQUIRE(second["sold"] == 1);
+  REQUIRE(second["saleGold"] == 10);
+  REQUIRE(MpObjectReference::SetInventoriesTogether(
+    giver, Pack(103, 0), taker, Pack(45, 0), 3));
+  first = nlohmann::json::parse(giver.GetDynamicFields().GetValueDump(property));
+  REQUIRE(first["sold"] == 2);
+  REQUIRE(first["saleGold"] == 13);
+  f.server.Tick();
+  REQUIRE(nlohmann::json::parse(f.storage->Row(42)->dynamicFields.GetValueDump(property)) == first);
 }
 
 TEST_CASE("A refused together write changes neither pack nor queues a save",

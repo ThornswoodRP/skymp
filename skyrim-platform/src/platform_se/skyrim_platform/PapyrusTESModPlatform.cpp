@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -205,6 +206,22 @@ void TESModPlatform::MoveRefrToPosition(
   if (movingPlayer) {
     spdlog::info("Player MoveTo: native call returned");
   }
+}
+
+// A ferry changes the position of a live player in its currently loaded
+// exterior world. Updating the character controller avoids a door-style
+// teleport and the accompanying ragdoll removal or loading screen.
+bool TESModPlatform::CarryFerryPlayer(IVM*, StackID, RE::StaticFunctionTag*,
+                                     RE::TESWorldSpace* world, float x, float y, float z)
+{
+  auto* player = RE::PlayerCharacter::GetSingleton();
+  if (moveRefrBlocked || !player || !world || player->GetWorldspace() != world ||
+      !player->Is3DLoaded() || player->IsDead() ||
+      !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+  const RE::NiPoint3 position{x, y, z};
+  if (position.GetDistance(player->GetPosition()) > 4096.f) return false;
+  player->SetPosition(position, true);
+  return true;
 }
 
 void TESModPlatform::BlockMoveRefrToPosition(bool blocked)
@@ -1259,6 +1276,11 @@ bool TESModPlatform::Register(IVM* vm)
       RE::TESObjectREFR*, RE::TESObjectCELL*, RE::TESWorldSpace*, float, float,
       float, float, float, float>("MoveRefrToPosition", "TESModPlatform",
                                   MoveRefrToPosition));
+  vm->BindNativeMethod(
+    new RE::BSScript::NativeFunction<true, decltype(CarryFerryPlayer), bool,
+                                     RE::StaticFunctionTag*, RE::TESWorldSpace*, float, float, float>(
+      "CarryFerryPlayer", "TESModPlatform", CarryFerryPlayer));
+
   vm->BindNativeMethod(
     new RE::BSScript::NativeFunction<true, decltype(SetWeaponDrawnMode), void,
                                      RE::StaticFunctionTag*, RE::Actor*, int>(

@@ -75,6 +75,15 @@ public:
   int GetNpcDifficultyTier() const;
   float GetNpcHealthMultiplier() const;
   float GetNpcDamageMultiplier() const;
+  // THORNSWOOD (the Server Mechanics package's dungeon combat stats, for the
+  // dungeon port of Thornswood #9179). A spawn's own health and damage, as
+  // multipliers over its record and on top of its tier:
+  // {"healthMultiplier": 0.1..100, "damageMultiplier": 0.1..100}, or null to
+  // take them off. Server owned NPCs only, as the tier.
+  static constexpr float kMinNpcCombatMultiplier = 0.1f;
+  static constexpr float kMaxNpcCombatMultiplier = 100.f;
+  void SetNpcCombatStats(const nlohmann::json& stats);
+  std::pair<float, float> GetNpcCombatStats() const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
   // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,
@@ -102,6 +111,8 @@ public:
   // its fight is over. Nothing when it is already away.
   void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
+  bool StaggerServerNpc();
+  bool IsServerNpcStaggered() const;
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
@@ -125,6 +136,7 @@ public:
   // world. An NPC is never a mark and never a thief.
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
+  bool HasSkillUnlock(const char* name) const;
   // How many of `baseId` this actor carries and does not wear: what a
   // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
   // Inventory::GetItemCount is (Thornswood #8355).
@@ -287,6 +299,8 @@ public:
   void Respawn(bool shouldTeleport = true);
   void RespawnWithDelay(bool shouldTeleport = true);
   void Teleport(const LocationalData& position);
+  // A bounded translation on the same exterior world does not reload the player.
+  void CarryWithFerry(const NiPoint3& position);
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it
@@ -349,6 +363,8 @@ public:
   void SetActorValues(const ActorValues& actorValues);
 
   BaseActorValues GetBaseValues();
+  void RefreshPlayerBase();
+  void RefreshPlayerBase(const BaseActorValues& base);
   BaseActorValues GetMaximumValues();
 
   // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:

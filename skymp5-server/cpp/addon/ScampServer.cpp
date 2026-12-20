@@ -6,6 +6,7 @@
 #include "ConditionsEvaluator.h"
 #include "FormCallbacks.h"
 #include "FormDesc.h"
+#include "FerryDeckPose.h"
 #include "GamemodeApi.h"
 #include "MpChangeForms.h"
 #include "NapiHelper.h"
@@ -22,6 +23,7 @@
 #include "formulas/TES5DamageFormula.h"
 #include "gamemode_events/DeathEvent.h"
 #include "libespm/IterateFields.h"
+#include "libespm/GroupUtils.h"
 #include "libespm/Utils.h"
 #include "papyrus-vm/Utils.h"
 #include "property_bindings/PropertyBindingFactory.h"
@@ -92,9 +94,12 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("attachSaveStorage", &ScampServer::AttachSaveStorage),
       InstanceMethod("completeSavesForShutdown", &ScampServer::CompleteSavesForShutdown),
       InstanceMethod("validateInventoryTransaction", &ScampServer::ValidateInventoryTransaction),
+      InstanceMethod("validateInventoryAdmission", &ScampServer::ValidateInventoryAdmission),
       InstanceMethod("writePrivateEconomyLedger", &ScampServer::WritePrivateEconomyLedger),
       InstanceMethod("writeFileWhole", &ScampServer::WriteFileWhole),
       InstanceMethod("tick", &ScampServer::Tick),
+      InstanceMethod("getRealmClock", &ScampServer::GetRealmClock),
+      InstanceMethod("setRealmClock", &ScampServer::SetRealmClock),
       InstanceMethod("on", &ScampServer::On),
       InstanceMethod("createActor", &ScampServer::CreateActor),
       InstanceMethod("setUserActor", &ScampServer::SetUserActor),
@@ -136,6 +141,13 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getSavedInventoryReceipt",
                      &ScampServer::GetSavedInventoryReceipt),
       InstanceMethod("place", &ScampServer::Place),
+      InstanceMethod("placeFerryDeck", &ScampServer::PlaceFerryDeck),
+      InstanceMethod("canPlaceFerryDeck", &ScampServer::CanPlaceFerryDeck),
+      InstanceMethod("moveFerryDeck", &ScampServer::MoveFerryDeck),
+      InstanceMethod("carryFerryPassengers", &ScampServer::CarryFerryPassengers),
+      InstanceMethod("retireFerryDeck", &ScampServer::RetireFerryDeck),
+      InstanceMethod("cleanupFerryDecks", &ScampServer::CleanupFerryDecks),
+      InstanceMethod("projectFerryPassenger", &ScampServer::ProjectFerryPassenger),
       InstanceMethod("placeDisabledFurniture",
                      &ScampServer::PlaceDisabledFurniture),
       InstanceMethod("lookupEspmRecordById",
@@ -151,13 +163,39 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("prepareNpcLoad", &ScampServer::PrepareNpcLoad),
       InstanceMethod("setNpcServerControlled", &ScampServer::SetNpcServerControlled),
       InstanceMethod("setNpcDifficultyTier", &ScampServer::SetNpcDifficultyTier),
+      InstanceMethod("getCombatRuleOverrides", &ScampServer::GetCombatRuleOverrides),
+      InstanceMethod("setCombatRuleOverrides", &ScampServer::SetCombatRuleOverrides),
+      InstanceMethod("supportsPlayerBaseMovement", &ScampServer::SupportsPlayerBaseMovement),
+      InstanceMethod("getPlayerBaseCatalog", &ScampServer::GetPlayerBaseCatalog),
+      InstanceMethod("setPlayerBaseOverrides", &ScampServer::SetPlayerBaseOverrides),
+      InstanceMethod("getPlayerBaseValues", &ScampServer::GetPlayerBaseValues),
+      InstanceMethod("getSpellDamageCatalog", &ScampServer::GetSpellDamageCatalog),
+      InstanceMethod("setSpellDamageOverrides", &ScampServer::SetSpellDamageOverrides),
+      InstanceMethod("getEquipmentBaseCatalog", &ScampServer::GetEquipmentBaseCatalog),
+      InstanceMethod("setEquipmentBaseOverrides", &ScampServer::SetEquipmentBaseOverrides),
+      InstanceMethod("getCraftingEditorCatalog", &ScampServer::GetCraftingEditorCatalog),
+      InstanceMethod("setCraftingEditorOverrides", &ScampServer::SetCraftingEditorOverrides),
+      InstanceMethod("configureDungeonReward", &ScampServer::ConfigureDungeonReward),
+      InstanceMethod("setNpcCombatStats", &ScampServer::SetNpcCombatStats),
+      InstanceMethod("getPersistenceCapabilities", &ScampServer::GetPersistenceCapabilities),
+      InstanceMethod("beginPersistenceFence", &ScampServer::BeginPersistenceFence),
+      InstanceMethod("pollPersistenceFence", &ScampServer::PollPersistenceFence),
+      InstanceMethod("cancelPersistenceFence", &ScampServer::CancelPersistenceFence),
       InstanceMethod("updateNpcMovement", &ScampServer::UpdateNpcMovement),
       InstanceMethod("stopNpcMovement", &ScampServer::StopNpcMovement),
       InstanceMethod("getNavmeshRecords", &ScampServer::GetNavmeshRecords),
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
+      InstanceMethod("beginObservation", &ScampServer::BeginObservation),
+      InstanceMethod("supportsDetachedObservation", &ScampServer::SupportsDetachedObservation),
+      InstanceMethod("isObservationActive", &ScampServer::IsObservationActive),
+      InstanceMethod("renewObservation", &ScampServer::RenewObservation),
+      InstanceMethod("endObservation", &ScampServer::EndObservation),
+      InstanceMethod("supportsMountAuthority", &ScampServer::SupportsMountAuthority),
+      InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
+      InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
@@ -722,6 +760,22 @@ Napi::Value ScampServer::ValidateInventoryTransaction(const Napi::CallbackInfo& 
   }
 }
 
+Napi::Value ScampServer::ValidateInventoryAdmission(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = InventoryActorId(info[0]);
+    const auto runtime = partOne->worldState.GetFormAt<MpActor>(id).GetRuntimeIdentity();
+    const auto inventory = InventorySnapshot(info[1]);
+    MpObjectReference::ValidateTransactionInventory(inventory);
+    auto& actor = partOne->worldState.GetFormAt<MpActor>(id);
+    if (!actor.HasRuntimeIdentity(runtime)) return Napi::Boolean::New(info.Env(), false);
+    actor.CheckInventoryAdmission(inventory);
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
 Napi::Value ScampServer::CompareAndSetInventory(const Napi::CallbackInfo& info)
 {
   return CompareAndSetInventoryImpl(info, false);
@@ -786,10 +840,19 @@ Napi::Value ScampServer::SetInventoriesTogether(const Napi::CallbackInfo& info)
         return Napi::Boolean::New(info.Env(), false);
       }
     }
+    uint32_t saleKind = 0;
+    if (info.Length() > 4 && !info[4].IsUndefined()) {
+      const auto value = NapiHelper::ExtractDouble(info[4], "saleKind");
+      if (!std::isfinite(value) || std::floor(value) != value || value < 0 ||
+          value > 3) {
+        throw std::runtime_error("Invalid sale kind");
+      }
+      saleKind = static_cast<uint32_t>(value);
+    }
     return Napi::Boolean::New(
       info.Env(),
       MpObjectReference::SetInventoriesTogether(*refs[0], inventories[0],
-                                                *refs[1], inventories[1]));
+                                                *refs[1], inventories[1], saleKind));
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }
@@ -1941,6 +2004,206 @@ Napi::Value ScampServer::PlaceDisabledFurniture(const Napi::CallbackInfo& info)
   }
 }
 
+namespace {
+bool IsApprovedFerryBase(WorldState& world, uint32_t baseId)
+{
+  const auto base = world.GetEspm().GetBrowser().LookupById(baseId);
+  if (!base.rec || base.rec->GetType() != "STAT") return false;
+  const auto desc = FormDesc::FromFormId(baseId, world.espmFiles);
+  const char* editorId = base.rec->GetEditorId(world.GetEspmCache());
+  return editorId && FerryDeckPose::ApprovedBase(desc.file, desc.shortFormId, editorId);
+}
+}
+
+Napi::Value ScampServer::CanPlaceFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto baseId = NapiHelper::ExtractUInt32(info[0], "baseId");
+    return Napi::Boolean::New(info.Env(), IsApprovedFerryBase(partOne->worldState, baseId));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::PlaceFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto baseId = NapiHelper::ExtractUInt32(info[0], "baseId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto location = FormDesc::FromString(NapiHelper::ExtractString(info[2], "world"));
+    const auto pos = NapiHelper::ExtractNiPoint3(info[3], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[4], "yaw");
+    auto& world = partOne->worldState;
+    const auto property = gamemodeApiState.createdProperties.find(MpObjectReference::kFerryDeckMarker);
+    if (property == gamemodeApiState.createdProperties.end() ||
+        property->second.isVisibleByOwner || property->second.isVisibleByNeighbors ||
+        property->second.isSession) {
+      throw std::runtime_error("Ferry decks require a registered hidden identity property");
+    }
+    const auto& browser = partOne->GetEspm().GetBrowser();
+    const auto worldRecord = browser.LookupById(location.ToFormId(world.espmFiles));
+    if (!IsApprovedFerryBase(world, baseId) ||
+        !worldRecord.rec || worldRecord.rec->GetType() != "WRLD" ||
+        !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw)) {
+      throw std::invalid_argument("Ferry placement requires an authored exterior deck");
+    }
+    if (const auto existing = world.FindFerryDeck(baseId, marker)) {
+      const auto& deck = world.GetFormAt<MpObjectReference>(existing);
+      if (deck.GetCellOrWorld() != location) {
+        throw std::runtime_error("Ferry deck identity belongs to another world");
+      }
+      return Napi::Number::New(info.Env(), existing);
+    }
+    const LocationalData initial{ pos, { 0, 0, yaw }, location };
+    auto deck = std::make_unique<MpObjectReference>(initial,
+      partOne->CreateFormCallbacks(), baseId, "STAT");
+    deck->PrepareFerryDeck(marker);
+    const auto id = world.GenerateFormId();
+    world.AddForm(std::move(deck), id);
+    return Napi::Number::New(info.Env(), id);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::MoveFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto pos = NapiHelper::ExtractNiPoint3(info[2], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[3], "yaw");
+    auto& deck = partOne->worldState.GetFormAt<MpObjectReference>(id);
+    deck.MoveFerryDeck(marker, pos, yaw);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// Move the boat and eligible passengers in the same server turn. Tickets and
+// the route clock are held in the gamemode. Clients cannot call this API.
+Napi::Value ScampServer::CarryFerryPassengers(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto deckId = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto pos = NapiHelper::ExtractNiPoint3(info[2], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[3], "yaw");
+    const auto lo = NapiHelper::ExtractNiPoint3(info[4], "minimum");
+    const auto hi = NapiHelper::ExtractNiPoint3(info[5], "maximum");
+    if (!info[6].IsArray()) throw std::invalid_argument("Invalid ferry passengers");
+    const auto passengers = info[6].As<Napi::Array>();
+    if (passengers.Length() > 64) throw std::invalid_argument("Too many ferry passengers");
+    auto& world = partOne->worldState;
+    auto& deck = world.GetFormAt<MpObjectReference>(deckId);
+    if (!deck.IsFerryDeck(marker) || deck.IsDisabled() || !FerryDeckPose::ValidPosition(pos) ||
+        !FerryDeckPose::ValidYaw(yaw) || (pos - deck.GetPos()).SqrLength() > 1024.f * 1024.f) {
+      throw std::invalid_argument("Invalid active ferry deck movement");
+    }
+    std::vector<std::pair<MpActor*, NiPoint3>> moves;
+    std::set<uint32_t> seen;
+    for (uint32_t i = 0; i < passengers.Length(); ++i) {
+      auto row = passengers.Get(i);
+      if (!row.IsObject()) throw std::invalid_argument("Invalid ferry passenger");
+      const auto obj = row.As<Napi::Object>();
+      const auto actorId = NapiHelper::ExtractUInt32(obj.Get("actorId"), "actorId");
+      const auto runtime = NapiHelper::ExtractString(obj.Get("runtimeIdentity"), "runtimeIdentity", "0123456789", {1,20});
+      if (!seen.insert(actorId).second) throw std::invalid_argument("Duplicate ferry passenger");
+      const auto ref = world.LookupFormByIdNoLoad(actorId);
+      auto* actor = ref ? ref->AsActor() : nullptr;
+      if (!actor || !actor->IsCreatedAsPlayer() || actor->GetProfileId() < 0 ||
+          actor->IsDead() || actor->IsDisabled() || actor->IsDeleted() || actor->IsRaceMenuOpen() ||
+          actor->GetUserId() == Networking::InvalidUserId ||
+          !actor->HasRuntimeIdentity(actor->GetRuntimeIdentity()) ||
+          std::to_string(actor->GetRuntimeIdentity()) != runtime ||
+          actor->GetCellOrWorld() != deck.GetCellOrWorld() || partOne->mounts.IsMounted(actorId)) continue;
+      const auto moved = FerryDeckPose::CarryPosition(actor->GetPos(), deck.GetPos(),
+        deck.GetAngle().z, pos, yaw, lo, hi);
+      if (moved && (*moved - actor->GetPos()).Length() <= 4096.f) moves.emplace_back(actor, *moved);
+    }
+    deck.MoveFerryDeck(marker, pos, yaw);
+    auto carried = Napi::Array::New(info.Env(), moves.size());
+    uint32_t index = 0;
+    for (auto& [actor, position] : moves) {
+      actor->CarryWithFerry(position);
+      carried.Set(index++, Napi::Number::New(info.Env(), actor->GetFormId()));
+    }
+    return carried;
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::RetireFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    auto& deck = partOne->worldState.GetFormAt<MpObjectReference>(id);
+    if (!deck.IsFerryDeck(marker)) throw std::invalid_argument("Invalid ferry deck identity");
+    deck.Disable();
+    deck.Delete();
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::CleanupFerryDecks(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto prefix = NapiHelper::ExtractString(info[0], "markerPrefix", "0123456789abcdef-", {34,34});
+    FurniturePlacementMarker(Napi::String::New(info.Env(), prefix + "00"));
+    partOne->worldState.CleanupFerryDecks(prefix);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// Read-only carrier projection for a specific live rider of a trusted deck.
+// Ticket membership remains in the gamemode; nobody is transported by this API.
+Napi::Value ScampServer::ProjectFerryPassenger(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto deckId = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto actorId = NapiHelper::ExtractUInt32(info[2], "actorId");
+    const auto runtime = NapiHelper::ExtractString(info[3], "runtimeIdentity", "0123456789", {1,20});
+    const auto pos = NapiHelper::ExtractNiPoint3(info[4], "nextDeckPosition");
+    const auto yaw = NapiHelper::ExtractFloat(info[5], "nextDeckYaw");
+    const auto minLocal = NapiHelper::ExtractNiPoint3(info[6], "deckLocalMinimum");
+    const auto maxLocal = NapiHelper::ExtractNiPoint3(info[7], "deckLocalMaximum");
+    auto& world = partOne->worldState;
+    const auto& deckForm = world.LookupFormByIdNoLoad(deckId);
+    const auto& riderForm = world.LookupFormByIdNoLoad(actorId);
+    const auto* deck = deckForm ? deckForm->AsObjectReference() : nullptr;
+    const auto* rider = riderForm ? riderForm->AsActor() : nullptr;
+    if (!deck || !rider || !deck->IsFerryDeck(marker) || deck->IsDisabled() ||
+        !rider->IsCreatedAsPlayer() || rider->GetProfileId() < 0 || rider->IsDead() ||
+        rider->IsDisabled() || rider->IsDeleted() || rider->IsRaceMenuOpen() ||
+        rider->GetUserId() == Networking::InvalidUserId ||
+        !rider->HasRuntimeIdentity(rider->GetRuntimeIdentity()) ||
+        std::to_string(rider->GetRuntimeIdentity()) != runtime ||
+        !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw) ||
+        rider->GetCellOrWorld() != deck->GetCellOrWorld() ||
+        (pos - deck->GetPos()).SqrLength() > 1024.f * 1024.f) {
+      return info.Env().Null();
+    }
+    const auto carried = FerryDeckPose::CarryPosition(rider->GetPos(), deck->GetPos(),
+      deck->GetAngle().z, pos, yaw, minLocal, maxLocal);
+    if (!carried) return info.Env().Null();
+    auto result = Napi::Array::New(info.Env(), 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+      result.Set(i, Napi::Number::New(info.Env(), (*carried)[i]));
+    }
+    return result;
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
 Napi::Value ScampServer::LookupEspmRecordById(const Napi::CallbackInfo& info)
 {
   try {
@@ -1985,6 +2248,12 @@ Napi::Value ScampServer::LookupEspmRecordById(const Napi::CallbackInfo& info)
       record.Set("type", type);
       record.Set("flags", flags);
       record.Set("fields", fieldsArray);
+      if (lookupRes.rec->GetType() == "REFR") {
+        const auto& browser = partOne->GetEspm().GetBrowser();
+        const auto parent = espm::GetWorldOrCell(browser, lookupRes.rec);
+        record.Set("parentCellOrWorldId", Napi::Number::New(info.Env(),
+          parent ? lookupRes.ToGlobalId(parent) : 0));
+      }
       espmLookupResult.Set("record", record);
 
       espmLookupResult.Set("fileIndex",
@@ -2091,6 +2360,37 @@ Napi::Value ScampServer::SetNpcServerControlled(const Napi::CallbackInfo& info)
   }
 }
 
+Napi::Value ScampServer::GetRealmClock(const Napi::CallbackInfo& info)
+{
+  const auto& clock = partOne->worldState.gameClock;
+  const auto real = GameClock::RealmClock::RealNowMs();
+  auto result = Napi::Object::New(info.Env());
+  result.Set("realMs", static_cast<double>(real));
+  result.Set("gameMs", static_cast<double>(clock.AtRealMs(real)));
+  result.Set("rate", clock.Get().rate);
+  return result;
+}
+
+Napi::Value ScampServer::SetRealmClock(const Napi::CallbackInfo& info)
+{
+  try {
+    if (info.Length() != 3 || !info[0].IsNumber() || !info[1].IsNumber() || !info[2].IsNumber())
+      throw std::invalid_argument("Realm clock requires real/game milliseconds and a rate");
+    const auto real = info[0].As<Napi::Number>().DoubleValue();
+    const auto game = info[1].As<Napi::Number>().DoubleValue();
+    const auto rate = info[2].As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(real) || !std::isfinite(game) || !std::isfinite(rate) ||
+        std::trunc(real) != real || std::trunc(game) != game || std::trunc(rate) != rate ||
+        real < 0 || real > GameClock::RealmClock::kMaxAnchorMs ||
+        game < 0 || game > GameClock::RealmClock::kMaxAnchorMs || rate < 1 || rate > 60)
+      throw std::invalid_argument("Invalid realm clock numbers");
+    partOne->SetRealmClock({static_cast<int64_t>(real), static_cast<int64_t>(game), static_cast<uint32_t>(rate)});
+    return info.Env().Undefined();
+  } catch(const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
 Napi::Value ScampServer::SetNpcDifficultyTier(const Napi::CallbackInfo& info)
 {
   try {
@@ -2117,6 +2417,7 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
       pos, angle, static_cast<float>(speed));
     return info.Env().Undefined();
@@ -2155,6 +2456,7 @@ Napi::Value ScampServer::StopNpcMovement(const Napi::CallbackInfo& info)
 {
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).StopServerMovement();
     return info.Env().Undefined();
   } catch (const std::exception& e) {
@@ -2227,6 +2529,60 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
+}
+
+Napi::Value ScampServer::IsObservationActive(const Napi::CallbackInfo& info)
+{
+  const auto actor=info[0].As<Napi::Number>().Uint32Value();
+  return Napi::Boolean::New(info.Env(),partOne->IsObserving(partOne->GetUserByActor(actor)));
+}
+
+Napi::Value ScampServer::SupportsDetachedObservation(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
+Napi::Value ScampServer::BeginObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetActor");
+    return Napi::Boolean::New(info.Env(), partOne->BeginObservation(partOne->GetUserByActor(owner), target,
+      info.Length()>2&&info[2].IsBoolean()&&info[2].As<Napi::Boolean>().Value()));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::RenewObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetActor");
+    return Napi::Boolean::New(info.Env(), partOne->RenewObservation(partOne->GetUserByActor(owner), target));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::EndObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    return Napi::Boolean::New(info.Env(), partOne->EndObservation(partOne->GetUserByActor(owner)));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::SupportsMountAuthority(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
+}
+
+Napi::Value ScampServer::SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
 }
 
 Napi::Value ScampServer::GetActorRuntimeIdentity(const Napi::CallbackInfo& info)
@@ -2319,6 +2675,7 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isHuman", actor.IsCreatedAsPlayer() || actor.GetProfileId() >= 0);
     result.Set("isConnected", actor.GetUserId() != Networking::InvalidUserId);
     result.Set("isServerControlled", actor.IsServerControlled());
+    result.Set("isStaggered", actor.IsServerNpcStaggered());
     const auto npcLookup =
       partOne->GetEspm().GetBrowser().LookupById(actor.GetBaseId());
     const auto npc = espm::Convert<espm::NPC_>(npcLookup.rec);
@@ -2437,6 +2794,18 @@ Napi::Value ScampServer::ServerNpcAttack(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Boolean::New(info.Env(),
       partOne->GetActionListener().ServerNpcAttack(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::StaggerNpc(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    auto form = partOne->worldState.LookupFormByIdNoLoad(id);
+    auto actor = form ? form->AsActor() : nullptr;
+    return Napi::Boolean::New(info.Env(), actor && actor->StaggerServerNpc());
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
@@ -2884,6 +3253,15 @@ Napi::Value ScampServer::FindFormsByPropertyValue(
 
     auto propertyValueStringified =
       NapiHelper::Stringify(info.Env(), propertyValue);
+
+    if (propertyName == "private.indexed.cellDesignObjectUuid") {
+      const auto ids = partOne->worldState.FindCellDesignObjects(propertyValueStringified);
+      auto result = Napi::Array::New(info.Env(), ids.size());
+      for (size_t i = 0; i < ids.size(); ++i) {
+        result.Set(static_cast<uint32_t>(i), Napi::Number::New(info.Env(), ids[i]));
+      }
+      return result;
+    }
 
     auto mapKey = partOne->worldState.MakePrivateIndexedPropertyMapKey(
       propertyName, propertyValueStringified);

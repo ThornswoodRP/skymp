@@ -8,8 +8,10 @@
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
 #include "HitData.h"
+#include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
 #include "MathUtils.h"
+#include "MoveInterest.h"
 #include "MovementValidation.h"
 #include "MpObjectReference.h"
 #include "MsgType.h"
@@ -169,6 +171,15 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   // from a bench: its menu closed. The crafts still being worked for them
   // stop. See CraftService::OnCraftItem.
   auto packetType = content["customPacketType"].get_string();
+  if (!packetType.error() && packetType.value() == "mountState") {
+    auto horse = content["horseId"].get_uint64();
+    if (!horse.error() && horse.value() <= std::numeric_limits<uint32_t>::max()) {
+      if (auto* rider = partOne.serverState.ActorByUser(rawMsgData.userId)) {
+        partOne.mounts.Confirm(partOne, *rider, static_cast<uint32_t>(horse.value()));
+      }
+    }
+    return;
+  }
   if (!packetType.error() && packetType.value() == "craftLeave") {
     craftService->StopWork(rawMsgData.userId);
     return;
@@ -225,9 +236,6 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     return;
   }
   if (actor) {
-    RelayMove(*actor, msg, rawMsgData.userId);
-  }
-  if (actor) {
     bool teleportFlag = actor->GetTeleportFlag();
     actor->SetTeleportFlag(false);
 
@@ -243,14 +251,29 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     const auto& currentRot = actor->GetAngle();
     const auto& currentCellOrWorld = actor->GetCellOrWorld();
 
+    const NiPoint3 nextPos{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
+    const NiPoint3 nextRot{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] };
+    const bool validNumbers = MovementValidation::FinitePose(nextPos, nextRot) &&
+      std::isfinite(msg.data.direction) && std::isfinite(msg.data.speed) &&
+      std::isfinite(msg.data.healthPercentage) &&
+      (!msg.data.lookAt || std::all_of(msg.data.lookAt->begin(), msg.data.lookAt->end(),
+                                      [](float value) { return std::isfinite(value); }));
     if (!MovementValidation::Validate(
           partOne, currentPos, currentRot, currentCellOrWorld,
-          teleportFlag
-            ? kInfinityPos
-            : NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+          teleportFlag || !validNumbers ? kInfinityPos : nextPos,
           FormDesc::FromFormId(msg.data.worldOrCell, espmFiles),
           rawMsgData.userId, actor, espmFiles)) {
       return;
+    }
+
+    // Only admitted poses reach observers, mount authority and saved state.
+    // Relaying before the distance/world checks let refused client samples
+    // displace the remote view despite the server correcting the sender.
+    RelayMove(*actor, msg, rawMsgData.userId);
+    if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
+    if (actor == myActor) {
+      HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
+        NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});
     }
 
     if (!msg.data.isBlocking) {
@@ -259,12 +282,8 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       actor->ResetBlockCount();
     }
 
-    actor->SetPos(
-      NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
-      SetPosMode::CalledByUpdateMovement);
-    actor->SetAngle(
-      NiPoint3{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] },
-      SetAngleMode::CalledByUpdateMovement);
+    actor->SetPos(nextPos, SetPosMode::CalledByUpdateMovement);
+    actor->SetAngle(nextRot, SetAngleMode::CalledByUpdateMovement);
     actor->SetAnimationVariableBool(
       AnimationVariableBool::kVariable_bInJumpState, msg.data.isInJumpState);
     actor->SetAnimationVariableBool(
@@ -317,15 +336,30 @@ void ActionListener::RelayMove(MpActor& actor,
     reinterpret_cast<Networking::PacketData>(stream.GetData());
   const auto length = stream.GetNumberOfBytesUsed();
 
+  // Thornswood #9058: a person far from the mover is sent fewer of its moves
+  // (MoveInterest says how many and which). Never the settled one.
+  const NiPoint3 movedTo{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
+  const uint32_t relaySeq = *forwarded.data.moveSeq;
+
   // Never back to the game that sent it (Thornswood #6251): it knows where
   // its own character and its own NPCs are, and every move it sent came back
   // to it once.
   for (auto listener : actor.GetActorListeners()) {
     auto targetUserId = partOne.serverState.UserByActor(listener);
-    if (targetUserId != Networking::InvalidUserId &&
-        targetUserId != senderUserId) {
-      partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
+    if (targetUserId == Networking::InvalidUserId ||
+        targetUserId == senderUserId) {
+      continue;
     }
+    if (!reliable) {
+      const bool armed = msg.data.isWeapDrawn || listener->IsWeaponDrawn();
+      const uint32_t skip = MoveInterest::SkipFactor(
+        (listener->GetPos() - movedTo).SqrLength(), armed);
+      if (!MoveInterest::Transmits(skip, actor.GetFormId(), targetUserId,
+                                   relaySeq)) {
+        continue;
+      }
+    }
+    partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
   }
 }
 
@@ -684,6 +718,7 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   // what the game put back on, and the server's record of a refused item says
   // not worn. Off unless the server setting equipItemAttemptEnabled is on.
   std::vector<uint32_t> refusedItemIds;
+  std::vector<uint32_t> refusedLeftWeaponIds;
   if (isAllowed && actor->GetParent() &&
       actor->GetParent()->equipItemAttemptEnabled) {
     std::unordered_set<uint32_t> alreadyWornIds;
@@ -720,6 +755,41 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     }
   }
 
+  if (isAllowed && actor->GetParent() && HeavyArmourSwimming::IsDeepWaterForUntrained(
+        *actor, actor->GetCellOrWorld().ToFormId(actor->GetParent()->espmFiles), actor->GetPos())) {
+    const auto refused = HeavyArmourSwimming::UnwearHeavyArmour(*actor->GetParent(), equipmentInv);
+    refusedItemIds.insert(refusedItemIds.end(), refused.begin(), refused.end());
+    if (!refused.empty()) HeavyArmourSwimming::Notify(*actor);
+  }
+
+  // Both weapon slots, not two distinct base ids: identical daggers may be
+  // equipped in opposite hands. Shields and spell hands are independent.
+  if (isAllowed && actor->GetParent() && actor->GetParent()->HasEspm() &&
+      !actor->HasSkillUnlock("dual")) {
+    const auto isWeapon = [&](const auto& entry) {
+      if (entry.GetWorn() == Inventory::Worn::None) return false;
+      const auto world = actor->GetParent();
+      const auto weapon = espm::Convert<espm::WEAP>(
+        world->GetEspm().GetBrowser().LookupById(entry.baseId).rec);
+      if (!weapon) return false;
+      const auto dnam = weapon->GetData(world->GetEspmCache()).weapDNAM;
+      if (!dnam) return false;
+      return dnam->animType >= espm::WEAP::AnimType::OneHandSword &&
+        dnam->animType <= espm::WEAP::AnimType::OneHandMace;
+    };
+    const bool right = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Right && isWeapon(e); });
+    const bool left = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Left && isWeapon(e); });
+    if (right && left) {
+      for (auto& entry : equipmentInv.entries) {
+        if (entry.GetWorn() != Inventory::Worn::Left || !isWeapon(entry)) continue;
+        refusedLeftWeaponIds.push_back(entry.baseId);
+        entry.SetWorn(Inventory::Worn::None);
+      }
+    }
+  }
+
   if (isAllowed) {
     actor->ReadBoundWeaponEquipment(msg.data.inv, now);
     // THORNSWOOD #6746. The change number is the record's own, like every
@@ -746,6 +816,17 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                  "worn {}",
                  actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
+    for (uint32_t itemId : refusedLeftWeaponIds) {
+      SpSnippetObjectArgument itemArg;
+      itemArg.formId = itemId;
+      itemArg.type = "Form";
+      std::vector<std::optional<std::variant<bool, double, std::string, SpSnippetObjectArgument>>> args;
+      args.push_back(itemArg);
+      args.push_back(2.0);
+      args.push_back(false);
+      SpSnippet("Actor", "UnequipItemEx", args, actor->GetFormId())
+        .Execute(actor, SpSnippetMode::kNoReturnResult);
+    }
     for (uint32_t itemId : refusedItemIds) {
       SpSnippetObjectArgument itemArg;
       itemArg.formId = itemId;
@@ -862,6 +943,38 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
     partOne.worldState.LookupFormById(static_cast<uint32_t>(msg.data.target)));
   if (!targetPtr)
     return;
+
+  if (msg.data.caster == 0x14 && !msg.data.isSecondActivation &&
+      !msg.data.robbery.value_or(false)) {
+    if (auto* horse = targetPtr->AsActor(); horse && partOne.mounts.EnabledHorse(*horse)) {
+      partOne.mounts.Begin(partOne, *ac, *horse);
+      return;
+    }
+  }
+  // Ordinary activation and deliberate robbery are distinct actions.
+  // Absent preserves the older client's activation protocol. A requested
+  // robbery can only come from the connected person's own character and
+  // target another player; Activate still enforces the full theft policy.
+  const auto* mark = targetPtr->AsActor();
+  const bool playerTarget = mark && mark->IsCreatedAsPlayer();
+  if (msg.data.robbery.has_value()) {
+    if (msg.data.robbery.value() &&
+        (msg.data.caster != 0x14 || !playerTarget)) {
+      return;
+    }
+    if (!msg.data.robbery.value() && playerTarget) {
+      return;
+    }
+  }
+
+  // THORNSWOOD (Thornswood #9062). The lock first, when the person's game
+  // says it opened there, so the press below finds it open if it may. A
+  // refusal is told by the OpenLock message the game sent for the same
+  // opening, and by the press when the lock refuses it.
+  if (msg.data.caster == 0x14 && msg.data.openedLock.value_or(false)) {
+    constexpr bool kTellRefused = false;
+    targetPtr->OpenLock(*ac, kTellRefused);
+  }
 
   constexpr bool kDefaultProcessingOnlyFalse = false;
   targetPtr->Activate(
@@ -1056,6 +1169,8 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
                          rawMsgData.userId);
   }
 
+  if (!partOne.mounts.CanAttack(*ac)) return;
+
   auto worldState = ac->GetParent();
   if (!worldState) {
     return;
@@ -1096,6 +1211,43 @@ void ActionListener::OnArrowLanded(const RawMessageData& rawMsgData,
   const NiPoint3 pos = { msg.pos[0], msg.pos[1], msg.pos[2] };
   const NiPoint3 rot = { msg.rot[0], msg.rot[1], msg.rot[2] };
   ac->PlaceLandedArrow(msg.ammoId, pos, rot);
+}
+
+void ActionListener::OnOpenLock(const RawMessageData& rawMsgData,
+                                const OpenLockMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnOpenLock - no actor for user {}",
+                         rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnOpenLock {:x} - no reference "
+                        "{:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->OpenLock(*ac);
+}
+
+void ActionListener::OnBreakLockpick(const RawMessageData& rawMsgData,
+                                     const BreakLockpickMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error(
+      "ActionListener::OnBreakLockpick - no actor for user {}",
+      rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnBreakLockpick {:x} - no "
+                        "reference {:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->BreakLockpicks(*ac, msg.count);
 }
 
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,
@@ -1680,7 +1832,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
   auto target = targetForm ? targetForm->AsActor() : nullptr;
   if (!aggressor || !target || aggressor == target ||
-      !aggressor->IsServerControlled() || aggressor->IsCreatedAsPlayer() ||
+      !aggressor->IsServerControlled() || aggressor->IsServerNpcStaggered() || aggressor->IsCreatedAsPlayer() ||
       aggressor->GetProfileId() >= 0 ||
       aggressor->GetUserId() != Networking::InvalidUserId ||
       ((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
@@ -1788,6 +1940,8 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
       return;
     }
   }
+
+  if (!partOne.mounts.CanAttack(*aggressor)) return;
 
   if (hitData.target == 0x14) {
     hitData.target = myActor->GetFormId();
@@ -2192,6 +2346,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
     return;
   }
+
+  if (!partOne.mounts.CanAttack(*caster)) return;
 
   if (caster->IsDead()) {
     spdlog::info(fmt::format("{:x} actor is dead and can't spell cast. "

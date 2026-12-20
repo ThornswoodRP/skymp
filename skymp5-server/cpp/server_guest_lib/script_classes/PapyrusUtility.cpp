@@ -73,7 +73,8 @@ VarValue PapyrusUtility::IsInMenuMode(VarValue self,
 VarValue PapyrusUtility::GetCurrentGameTime(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue(GameClock::Now().daysPassed);
+  auto world = compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+  return VarValue((world ? world->gameClock.Now() : GameClock::Now()).daysPassed);
 }
 
 //! Using placeholder until we need it to return something real
