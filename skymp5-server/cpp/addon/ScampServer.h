@@ -124,6 +124,9 @@ public:
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
+  Napi::Value BeginObservation(const Napi::CallbackInfo& info);
+  Napi::Value RenewObservation(const Napi::CallbackInfo& info);
+  Napi::Value EndObservation(const Napi::CallbackInfo& info);
   Napi::Value SupportsMountAuthority(const Napi::CallbackInfo& info);
   Napi::Value SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);

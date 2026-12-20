@@ -155,6 +155,9 @@ public:
     }
     if (event->menuName == RE::LoadingMenu::MENU_NAME) {
       BrowserApiTilted::OnLoadingMenu(event->opening);
+    }
+    if (event->menuName == RE::LoadingMenu::MENU_NAME && event->opening) {
+      CameraApi::ClearLoadedObservation(false);
     } else if (event->menuName == RE::CursorMenu::MENU_NAME) {
       LogCursor(event->opening ? "Cursor Menu opening"
                                : "Cursor Menu closing");
@@ -173,6 +176,7 @@ public:
         EventHandler::SendSimpleEventOnTick("mainMenuOpened");
         CameraApi::ClearRoomCamera(false);
         CameraApi::ClearCharacterPortrait(false);
+        CameraApi::ClearLoadedObservation(false);
       }
     }
     return RE::BSEventNotifyControl::kContinue;
