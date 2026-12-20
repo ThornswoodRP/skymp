@@ -948,6 +948,17 @@ TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
     AnimationVariableBool::kVariable_IsSneaking, true);
   // A dagger 3.
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f));
+  struct RestoreRules {
+    WorldState& world;
+    WorldState::CombatRuleOverrides previous;
+    ~RestoreRules() { world.SetCombatRuleOverrides(previous); }
+  } restore{*t.attacker->GetParent(), t.attacker->GetParent()->GetCombatRuleOverrides()};
+  restore.world.SetCombatRuleOverrides({100.f, 100.f, 100.f, 50.f});
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson * 3.f * 0.5f));
+  hit.isSneakAttack = false;
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
+  hit.isSneakAttack = true;
+  restore.world.SetCombatRuleOverrides({});
   t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
   REQUIRE(t.Blow(hit) == Catch::Approx(4.f * kNordBlowOnPerson));
   t.attacker->SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"sneak":2}})", false, false);

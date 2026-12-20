@@ -154,6 +154,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("prepareNpcLoad", &ScampServer::PrepareNpcLoad),
       InstanceMethod("setNpcServerControlled", &ScampServer::SetNpcServerControlled),
       InstanceMethod("setNpcDifficultyTier", &ScampServer::SetNpcDifficultyTier),
+      InstanceMethod("getCombatRuleOverrides", &ScampServer::GetCombatRuleOverrides),
+      InstanceMethod("setCombatRuleOverrides", &ScampServer::SetCombatRuleOverrides),
       InstanceMethod("supportsPlayerBaseMovement", &ScampServer::SupportsPlayerBaseMovement),
       InstanceMethod("getPlayerBaseCatalog", &ScampServer::GetPlayerBaseCatalog),
       InstanceMethod("setPlayerBaseOverrides", &ScampServer::SetPlayerBaseOverrides),

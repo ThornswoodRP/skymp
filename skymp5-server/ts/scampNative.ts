@@ -154,6 +154,8 @@ export interface ScampServer {
   setRealmClock(realMs: number, gameMs: number, rate: number): void;
   // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
   // cpp/addon/CraftingEditorApi.cpp).
+  getCombatRuleOverrides(): { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number };
+  setCombatRuleOverrides(rules: { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number }): void;
   supportsPlayerBaseMovement(): boolean;
   getPlayerBaseCatalog(): { global: Record<string, number>; races: { id: number; desc: string; editorId?: string; name?: string; original: Record<string, number | null>; value: Record<string, number | null>; overrides: Record<string, number> }[] };
   setPlayerBaseOverrides(overrides: { desc: string; value: Record<string, number> }[]): void;

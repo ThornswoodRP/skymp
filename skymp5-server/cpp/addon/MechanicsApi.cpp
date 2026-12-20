@@ -234,6 +234,37 @@ Napi::Value ScampServer::GetPlayerBaseValues(const Napi::CallbackInfo& info)
   }
 }
 
+Napi::Value ScampServer::GetCombatRuleOverrides(const Napi::CallbackInfo& info)
+{
+  auto env = info.Env();
+  auto row = Napi::Object::New(env);
+  const auto& rules = partOne->worldState.GetCombatRuleOverrides();
+  row.Set("playerToPlayer", Napi::Number::New(env, rules.playerToPlayer));
+  row.Set("playerToNpc", Napi::Number::New(env, rules.playerToNpc));
+  row.Set("npcToPlayer", Napi::Number::New(env, rules.npcToPlayer));
+  row.Set("sneakAttack", Napi::Number::New(env, rules.sneakAttack));
+  return row;
+}
+
+Napi::Value ScampServer::SetCombatRuleOverrides(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto row = NapiHelper::ExtractObject(info[0], "combat rules");
+    if (row.GetPropertyNames().Length() != 4) {
+      throw std::runtime_error("Expected the four combat rule percentages");
+    }
+    WorldState::CombatRuleOverrides rules;
+    rules.playerToPlayer = NapiHelper::ExtractFloat(row.Get("playerToPlayer"), "playerToPlayer");
+    rules.playerToNpc = NapiHelper::ExtractFloat(row.Get("playerToNpc"), "playerToNpc");
+    rules.npcToPlayer = NapiHelper::ExtractFloat(row.Get("npcToPlayer"), "npcToPlayer");
+    rules.sneakAttack = NapiHelper::ExtractFloat(row.Get("sneakAttack"), "sneakAttack");
+    partOne->worldState.SetCombatRuleOverrides(rules);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
 Napi::Value ScampServer::GetSpellDamageCatalog(const Napi::CallbackInfo& info)
 {
   try {

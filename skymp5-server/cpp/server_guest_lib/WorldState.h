@@ -534,6 +534,18 @@ public:
   EquipmentBaseOverrides equipmentBaseOverrides;
   RuntimeCrafting runtimeCrafting;
 
+  // Staff-level percentages multiply the existing damage formula exactly
+  // once. Native difficulty, resistances, equipment, tiers and perks remain.
+  struct CombatRuleOverrides
+  {
+    float playerToPlayer = 100.f;
+    float playerToNpc = 100.f;
+    float npcToPlayer = 100.f;
+    float sneakAttack = 100.f;
+  };
+  const CombatRuleOverrides& GetCombatRuleOverrides() const;
+  void SetCombatRuleOverrides(const CombatRuleOverrides& values);
+  float CombatDirectionMultiplier(const MpActor& aggressor, const MpActor& target) const;
   // Absolute base values for the Player NPC only. A missing field uses
   // the race record; zero is a valid regeneration rate. Race 0 denotes
   // the realm-wide defaults, with race-specific values taking precedence.
@@ -601,6 +613,7 @@ private:
     std::map<int16_t, std::map<int16_t, bool>> loadedChunks;
   };
 
+  CombatRuleOverrides combatRuleOverrides;
   PlayerBaseOverrides playerBaseOverrides;
   std::unordered_map<uint32_t, std::shared_ptr<MpForm>> forms;
   std::unordered_map<std::string, size_t> loadOrderMap;
