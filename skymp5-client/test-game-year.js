@@ -5,12 +5,15 @@
 // Thornswood's 4E 205 date in 2026, advanced each real year (#8043).
 // The game calendar and its map use the same Skyrim globals. And the day of
 // the week (#4661): the game takes it from the Calendar's whole days, which
-// sp.setCalendarDaysPassed sets, modulo 7, Sundas first.
+// sp.setCalendarDaysPassed sets, modulo 7, Sundas first. And the clock it all
+// comes from (#9083): the server's, sent as the game connects, counted on by
+// elapsed time, never the PC's own clock.
 //
 // WHAT THIS RUNS. The real timeService.ts, with its TypeScript types taken off
 // (node's own module.stripTypeScriptTypes, Node 22.13 or newer, or the
 // typescript package when it is installed), over a stand-in game whose
-// calendar globals record what they are set to, at a clock turned by hand.
+// calendar globals record what they are set to, at a server clock turned by
+// hand, while the PC's own clock (Date.now) is years off.
 //
 // Run it against the code before the change with TIMESERVICE=<that file>: the
 // year cases fail there, and the day of the week cases fail before #4661.
@@ -98,32 +101,68 @@ function rig(hoursOffset, initial) {
     },
   };
   let onUpdate = null;
-  const controller = { on: function (ev, fn) { if (ev === 'update') { onUpdate = fn; } } };
+  let onGameClock = null;
+  const controller = {
+    on: function (ev, fn) { if (ev === 'update') { onUpdate = fn; } },
+    emitter: { on: function (ev, fn) { if (ev === 'gameClockMessage') { onGameClock = fn; } } },
+  };
   const mod = load(TIMESERVICE, { './clientListener': { ClientListener: class { } } });
   const service = new mod.TimeService(sp, controller);
-  return {
+  // The game's clock that only counts on (performance.now), and the PC's
+  // own clock, set wrong on purpose: neither may give the hour (#9083).
+  let monotonic = 1000;
+  let pcClock = Date.parse('2031-03-03T03:03:03Z');
+  function inGame(fn) {
+    const realNow = Date.now;
+    const realPerf = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+    Date.now = function () { return pcClock; };
+    Object.defineProperty(globalThis, 'performance', {
+      configurable: true, writable: true, value: { now: function () { return monotonic; } },
+    });
+    try {
+      return fn();
+    } finally {
+      Date.now = realNow;
+      if (realPerf) { Object.defineProperty(globalThis, 'performance', realPerf); } else { delete globalThis.performance; }
+    }
+  }
+  const r = {
     globals: globals,
     writes: writes,
     calendarDays: calendarDays,
-    // One update at the given UTC time, as the game would run it.
-    at: function (iso) {
-      const real = Date.now;
-      const t = Date.parse(iso);
-      Date.now = function () { return t; };
-      try {
+    listensForClock: function () { return typeof onGameClock === 'function'; },
+    // The server's clock arrives, reading the given UTC time.
+    clock: function (iso, rate) {
+      if (onGameClock) { inGame(function () { onGameClock({ message: { t: 36, unixMs: Date.parse(iso), rate:rate } }); }); }
+      return r;
+    },
+    // Time passes in the game; the PC clock may jump anywhere meanwhile.
+    pass: function (ms, newPcClock) {
+      monotonic += ms;
+      if (newPcClock !== undefined) { pcClock = Date.parse(newPcClock); }
+      return r;
+    },
+    // One update, as the game would run it.
+    update: function () {
+      inGame(function () {
         service.lastTimeUpd = 0;
         onUpdate();
-      } finally {
-        Date.now = real;
-      }
+      });
       return globals;
     },
+    getTime: function () { return inGame(function () { return service.getTime(); }); },
+    // The server's clock reads the given UTC time, then one update.
+    at: function (iso) {
+      return r.clock(iso).update();
+    },
   };
+  return r;
 }
 
 let r = null;
 try { r = rig(); } catch (e) { console.log('could not load timeService.ts: ' + e); }
 yes('timeService.ts loads and listens for update', !!r);
+yes('timeService.ts listens for the server clock (#9083)', !!r && r.listensForClock());
 
 if (r) {
   const g = r.at('2026-10-26T15:46:00Z');
@@ -228,7 +267,57 @@ if (r) {
   const shifted = rig(2).at('2026-12-06T23:00:00Z');
   yes('an hoursOffset of 2 turns the day of the week with the date',
     weekday(shifted) === 'Morndas' && shifted[0x37] === 7);
+
+  // ------------------------------------------- the server's clock (#9083)
+  // Every case above ran with the PC clock on 3 March 2031. Two PCs whose
+  // clocks are hours apart show the server's hour.
+  const pcAhead = rig(0, { 0x38: 3 });
+  pcAhead.pass(0, '2026-11-26T19:34:00Z');
+  const pcBehind = rig(0, { 0x38: 3 });
+  pcBehind.pass(0, '2026-11-26T05:34:00Z');
+  const ah = pcAhead.at('2026-11-26T12:34:00Z');
+  const bh = pcBehind.at('2026-11-26T12:34:00Z');
+  yes('two PCs whose clocks are 14 hours apart both show the server hour, 12:34 UTC',
+    Math.abs(ah[0x38] - hour) < 1e-9 && Math.abs(bh[0x38] - hour) < 1e-9 &&
+    ah[0x37] === 26 && bh[0x37] === 26);
+
+  // Before the server's clock arrives there is no hour to set.
+  const waiting = rig(0, { 0x38: 7.25 });
+  const w = waiting.update();
+  yes('with no server clock yet nothing is written and there is no time',
+    waiting.writes.length === 0 && waiting.calendarDays.length === 0 &&
+    w[0x38] === 7.25 && waiting.getTime() === null);
+
+  // The game counts on from the server's clock by elapsed time, even when
+  // the PC clock is changed back meanwhile.
+  const counting = rig(0, { 0x38: 3 });
+  counting.at('2026-11-26T12:00:00Z');
+  const later = counting.pass(90 * 60 * 1000, '2020-01-01T00:00:00Z').update();
+  yes('90 minutes on the game\'s own counter is 13:30, whatever the PC clock does',
+    Math.abs(later[0x38] - 13.5) < 1e-9 && later[0x37] === 26);
+  const nextDay = counting.pass(11 * 60 * 60 * 1000).update();
+  yes('counting on past midnight turns the date and the day of the week',
+    nextDay[0x37] === 27 && weekday(nextDay) === DAYS[new Date('2026-11-27T00:30:00Z').getUTCDay()] &&
+    Math.abs(nextDay[0x38] - 0.5) < 1e-9);
+
+  // A clock sent again, at a new connection, replaces the old one.
+  const again = rig(0, { 0x38: 3 });
+  again.at('2026-11-26T12:00:00Z');
+  const re = again.pass(10 * 60 * 1000).clock('2026-11-26T18:00:00Z').update();
+  yes('a second server clock replaces the first', Math.abs(re[0x38] - 18) < 1e-9);
+  const tm = again.getTime();
+  yes('getTime gives the server hour for loading the world',
+    tm !== null && Math.abs(tm.newGameHourValue - 18) < 1e-9);
 }
+
+const realm = rig(0, {0x38: 3});
+realm.clock('2026-12-31T23:50:00Z', 20).update();
+const fast=realm.pass(60000).update();
+yes('realm rate advances the game calendar and hour across midnight',fast[0x37]===1&&fast[0x35]===206&&Math.abs(fast[0x38]-1/6)<1e-9&&Math.abs(fast[0x3a]-24)<1e-6);
+realm.clock('2027-01-01T08:00:00Z', 2).update();
+yes('connected client accepts live hour and rate changes',Math.abs(realm.pass(60000).getTime().newGameHourValue-(8+2/60))<1e-9);
+realm.clock('2027-01-01T12:00:00Z',0);
+yes('invalid server rate does not replace its previous anchor',Math.abs(realm.getTime().newGameHourValue-(8+2/60))<1e-9);
 
 console.log('');
 console.log(pass + ' passed, ' + fail + ' failed');

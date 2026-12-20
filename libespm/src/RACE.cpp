@@ -17,6 +17,8 @@ RACE::Data RACE::GetData(
           std::memcpy(&result.skillBoosts[i].actorValue, data + i * 2, 1);
           std::memcpy(&result.skillBoosts[i].boost, data + i * 2 + 1, 1);
         }
+        std::memcpy(&result.maleHeight, data + 16, 4);
+        std::memcpy(&result.femaleHeight, data + 20, 4);
         result.flags = *reinterpret_cast<const uint32_t*>(data + 32);
         result.startingHealth = *reinterpret_cast<const float*>(data + 36);
         result.startingMagicka = *reinterpret_cast<const float*>(data + 40);
@@ -36,6 +38,7 @@ RACE::Data RACE::GetData(
         std::memcpy(&result.runMovementType, data, 4);
       } else if (!std::memcmp(type, "ATKD", 4) && size >= 16) {
         Data::Attack attack;
+        std::memcpy(&attack.damageMult, data, 4);
         std::memcpy(&attack.flags, data + 12, 4);
         result.attacks.push_back(attack);
       } else if (!std::memcmp(type, "ATKE", 4) && !result.attacks.empty() &&

@@ -8,6 +8,7 @@
 #include "MessageBase.h"
 #include "MpChangeForms.h"
 #include "MpForm.h"
+#include "Primitive.h"
 #include "libespm/Loader.h"
 #include <chrono>
 #include <functional>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "CreateActorMessage.h"
+#include "Destruction.h"
 #include "UpdatePropertyMessage.h"
 
 struct GridPosInfo
@@ -95,14 +97,27 @@ public:
   static const char* Type() { return "ObjectReference"; }
   const char* GetFormType() const override { return "ObjectReference"; }
 
-  MpObjectReference(
-    const LocationalData& locationalData, const FormCallbacks& callbacks,
-    uint32_t baseId, std::string baseType,
-    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt);
+  MpObjectReference(const LocationalData& locationalData,
+                    const FormCallbacks& callbacks, uint32_t baseId,
+                    std::string baseType,
+                    std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt,
+                    Primitive::Shape primitiveShape = Primitive::Shape::Box);
 
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
   void PrepareFurniturePlacement(const std::string& marker);
+  // A ferry deck is a separately marked dynamic STATIC, staged disabled at
+  // its real exterior location. A caller must settle its identity before
+  // enabling it or advancing its authoritative transform.
+  static constexpr const char* kFerryDeckMarker = "thornswoodFerryDeckMarker";
+  void PrepareFerryDeck(const std::string& marker);
+  bool IsFerryDeck(const std::string& marker) const;
+  void MoveFerryDeck(const std::string& marker, const NiPoint3& pos, float yaw);
+
+  // Thornswood #8917. A plugin reference placed initially disabled starts
+  // disabled, as every person's own game holds it, until a script enables
+  // it. Before it is added to the world, as PrepareFurniturePlacement.
+  void PrepareInitiallyDisabled();
 
   const NiPoint3& GetPos() const;
   const NiPoint3& GetAngle() const;
@@ -120,6 +135,11 @@ public:
   bool GetAnimationVariableBool(const char* name) const;
   bool IsPointInsidePrimitive(const NiPoint3& point) const;
   bool HasPrimitive() const;
+  // THORNSWOOD (Thornswood #9022). How many references stand inside this
+  // reference's trigger volume now: the game's
+  // ObjectReference.GetTriggerObjectCount, which a pressure plate's script
+  // asks once a second.
+  int GetTriggerObjectCount() const;
   FormCallbacks GetCallbacks() const;
   bool HasScript(const char* name) const;
   bool IsActivationBlocked() const;
@@ -145,6 +165,22 @@ public:
   virtual void Disable();
   virtual void Enable();
 
+  // THORNSWOOD (the Server Mechanics package's dungeon reward containers).
+  // A chest a built dungeon pays out of: its state is the private property
+  // below, {"runId", "grantId", "ready"}, the same the gamemode's dungeon
+  // block writes, so a chest it prepared before this engine reads the same.
+  // ConfigureDungeonReward takes the gamemode's command as JSON:
+  //   {"operation":"prepare","runId"}            empties it for a run
+  //   {"operation":"apply","runId","grantId","entries":[{baseId,count}]}
+  //   {"operation":"open","runId","grantId"}     lets it be opened
+  // each one change form edit, each safe to send again. A reward chest that
+  // is not ready refuses every activation before the gamemode hears of it.
+  static constexpr const char* kDungeonRewardProperty =
+    "private.thornswoodDungeonReward";
+  bool IsDungeonRewardContainer() const;
+  bool IsDungeonRewardReady() const;
+  void ConfigureDungeonReward(const std::string& commandJson);
+
   void SetPos(const NiPoint3& newPos,
               SetPosMode setPosMode = SetPosMode::Other);
   void SetAngle(const NiPoint3& newAngle,
@@ -163,7 +199,7 @@ public:
                                 bool value);
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
-  void SetPrimitive(const NiPoint3& boundsDiv2);
+  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.
@@ -200,6 +236,13 @@ public:
   void RemoveFromGridAndUnsubscribeAll();
 
   void SetInventory(const Inventory& inv);
+  // Validate a prospective pack before any debit or save. Existing packs
+  // above their skill limit may shrink or keep their current bow count.
+  void CheckInventoryAdmission(const Inventory& next,
+                               bool settlingMerchantCredit = false,
+                               const Inventory* before = nullptr) const;
+  void CheckItemsAdmission(const Inventory& before,
+                           const std::vector<Inventory::Entry>& additions) const;
   // THORNSWOOD (Thornswood #5814). Two references' inventories set together,
   // each as SetInventory sets one (an actor's equipment record loses the
   // worn pieces its new pack lacks), or neither. Two SetInventory calls
@@ -210,6 +253,9 @@ public:
   // queued, by steps that cannot fail. The owners are told afterwards; a
   // failure to tell one is logged and does not undo or stop anything.
   // True when both are set and both saves are queued in the same batch.
+  // saleKind marks a direct item sale: 1 first sells, 2 second sells,
+  // 3 first sells to the company (the goods leave the world). The seller
+  // counters are validated from the pack changes and saved with both packs.
   // False, with neither changed, when either reference cannot be saved now
   // (it is still loading, or is no longer the world's form for its id).
   // Throws, with neither changed, for one reference given twice or two
@@ -217,7 +263,8 @@ public:
   static bool SetInventoriesTogether(MpObjectReference& first,
                                      const Inventory& firstInventory,
                                      MpObjectReference& second,
-                                     const Inventory& secondInventory);
+                                     const Inventory& secondInventory,
+                                     uint32_t saleKind = 0);
   static constexpr const char* kInventoryReceiptProperty = "_inventoryReceipt";
   const std::string& GetInventoryReceiptDump() const;
   static void ValidateTransactionInventory(const Inventory& inventory);
@@ -240,10 +287,17 @@ public:
   // it (a crafted garment's name), so a named entry is added as itself.
   void AddItem(uint32_t baseId, uint32_t count,
                const Inventory::ExtraData& extraData = Inventory::ExtraData());
+  // Add one successful brew batch to the pack and the private activity record.
+  void AddCraftedPotion(uint32_t baseId, uint32_t count,
+                       const Inventory::ExtraData& extraData);
   void AddItems(const std::vector<Inventory::Entry>& entries);
   void RemoveItem(uint32_t baseId, uint32_t count, MpObjectReference* target);
+  // onArrival, when given, changes each entry as target gets it (Thornswood
+  // #9080: a take gives the item its owner, see OwnerOfTaken).
+  using Arrival = std::function<void(Inventory::Entry&)>;
   void RemoveItems(const std::vector<Inventory::Entry>& entries,
-                   MpObjectReference* target = nullptr);
+                   MpObjectReference* target = nullptr,
+                   const Arrival& onArrival = Arrival());
   // THORNSWOOD (Thornswood #8405). Throws, as RemoveItems would and with its
   // words, when this can't give the entries (to target, when there is one):
   // it holds too few, they are an NPC's inherited gear, or the target can't
@@ -251,7 +305,8 @@ public:
   // moves that ask the gamemode, so the gamemode hears only moves that then
   // happen.
   void CheckCanGive(const std::vector<Inventory::Entry>& entries,
-                    const MpObjectReference* target = nullptr) const;
+                    const MpObjectReference* target = nullptr,
+                    const Arrival& onArrival = Arrival()) const;
   void RemoveAllItems(MpObjectReference* target = nullptr);
 
   // THORNSWOOD (Thornswood #8404). Items with their own reference
@@ -303,8 +358,79 @@ public:
   void SetNodeScale(const std::string& node, float scale, bool firstPerson);
   void SetDisplayName(const std::optional<std::string>& newName);
 
-  const std::set<MpObjectReference*>& GetListeners() const;
-  const std::set<MpObjectReference*>& GetEmitters() const;
+  // THORNSWOOD (Thornswood #8582). Skyrim's destruction stages, kept here
+  // (Destruction.h): the stage as Papyrus numbers it (0 undamaged), the
+  // damage taken, and damage dealt to it. DamageObject does nothing to a
+  // reference whose base has no destruction data, to one already destroyed,
+  // or to outside damage its stage refuses; it returns whether the damage
+  // was taken. Each stage it enters sets off that stage's explosion,
+  // disables the reference when the stage says so, starts the stage's own
+  // damage per second and sends OnDestructionStageChanged, and every client
+  // that sees the reference is told its stage.
+  int GetDestructionStage() const;
+  float GetDestructionDamage() const;
+  bool DamageObject(float damage, Destruction::DamageKind kind);
+  void ClearDestruction();
+  // The actor a script names as the cause of what this reference does
+  // (SetActorCause): its explosions are that actor's. 0 for none.
+  void SetActorCause(uint32_t actorId);
+  uint32_t GetActorCause() const;
+
+  // THORNSWOOD (Thornswood #9062). Locks on the server. Every person's game
+  // used to keep its own copy of each lock: two people at one locked chest
+  // each found it locked, a lock one of them picked stayed shut for the
+  // other, and nothing was kept over a restart. Now the server keeps each
+  // lock (MpChangeFormREFR::isLocked), starting from the one the plugin
+  // places (REFR XLOC), and tells every game near it.
+  //
+  // The two halves of a load door share one lock in the game, and the
+  // plugins put it on one half only (239 locked pairs in Skyrim.esm, never
+  // both halves), so a door half with no lock of its own answers with its
+  // other half's, and a change to the pair is kept on the half that holds
+  // the lock (LockHolder) and told about both.
+  //
+  // HasLock: whether there is a lock here at all. IsLocked: whether it is
+  // shut. GetLockLevel: the game's level (255 is Requires Key). GetLockKey:
+  // the key that opens it, by global form id, or 0.
+  bool HasLock() const;
+  bool IsLocked() const;
+  int32_t GetLockLevel() const;
+  uint32_t GetLockKey() const;
+  // A script's Lock and Unlock (Papyrus Lock), or the gamemode: shuts or
+  // opens the lock for everybody, putting one on a reference that had none
+  // when it shuts.
+  void SetLocked(bool locked);
+  void SetLockLevel(int32_t level);
+  // A person's game says the lock opened there: they won the lockpicking
+  // game, or their key opened it. The lock opens for everybody when they
+  // could have opened it: they are near it in its cell or world, and they
+  // carry its key, or a lockpick when the lock is not Requires Key. True
+  // when it is open now. Otherwise their game is told it is still locked,
+  // unless tellRefused is false: a press that carried the opening is
+  // refused, and told, by the activation that follows it.
+  bool OpenLock(MpActor& actor, bool tellRefused = true);
+  // THORNSWOOD (Thornswood #9463). A person's game says count lockpicks
+  // broke on this reference's lock. Skyrim takes them from the pack there,
+  // so the server takes them from its own copy when the person is near this
+  // reference in its cell or world: never more than they carry. Returns the
+  // number taken.
+  uint32_t BreakLockpicks(MpActor& actor, uint32_t count);
+  // A latch on this half of a load door (Thornswood #9062, Patrick, 14 Dec
+  // 2026: "they can exit the door but it won't unlock it, just locked only
+  // from the outside"). A press on a latched half goes through while the
+  // pair's lock is shut and leaves it shut, so a lock keeps people out and
+  // never shuts them in. Kept on this half, not on the pair, and saved.
+  // HasLockLatch is false for a door that does not teleport, which is one
+  // door from both sides.
+  void SetLockLatch(bool latch);
+  bool HasLockLatch() const;
+
+  // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
+  // Who hears this reference and whom it hears. Only a pairing with an actor
+  // listener is kept (GetActorListeners); the rest is read off the grid when
+  // asked, so each is a new set and the calls are not for a hot path.
+  std::set<MpObjectReference*> GetListeners() const;
+  std::set<MpObjectReference*> GetEmitters() const;
 
   // uses default reloot time if nullopt passed
   void RequestReloot(
@@ -344,6 +470,49 @@ public:
   void SetDroppedBy(uint32_t characterFormId);
   uint32_t GetDroppedBy() const noexcept;
 
+  /*
+    THORNSWOOD (Thornswood #9080). Who owns what is taken.
+
+    The server works out the owner of every item taken out of this reference
+    (a container, or a body) or picked up off the ground as this reference,
+    and keeps it on the entry the taker gets (Inventory::ExtraData::owner),
+    so the item is marked stolen exactly when it was taken from somebody.
+
+    OwnerOfThis is who owns this reference, by form id, or 0 for nobody:
+      - off the ground (fromGround), the character who dropped it there,
+        first: what a person dropped is theirs wherever it lies;
+      - who the gamemode said (SetOwner, mp.set(id, 'owner', ...));
+      - a body: the character's own (taking from a person, alive or not, is
+        theft from them); an NPC's body is nobody's, as in the game;
+      - the owner the load order writes on the reference (XOWN);
+      - the owner of the interior cell it is in (the cell's XOWN), which is
+        what the game falls back to.
+    SetOwner(std::nullopt) goes back to the load order's; GetOwnerSet says
+    what the gamemode set, if anything.
+
+    OwnerOfTaken is the owner an item of this reference has once taker has
+    it: the owner the item already had (stolen goods stay stolen, whoever
+    takes them on), or else this reference's; and none (0) when that is the
+    taker: the taker themselves, a faction they are in, or the game's player
+    and its faction, which every person is.
+
+    OwnerOfPut is the owner an item a person puts in this container keeps:
+    the owner it already had (stolen goods stay stolen), or else the person
+    who put it, when this container is somebody else's. So what a person
+    puts in a chest that is not theirs is still theirs: taking it back is no
+    theft, and anybody else who takes it steals it from them. A gift put in
+    another person's pack (this a body) is that person's, with no owner.
+  */
+  void SetOwner(std::optional<uint32_t> owner);
+  std::optional<uint32_t> GetOwnerSet() const noexcept;
+  uint32_t OwnerOfThis(bool fromGround) const;
+  uint32_t OwnerOfTaken(const Inventory::ExtraData& item,
+                        MpObjectReference& taker, bool fromGround) const;
+  static bool IsOwnedBy(MpObjectReference& taker, uint32_t owner);
+  uint32_t OwnerOfPut(const Inventory::ExtraData& item, MpActor& putter) const;
+  // Gives each entry putter puts here its OwnerOfPut, for RemoveItems.
+  Arrival ArrivalOfPut(MpActor& putter);
+
   // THORNSWOOD PATCH (Thornswood #3498). The reference is deleted at `when`,
   // on the world's timer clock. The moment is saved with the reference, so
   // ApplyChangeForm sets the timer again after a restart, and a moment that
@@ -370,30 +539,58 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
+                                const Inventory::ExtraData& extraData,
+                                bool craftedPotion);
   void AddContainerObject(const espm::CONT::ContainerObject& containerObject,
                           std::map<uint32_t, uint32_t>* itemsToAdd);
   void InitScripts();
-  void MoveOnGrid(GridImpl<MpObjectReference*>& grid);
-  void InitListenersAndEmitters();
+  // The references in the 3 by 3 cells around the cell this one was last
+  // put in on the grid, as they are now, sorted; empty if it never was.
+  // Loads nothing.
+  std::vector<MpObjectReference*> NeighboursOfGridSpot() const;
+  static bool IsListenerOf(const MpObjectReference* emitter,
+                           const MpObjectReference* listener);
+  static bool MayPair(const MpObjectReference* a, const MpObjectReference* b);
   void SendOpenContainer(uint32_t refId);
   void CheckInteractionAbility(MpObjectReference& ac);
   bool IsLocationSavingNeeded() const;
+  bool LockLetsPress(MpObjectReference& activationSource);
   void ProcessActivateNormal(MpObjectReference& activationSource);
   bool ProcessActivateSecond(MpObjectReference& activationSource);
   void GivePickupItemsToActivationSource(MpObjectReference& activationSource,
                                          const espm::LookupResult& base);
   void SendPickUpItemEvent(MpObjectReference& activationSource,
-                           uint32_t baseId, uint32_t count);
+                           uint32_t baseId, uint32_t count,
+                           uint32_t owner = 0);
   void ActivateChilds();
   bool CheckIfObjectCanStartOccupyThis(MpObjectReference& activationSource,
                                        float occupationReach);
 
   bool everSubscribedOrListened = false;
-  std::unique_ptr<std::set<MpObjectReference*>> listeners;
+
+  // THORNSWOOD (Thornswood #9055, after upstream SkyMP pull request 2508).
+  // The actors that hear this reference, each once. This is the only record
+  // of a pairing: one with an object listener sends nothing and is kept
+  // nowhere, and whom an actor hears is read off the grid (GetEmitters).
+  // Every reference used to keep a set of its listeners and a set of its
+  // emitters besides, so each pairing of an actor with an object, every
+  // server NPC with every plugin reference near it among them, cost four
+  // set nodes on top of this array.
   std::vector<MpActor*> actorListenerArray;
 
-  // Should be empty for non-actor refs
-  std::unique_ptr<std::set<MpObjectReference*>> emitters;
+  // Where this reference was last put on the grid. It is kept when the
+  // reference leaves the grid (disabled, another cell or world), so the next
+  // subscriptions update knows whom it left, and a reference off the grid
+  // still knows whom it hears.
+  struct GridSpot
+  {
+    uint32_t worldOrCell = 0;
+    int16_t x = 0;
+    int16_t y = 0;
+  };
+  std::optional<GridSpot> gridSpot;
+  bool onGrid = false;
 
   // The following keys were originally formIds, but changed to pointers for
   // the sake of performance. Luckily, the server never releases objects, so
@@ -413,6 +610,28 @@ private:
   bool activationBlocked = false;
 
   void ArmDeleteTimer(uint64_t deleteDatetimeMs);
+  // Thornswood #8582: the current stage's own damage, once a second while
+  // the stage has any (Destruction.h).
+  void ArmDestructionSelfDamage();
+  void SendDestructionProperty();
+
+  // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
+  struct LockState
+  {
+    bool has = false;
+    bool locked = false;
+    int32_t level = 0;
+    uint32_t key = 0;
+    uint32_t holderId = 0;
+  };
+  LockState OwnLock() const;
+  LockState PartnerLock() const;
+  LockState ReadLock() const;
+  MpObjectReference& LockHolder();
+  MpObjectReference* LoadedLockPartner() const;
+  void SendLockProperty();
+  void SendLockPropertyTo(MpActor& actor);
+  std::string LockPropertyDump() const;
 
   struct Impl;
   std::shared_ptr<Impl> pImpl;

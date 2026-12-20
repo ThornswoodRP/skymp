@@ -25,15 +25,24 @@ export class NetworkingService extends ClientListener {
   }
 
   private onSendMessage(e: SendMessageEvent<AnyMessage>) {
+    if ((globalThis as any).__thornswoodObservationStage) {
+      if(e.message.t !== MsgType.CustomPacket) return;
+      try {
+        const type=JSON.parse(e.message.contentJsonDump).customPacketType;
+        if(!["thornswoodObservationClosed","thornswoodObservationRestoreRequest","thornswoodObservationRestoreReady"].includes(type))return;
+      } catch (_) { return; }
+    }
     this.sp.mpClientPlugin.send(JSON.stringify(e.message), this.isReliable(e.reliability));
   }
 
   private onSendRawMessage(e: SendRawMessageEvent) {
+    if ((globalThis as any).__thornswoodObservationStage) return;
     // @ts-expect-error
     this.sp.mpClientPlugin.sendRaw(e.rawMessage, e.rawMessage.byteLength, this.isReliable(e.reliability));
   }
 
   private onSendMessageWithRefrId(e: SendMessageWithRefrIdEvent<AnyMessage>) {
+    if ((globalThis as any).__thornswoodObservationStage) return;
     const refrId = e.message._refrId;
 
     const remoteServer = this.controller.lookupListener(RemoteServer);
@@ -85,7 +94,7 @@ export class NetworkingService extends ClientListener {
           break;
         case "connectionFailed":
           this.controller.emitter.emit("connectionFailed", {});
-          this.reconnect();
+          if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
         case "disconnect":
           // THORNSWOOD (Thornswood #6568): which end it was, a server that
@@ -94,7 +103,7 @@ export class NetworkingService extends ClientListener {
           // to the server's "user N left" line.
           logTrace(this, "disconnected: " + (error || "no reason given"));
           this.controller.emitter.emit("connectionDisconnect", {});
-          this.reconnect();
+          if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
         case "message":
           // TODO: in theory can be empty jsonContent and non-empty error
@@ -109,10 +118,19 @@ export class NetworkingService extends ClientListener {
             msgAny = JSON.parse(this.sp.decodeUtf8(rawContent as unknown as ArrayBuffer));
           } else {
             // assume raw
+            const stage=(globalThis as any).__thornswoodObservationStage;
+            if(stage && stage!=="restoring") return;
             const event = { rawContent: rawContent as unknown as ArrayBuffer};
             return this.controller.emitter.emit("anyRawMessage", event);
           }
 
+          const stage=(globalThis as any).__thornswoodObservationStage;
+          if(stage && stage!=="restoring") {
+            if(msgAny.t!==MsgType.CustomPacket)return;
+            let type;
+            try {type=JSON.parse(msgAny.contentJsonDump).customPacketType;}catch(_){return;}
+            if(!["thornswoodObservationStart","thornswoodObservationEnd","thornswoodObservationFrame","thornswoodObservationRestore","thornswoodObservationRestored"].includes(type))return;
+          }
           if (msgAny.t === MsgType.OpenContainer) {
             const event = { message: msgAny };
             this.controller.emitter.emit("openContainerMessage", event);
@@ -200,6 +218,10 @@ export class NetworkingService extends ClientListener {
           } else if (msgAny.t === MsgType.KillMove) {
             const event = { message: msgAny };
             this.controller.emitter.emit("killMoveMessage", event);
+            this.controller.emitter.emit("anyMessage", event);
+          } else if (msgAny.t === MsgType.GameClock) {
+            const event = { message: msgAny };
+            this.controller.emitter.emit("gameClockMessage", event);
             this.controller.emitter.emit("anyMessage", event);
           } else {
             // throw new NeverError(msgAny);

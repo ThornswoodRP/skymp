@@ -8,6 +8,7 @@
 #include "DevApi.h"
 #include "DirectoryMonitor.h"
 #include "EncodingApi.h"
+#include "ArrowLandedHook.h"
 #include "EventsApi.h"
 #include "ExceptionPrinter.h"
 #include "FileInfoApi.h"
@@ -16,6 +17,10 @@
 #include "HttpClient.h"
 #include "HttpClientApi.h"
 #include "InventoryApi.h"
+#include "MountApi.h"
+#include "CraftingEditorApi.h"
+#include "DungeonGeometryApi.h"
+#include "MapCenterApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
 #include "ScriptCallApi.h"
@@ -218,7 +223,11 @@ private:
     nativeCallRequirements.jsThrQ->Update(env);
     jsPromiseTaskQueue.Update(env);
     TextApi::OnUpdate();
+    CameraApi::CheckCharacterPortrait();
+    CameraApi::CheckLoadedObservation();
     playerWoodChopSink.Update();
+    // THORNSWOOD PATCH (Thornswood #8993)
+    ArrowLandedHook::SendLandings(env);
     EventsApi::SendEvent("update", {});
   }
 
@@ -373,6 +382,12 @@ private:
       FileReadApi::Register(env, e);
       TextApi::Register(env, e);
       InventoryApi::Register(env, e);
+      MountApi::Register(env, e);
+      // THORNSWOOD: the Server Mechanics package's recipe editor and dungeon
+      // walkthrough check.
+      CraftingEditorApi::Register(env, e);
+      DungeonGeometryApi::Register(env, e);
+      MapCenterApi::Register(env, e);
       BookTextApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
@@ -435,6 +450,9 @@ private:
 
   void ClearState()
   {
+    CameraApi::ClearRoomCamera();
+    CameraApi::ClearCharacterPortrait();
+    CameraApi::ClearLoadedObservation();
     playerWoodChopSink.Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();

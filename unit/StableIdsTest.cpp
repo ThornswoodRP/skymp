@@ -442,3 +442,39 @@ TEST_CASE("Stable ids: a head part a character picks is saved under the "
                       ContainsSubstring("head part") &&
                         ContainsSubstring("is the raw id"));
 }
+
+// Thornswood #9080: whose a stolen item is, and who the gamemode said owns a
+// reference, move with their plugins; a character's id stays a number, and
+// an owner from a forgotten plugin is dropped, the item nobody's.
+TEST_CASE("Stable ids: owners move with their plugins", "[StableIds]")
+{
+  MpChangeForm f;
+  f.formDesc = FormDesc::FromString("123");
+  f.recType = MpChangeForm::REFR;
+  f.owner = Id(kBefore, "807:Sword.esp");
+  Inventory::ExtraData byNpc;
+  byNpc.owner = Id(kBefore, "808:Sword.esp");
+  Inventory::ExtraData byPerson;
+  byPerson.owner = 0xff000123;
+  f.inv.AddItems({ { Id(kBefore, "f:Skyrim.esm"), 3, byNpc },
+                   { Id(kBefore, "f:Skyrim.esm"), 4, byPerson } });
+
+  auto stored = Stored(f, StableIds(kBefore, {}));
+  REQUIRE_THAT(stored, ContainsSubstring("\"owner\":\"807:Sword.esp\""));
+  REQUIRE_THAT(stored, ContainsSubstring("\"owner\":\"808:Sword.esp\""));
+  REQUIRE_THAT(stored,
+               ContainsSubstring("\"owner\":" + std::to_string(0xff000123)));
+
+  auto loaded = Loaded(stored, StableIds(kAfter, {}));
+  REQUIRE(loaded.owner == Id(kAfter, "807:Sword.esp"));
+  REQUIRE(loaded.inv.entries.size() == 2);
+  REQUIRE(loaded.inv.entries[0].owner == Id(kAfter, "808:Sword.esp"));
+  REQUIRE(loaded.inv.entries[1].owner == 0xff000123);
+
+  auto withoutSword = Order({ "Skyrim.esm", "Beards.esl" });
+  StableIds::Notes notes;
+  auto forgot =
+    Loaded(stored, StableIds(withoutSword, { "Sword.esp" }), &notes);
+  REQUIRE(!forgot.owner.has_value());
+  REQUIRE(forgot.inv.GetItemCount(Id(withoutSword, "f:Skyrim.esm")) == 7);
+}

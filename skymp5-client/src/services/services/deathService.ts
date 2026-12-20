@@ -3,15 +3,19 @@ import { ApplyDeathStateEvent } from "../events/applyDeathStateEvent";
 import { ApplyKillMoveEvent } from "../events/applyKillMoveEvent";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { RespawnNeededError } from "../../lib/errors";
-import { AnimationEventName, StaggerEventName, takeStaggerFromNetwork } from "../../sync/animation";
+import { AnimationEventName, StaggerEventName } from "../../sync/animation";
 import { RagdollService } from "./ragdollService";
 import { logError, logTrace } from "../../logging";
 
 // Thornswood #4507: GLOB KillMove in Skyrim.esm
 const killMoveGlobalId = 0x100f19;
 // Thornswood #4507: attackers playing a pair the server sent, whose killmove
-// events the hook below lets through
-const pairAttackers = new Set<number>();
+// events the hook below lets through. Kept in hooksStorage (Thornswood #9057)
+// because the hook is a script on the game thread.
+const pairAttackerKey = (refrId: number) => "skymp.pairAttacker." + refrId;
+// Thornswood #9057: the player's allowed events while dead, as JSON, absent
+// when all are allowed.
+const allowedPlayerAnimationsKey = "skymp.allowedPlayerAnimations";
 
 export class DeathService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
@@ -60,12 +64,12 @@ export class DeathService extends ClientListener {
     if (!idle) {
       return logError(this, "onApplyKillMove - no idle", e.idle.toString(16));
     }
-    pairAttackers.add(e.attacker.getFormID());
+    this.sp.hooksStorage.set(pairAttackerKey(e.attacker.getFormID()), true);
     const started = e.attacker.playIdleWithTarget(idle, e.target);
     logTrace(this, "onApplyKillMove", e.attacker.getFormID().toString(16), "on",
       e.target.getFormID().toString(16), "idle", e.idle.toString(16), "started", started);
     if (!started) {
-      pairAttackers.delete(e.attacker.getFormID());
+      this.sp.hooksStorage.erase(pairAttackerKey(e.attacker.getFormID()));
     } else {
       this.killMoves.set(e.target.getFormID(), {
         attackerId: e.attacker.getFormID(), synced: false, deathWaiting: false
@@ -90,7 +94,7 @@ export class DeathService extends ClientListener {
           "on", targetId.toString(16));
       }
       this.killMoves.delete(targetId);
-      pairAttackers.delete(pair.attackerId);
+      this.sp.hooksStorage.erase(pairAttackerKey(pair.attackerId));
       if (pair.deathWaiting) {
         const target = this.sp.Actor.from(this.sp.Game.getFormEx(targetId));
         if (target) {
@@ -108,24 +112,24 @@ export class DeathService extends ClientListener {
     }
     if (pair) {
       this.killMoves.delete(e.actor.getFormID());
-      pairAttackers.delete(pair.attackerId);
+      this.sp.hooksStorage.erase(pairAttackerKey(pair.attackerId));
     }
     this.applyDeathState(e.actor, e.isDead);
   }
 
+  // Thornswood #9057: these three are hook scripts. They run on the game
+  // thread that sends the event, so the game does not wait for this thread,
+  // and read what they need from hooksStorage.
   private hookDisableKillMoves() {
-    this.sp.hooks.sendAnimationEvent.add(
-      {
-        enter(ctx) {
-          // THORNSWOOD PATCH (Thornswood #4507). A pair the server sent plays;
-          // one this game starts by itself on someone else's actor is blanked.
-          if (pairAttackers.has(ctx.selfId)) {
-            return;
-          }
-          ctx.animEventName = "";
-        },
-        leave() { },
-      },
+    // THORNSWOOD PATCH (Thornswood #4507). A pair the server sent plays;
+    // one this game starts by itself on someone else's actor is blanked.
+    this.sp.hooks.sendAnimationEvent.add(`
+      function enter(ctx) {
+        if (hooksStorage.get("skymp.pairAttacker." + ctx.selfId) === true) {
+          return;
+        }
+        ctx.animEventName = "";
+      }`,
       0xff000000,
       0xffffffff,
       "KillMove*"
@@ -133,19 +137,17 @@ export class DeathService extends ClientListener {
   }
 
   private hookDisableStagger() {
-    this.sp.hooks.sendAnimationEvent.add(
-      {
-        enter(ctx) {
-          // THORNSWOOD PATCH (Thornswood #489). A stagger the network sent
-          // for this actor plays; one this game raised on it is blanked.
-          // See staggersFromNetwork in sync/animation.ts.
-          if (takeStaggerFromNetwork(ctx.selfId)) {
-            return;
-          }
-          ctx.animEventName = "";
-        },
-        leave() { },
-      },
+    // THORNSWOOD PATCH (Thornswood #489). A stagger the network sent for this
+    // actor plays (one off the count applyAnimation keeps under
+    // skymp.staggersFromNetwork.<id>, sync/animation.ts); one this game
+    // raised on it is blanked.
+    this.sp.hooks.sendAnimationEvent.add(`
+      function enter(ctx) {
+        if (hooksStorage.take("skymp.staggersFromNetwork." + ctx.selfId)) {
+          return;
+        }
+        ctx.animEventName = "";
+      }`,
       0xff000000,
       0xffffffff,
       StaggerEventName
@@ -153,21 +155,30 @@ export class DeathService extends ClientListener {
   }
 
   private hookDisableBlockedAnims() {
-    this.sp.hooks.sendAnimationEvent.add(
-      {
-        enter: (ctx) => {
-          if (this.allowedPlayerAnimations === null) {
-            return;
-          }
-          if (!this.allowedPlayerAnimations.includes(ctx.animEventName)) {
-            ctx.animEventName = "";
-          }
-        },
-        leave() { },
-      },
+    this.sp.hooks.sendAnimationEvent.add(`
+      let text = undefined, allowed = null;
+      function enter(ctx) {
+        const now = hooksStorage.get("${allowedPlayerAnimationsKey}");
+        if (now !== text) {
+          text = now;
+          allowed = typeof now === "string" ? JSON.parse(now) : null;
+        }
+        if (allowed === null) {
+          return;
+        }
+        if (!allowed.includes(ctx.animEventName)) {
+          ctx.animEventName = "";
+        }
+      }`,
       this.playerActorId,
       this.playerActorId
     );
+  }
+
+  private setAllowedPlayerAnimations(allowed: string[] | null) {
+    this.allowedPlayerAnimations = allowed;
+    this.sp.hooksStorage.set(allowedPlayerAnimationsKey,
+      allowed === null ? undefined : JSON.stringify(allowed));
   }
 
   private applyDeathState = (actor: Actor, isDead: boolean) => {
@@ -186,7 +197,7 @@ export class DeathService extends ClientListener {
       this.playerDead = true;
       this.busyForOtherReasonsCounter++;
       this.sp.Utility.wait(7.5).then(() => this.busyForOtherReasonsCounter--);
-      this.allowedPlayerAnimations = [];
+      this.setAllowedPlayerAnimations([]);
       actor.setDontMove(true);
       this.killWithPush(actor);
     } else {
@@ -200,7 +211,7 @@ export class DeathService extends ClientListener {
       this.playerDead = false;
       this.busyForOtherReasonsCounter++;
       this.sp.Utility.wait(7.5).then(() => this.busyForOtherReasonsCounter--);
-      this.allowedPlayerAnimations = null;
+      this.setAllowedPlayerAnimations(null);
       actor.setDontMove(false);
       this.ressurectWithPushKill(actor);
     } else {
@@ -209,7 +220,9 @@ export class DeathService extends ClientListener {
   };
 
   private killWithPush = (actor: Actor): void => {
-    this.allowedPlayerAnimations?.push(AnimationEventName.Ragdoll);
+    if (this.allowedPlayerAnimations !== null) {
+      this.setAllowedPlayerAnimations(this.allowedPlayerAnimations.concat([AnimationEventName.Ragdoll]));
+    }
     actor.pushActorAway(actor, 0);
   };
 

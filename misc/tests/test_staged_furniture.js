@@ -34,6 +34,17 @@ try {
   const direct = mp.place(stool);
   assert.equal(mp.get(direct, 'isDisabled'), false);
   assert.ok(mp.get(direct, property) == null);
+  // The designer's statics use the same durable marker path as chairs.
+  const table = 0x2ec1f;
+  assert.equal(mp.lookupEspmRecordById(table).record.type, 'STAT');
+  const tableMarker = '12345678-1234-1234-1234-123456789abd';
+  const placedTable = mp.placeDisabledFurniture(table, tableMarker);
+  assert.equal(mp.get(placedTable, 'isDisabled'), true);
+  assert.equal(mp.placeDisabledFurniture(table, tableMarker), placedTable);
+  mp.set(placedTable, 'isDisabled', false);
+  assert.equal(mp.get(placedTable, 'isDisabled'), false);
+  // A base record has no parent cell and cannot be removed as decoration.
+  assert.equal(mp.lookupEspmRecordById(table).record.parentCellOrWorldId, undefined);
   console.log('Test passed!');
   process.exit(0);
 } catch (error) {

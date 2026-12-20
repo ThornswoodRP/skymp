@@ -189,7 +189,8 @@ TEST_CASE("NPC equipment metadata does not change the inventory wire format",
   SLNet::BitStream expected, actual;
   BitStreamOutputArchive legacy(expected), current(actual);
   // The complete Entry layout without npcEquipment, including every optional
-  // field. made (Thornswood #1649) is on the wire; npcEquipment is not.
+  // field. made (Thornswood #1649) and owner (Thornswood #9080, the stolen
+  // mark) are on the wire; npcEquipment is not.
   legacy.Serialize("baseId", entry.baseId).Serialize("count", entry.count);
   legacy.Serialize("health", entry.health)
     .Serialize("enchantmentId", entry.enchantmentId)
@@ -200,7 +201,8 @@ TEST_CASE("NPC equipment metadata does not change the inventory wire format",
     .Serialize("poisonId", entry.poisonId).Serialize("poisonCount", entry.poisonCount)
     .Serialize("worn", entry.worn_).Serialize("wornLeft", entry.wornLeft)
     .Serialize("made", entry.made)
-    .Serialize("madeEnchantment", entry.madeEnchantment);
+    .Serialize("madeEnchantment", entry.madeEnchantment)
+    .Serialize("owner", entry.owner);
   entry.Serialize(current);
   REQUIRE(actual.GetNumberOfBitsUsed() == expected.GetNumberOfBitsUsed());
   REQUIRE(std::memcmp(actual.GetData(), expected.GetData(),

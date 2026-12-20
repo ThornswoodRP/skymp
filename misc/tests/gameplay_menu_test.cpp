@@ -203,6 +203,50 @@ void Thunks()
     copy[A::kBedSite + 1] ^= 1;
     CHECK(!A::BedWindowMatches(copy.data()));
   }
+  // Thornswood #8997: a movement key while lying in a bed. The game's own
+  // compare is "sit/sleep state is 3"; in a live world it is "3 or 7" and
+  // nothing else, and the rest of the state word does not matter.
+  for (std::uint32_t enabled : { 0u, 1u }) for (std::uint32_t state = 0; state < 16; ++state)
+    for (std::uint32_t other : { 0u, 0xfffc3fffu, 0x00012345u & 0xfffc3fffu }) {
+    Code code;
+    Output out;
+    constexpr std::uint64_t savedR11 = 0x0f1e2d3c4b5a6978;
+    A::Bytes entry{ 0x49, 0xbb };
+    A::Address(entry, savedR11);
+    const std::uint32_t word = other | (state << 14);
+    entry.push_back(0xb8); // mov eax, the actor's state word
+    for (unsigned i = 0; i < 4; ++i) entry.push_back(std::uint8_t(word >> (i * 8)));
+    A::Jump(entry, code.At(0x100));
+    code.Put(0, entry);
+    code.Put(0x100, A::GetUpOnMove(reinterpret_cast<std::uintptr_t>(&enabled), code.At(0x200)));
+    A::Bytes finish{ 0x49, 0xba };
+    A::Address(finish, reinterpret_cast<std::uintptr_t>(&out));
+    // setz cl; movzx ecx,cl; mov [r10],ecx; mov [r10+8],r11; ret
+    finish.insert(finish.end(), { 0x0f, 0x94, 0xc1, 0x0f, 0xb6, 0xc9, 0x41, 0x89, 0x0a,
+                                  0x4d, 0x89, 0x5a, 8, 0xc3 });
+    code.Put(0x200, finish);
+    code.Run();
+    const bool getsUp = state == 3 || (enabled && state == 7);
+    CHECK(out.result == std::uint32_t(getsUp));
+    CHECK(out.r11 == savedR11);
+  }
+  // The window is the game's: its call lands on 17965 (Actor::IsOnMount),
+  // the replaced bytes are the AND and the CMP, and the JNE follows them.
+  {
+    const auto window = std::uintptr_t(0x140732c85);
+    std::array<std::uint8_t, sizeof(A::kGetUpWindow)> copy{};
+    std::memcpy(copy.data(), A::kGetUpWindow, copy.size());
+    CHECK(A::GetUpWindowMatches(copy.data()));
+    const auto at = reinterpret_cast<std::uintptr_t>(copy.data());
+    CHECK(A::GetUpMountCallTarget(at) - at + window == 0x140280270);
+    CHECK(copy[A::kGetUpSite] == 0x25 && copy[A::kGetUpSite + 5] == 0x3d);
+    CHECK(A::kGetUpSite + A::kGetUpSiteSize == A::kGetUpResume);
+    CHECK(copy[A::kGetUpResume] == 0x0f && copy[A::kGetUpResume + 1] == 0x85);
+    CHECK(A::kGetUpResume + 6 == sizeof(A::kGetUpWindow));
+    CHECK(window + A::kGetUpSite == 0x140732c9b && window + A::kGetUpResume == 0x140732ca5);
+    copy[A::kGetUpSite + 3] ^= 1;
+    CHECK(!A::GetUpWindowMatches(copy.data()));
+  }
   auto branch = A::Branch(0xe9, 0x1000, 0x2000, 6);
   std::int32_t relative;
   std::memcpy(&relative, branch.data() + 1, sizeof(relative));

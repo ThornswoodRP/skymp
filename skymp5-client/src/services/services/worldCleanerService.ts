@@ -106,6 +106,13 @@ export class WorldCleanerService extends ClientListener {
       if (!ac || this.isActorInDialogue(ac)) {
         return;
       }
+      // THORNSWOOD PATCH (Thornswood #8886). A kept NPC's view takes a
+      // disabled placed reference as its own, and disable is latent: one the
+      // server's copy took while it was being switched off is the server's
+      // now, and is not deleted under it.
+      if (this.getWcProtection(actorId) > 0) {
+        return;
+      }
       ac.delete();
     });
   }

@@ -14,10 +14,13 @@
 #include "libespm/ACHR.h"
 #include "libespm/Convert.h"
 #include "libespm/ARMO.h"
+#include "libespm/GMST.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/RACE.h"
 #include "libespm/ScriptData.h"
 #include "SpellcastingRobes.h"
+#include "WorldGround.h"
+#include "WorldWater.h"
 #include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -28,6 +31,8 @@
 #include <Timer.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <antigo/Context.h>
 #include <deque>
 #include <exception>
@@ -98,7 +103,14 @@ struct RelootTimeForTypesEntry
 
 struct WorldState::Impl
 {
+  WorldGround ground;
+  WorldWater water;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
+  // Thornswood #9063: the float game settings by lowercase editor id.
+  std::optional<std::unordered_map<std::string, float>> floatGameSettings;
+  // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
+  // attached plugins, read once.
+  std::optional<std::set<uint32_t>> personTriggerLayers;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -124,8 +136,67 @@ struct WorldState::Impl
     std::optional<std::exception_ptr> stagedOutcome;
     bool outcomeSeen = false;
     bool duplicateOutcome = false;
+    // THORNSWOOD (persistence fences): which submission this is, so a fence
+    // names the batch that carries its references without keeping a pointer
+    // an allocation could reuse.
+    uint64_t sequence = 0;
   };
   std::shared_ptr<SaveAttempt> activeSave;
+  uint64_t nextSaveSequence = 0;
+
+  // THORNSWOOD (the Server Mechanics package's persistence fences). Each
+  // target is a reference whose save the fence waits for: submittedIn is the
+  // sequence of the batch that carries a snapshot taken after the fence
+  // began (0 while none does), acknowledged once that batch's outcome came
+  // back without an error.
+  struct FenceTarget
+  {
+    uint32_t formId = 0;
+    FormDesc formDesc;
+    uint64_t submittedIn = 0;
+    bool acknowledged = false;
+  };
+  struct PersistenceFence
+  {
+    std::vector<FenceTarget> targets;
+    bool invalidated = false;
+  };
+  std::map<uint32_t, PersistenceFence> persistenceFences;
+  uint32_t nextFenceTicket = 0;
+
+  void MarkFencesSubmitted(const SaveAttempt& attempt)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (!target.acknowledged && target.submittedIn == 0 &&
+            attempt.backup.origins.count(target.formDesc)) {
+          target.submittedIn = attempt.sequence;
+        }
+      }
+    }
+  }
+  void SettleFences(uint64_t sequence, bool saved)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (target.submittedIn != sequence || target.acknowledged) continue;
+        // A failed batch goes back to the retry batch whole; its targets
+        // wait for the batch that carries it next.
+        if (saved) target.acknowledged = true;
+        else target.submittedIn = 0;
+      }
+    }
+  }
+  void InvalidateFencesOf(uint32_t formId)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (const auto& target : fence.targets) {
+        if (target.formId == formId && !target.acknowledged) {
+          fence.invalidated = true;
+        }
+      }
+    }
+  }
 
   std::shared_ptr<
     Viet::ISaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>>
@@ -166,12 +237,17 @@ struct WorldState::Impl
   std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>
     placedActorsByBase;
   std::unordered_set<uint32_t> npcPlacementExclusions;
+  // Thornswood #8886. See SetServerMadeNpcPlacements.
+  std::unordered_set<uint32_t> serverMadeNpcPlacements;
+  // Thornswood #9060. See FirstAskForMissingScript.
+  std::unordered_set<CIString, CIHash, CIEqual> missingScriptsSaid;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
   {
     if (activeSave != attempt || attempt->phase == SaveAttempt::Phase::Retired) return;
     saveStorageFailed = true;
     attempt->phase = SaveAttempt::Phase::Retired;
+    SettleFences(attempt->sequence, false);
     saveStorageBusy = false;
     // Only this current attempt can populate retry while it is in flight.
     retryBatch.Swap(attempt->backup);
@@ -197,6 +273,9 @@ WorldState::WorldState()
 
 void WorldState::Clear()
 {
+  // Ids can be handed out again after this: no fence may be answered by a
+  // save of whatever takes one of its ids next.
+  for (auto& item : pImpl->persistenceFences) item.second.invalidated = true;
   pImpl->savedInventoryReceipts.clear();
   if (pImpl->merchantTransfers) {
     pImpl->merchantTransfers = std::make_shared<MerchantTransferController>(*this);
@@ -217,16 +296,143 @@ bool WorldState::HasSaveStorageFailure() const noexcept
   return pImpl->saveStorageFailed.load();
 }
 
+const WorldState::PlayerBaseOverrides& WorldState::GetPlayerBaseOverrides() const
+{
+  return playerBaseOverrides;
+}
+
+WorldState::PlayerBaseFields WorldState::PlayerBaseFieldsFor(uint32_t raceId) const
+{
+  PlayerBaseFields fields;
+  if (const auto global = playerBaseOverrides.find(0); global != playerBaseOverrides.end()) {
+    fields = global->second;
+  }
+  if (const auto race = playerBaseOverrides.find(raceId); race != playerBaseOverrides.end()) {
+    for (const auto& [av, value] : race->second) fields[av] = value;
+  }
+  return fields;
+}
+
+bool WorldState::IsPlayableRace(uint32_t raceId)
+{
+  if (!HasEspm()) return false;
+  const auto* rec = espm::Convert<espm::RACE>(GetEspm().GetBrowser().LookupById(raceId).rec);
+  return rec && !(rec->GetFlags() & 0x20) &&
+    (rec->GetData(GetEspmCache()).flags & espm::RACE::kPlayable);
+}
+
+void WorldState::ReplacePlayerBaseOverrides(PlayerBaseOverrides values)
+{
+  for (const auto& [race, fields] : values) {
+    if (race && !IsPlayableRace(race)) throw std::runtime_error("Invalid player base race");
+    for (const auto& [av, value] : fields) {
+      const bool vital = av == espm::ActorValue::Health || av == espm::ActorValue::Stamina ||
+        av == espm::ActorValue::Magicka;
+      const bool rate = av == espm::ActorValue::HealRate || av == espm::ActorValue::StaminaRate ||
+        av == espm::ActorValue::MagickaRate;
+      const bool carry = av == espm::ActorValue::CarryWeight;
+      const bool speed = av == espm::ActorValue::SpeedMult;
+      if (!std::isfinite(value) || (!vital && !rate && !carry && !speed) ||
+          (vital && (value < 1.f || value > 10000.f)) ||
+          (rate && (value < 0.f || value > 100.f)) ||
+          (carry && (value < 0.f || value > 10000.f)) ||
+          (speed && (value < 1.f || value > 1000.f))) {
+        throw std::runtime_error("Invalid player base value");
+      }
+    }
+  }
+  std::erase_if(values, [](const auto& entry) { return entry.second.empty(); });
+  if (values == playerBaseOverrides) return;
+  std::vector<std::pair<MpActor*, BaseActorValues>> refresh;
+  playerBaseOverrides.swap(values);
+  try {
+    for (const auto& [id, form] : forms) {
+      if (auto* actor = form->AsActor(); actor && actor->GetBaseId() == 0x7) {
+        refresh.emplace_back(actor, actor->GetBaseValues());
+      }
+    }
+  } catch (...) {
+    playerBaseOverrides.swap(values);
+    throw;
+  }
+  for (const auto& [actor, base] : refresh) actor->RefreshPlayerBase(base);
+}
+
+const WorldState::CombatRuleOverrides& WorldState::GetCombatRuleOverrides() const
+{
+  return combatRuleOverrides;
+}
+
+void WorldState::SetCombatRuleOverrides(const CombatRuleOverrides& values)
+{
+  for (const float value : {values.playerToPlayer, values.playerToNpc,
+                            values.npcToPlayer, values.sneakAttack}) {
+    if (!std::isfinite(value) || value < 0.f || value > 1000.f) {
+      throw std::runtime_error("Invalid combat rule percentage");
+    }
+  }
+  combatRuleOverrides = values;
+}
+
+float WorldState::CombatDirectionMultiplier(const MpActor& aggressor,
+                                           const MpActor& target) const
+{
+  const auto& rules = combatRuleOverrides;
+  if (aggressor.IsCreatedAsPlayer()) {
+    return (target.IsCreatedAsPlayer() ? rules.playerToPlayer : rules.playerToNpc) / 100.f;
+  }
+  return target.IsCreatedAsPlayer() ? rules.npcToPlayer / 100.f : 1.f;
+}
+
 void WorldState::AttachEspm(espm::Loader* espm_,
                             const FormCallbacksFactory& formCallbacksFactory_)
 {
+  playerBaseOverrides.clear();
   espm = espm_;
   formCallbacksFactory = formCallbacksFactory_;
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
+  pImpl->water = WorldWater();
   pImpl->placedActorIds.reset();
   pImpl->placedActorsByBase.reset();
   pImpl->spellcastingRobes.reset();
+  pImpl->floatGameSettings.reset();
+  pImpl->personTriggerLayers.reset();
+}
+
+float WorldState::GetGameSetting(std::string_view editorId,
+                                 float gameDefault) const
+{
+  auto lower = [](std::string_view text) {
+    std::string result(text);
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    return result;
+  };
+  if (!HasEspm()) {
+    return gameDefault;
+  }
+  if (!pImpl->floatGameSettings) {
+    auto& browser = GetEspm().GetBrowser();
+    auto& cache = browser.GetCache();
+    std::unordered_map<std::string, float> settings;
+    // Latest plugin first (GetDistinctRecordsByType), so the first of an
+    // editor id is the one the load order ends with.
+    for (const auto& lookup : browser.GetDistinctRecordsByType("GMST")) {
+      const auto* setting = espm::Convert<espm::GMST>(lookup.rec);
+      if (!setting) {
+        continue;
+      }
+      const char* name = setting->GetEditorId(cache);
+      if (!name || (name[0] != 'f' && name[0] != 'F')) {
+        continue;
+      }
+      settings.emplace(lower(name), setting->GetData(cache).value);
+    }
+    pImpl->floatGameSettings = std::move(settings);
+  }
+  const auto it = pImpl->floatGameSettings->find(lower(editorId));
+  return it == pImpl->floatGameSettings->end() ? gameDefault : it->second;
 }
 
 const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
@@ -312,6 +518,8 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
     throw std::runtime_error(
       fmt::format("Form with id {:x} already exists", formId));
   }
+  // A reused id cannot confirm a save of the reference it used to name.
+  if (!pImpl->persistenceFences.empty()) pImpl->InvalidateFencesOf(formId);
 
   // Bind Init saves without publishing a partially initialized form. Keep all
   // nested owners available when an inner Init requests a save of its parent.
@@ -388,6 +596,42 @@ uint32_t WorldState::FindFurniturePlacement(uint32_t baseId,
     found = id;
   }
   return found;
+}
+
+uint32_t WorldState::FindFerryDeck(uint32_t baseId,
+                                   const std::string& marker) const
+{
+  const auto dump = nlohmann::json(marker).dump();
+  uint32_t found = 0;
+  for (const auto& [id, form] : forms) {
+    const auto* ref = form->AsObjectReference();
+    if (!ref || ref->GetDynamicFields().GetValueDump(
+          MpObjectReference::kFerryDeckMarker) != dump || ref->IsDeleted()) continue;
+    if (found || !ref->IsFerryDeck(marker) || ref->GetBaseId() != baseId) {
+      throw std::runtime_error("Ferry deck marker matches an unexpected reference");
+    }
+    found = id;
+  }
+  return found;
+}
+
+void WorldState::CleanupFerryDecks(const std::string& markerPrefix)
+{
+  std::vector<std::shared_ptr<MpForm>> expired;
+  for (const auto& [id, form] : forms) {
+    auto* ref = form->AsObjectReference();
+    if (!ref || ref->IsDeleted()) continue;
+    const auto value = nlohmann::json::parse(ref->GetDynamicFields().GetValueDump(
+      MpObjectReference::kFerryDeckMarker), nullptr, false);
+    if (!value.is_string()) continue;
+    const auto marker = value.get<std::string>();
+    if (marker.starts_with(markerPrefix) && ref->IsFerryDeck(marker)) expired.push_back(form);
+  }
+  for (const auto& form : expired) {
+    auto* ref = form->AsObjectReference();
+    ref->Disable();
+    ref->Delete();
+  }
 }
 
 void WorldState::EnsureTickAllowed() const
@@ -667,7 +911,7 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   auto it = forms.find(formId);
   if (it == forms.end()) {
     if (formId < 0xff000000) {
-      if (LoadForm(formId, optionalOutTrace)) {
+      if (LoadForm(formId, optionalOutTrace, /*askedById*/ true)) {
         it = forms.find(formId);
         if (it != forms.end()) {
           if (optionalOutTrace) {
@@ -700,6 +944,12 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   return it->second;
 }
 
+const MpChangeForm* WorldState::FindDeferredChangeForm(uint32_t formId) const
+{
+  auto it = pImpl->changeFormsForDeferredLoad.find(formId);
+  return it == pImpl->changeFormsForDeferredLoad.end() ? nullptr : &it->second;
+}
+
 const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
   uint32_t formId)
 {
@@ -716,7 +966,8 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
 bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
                                   const espm::RecordHeader* record,
                                   const espm::IdMapping& mapping,
-                                  std::stringstream* optionalOutTrace)
+                                  std::stringstream* optionalOutTrace,
+                                  bool askedById)
 {
   auto& cache = GetEspmCache();
   // this place is a hotpath.
@@ -781,14 +1032,34 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
   }
 
-  // TODO: Load disabled references
   enum
   {
     InitiallyDisabled = 0x800,
     DeletedRecord = 0x20
   };
 
-  if (refr->GetFlags() & InitiallyDisabled) {
+  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
+
+  // THORNSWOOD (Thornswood #8886). A kept NPC's placed actor is switched off
+  // in its plugin, so nobody's own game draws or runs the plugin's copy, and
+  // the server makes it all the same: its copy is the only one, and each
+  // game switches the placed reference on when the server's copy reaches it.
+  const bool serverMade =
+    isNpc && pImpl->serverMadeNpcPlacements.count(formId) > 0;
+
+  // THORNSWOOD (Thornswood #8917). A reference placed initially disabled was
+  // never made, so a script on the server that enables one (the Bleak Falls
+  // oil pool's TrapOilPool enables its torch light 0xb8717 as it burns)
+  // found no object and nobody saw it come on. It is made now, starting
+  // disabled as its plugin places it, when something asks for it by id or
+  // it has a saved change form (one a script enabled before a restart).
+  // Cells streaming in around a person still leave the rest out: every
+  // person's own game already holds them disabled. An actor placed
+  // initially disabled is still made only as a server-made placement.
+  const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0;
+  const bool heldDisabled = initiallyDisabled && !isNpc &&
+    (askedById || pImpl->changeFormsForDeferredLoad.count(formId) > 0);
+  if (initiallyDisabled && !serverMade && !heldDisabled) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips initially disabled references\n");
@@ -811,8 +1082,6 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
     return false;
   }
-
-  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
 
   if (isNpc) {
     if (NpcSourceFilesOverriden() && !IsNpcAllowed(formId)) {
@@ -989,8 +1258,17 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     return false;
   }
 
+  // THORNSWOOD (Thornswood #9077). Only a volume the game fires
+  // OnTriggerEnter for when a person walks in is a trigger here. The rest
+  // (a bookshelf's or a mannequin's click volume on L_NONCOLLIDABLE, a dead
+  // body zone, a primitive on furniture or a container) never was one.
+  if (data.boundsDiv2 && !pImpl->personTriggerLayers) {
+    pImpl->personTriggerLayers = Primitive::PersonTriggerLayers(br);
+  }
   std::optional<NiPoint3> primitiveBoundsDiv2;
-  if (data.boundsDiv2) {
+  if (data.boundsDiv2 &&
+      Primitive::FiresForPeople(t, data.collisionLayer,
+                                *pImpl->personTriggerLayers)) {
     primitiveBoundsDiv2 =
       NiPoint3(data.boundsDiv2[0], data.boundsDiv2[1], data.boundsDiv2[2]);
   }
@@ -1005,9 +1283,13 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
 
   MpChangeFormREFR* changeForm = nullptr;
   if (!isNpc) {
-    form.reset(new MpObjectReference(formLocationalData,
-                                     formCallbacksFactory(), baseId,
-                                     typeStr.data(), primitiveBoundsDiv2));
+    auto placed = std::make_unique<MpObjectReference>(
+      formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
+      primitiveBoundsDiv2, static_cast<Primitive::Shape>(data.primitiveType));
+    if (heldDisabled) {
+      placed->PrepareInitiallyDisabled();
+    }
+    form = std::move(placed);
   } else {
     form.reset(
       new MpActor(formLocationalData, formCallbacksFactory(), baseId));
@@ -1023,7 +1305,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   return true;
 }
 
-bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
+bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
+                          bool askedById)
 {
   if (pImpl->npcPlacementExclusions.count(formId)) return false;
   // Chunk discovery can revisit preloaded references and plugin overrides.
@@ -1050,7 +1333,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
                            pImpl->changeFormsForDeferredLoad.count(formId) != 0);
 
   bool attached =
-    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace);
+    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace, askedById);
   if (optionalOutTrace) {
     *optionalOutTrace << "AttachEspmRecord " << (attached ? "true" : "false")
                       << std::endl;
@@ -1062,6 +1345,15 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
   }
 
   if (attached) {
+    if (askedById) {
+      // Thornswood #8917. A reference the cells streaming in left out (one
+      // placed initially disabled) is made when asked for by id, and is no
+      // failure any more: GetAllForms lists it again.
+      auto& failures = pImpl->attachEspmRecordFailures;
+      failures.erase(std::remove(failures.begin(), failures.end(), formId),
+                     failures.end());
+      ForgetAllFormsOf(formId);
+    }
     auto& refr = GetFormAt<MpObjectReference>(formId);
     auto it = pImpl->changeFormsForDeferredLoad.find(formId);
     if (it != pImpl->changeFormsForDeferredLoad.end()) {
@@ -1189,6 +1481,77 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
   }
 }
 
+bool WorldState::SupportsPersistenceFences() const
+{
+  // An acknowledgement means durable only where the storage says so, and a
+  // fence needs the outcome of the exact batch that carried its references.
+  return pImpl->saveStorage && pImpl->saveStorage->SupportsDurableUpsert() &&
+    pImpl->saveStorage->SupportsUpsertOutcomes();
+}
+
+uint32_t WorldState::BeginPersistenceFence(const std::vector<uint32_t>& formIds)
+{
+  if (!SupportsPersistenceFences()) {
+    throw std::runtime_error(
+      "Durable persistence fences require a save storage whose acknowledged "
+      "saves are durable");
+  }
+  if (formIds.empty() || formIds.size() > 64 ||
+      pImpl->persistenceFences.size() >= 64) {
+    throw std::runtime_error("Persistence fence capacity exceeded");
+  }
+  if (pImpl->formLoadingInProgress) {
+    throw std::runtime_error("Persistence fences cannot begin while forms load");
+  }
+  // The whole group is checked before any save is asked for.
+  std::vector<MpObjectReference*> references;
+  std::set<uint32_t> unique;
+  for (const auto id : formIds) {
+    const auto found = forms.find(id);
+    auto* reference = found != forms.end() && found->second
+      ? found->second->AsObjectReference()
+      : nullptr;
+    if (!reference || reference->GetIdx() == FormIndex::g_invalidIdx ||
+        !unique.insert(id).second) {
+      throw std::runtime_error(
+        "A persistence fence needs unique references that are in the world");
+    }
+    references.push_back(reference);
+  }
+  Impl::PersistenceFence fence;
+  fence.targets.reserve(references.size());
+  // Each is queued now, after whatever changed it; a batch already in flight
+  // carries an older snapshot and does not count, so all of them go in the
+  // next batch together.
+  for (auto* reference : references) {
+    RequestSave(*reference);
+    fence.targets.push_back({ reference->GetFormId(),
+                              reference->GetChangeForm().formDesc, 0, false });
+  }
+  do {
+    ++pImpl->nextFenceTicket;
+  } while (pImpl->nextFenceTicket == 0 ||
+           pImpl->persistenceFences.count(pImpl->nextFenceTicket));
+  pImpl->persistenceFences.emplace(pImpl->nextFenceTicket, std::move(fence));
+  return pImpl->nextFenceTicket;
+}
+
+bool WorldState::PollPersistenceFence(uint32_t ticket) const
+{
+  const auto found = pImpl->persistenceFences.find(ticket);
+  if (found == pImpl->persistenceFences.end() || found->second.invalidated) {
+    throw std::runtime_error("Unknown or invalidated persistence fence");
+  }
+  return std::all_of(found->second.targets.begin(),
+                     found->second.targets.end(),
+                     [](const auto& target) { return target.acknowledged; });
+}
+
+void WorldState::CancelPersistenceFence(uint32_t ticket)
+{
+  pImpl->persistenceFences.erase(ticket);
+}
+
 void WorldState::TickSaveStorage(const std::chrono::system_clock::time_point& now)
 {
   try {
@@ -1238,6 +1601,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
     // Retain exact accepted rows independently of the vector storage consumes.
     // Every allocation, including MSVC's map sentinel, precedes publication.
     attempt = std::make_shared<Impl::SaveAttempt>();
+    attempt->sequence = ++pImpl->nextSaveSequence;
     auto candidate = PendingSaveDetail::Prepare(pImpl->pendingChanges, pImpl->retryBatch);
     attempt->backup.Swap(candidate);
     auto submittedRows = attempt->backup.rows;
@@ -1300,6 +1664,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
         throw;
       }
       attempt->phase = Impl::SaveAttempt::Phase::Retired;
+      state->SettleFences(attempt->sequence, true);
       state->saveStorageBusy = false;
       state->activeSave.reset();
       attempt->backup.Clear();
@@ -1325,6 +1690,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
       };
     // Inline outcomes stay provisional until the submission call returns.
     pImpl->activeSave = attempt;
+    pImpl->MarkFencesSubmitted(*attempt);
     pImpl->saveStorageBusy = true;
     pImpl->pendingChanges.clear();
     pImpl->retryBatch.Clear();
@@ -1635,6 +2001,10 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
     if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
       throw std::invalid_argument("An NPC exclusion must name an ACHR record");
     }
+    if (pImpl->serverMadeNpcPlacements.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
     const auto loaded = LookupFormByIdNoLoad(id);
     const auto deferred = pImpl->changeFormsForDeferredLoad.find(id);
     if (deferred != pImpl->changeFormsForDeferredLoad.end() &&
@@ -1662,6 +2032,35 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
       actor.Disable();
     }
   }
+}
+
+void WorldState::SetServerMadeNpcPlacements(const std::vector<uint32_t>& ids)
+{
+  if (ids.size() > 20000) {
+    throw std::invalid_argument("Too many server-made NPC placements");
+  }
+  std::unordered_set<uint32_t> next;
+  for (const auto id : ids) {
+    if (id >= 0xff000000 ||
+        FormDesc::FromFormId(id, espmFiles) == FormDesc{ 0x14, "Skyrim.esm" }) {
+      throw std::invalid_argument(
+        "Server-made placements require existing placed NPC identities");
+    }
+    const auto lookup = GetEspm().GetBrowser().LookupById(id);
+    if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
+      throw std::invalid_argument(
+        "A server-made placement must name an ACHR record");
+    }
+    if (pImpl->npcPlacementExclusions.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
+    next.insert(id);
+  }
+  // Validate the whole list before changing the policy. A placement already
+  // made keeps its form; one its plugin switches off is made by the next
+  // load that reaches it (LoadNpcBatch or a chunk).
+  pImpl->serverMadeNpcPlacements = std::move(next);
 }
 
 std::vector<uint32_t> WorldState::GetLoadedNpcIds() const
@@ -1812,6 +2211,13 @@ espm::Loader& WorldState::GetEspm() const
   return *espm;
 }
 
+bool WorldState::FirstAskForMissingScript(const std::string& scriptName)
+{
+  return pImpl->missingScriptsSaid
+    .insert(CIString{ scriptName.begin(), scriptName.end() })
+    .second;
+}
+
 bool WorldState::HasEspm() const
 {
   return !!espm;
@@ -1829,6 +2235,29 @@ espm::CompressedFieldsCache& WorldState::GetEspmCache()
     throw std::runtime_error("No espm cache found");
   }
   return *espmCache;
+}
+
+std::optional<float> WorldState::LowestGround(uint32_t cellOrWorld,
+                                              const NiPoint3& pos)
+{
+  if (!espm) {
+    return std::nullopt;
+  }
+  return pImpl->ground.Lowest(espm->GetBrowser(), cellOrWorld, pos);
+}
+
+std::optional<float> WorldState::WaterDepth(uint32_t cellOrWorld,
+                                            const NiPoint3& pos)
+{
+  return pImpl->water.Depth(*this, cellOrWorld, pos);
+}
+
+void WorldState::ReadWorldGround()
+{
+  if (espm) {
+    pImpl->ground.Read(espm->GetBrowser());
+    pImpl->water.Read(espm->GetBrowser());
+  }
 }
 
 IScriptStorage* WorldState::GetScriptStorage() const
@@ -1950,6 +2379,26 @@ const std::set<uint32_t>& WorldState::GetActorsByPrivateIndexedProperty(
     return kEmptySet;
   }
   return it->second;
+}
+
+std::vector<uint32_t> WorldState::FindCellDesignObjects(const std::string& uuidJson)
+{
+  static constexpr auto key = "private.indexed.cellDesignObjectUuid";
+  static constexpr auto retired = "private.cellDesignRetiredUuid";
+  const auto uuid = nlohmann::json::parse(uuidJson, nullptr, false);
+  if (!uuid.is_string() || uuid.get_ref<const std::string&>().empty()) return {};
+  const auto& indexed = GetActorsByPrivateIndexedProperty(
+    MakePrivateIndexedPropertyMapKey(key, uuidJson));
+  std::vector<uint32_t> result;
+  for (const auto id : indexed) {
+    const auto& form = LookupFormByIdNoLoad(id);
+    const auto* ref = form ? form->AsObjectReference() : nullptr;
+    if (!ref || ref->AsActor() || ref->IsDeleted() || ref->IsEspmForm()) continue;
+    const auto& fields = ref->GetDynamicFields();
+    if (fields.GetValueDump(key) != uuidJson || fields.GetValueDump(retired) == uuidJson) continue;
+    result.push_back(id);
+  }
+  return result;
 }
 
 std::string WorldState::MakePrivateIndexedPropertyMapKey(

@@ -53,7 +53,7 @@ const outside=Object.values(os.networkInterfaces()).flat().find(a=>a&&a.family==
 let uiPort;
 function send(method,p,{headers={},body,from='127.0.0.1',port=uiPort}={}){
   return new Promise((res,rej)=>{
-    const r=http.request({host:from,port,method,path:p,headers},x=>{let d='';x.on('data',c=>d+=c);x.on('end',()=>res({status:x.statusCode,body:d}));});
+    const r=http.request({host:from,port,method,path:p,headers},x=>{let d='';x.on('data',c=>d+=c);x.on('end',()=>res({status:x.statusCode,body:d,headers:x.headers}));});
     r.on('error',rej);if(body)r.write(body);r.end();
   });
 }
@@ -152,6 +152,13 @@ async function check(name,fn){
       const r=await send('POST','/rpc/Echo',{...asJson({payload:2}),port:proxied});
       assert.equal(r.status,200);
       assert.deepEqual(calls,[['Echo',2]]);
+    });
+    // The proxy is the server's own since Thornswood #5015 (koa-proxy went
+    // with the request package): the app's answer comes back as it gave it.
+    await check('behind the UI dev server proxy the app\'s answer keeps its status and headers',async()=>{
+      const r=await send('GET','/metrics?scrape=1',{port:proxied});
+      assert.equal(r.status,401);
+      assert.equal(r.headers['www-authenticate'],'Basic realm="metrics"');
     });
   }
 

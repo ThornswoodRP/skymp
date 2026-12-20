@@ -29,6 +29,10 @@ export class WorldView extends ClientListener {
     return this.state.formViews.getRemoteRefrId(clientsideRefrId);
   }
 
+  isPersonCopy(clientsideRefrId: number): boolean {
+    return this.state.formViews.isPersonCopy(clientsideRefrId);
+  }
+
   getLocalRefrId(remoteRefrId: number): number {
     return this.state.formViews.getLocalRefrId(remoteRefrId);
   }
@@ -50,6 +54,8 @@ export class WorldView extends ClientListener {
   }
 
   private onUpdate() {
+    const observation = (globalThis as any).__thornswoodObservationStage;
+    if (observation && observation !== 'restoring') return;
     this.resetAllFormViewsIfPlayerChangedWorld();
 
     const singlePlayerService = this.controller.lookupListener(SinglePlayerService);
@@ -135,10 +141,12 @@ export class WorldView extends ClientListener {
 
     PlayerCharacterDataHolder.updateData();
 
-    state.formViews.updateAll(model, !!showMe, false);
+    // THORNSWOOD (Thornswood #8987): nobody else in the race menu's view.
+    const peopleHidden = !!this.sp.Ui.isMenuOpen('RaceSex Menu');
+    state.formViews.updateAll(model, !!showMe, false, peopleHidden);
 
     if (showClones) {
-      state.cloneFormViews.updateAll(model, false, true);
+      state.cloneFormViews.updateAll(model, false, true, peopleHidden);
     } else {
       state.cloneFormViews.resize(0);
     }

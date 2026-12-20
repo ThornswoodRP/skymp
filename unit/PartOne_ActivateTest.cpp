@@ -230,6 +230,9 @@ TEST_CASE("Activate DisplayCaseSmFlat01 in Whiterun", "[PartOne][espm]")
   auto res = FindRefrMessage<CreateActorMessage>(partOne, refrId);
   REQUIRE(res.filteredMessages.size() == 1);
 
+  // Thornswood #9062: Skyrim.esm locks this case (level 50), and the server
+  // keeps the lock now; this is about opening and closing it.
+  ref.SetLocked(false);
   partOne.Messages().clear();
 
   REQUIRE(!ref.IsOpen());
@@ -271,10 +274,14 @@ TEST_CASE("Activate WRDoorMainGate01 in Whiterun", "[PartOne][espm]")
                       0x1a26f);
   partOne.SetUserActor(0, 0xff000000);
 
-  partOne.Messages().clear();
   auto refrId = 0x1b1f3;
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(refrId);
   ref.SetRelootTime(std::chrono::milliseconds(30));
+  // Thornswood #9062: Skyrim.esm locks the gate's outside half (Requires
+  // Key), which the server keeps now for both halves; Thornswood-Last.esp
+  // takes it off, as this does.
+  ref.SetLocked(false);
+  partOne.Messages().clear();
   DoMessage(partOne, 0,
             nlohmann::json{ { "t", MsgType::Activate },
                             { "data",

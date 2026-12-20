@@ -1,11 +1,106 @@
 import { ObjectReference, Game, FormType, TextureSet, NetImmerse } from "skyrimPlatform";
 import { Inventory, applyInventory } from "../sync/inventory";
+import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
+import { ServerLocks } from "./serverLocks";
 import { logError, logTrace } from "../logging";
 import { SetNodeScaleEntry, SetNodeTextureSetEntry } from "src/services/messages/createActorMessage";
 
 // For 0xff000000+ used from FormView
 // For objects from master files used directly from remoteServer.ts
+// THORNSWOOD (Thornswood #8582). A destructible reference's stage as the
+// server keeps it (MpObjectReference::DamageObject): Papyrus numbering, 0
+// while undamaged, and the damage it has taken.
+export interface DestructionModel {
+  stage: number;
+  damage: number;
+}
+
 export class ModelApplyUtils {
+  /*
+    THORNSWOOD (Thornswood #8582). The server owns a destructible
+    reference's damage, so a hanging oil lamp an arrow broke is broken, and
+    an oil pool it set alight burns, in every game near it, not only in the
+    game of the one who shot. This game shows the server's stage with the
+    game's own destruction: DamageObject puts the reference through each
+    stage up to it, with the stage's model, explosion and debris, and
+    ClearDestruction mends it when the server says it is whole again.
+
+    The damage this game has put on each reference is remembered so only the
+    rest is added. A reference this game holds undamaged (one that streamed
+    in again) has had none put on it. One already at or past the server's
+    stage (the shooter's own game, which broke it first) is left as it is.
+  */
+  private static destructionApplied = new Map<number, number>();
+
+  static applyModelDestruction(refr: ObjectReference, destruction: DestructionModel | undefined): void {
+    const id = refr.getFormID();
+    const stage = destruction && Number.isFinite(destruction.stage) ? destruction.stage : 0;
+    const damage = destruction && Number.isFinite(destruction.damage) ? destruction.damage : 0;
+    const localStage = refr.getCurrentDestructionStage();
+    if (stage <= 0) {
+      ModelApplyUtils.destructionApplied.delete(id);
+      if (localStage > 0) {
+        refr.clearDestruction();
+      }
+      return;
+    }
+    if (localStage >= stage) {
+      ModelApplyUtils.destructionApplied.set(id, damage);
+      return;
+    }
+    const applied = localStage > 0 ? (ModelApplyUtils.destructionApplied.get(id) ?? 0) : 0;
+    ModelApplyUtils.destructionApplied.set(id, damage);
+    const missing = damage - applied;
+    if (missing > 0) {
+      refr.damageObject(missing).catch((e) => {
+        logError("ModelApplyUtils", `damageObject failed for ${id.toString(16)}:`, e);
+      });
+    }
+  }
+
+  /*
+    THORNSWOOD (Thornswood #9062). The server keeps each lock
+    (MpObjectReference::HasLock), so a lock one person picked is open in
+    every game and stays open over a restart. This game shows the server's
+    lock with the game's own Lock, and notes what the server said
+    (ServerLocks), so that when the lock opens here (the lockpicking game
+    was won, or a key opened it) ActivationService can tell the server and
+    send the press with it. Null or absent: the server keeps no lock here
+    at all, and the game's own is left as it is.
+  */
+  static applyModelIsLocked(refr: ObjectReference, remoteId: number, isLocked: boolean | null | undefined): void {
+    const id = refr.getFormID();
+    if (typeof isLocked !== "boolean") {
+      ServerLocks.set(id, remoteId, null);
+      return;
+    }
+    // Before Lock, so the lockChanged it raises finds the server's lock.
+    ServerLocks.set(id, remoteId, isLocked);
+    if (refr.isLocked() !== isLocked) {
+      refr.lock(isLocked, false);
+      // A locked reference is left to Skyrim's lockpicking, an open one
+      // waits for the server (ObjectReferenceEx.dealWithRef).
+      const base = refr.getBaseObject();
+      if (base) {
+        ObjectReferenceEx.dealWithRef(refr, base);
+      }
+    }
+  }
+
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door
+  // (ServerLocks): its activation is set again, blocked while it is latched.
+  static applyModelLockLatch(refr: ObjectReference, remoteId: number, latch: boolean | undefined): void {
+    const id = refr.getFormID();
+    if (ServerLocks.latched(id, remoteId) === !!latch) {
+      return;
+    }
+    ServerLocks.setLatch(id, remoteId, !!latch);
+    const base = refr.getBaseObject();
+    if (base) {
+      ObjectReferenceEx.dealWithRef(refr, base);
+    }
+  }
+
   static applyModelInventory(refr: ObjectReference, inventory: Inventory) {
     applyInventory(refr, inventory, false, true);
   }

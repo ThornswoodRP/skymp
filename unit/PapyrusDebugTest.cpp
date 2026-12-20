@@ -23,6 +23,7 @@ TEST_CASE("Notification", "[Papyrus][Debug]")
   debug.compatibilityPolicy.reset(policy);
 
   DoConnect(p, 3);
+  p.Messages().clear(); // the game clock sent on connect (#9083)
   p.SetUserActor(3, 0xff000000);
 
   debug.Notification(VarValue::AttachTestStackId(),

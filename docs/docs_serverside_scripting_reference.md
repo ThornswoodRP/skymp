@@ -238,6 +238,14 @@ standard movement message. Coordinates must be finite, speed must be 0 to 300,
 and a single move cannot exceed 4096 units. The caller must supply navigation,
 activity and combat rules; acquiring authority alone supplies none of them.
 
+`mp.playNpcIdle(formId: number, animEventName: string): void` plays an
+animation event on a living, enabled, server-controlled NPC that stands still
+with its weapon away, in every game near it: an idle, or a furniture's enter
+and exit (for example `IdleChairFrontEnter` and `IdleChairFrontExit`). A game
+that loads the NPC later plays the last one at once. Stand the NPC at the
+furniture's seat before the enter, and play the exit before moving it. The
+name is 1 to 64 letters, digits or underscores.
+
 `mp.getNavmeshRecords(cellOrWorldId: number): number[]` returns winning,
 non-deleted NAVM identities belonging to that cell or world. Read each record's
 NVNM field with `lookupEspmRecordById`. It does not supply pathfinding or alter

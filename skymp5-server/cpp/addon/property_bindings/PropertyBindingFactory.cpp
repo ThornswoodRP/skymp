@@ -16,14 +16,17 @@
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
 #include "IsDisabledBinding.h"
-#include "IsHarvestedBinding.h"
 #include "IsGodModeBinding.h"
+#include "IsHarvestedBinding.h"
+#include "IsLockedBinding.h"
+#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
 #include "LocationalDataBinding.h"
 #include "NeighborsBinding.h"
 #include "OnlinePlayersBinding.h"
+#include "OwnerBinding.h"
 #include "PercentagesBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
@@ -58,9 +61,13 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["isHarvested"] = std::make_shared<IsHarvestedBinding>();
   result["isOnline"] = std::make_shared<IsOnlineBinding>();
   result["isOpen"] = std::make_shared<IsOpenBinding>();
+  // Thornswood #9062. See MpObjectReference::HasLock.
+  result["isLocked"] = std::make_shared<IsLockedBinding>();
+  result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
+  result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();
   result["pos"] = std::make_shared<PosBinding>();
   result["profileId"] = std::make_shared<ProfileIdBinding>();

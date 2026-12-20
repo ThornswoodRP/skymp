@@ -12,6 +12,7 @@ constexpr uint32_t kIronDagger = 0x1397e;
 constexpr uint32_t kSword = 0x12eb7; // Iron Sword
 constexpr uint32_t kGold = 0xf;
 constexpr uint32_t kPettySoulGem = 0x2e4e2;
+constexpr uint32_t kBarrel = 0x20570; // BarrelFood01, Whiterun market
 
 // Ingredients, with the magic effects each has
 constexpr uint32_t kBlueMountainFlower = 0x77e1c; // 3eb15 3eb25 3eaf3 73f2b

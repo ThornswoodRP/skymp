@@ -19,38 +19,8 @@ namespace {
 // wbDefinitionsTES5 and the Creation Kit's list): those the log entries of
 // the five masters use (measured 7 Dec 2026, Thornswood #8376) and those
 // their aliases' Match Conditions use that the server answers (Thornswood
-// #8375).
-enum Function : uint16_t
-{
-  kGetDisabled = 35,
-  kGetDead = 46,
-  kGetItemCount = 47,
-  kGetQuestRunning = 56,
-  kGetStage = 58,
-  kGetStageDone = 59,
-  kGetInCell = 67,
-  kGetInFaction = 71,
-  kGetIsID = 72,
-  kGetGlobalValue = 74,
-  kGetDeadCount = 84,
-  kGetIsReference = 136,
-  kHasSameEditorLocAsRef = 180,
-  kHasSameEditorLocAsRefAlias = 181,
-  kGetInCurrentLoc = 359,
-  kIsChild = 365,
-  kGetQuestCompleted = 543,
-  kHasKeyword = 560,
-  kHasRefType = 561,
-  kLocationHasKeyword = 562,
-  kLocationHasRefType = 563,
-  kGetIsEditorLocation = 565,
-  kGetIsAliasRef = 566,
-  kGetIsEditorLocAlias = 567,
-  kLocAliasIsLocation = 605,
-  kLocAliasHasKeyword = 610,
-  kGetVMQuestVariable = 629,
-  kIsLinkedTo = 650
-};
+// #8375). Kept in espm::CTDA::Function with the perk entry points' ones.
+using enum espm::CTDA::Function;
 
 // The functions that ask about what the condition runs on. The rest ask
 // about quests, globals and aliases, whatever it runs on.
@@ -90,25 +60,6 @@ constexpr uint8_t kFlagSwapSubjectAndTarget = 0x10;
 // The player's own reference. A condition that names it asks about the
 // person whose script set the stage or started the quest.
 constexpr uint32_t kPlayerRefId = 0x14;
-
-bool Compare(float a, espm::CTDA::Operator op, float b)
-{
-  switch (op) {
-    case espm::CTDA::Operator::EqualTo:
-      return a == b;
-    case espm::CTDA::Operator::NotEqualTo:
-      return a != b;
-    case espm::CTDA::Operator::GreaterThen:
-      return a > b;
-    case espm::CTDA::Operator::GreaterThenOrEqualTo:
-      return a >= b;
-    case espm::CTDA::Operator::LessThen:
-      return a < b;
-    case espm::CTDA::Operator::LessThenOrEqualTo:
-      return a <= b;
-  }
-  return false;
-}
 
 std::optional<float> ToFloat(const VarValue& value)
 {
@@ -366,7 +317,7 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
     comparison = *global;
   }
 
-  return { Compare(*value.value, ctda.GetOperator(), comparison)
+  return { espm::CTDA::Compare(*value.value, ctda.GetOperator(), comparison)
              ? Answer::Kind::kHolds
              : Answer::Kind::kFails,
            "" };

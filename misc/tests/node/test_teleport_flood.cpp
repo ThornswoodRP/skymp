@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -57,6 +58,8 @@ struct UpdateMovementMessage
     uint32_t worldOrCell = 0;
     std::array<float, 3> pos{ 0, 0, 0 };
     std::array<float, 3> rot{ 0, 0, 0 };
+    float direction = 0, healthPercentage = 0, speed = 0;
+    std::optional<std::array<float, 3>> lookAt;
     std::string runMode = "Standing";
     bool isInJumpState = false;
     bool isSneaking = false;
@@ -197,13 +200,39 @@ struct PartOneSendTargetWrapper
   }
 };
 
+// The replay contains no mount reservation; native MountAuthorityTest
+// covers the active horse and rider path separately.
+struct MountAuthority
+{
+  void UpdateHorse(struct PartOne&, MpActor&, const UpdateMovementMessage&) {}
+};
+
 struct PartOne
 {
   ServerState serverState;
+  MountAuthority mounts;
   WorldState worldState;
   PartOneSendTargetWrapper sendTarget;
   PartOneSendTargetWrapper& GetSendTarget() { return sendTarget; }
 };
+
+// Thornswood #8935. Validate asks this before it refuses a move of the own
+// character: whether it is the game putting back a character that fell out
+// of the world. The replay has no plugins and so no ground, and none of the
+// moves of 5 Oct came from under the world.
+namespace MovementValidation {
+template <class... Args>
+bool IsReturnFromUnderTheWorld(Args&&...)
+{
+  return false;
+}
+}
+
+// This historical replay has neither equipped armour nor plugin water.
+// The real WorldWaterTest exercises that independent server movement rule.
+namespace HeavyArmourSwimming {
+inline void Reconcile(MpActor&, uint32_t, const NiPoint3&) {}
+}
 
 #include "MovementValidationUnderTest.inc"
 

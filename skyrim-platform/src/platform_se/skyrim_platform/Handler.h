@@ -1,29 +1,14 @@
 #pragma once
-#include "HookPattern.h"
 
-// HandlerInfoPerThread structure is unique for each thread
-struct HandlerInfoPerThread
-{
-  std::shared_ptr<Napi::Reference<Napi::Object>> storage, context;
-  bool matchesCondition = false;
-};
-
+// A hook handler written as an object with enter and leave (Thornswood
+// #9057). It is told about an event after the game has finished it, on the
+// script thread, so the game never waits for it; whatever it writes into the
+// context changes nothing in the game. Its filter lives in HookCore, which
+// the game threads read; this object is touched on the script thread only.
 class Handler
 {
 public:
-  Handler();
+  explicit Handler(const Napi::Object& handler);
 
-  Handler(const Napi::Value& handler_, std::optional<double> minSelfId_,
-          std::optional<double> maxSelfId_,
-          std::optional<HookPattern> pattern_);
-
-  bool Matches(uint32_t selfId, const std::string& eventName);
-
-  std::unordered_map<DWORD, HandlerInfoPerThread> perThread;
-
-  // Shared between threads
-  const Napi::Reference<Napi::Function> enter, leave;
-  const std::optional<HookPattern> pattern;
-  const std::optional<double> minSelfId;
-  const std::optional<double> maxSelfId;
+  std::optional<Napi::FunctionReference> enter, leave;
 };

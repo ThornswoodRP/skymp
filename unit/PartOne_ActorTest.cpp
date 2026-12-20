@@ -34,6 +34,7 @@ TEST_CASE("SetUserActor", "[PartOne]")
   PartOne partOne;
   partOne.CreateActor(0xff000ABC, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   REQUIRE(!partOne.GetUserActor(0));
   partOne.SetUserActor(0, 0xff000ABC);
@@ -201,6 +202,7 @@ TEST_CASE("Bug with subscription", "[PartOne]")
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.SetEnabled(0xff000000, true);
@@ -231,6 +233,7 @@ TEST_CASE("Actor should see its inventory in 'createActor' message",
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.worldState.GetFormAt<MpActor>(0xff000000).AddItem(0x12eb7, 3);
@@ -285,6 +288,7 @@ TEST_CASE(
   }
 
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
   partOne.SetUserActor(0, actorId);
   REQUIRE(partOne.Messages().size() == 1);
   auto& sent = partOne.Messages().front();
@@ -341,6 +345,7 @@ TEST_CASE("'isRaceMenuOpen' property should present in 'createActor'",
 
   PartOne partOne;
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   partOne.CreateActor(0xff000000, { 1, 1, 1 }, 3, 0x3c);
   partOne.worldState.GetFormAt<MpActor>(0xff000000).SetRaceMenuOpen(true);
@@ -349,4 +354,174 @@ TEST_CASE("'isRaceMenuOpen' property should present in 'createActor'",
   REQUIRE(partOne.Messages().size() == 1);
   REQUIRE(partOne.Messages()[0].j["t"] == MsgType::CreateActor);
   REQUIRE(partOne.Messages()[0].j["props"]["isRaceMenuOpen"] == true);
+}
+
+TEST_CASE("Observation frames are private and do not join gameplay listeners", "[PartOne][Observation]")
+{
+  PartOne partOne;
+  constexpr uint32_t ownerId=0xff000101,targetId=0xff000102,nearId=0xff000103;
+  const auto appearance=Appearance::FromJson(jAppearance["data"]);
+  for (unsigned i=0;i<3;i++) {
+    DoConnect(partOne,i);
+    auto id=ownerId+i;
+    partOne.CreateActor(id,{float(20+i*10),30.f,40.f},180.f,0x3c,i+1);
+    partOne.SetUserActor(i,id);
+    partOne.worldState.GetFormAt<MpActor>(id).SetAppearance(&appearance);
+  }
+  auto& owner=partOne.worldState.GetFormAt<MpActor>(ownerId);
+  auto& target=partOne.worldState.GetFormAt<MpActor>(targetId);
+  const auto listeners=target.GetActorListeners();
+  const auto origin=owner.GetPos();
+  const auto originalCell=owner.GetCellOrWorld();
+  partOne.Messages().clear();
+  REQUIRE_FALSE(partOne.BeginObservation(0,ownerId));
+  REQUIRE_FALSE(partOne.BeginObservation(0,0x14));
+  REQUIRE_FALSE(partOne.BeginObservation(99,targetId));
+  REQUIRE(partOne.BeginObservation(0,targetId));
+  REQUIRE_FALSE(partOne.BeginObservation(0,nearId));
+  REQUIRE(partOne.IsObserving(0));
+  REQUIRE_FALSE(partOne.IsObserving(1));
+  REQUIRE_FALSE(partOne.CloseObservationFromClient(0,"wrong-session"));
+  REQUIRE_FALSE(partOne.RenewObservation(0,nearId));
+  REQUIRE(partOne.RenewObservation(0,targetId));
+  partOne.Tick();
+  size_t received=0;
+  size_t starts=0;
+  std::string session;
+  for(const auto& message:partOne.Messages()){
+    if(!message.j.contains("contentJsonDump"))continue;
+    auto data=nlohmann::json::parse(message.j["contentJsonDump"].get<std::string>());
+    if(data.value("customPacketType",std::string{})=="thornswoodObservationStart") {
+      REQUIRE(message.userId==0);
+      REQUIRE(message.reliable);
+      REQUIRE(data["target"]==targetId);
+      session=data["session"].get<std::string>();
+      REQUIRE_FALSE(session.empty());
+      starts++;
+      continue;
+    }
+    if(data.value("customPacketType",std::string{})!="thornswoodObservationFrame")continue;
+    REQUIRE(message.userId==0);
+    REQUIRE_FALSE(message.reliable);
+    REQUIRE(data["target"]==targetId);
+    REQUIRE(data["world"]==0x3c);
+    REQUIRE(data["session"]==session);
+    REQUIRE(data["sequence"]==1);
+    REQUIRE(data["actors"][0]["id"]==targetId);
+    REQUIRE(data["actors"][0].size()==5);
+    for(const auto& actor:data["actors"]) REQUIRE(actor["id"]!=ownerId);
+    received++;
+  }
+  REQUIRE(received==1);
+  REQUIRE(starts==1);
+  auto movement=jMovement;
+  movement["idx"]=owner.GetIdx();
+  movement["data"]["pos"]={origin.x+2,origin.y,origin.z};
+  DoMessage(partOne,0,movement);
+  REQUIRE(owner.GetPos()==origin);
+  auto closePacket=[&](std::string value){return nlohmann::json{{"t",MsgType::CustomPacket},
+    {"contentJsonDump",nlohmann::json{{"customPacketType","thornswoodObservationClosed"},{"session",value}}.dump()}};};
+  DoMessage(partOne,0,closePacket("bad"));
+  REQUIRE(partOne.IsObserving(0));
+  REQUIRE(target.GetActorListeners()==listeners);
+  REQUIRE(owner.GetPos()==origin);
+  REQUIRE(owner.GetCellOrWorld()==originalCell);
+  partOne.Messages().clear();
+  REQUIRE_FALSE(partOne.CloseObservationFromClient(1,session));
+  DoMessage(partOne,0,closePacket(session));
+  REQUIRE_FALSE(partOne.IsObserving(0));
+  REQUIRE(partOne.Messages().size()==1);
+  const auto ended=nlohmann::json::parse(partOne.Messages()[0].j["contentJsonDump"].get<std::string>());
+  REQUIRE(ended["customPacketType"]=="thornswoodObservationEnd");
+  REQUIRE(ended["session"]==session);
+  REQUIRE(partOne.Messages()[0].reliable);
+  REQUIRE_FALSE(partOne.RenewObservation(0,targetId));
+  REQUIRE_FALSE(partOne.EndObservation(0));
+  target.SetCellOrWorld(FormDesc::FromString("800"));
+  REQUIRE_FALSE(partOne.BeginObservation(0,targetId));
+  target.SetCellOrWorld(originalCell);
+  target.ForceSubscriptionsUpdate();
+  REQUIRE(partOne.BeginObservation(0,targetId));
+  DoDisconnect(partOne,1);
+  partOne.Tick();
+  REQUIRE_FALSE(partOne.RenewObservation(0,targetId));
+  REQUIRE_FALSE(partOne.EndObservation(0));
+}
+
+TEST_CASE("Detached observation restores the same owner without changing gameplay subscriptions", "[PartOne][Observation]")
+{
+  PartOne partOne;
+  constexpr uint32_t ownerId=0xff000201,targetId=0xff000202;
+  auto appearance=Appearance::FromJson(jAppearance["data"]);
+  appearance.name="Private Character Name";
+  for(unsigned i=0;i<2;++i){
+    DoConnect(partOne,i);
+    partOne.CreateActor(ownerId+i,{float(20+i*10),30.f,40.f},180.f,i?0x3c:0xff000800,i+1);
+    partOne.SetUserActor(i,ownerId+i);
+    partOne.worldState.GetFormAt<MpActor>(ownerId+i).SetAppearance(&appearance);
+  }
+  auto& owner=partOne.worldState.GetFormAt<MpActor>(ownerId);
+  auto& target=partOne.worldState.GetFormAt<MpActor>(targetId);
+  const auto origin=owner.GetPos();
+  const auto world=owner.GetCellOrWorld();
+  const auto emitters=owner.GetEmitters();
+  const auto listeners=target.GetActorListeners();
+  const auto runtime=owner.GetRuntimeIdentity();
+  partOne.Messages().clear();
+  REQUIRE_FALSE(partOne.BeginObservation(0,targetId));
+  REQUIRE(partOne.BeginObservation(0,targetId,true));
+  REQUIRE(partOne.IsDetachedObserving(0));
+  const auto start=nlohmann::json::parse(partOne.Messages().at(0).j["contentJsonDump"].get<std::string>());
+  const auto session=start["session"].get<std::string>();
+  REQUIRE(start["detached"]==true);
+  partOne.Messages().clear();
+  partOne.SendCustomPacket(0,"{\"customPacketType\":\"privateOwnerData\"}");
+  REQUIRE(partOne.Messages().empty());
+  partOne.Tick();
+  size_t frames=0;
+  for(const auto& message:partOne.Messages()){
+    if(!message.j.contains("contentJsonDump"))continue;
+    auto data=nlohmann::json::parse(message.j["contentJsonDump"].get<std::string>());
+    if(data.value("customPacketType",std::string{})!="thornswoodObservationFrame")continue;
+    REQUIRE(message.userId==0);
+    REQUIRE(data["world"]==0x3c);
+    REQUIRE(data["actors"][0]["appearance"]["name"]=="Stranger");
+    REQUIRE_FALSE(data["actors"][0].contains("inventory"));
+    frames++;
+  }
+  REQUIRE(frames==1);
+  auto movement=jMovement;
+  movement["idx"]=owner.GetIdx();
+  movement["data"]["pos"]={origin.x+2,origin.y,origin.z};
+  DoMessage(partOne,0,movement);
+  REQUIRE(owner.GetPos()==origin);
+  const auto receipt=[&](const char* type,const std::string& token){return nlohmann::json{{"t",MsgType::CustomPacket},{"contentJsonDump",nlohmann::json{{"customPacketType",type},{"session",token}}.dump()}};};
+  DoMessage(partOne,0,receipt("thornswoodObservationRestoreRequest",session));
+  REQUIRE(partOne.IsDetachedObserving(0));
+  DoMessage(partOne,0,receipt("thornswoodObservationClosed",session));
+  REQUIRE(partOne.IsDetachedObserving(0));
+  partOne.Messages().clear();
+  DoMessage(partOne,0,receipt("thornswoodObservationRestoreRequest","invalid"));
+  REQUIRE(partOne.Messages().empty());
+  DoMessage(partOne,0,receipt("thornswoodObservationRestoreRequest",session));
+  REQUIRE(partOne.IsObserving(0));
+  REQUIRE_FALSE(partOne.IsDetachedObserving(0));
+  REQUIRE(partOne.Messages().size()>=2);
+  const auto barrier=nlohmann::json::parse(partOne.Messages()[0].j["contentJsonDump"].get<std::string>());
+  REQUIRE(barrier["customPacketType"]=="thornswoodObservationRestore");
+  REQUIRE(std::any_of(partOne.Messages().begin(),partOne.Messages().end(),[](const auto& message){return message.j.value("isMe",false); }));
+  DoMessage(partOne,0,movement);
+  REQUIRE(owner.GetPos()==origin);
+  DoMessage(partOne,1,receipt("thornswoodObservationRestoreReady",session));
+  REQUIRE(partOne.IsObserving(0));
+  DoMessage(partOne,0,receipt("thornswoodObservationRestoreReady",session));
+  REQUIRE_FALSE(partOne.IsObserving(0));
+  REQUIRE(owner.GetRuntimeIdentity()==runtime);
+  REQUIRE(owner.GetPos()==origin);
+  REQUIRE(owner.GetCellOrWorld()==world);
+  REQUIRE(owner.GetEmitters()==emitters);
+  REQUIRE(target.GetActorListeners()==listeners);
+  REQUIRE(partOne.BeginObservation(0,targetId,true));
+  DoDisconnect(partOne,0);
+  REQUIRE_FALSE(partOne.IsObserving(0));
 }

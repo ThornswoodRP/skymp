@@ -14,6 +14,12 @@
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
+#include "DoorFade.h"
+#include "DrawGroupTrace.h"
+#include "FurnitureLoadClear.h"
+#include "PrecipitationOcclusion.h"
+#include "PersonBases.h"
+#include "PersonCombat.h"
 #include "PickpocketPrompt.h"
 #include "SpeedMultHandler.h"
 #include "Hooks.h"
@@ -173,7 +179,8 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   logger::info("Loading plugin.");
 
   SKSE::Init(skse);
-  // Thornswood #6200: measures the start up to the data load (LoadTrace.h).
+  // Thornswood #6200: measures the start up to the plugins' first tick
+  // (LoadTrace.h).
   LoadTrace::Start();
   const auto audioRoute = GameAudioRoute::ApplyAtStartup();
   if (audioRoute == GameAudioRoute::Result::Applied) {
@@ -211,11 +218,32 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // here; DataLoaded is too late to assume those sites are quiescent (#6497).
   GameplayMenuUnpaused::Install();
   // Before any actor's AI runs, so no furniture load is ever left with a
-  // freed listener (Thornswood #6884).
-  LoadTrace::MarkFurnitureProtection(InteractionLoadCancel::Install());
+  // freed listener, when an interaction ends (Thornswood #6884) or when the
+  // actor's animation sets are cleared (Thornswood #8722).
+  {
+    const bool endInteraction = InteractionLoadCancel::Install();
+    const bool clearSets = FurnitureLoadClear::Install();
+    LoadTrace::MarkFurnitureProtection(endInteraction, clearSets);
+  }
+  // Before anything is drawn: names what fills the game's 512 draw groups
+  // when a pass reaches half of them (Thornswood #8967). Measures only.
+  DrawGroupTrace::Install();
+  // Before anything is drawn: the snow and rain pass runs only when snow or
+  // rain can fall, so it never culls a whole cave from above and runs out
+  // of the game's 512 draw groups (Thornswood #8967).
+  PrecipitationOcclusion::Install();
+  // Before any form is made or destroyed, so the engine can tell a person's
+  // character from an NPC (Thornswood #8331, #8574).
+  PersonBases::Install();
   // Before the HUD asks any actor for its line, so only a person's
   // character ever offers Pickpocket (Thornswood #8331).
   PickpocketPrompt::Install();
+  // Before any door is pressed, so a door the server answers starts no fade
+  // that only a teleport would end (Thornswood #8996).
+  DoorFade::Install();
+  // Before any actor's AI runs, so a person's character never starts
+  // Skyrim's combat (Thornswood #8574).
+  PersonCombat::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).

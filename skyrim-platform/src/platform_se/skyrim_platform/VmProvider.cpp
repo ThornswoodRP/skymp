@@ -139,7 +139,10 @@ private:
   {
     ValueType res;
     res.type = typeInfo.GetUnmangledRawType();
-    if (res.type == TypeInfo::RawType::kObject) {
+    // Thornswood #9073 (upstream SkyMP 2489): an object array is named by its
+    // element type, so its elements get a class as a single object does.
+    if (res.type == TypeInfo::RawType::kObject ||
+        res.type == TypeInfo::RawType::kObjectArray) {
       auto objTypeInfo = typeInfo.GetTypeInfo();
       if (!objTypeInfo)
         throw NullPointerException("objTypeInfo");

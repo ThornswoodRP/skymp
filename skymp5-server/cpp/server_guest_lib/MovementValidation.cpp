@@ -4,9 +4,39 @@
 #include "PartOne.h"
 #include "TeleportMessage2.h"
 #include <nlohmann/json.hpp>
+#include <cmath>
 #include <string>
 
 namespace MovementValidation {
+
+bool FinitePose(const NiPoint3& position, const NiPoint3& rotation)
+{
+  return std::isfinite(position.x) && std::isfinite(position.y) &&
+    std::isfinite(position.z) && std::isfinite(rotation.x) &&
+    std::isfinite(rotation.y) && std::isfinite(rotation.z);
+}
+
+bool IsReturnFromUnderTheWorld(PartOne& partOne, const NiPoint3& currentPos,
+                               const FormDesc& currentCellOrWorld,
+                               const NiPoint3& newPos,
+                               const FormDesc& newCellOrWorld,
+                               const espm::LoadOrder& espmFiles)
+{
+  // About a person's height in units at scale 1: a whole body below the
+  // ground is under the world, while feet a little under a floor's
+  // walkable point are not.
+  constexpr float kBody = 128.f;
+
+  if (!FinitePose(currentPos, {}) || !FinitePose(newPos, {}) ||
+      currentCellOrWorld != newCellOrWorld) {
+    return false;
+  }
+  const uint32_t place = newCellOrWorld.ToFormId(espmFiles);
+  const auto groundHere = partOne.worldState.LowestGround(place, currentPos);
+  const auto groundThere = partOne.worldState.LowestGround(place, newPos);
+  return groundHere && groundThere && currentPos.z + kBody < *groundHere &&
+    newPos.z + kBody >= *groundThere;
+}
 
 bool Validate(PartOne& partOne, const NiPoint3& currentPos,
               const NiPoint3& currentRot, const FormDesc& currentCellOrWorld,
@@ -18,11 +48,19 @@ bool Validate(PartOne& partOne, const NiPoint3& currentPos,
 
   PartOneSendTargetWrapper& sendTarget = partOne.GetSendTarget();
 
-  if (currentCellOrWorld != newCellOrWorld ||
+  if (!FinitePose(newPos, {}) || currentCellOrWorld != newCellOrWorld ||
       (currentPos - newPos).SqrLength() >= kSqrMaxDistance) {
 
     // Not doing this to any NPCs at this moment, yet we might consider to
     bool isMe = actor && partOne.serverState.ActorByUser(userId) == actor;
+    // THORNSWOOD (Thornswood #8935). The game's own move of a character
+    // that fell out of the world is where the character is; sending it back
+    // under the world is what left it in the void.
+    if (isMe &&
+        IsReturnFromUnderTheWorld(partOne, currentPos, currentCellOrWorld,
+                                  newPos, newCellOrWorld, espmFiles)) {
+      return true;
+    }
     if (isMe) {
       TeleportMessage2 msg;
       msg.pos = { currentPos[0], currentPos[1], currentPos[2] };

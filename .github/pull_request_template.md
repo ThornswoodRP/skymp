@@ -1,7 +1,8 @@
 <!-- Thornswood's fork of SkyMP. A pull request here goes into
 thornswood/engine-changes and reaches people through Thornswood's engine pin.
 Thornswood's Developer-Guide.md is the rule book, and its CONTRIBUTING.md says
-how a change is sent. Merge with a merge commit, never a squash. -->
+how a change is sent. It lands through the branch's merge queue, with a
+merge commit, never a squash: turn auto-merge on when it opens. -->
 
 Refs Thornswood #N
 

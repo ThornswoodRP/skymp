@@ -2,18 +2,19 @@
 #include <catch2/catch_all.hpp>
 
 #include "CraftItemMessage.h"
+#include "CustomPacketMessage.h"
+#include "OpenContainerMessage.h"
 #include "PacketParser.h"
 #include "PartOneListener.h"
-#include <map>
-#include <memory>
-#include <nlohmann/json.hpp>
-#include "CustomPacketMessage.h"
 #include "SetInventoryMessage.h"
+#include "TestFormIds.h"
 #include "archives/JsonOutputArchive.h"
 #include "gamemode_events/CraftEvent.h"
 #include "gamemode_events/CraftWorkEvent.h"
 #include "gamemode_events/GameModeEvent.h"
-#include "TestFormIds.h"
+#include <map>
+#include <memory>
+#include <nlohmann/json.hpp>
 
 using Catch::Matchers::ContainsSubstring;
 
@@ -155,6 +156,76 @@ TEST_CASE("Player is able to craft item", "[Craft][espm]")
   REQUIRE(ac.GetInventory().GetItemCount(0x800e4) == 0);
   REQUIRE(ac.GetInventory().GetItemCount(0x5ace5) == 0);
 
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+// THORNSWOOD PATCH (Thornswood #9072, upstream SkyMP issue 1609). A crafting
+// table whose activation the gamemode blocked cannot be used: pressing it
+// does not seat anybody, and a craft that names it is refused. Unblocked,
+// the same press and the same craft go through, so the block is what stops
+// them.
+TEST_CASE("A crafting table with its activation blocked cannot be used",
+          "[Craft][espm]")
+{
+  const Inventory requiredItems =
+    Inventory().AddItem(0x5ace4, 1).AddItem(0x800e4, 3).AddItem(0x5ace5, 4);
+
+  PartOne& p = GetPartOne();
+
+  const auto workbenchId = 0x1ad6e;
+  auto& workbench = p.worldState.GetFormAt<MpObjectReference>(workbenchId);
+
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, workbench.GetPos(), 0,
+                workbench.GetCellOrWorld().ToFormId(p.worldState.espmFiles));
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+  for (auto entry : requiredItems.entries)
+    ac.AddItem(entry.baseId, entry.count);
+
+  auto opened = [&] {
+    int n = 0;
+    for (auto& m : p.Messages()) {
+      auto open = dynamic_cast<OpenContainerMessage*>(m.message.get());
+      if (open && m.userId == 0 && open->target == workbenchId) {
+        ++n;
+      }
+    }
+    return n;
+  };
+
+  RawMessageData msgData;
+  msgData.userId = 0;
+  CraftItemMessage msg;
+  msg.data.craftInputObjects = requiredItems;
+  msg.data.workbench = workbenchId;
+  msg.data.resultObjectId = 0x1398a;
+
+  workbench.SetActivationBlocked(true);
+
+  p.Messages().clear();
+  workbench.Activate(ac);
+  REQUIRE(opened() == 0);
+
+  p.GetActionListener().OnCraftItem(msgData, msg);
+  REQUIRE(ac.GetInventory().GetItemCount(0x1398a) == 0);
+  REQUIRE(ac.GetInventory().GetItemCount(0x5ace4) == 1);
+  REQUIRE(ac.GetInventory().GetItemCount(0x800e4) == 3);
+  REQUIRE(ac.GetInventory().GetItemCount(0x5ace5) == 4);
+
+  workbench.SetActivationBlocked(false);
+
+  p.Messages().clear();
+  workbench.Activate(ac);
+  REQUIRE(opened() == 1);
+
+  p.GetActionListener().OnCraftItem(msgData, msg);
+  REQUIRE(ac.GetInventory().GetItemCount(0x1398a) == 1);
+  REQUIRE(ac.GetInventory().GetItemCount(0x5ace4) == 0);
+
+  // Leave the table, as PartOne is shared by every test in the run.
+  workbench.Activate(ac, false, true);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
 }
@@ -1329,6 +1400,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
   {
     // A master's double batch: the same bottle twice, contents and all.
     auto& ac = MakeCrafter(p, kForge);
+    ac.RegisterProfileId(12001);
     ac.AddItem(kBlueMountainFlower, 1);
     ac.AddItem(kWheat, 1);
     gamemode->baseId = madeId;
@@ -1342,6 +1414,11 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     REQUIRE(gamemode->seenBaseId == madeId);
     CHECK(madeCount(ac) == 2);
     CHECK(ac.GetInventory().GetItemCount(kBlueMountainFlower) == 0);
+    CHECK(nlohmann::json::parse(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity"))["potions"] == 2);
+    Inventory::ExtraData extra;
+    extra.made = bottle;
+    ac.AddItem(madeId, 1, extra); // Acquiring an existing bottle is not brewing.
+    CHECK(nlohmann::json::parse(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity"))["potions"] == 2);
 
     p.DestroyActor(0xff000000);
     DoDisconnect(p, 0);
@@ -1353,6 +1430,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     auto& ac = MakeCrafter(p, kForge);
     ac.AddItem(kBlueMountainFlower, 1);
     ac.AddItem(kWheat, 1);
+    ac.RegisterProfileId(12002);
     const uint32_t daggers = ac.GetInventory().GetItemCount(kIronDagger);
     gamemode->baseId = kIronDagger;
     gamemode->count = 1;
@@ -1363,6 +1441,7 @@ TEST_CASE("A named output keeps a brew's contents only while it is the brew "
     gamemode->armed = false;
 
     CHECK(madeCount(ac) == 0);
+    CHECK(ac.GetDynamicFields().GetValueDump("thornswoodCommittedActivity") == "null");
     CHECK(ac.GetInventory().GetItemCount(madeId) == 0);
     CHECK(ac.GetInventory().GetItemCount(kIronDagger) == daggers + 1);
     for (auto& entry : ac.GetInventory().entries) {

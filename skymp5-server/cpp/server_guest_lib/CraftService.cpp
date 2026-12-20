@@ -1,5 +1,7 @@
 #include "CraftService.h"
 
+#include "ProfessionCraftingGates.h"
+
 #include "ConditionsEvaluator.h"
 #include "MpActor.h"
 #include "PartOne.h"
@@ -86,9 +88,15 @@ namespace {
 */
 uint64_t StackCount(const Inventory& inventory, const Inventory::Entry& stack)
 {
+  // Thornswood #9080: a named stack counts its stolen units too, as
+  // Inventory::ResolveRemoval takes them.
+  Inventory::Entry wanted = stack;
+  wanted.owner.reset();
   uint64_t sum = 0;
   for (const auto& entry : inventory.entries) {
-    if (entry.EqualExceptCount(stack)) {
+    Inventory::Entry held = entry;
+    held.owner.reset();
+    if (held.EqualExceptCount(wanted)) {
       sum += entry.count;
     }
   }
@@ -105,6 +113,9 @@ uint64_t TakeableCount(const Inventory& inventory, uint32_t baseId, bool named)
     }
     Inventory::Entry unnamed = entry;
     unnamed.name.reset();
+    // Thornswood #9080: stolen goods are crafted with as the holder's own
+    // (Inventory::ResolveRemoval takes them after the rest).
+    unnamed.owner.reset();
     if (unnamed.EqualExceptCount(plain)) {
       sum += entry.count;
     }
@@ -563,6 +574,13 @@ bool CraftService::AtBench(const MpActor& me, uint32_t workbenchId)
   return (bench->GetPos() - me.GetPos()).Length() <= kWorkReach;
 }
 
+bool CraftService::IsBenchBlocked(uint32_t workbenchId)
+{
+  auto& form = partOne.worldState.LookupFormById(workbenchId);
+  auto bench = dynamic_cast<MpObjectReference*>(form.get());
+  return bench && bench->IsActivationBlocked();
+}
+
 void CraftService::StopWork(Networking::UserId userId)
 {
   MpActor* me = partOne.serverState.ActorByUser(userId);
@@ -676,6 +694,15 @@ bool CraftService::Disenchant(Networking::UserId userId, uint32_t workbenchId,
     spdlog::warn("CraftService::Disenchant - actor {:#x} is not at an arcane "
                  "enchanter ({:#x}), so the disenchant of {:#x} is refused",
                  me->GetFormId(), workbenchId, baseId);
+    return false;
+  }
+  // THORNSWOOD PATCH (Thornswood #9072). A blocked bench cannot be used,
+  // as in WorkOut.
+  if (IsBenchBlocked(workbenchId)) {
+    spdlog::warn("CraftService::Disenchant - enchanter {:#x} has its "
+                 "activation blocked, so actor {:#x}'s disenchant of {:#x} "
+                 "is refused",
+                 workbenchId, me->GetFormId(), baseId);
     return false;
   }
   auto& br = partOne.worldState.GetEspm().GetBrowser();
@@ -829,6 +856,24 @@ std::optional<CraftService::Craft> CraftService::WorkOut(
   if (!isFurnitureOrActivator) {
     spdlog::error("Unable to use {} as workbench",
                   workbenchBase.rec->GetType().ToString());
+    return std::nullopt;
+  }
+
+  /*
+    THORNSWOOD PATCH (Thornswood #9072, upstream SkyMP issue 1609). A bench
+    whose activation is blocked cannot be used.
+
+    BlockActivation only stopped the press that seats someone at the bench
+    (MpObjectReference::Activate skips ProcessActivateNormal). The craft that
+    is the use of a bench comes in as its own message and never asked, so a
+    client that named a blocked bench still crafted at it. This runs for the
+    craft as it is asked for and again when a timed craft is made, so a bench
+    blocked while somebody is working at it stops that work too.
+  */
+  if (workbench.IsActivationBlocked()) {
+    spdlog::warn("CraftService - bench {:#x} has its activation blocked, so "
+                 "actor {:#x}'s craft of {:#x} is refused",
+                 workbenchId, me->GetFormId(), resultObjectId);
     return std::nullopt;
   }
 
@@ -1112,10 +1157,38 @@ std::optional<Inventory::Made> CraftService::MadePotion(
   return made;
 }
 
+/*
+  THORNSWOOD (the Server Mechanics package's recipe editor). A recipe the
+  gamemode edited (WorldState::runtimeCrafting, ScampServer's
+  setCraftingEditorOverrides) is matched, placed at its bench and worked as
+  edited: its inputs, its output and count, its bench keyword, and whether
+  it is made at all. Its record is never changed. Ids in an edited recipe
+  are global already.
+*/
+const RuntimeCrafting::Recipe* CraftService::EditedRecipeOf(
+  const espm::LookupResult& lookupRes) const
+{
+  if (!lookupRes.rec) return nullptr;
+  return partOne.worldState.runtimeCrafting.Find(
+    lookupRes.ToGlobalId(lookupRes.rec->GetId()));
+}
+
 bool CraftService::RecipeItemsMatch(const espm::LookupResult& lookupRes,
                                     const Inventory& inputObjects,
                                     uint32_t resultObjectId)
 {
+  if (const auto* edited = EditedRecipeOf(lookupRes)) {
+    if (!edited->enabled || edited->output != resultObjectId) {
+      return false;
+    }
+    for (const auto& entry : edited->inputs) {
+      if (inputObjects.GetItemCount(entry.formId) != entry.count) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   auto recipe = reinterpret_cast<const espm::COBJ*>(lookupRes.rec);
 
   espm::CompressedFieldsCache dummyCache;
@@ -1189,7 +1262,15 @@ bool CraftService::ConsiderRecipeCandidate(
 
   bool finalConsiderationResult = true;
 
-  if (me.has_value()) {
+  const auto* edited = EditedRecipeOf(lookupRes);
+  if (me.has_value() && edited && edited->gates) {
+    // An edited recipe's gates stand in for the record's conditions.
+    if (!EditedRecipeGatesOpen(*me, *edited->gates)) {
+      spdlog::info("CraftService::ConsiderRecipeCandidate - Edited recipe "
+                   "gates are not open");
+      finalConsiderationResult = false;
+    }
+  } else if (me.has_value()) {
     bool evalRes = EvaluateCraftRecipeConditions(*me, cobjData);
     if (!evalRes) {
       spdlog::info("CraftService::ConsiderRecipeCandidate - Craft recipe "
@@ -1202,7 +1283,9 @@ bool CraftService::ConsiderRecipeCandidate(
   }
 
   if (workbenchKeywordIds.has_value()) {
-    auto recipeBenchKeywordId = lookupRes.ToGlobalId(cobjData.benchKeywordId);
+    auto recipeBenchKeywordId = edited
+      ? edited->station
+      : lookupRes.ToGlobalId(cobjData.benchKeywordId);
 
     // Note: In the original game, setting the benchmark keyword to NONE
     // removes the recipe from all crafting stations.
@@ -1243,6 +1326,21 @@ CraftService::Craft CraftService::CraftFromRecipe(
 
   spdlog::info("Using craft recipe with EDID {} from espm file with index {}",
                recipeUsed->GetEditorId(cache), espmIdx);
+
+  const auto recipeId = espm::utils::GetMappedId(recipeUsed->GetId(), *mapping);
+  if (const auto* edited = partOne.worldState.runtimeCrafting.Find(recipeId)) {
+    Craft craft;
+    for (const auto& entry : edited->inputs) {
+      craft.entries.push_back({ entry.formId, entry.count });
+    }
+    craft.outputBaseId = edited->output;
+    craft.outputCount = edited->count;
+    craft.recipeId = recipeId;
+    spdlog::info("User formId={:#x} crafted {:#x} x{} by the edited recipe {:#x}",
+                 me->GetFormId(), craft.outputBaseId, craft.outputCount,
+                 recipeId);
+    return craft;
+  }
 
   Craft craft;
   for (auto& entry : recipeData.inputObjects) {
@@ -1380,4 +1478,24 @@ std::optional<Inventory::MadeEnchantment> CraftService::MadeEnchantment(
 
   Inventory::Round(enchantment);
   return enchantment;
+}
+
+bool CraftService::EditedRecipeGatesOpen(MpActor* me,
+                                         const std::vector<uint32_t>& gates)
+{
+  // The professions state the gamemode keeps on the person
+  // (ProfessionCraftingGates.h). A gate nobody knows, or a person with no
+  // such state, stays shut.
+  const auto professions = nlohmann::json::parse(
+    me->GetDynamicFields().GetValueDump(kCraftingProfessionsProperty), nullptr,
+    false);
+  auto& browser = partOne.GetEspm().GetBrowser();
+  for (const auto gate : gates) {
+    const auto lookup = browser.LookupById(gate);
+    if (!lookup.rec || lookup.rec->GetType() != "GLOB") return false;
+    const auto value = ProfessionCraftingGateValue(
+      lookup.rec->GetEditorId(cache), professions);
+    if (!value || *value != 1.f) return false;
+  }
+  return true;
 }

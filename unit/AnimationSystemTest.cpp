@@ -46,4 +46,33 @@ TEST_CASE("Animations system processes animation events correctly",
   p.animationSystem.Process(&actor, data);
   // JumpStandingStart consumes 10 points of stamina
   REQUIRE(actor.GetChangeForm().actorValues.staminaPercentage == 0.83f);
+
+  // Thornswood #9063 (upstream skymp #1989): an attack costs the stamina of
+  // the weapons it swings, not of every weapon held.
+  p.animationSystem.SetWeaponStaminaModifiers(
+    { { "WeapTypeSword", 9.f }, { "WeapTypeDagger", 5.f } });
+  {
+    Inventory::ExtraData right;
+    right.worn_ = true;
+    Inventory::ExtraData left;
+    left.wornLeft = true;
+    Equipment eq;
+    eq.inv.entries.push_back(Inventory::Entry(0x12eb7, 1, right)); // sword
+    eq.inv.entries.push_back(Inventory::Entry(0x1397e, 1, left)); // dagger
+    actor.SetEquipment(eq);
+  }
+  data.animEventName = "attackStart";
+  p.animationSystem.Process(&actor, data);
+  REQUIRE(actor.GetChangeForm().actorValues.staminaPercentage ==
+          Catch::Approx(0.74f));
+  data.animEventName = "attackStartLeftHand";
+  p.animationSystem.Process(&actor, data);
+  REQUIRE(actor.GetChangeForm().actorValues.staminaPercentage ==
+          Catch::Approx(0.69f));
+  data.animEventName = "attackStartDualWield";
+  p.animationSystem.Process(&actor, data);
+  REQUIRE(actor.GetChangeForm().actorValues.staminaPercentage ==
+          Catch::Approx(0.55f));
+  actor.SetEquipment(Equipment());
+  p.animationSystem.SetWeaponStaminaModifiers({});
 }

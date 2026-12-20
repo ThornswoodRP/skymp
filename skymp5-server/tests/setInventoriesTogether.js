@@ -55,3 +55,19 @@ assert.equal(mp.setInventoriesTogether(a, nextA, b, nextB), true);
 assert.deepEqual(mp.get(a, 'inventory'), nextA);
 assert.deepEqual(mp.get(b, 'inventory'), nextB);
 console.log('PASS setInventoriesTogether: both packs or neither, refusals change nothing');
+
+// A normal completed sale includes the seller's record in the same saved packs.
+const activity = 'thornswoodCommittedActivity';
+mp.makeProperty(activity, { isVisibleByOwner: false, isVisibleByNeighbors: false, updateOwner: '', updateNeighbor: '' });
+const returnedA = { entries: [{ baseId: 0xf, count: 85 }, { baseId: 0x12eb7, count: 1, name: 'Keepsake', health: 1.5 }] };
+const returnedB = { entries: [{ baseId: 0xf, count: 65 }] };
+assert.throws(() => mp.setInventoriesTogether(a, returnedA, b, returnedB, 1), /Sale record/);
+assert.deepEqual(mp.get(a, 'inventory'), nextA);
+assert.deepEqual(mp.get(b, 'inventory'), nextB);
+assert.equal(mp.setInventoriesTogether(a, returnedA, b, returnedB, 2), true);
+assert.deepEqual(mp.get(b, activity), { sold: 1, saleGold: 10 });
+assert.equal(mp.get(a, activity), null);
+assert.throws(() => mp.setInventoriesTogether(a, returnedA, b, returnedB, 2), /Sale record/);
+assert.deepEqual(mp.get(b, activity), { sold: 1, saleGold: 10 });
+assert.throws(() => mp.setInventoriesTogether(a, nextA, b, nextB, 4), /Invalid sale kind/);
+console.log('PASS atomic sale activity: seller orientation, exact receipt, refusal, and no duplicate');

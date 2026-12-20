@@ -10,8 +10,9 @@
 // else stopped a later edit from handing a pull request's job write access
 // again. This does.
 //
-// WHAT FAILS. For every workflow in .github/workflows that a pull_request or
-// pull_request_target event starts, every job that event can run:
+// WHAT FAILS. For every workflow in .github/workflows that a pull_request,
+// pull_request_target or merge_group event starts, every job that event can
+// run:
 //   - holds packages: write, or write-all, from its own permissions, from the
 //     workflow's, or from the job that calls it when it is a reusable
 //     workflow's job;
@@ -28,6 +29,12 @@
 //     cannot read.
 // A file that cannot be read as the YAML a workflow is written in fails too,
 // so a reader that stopped understanding a file cannot pass by finding nothing.
+//
+// A MERGE QUEUE RUN IS A PULL REQUEST'S (Thornswood #8224). The merge queue on
+// thornswood/engine-changes builds the commit a merge would make before it
+// is on the branch, as a merge_group event, so its jobs are held to the same
+// rules: the commit is the pull request's code, and only the push build of
+// the branch, after the queue has moved it, may write.
 //
 // WHICH JOBS A PULL REQUEST RUNS. All of them, except a job whose `if` can only
 // be true for another event (github.event_name == 'push', or a chain of such
@@ -367,7 +374,7 @@ function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray
 
 // ---- the rule ---------------------------------------------------------------
 
-const PR_EVENTS = ['pull_request', 'pull_request_target'];
+const PR_EVENTS = ['pull_request', 'pull_request_target', 'merge_group'];
 const UPSTREAM = 'skyrim-multiplayer/skymp';
 const SOURCES = 'VCPKG_BINARY_SOURCES';
 
@@ -653,6 +660,10 @@ function plantedFiles() {
       'on: pull_request\nx-perms: &w\n  packages: write\njobs:\n  b:\n    permissions: *w\n' + step }), /holds packages: write/);
     one('pull_request_target counts as a pull request', run({ 'w.yml':
       'on:\n  pull_request_target:\n    types: [opened]\njobs:\n  b:\n    permissions:\n      packages: write\n' + step }), /holds packages: write/);
+    one('merge_group counts as a pull request (Thornswood 8224)', run({ 'w.yml':
+      'on:\n  merge_group:\n    types: [checks_requested]\njobs:\n  b:\n    permissions:\n      packages: write\n' + step }), /holds packages: write/);
+    one('a job a merge_group run can reach does not hide behind the pull request\'s guard', run({ 'w.yml':
+      "on: [push, merge_group]\njobs:\n  b:\n    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n    permissions:\n      packages: write\n" + step }), /holds packages: write/);
     one('a job that takes the repository\'s default token is caught', run({ 'w.yml':
       'on: pull_request\njobs:\n  b:\n' + step }), /repository's default token/);
     one('an if a pull request can meet does not hide the job', run({ 'w.yml':
@@ -696,9 +707,14 @@ function plantedFiles() {
   }
 }
 
-const root = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname, '..', '..');
-realFiles(root);
-plantedFiles();
-console.log('');
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// The YAML reader and the reading of an `if`, for test-merge-queue-runs.js.
+module.exports = { readYaml, triggers, canRun };
+
+if (require.main === module) {
+  const root = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname, '..', '..');
+  realFiles(root);
+  plantedFiles();
+  console.log('');
+  console.log(`${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}

@@ -18,6 +18,7 @@ import { ModelApplyUtils } from "./modelApplyUtils";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
+import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
 export interface ScreenResolution {
@@ -216,7 +217,13 @@ export class FormView {
           if (equalWithoutNames) {
             // Change name inplace
             const refr = ObjectReference.from(Game.getFormEx(this.refrId));
-            refr?.getBaseObject()?.setName(model.appearance.name);
+            // THORNSWOOD (Thornswood #8933): the name goes on the reference
+            // only, which is what the game shows for them. Their base carries
+            // the local character's base id once their tints are applied
+            // (applyTints, setFormIdUnsafe), and a script call reaches a form
+            // by its id, so getBaseObject().setName here renamed the local
+            // character: a tester's own skills page and container tab read
+            // the name of the other person in their party.
             refr?.setDisplayName(model.appearance.name, true);
             // THORNSWOOD (Thornswood #7476): the tag over their head was
             // written with the old name when it was made. The server sends
@@ -340,7 +347,8 @@ export class FormView {
         // the world cleaner picked it at random, so for a moment every kept
         // trader or animal stood twice. Take the placed one when it is there
         // and usable; spawn only when it is not (unloaded, already cleaned, or
-        // a different base, e.g. leveled).
+        // a different base, e.g. leveled). It is switched off in its plugin
+        // until it is taken (Thornswood #8886).
         const adopted = FormView.findKeptPlacedRef(model.refrId, base);
         let adoptedNow = false;
         if (adopted) {
@@ -581,8 +589,15 @@ export class FormView {
     if (placedId <= 0 || placedId >= 0xff000000 || placedId === 0x14) {
       return null;
     }
+    // THORNSWOOD PATCH (Thornswood #8886). A disabled placed reference is
+    // taken too: Thornswood's last plugin switches every kept actor off, so
+    // that this game never draws or runs the plugin's copy on its own (it
+    // stood for a moment until the world cleaner deleted it, and walked its
+    // own schedule into rooms). SpawnProcess moves the taken reference to the
+    // server's position and then switches it on, as it does a spawned one.
+    // A deleted one is gone and is never taken.
     const ac = Actor.from(Game.getFormEx(placedId));
-    if (!ac || ac.getFormID() !== placedId || ac.isDeleted() || ac.isDisabled()) {
+    if (!ac || ac.getFormID() !== placedId || ac.isDeleted()) {
       return null;
     }
     const placedBase = ac.getBaseObject();
@@ -639,6 +654,15 @@ export class FormView {
       ModelApplyUtils.applyModelIsOpen(refr, open);
       this.openSet = open;
       this.openSetOn = this.refrId;
+    }
+    // THORNSWOOD (Thornswood #9062). The lock as the server keeps it, when
+    // this view takes a reference and each time the server says it.
+    const lockNews = model.numLockChanges || 0;
+    if (this.opens && (this.lockSetOn !== this.refrId || this.lockSeen !== lockNews)) {
+      this.lockSetOn = this.refrId;
+      this.lockSeen = lockNews;
+      ModelApplyUtils.applyModelIsLocked(refr, model.refrId || 0, model.isLocked);
+      ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
     }
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
@@ -724,8 +748,18 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone,
-              !model.serverNpcHealth);
+            // A rider attached to a horse already has an engine transform,
+            // and the owner's game drives its own mounted horse locally.
+            let mountedLocally = false;
+            if (model.thornswoodMount || model.thornswoodRider) {
+              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
+                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
+            }
+            if (!mountedLocally) {
+              applyMovement(refr, model.movement, !!model.isMyClone,
+                !model.serverNpcHealth, !!model.serverNpcHealth);
+            }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);
@@ -1136,6 +1170,12 @@ export class FormView {
     return false;
   };
 
+  // THORNSWOOD (Thornswood #8993). Whether this is another person's
+  // character, drawn here with their appearance, and not an NPC.
+  isPersonCopy(): boolean {
+    return !!this.appearanceState.appearance;
+  }
+
   getLocalRefrId(): number {
     return this.refrId;
   }
@@ -1187,6 +1227,10 @@ export class FormView {
   private harvestedSetOn = 0;
   private openSet: boolean | undefined = undefined;
   private openSetOn = 0;
+  // THORNSWOOD (Thornswood #9062). The reference and FormModel.numLockChanges
+  // the lock was last set for.
+  private lockSetOn = 0;
+  private lockSeen = -1;
   private noted = new Set<string>();
   private wasHostedHere = false;
   private static readonly openEveryMs = 133;

@@ -5,7 +5,7 @@
 #include "ExceptionPrinter.h"
 #include "NullPointerException.h"
 #include "PapyrusUpdateWay.h"
-#include "PickpocketPrompt.h"
+#include "PersonBases.h"
 
 #include <RE/B/BSPointerHandle.h>
 #include <RE/N/NiPoint3.h>
@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -207,6 +208,22 @@ void TESModPlatform::MoveRefrToPosition(
   }
 }
 
+// A ferry changes the position of a live player in its currently loaded
+// exterior world. Updating the character controller avoids a door-style
+// teleport and the accompanying ragdoll removal or loading screen.
+bool TESModPlatform::CarryFerryPlayer(IVM*, StackID, RE::StaticFunctionTag*,
+                                     RE::TESWorldSpace* world, float x, float y, float z)
+{
+  auto* player = RE::PlayerCharacter::GetSingleton();
+  if (moveRefrBlocked || !player || !world || player->GetWorldspace() != world ||
+      !player->Is3DLoaded() || player->IsDead() ||
+      !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+  const RE::NiPoint3 position{x, y, z};
+  if (position.GetDistance(player->GetPosition()) > 4096.f) return false;
+  player->SetPosition(position, true);
+  return true;
+}
+
 void TESModPlatform::BlockMoveRefrToPosition(bool blocked)
 {
   moveRefrBlocked = blocked;
@@ -373,10 +390,11 @@ RE::TESNPC* TESModPlatform::CreateNpc(IVM* vm, StackID stackId,
   constexpr uint32_t kAADeleteWhenDoneTestJeremyRegular = 0x0010D13E;
   auto npc = CloneNpc(kAADeleteWhenDoneTestJeremyRegular,
                       AiPackagesMode::ReplaceWithDoNothing);
-  // THORNSWOOD (Thornswood #8331). This is the base of a person's character:
-  // the client makes one here for each appearance (sync/appearance.ts), and
-  // NPCs come from their own records. Only these offer Pickpocket.
-  PickpocketPrompt::AddPersonBase(npc);
+  // THORNSWOOD (Thornswood #8331, #8574). This is the base of a person's
+  // character: the client makes one here for each appearance
+  // (sync/appearance.ts), and NPCs come from their own records. What the
+  // engine does only for people asks PersonBases (no Skyrim combat, #8574).
+  PersonBases::Add(npc);
   return npc;
 }
 
@@ -665,6 +683,7 @@ void TESModPlatform::PushTintMask(RE::BSScript::IVirtualMachine* vm,
 namespace {
 thread_local bool g_worn = false;
 thread_local bool g_wornLeft = false;
+thread_local uint32_t g_owner = 0;
 }
 
 void TESModPlatform::PushWornState(IVM* vm, StackID stackId,
@@ -675,7 +694,39 @@ void TESModPlatform::PushWornState(IVM* vm, StackID stackId,
   g_wornLeft = wornLeft;
 }
 
+// THORNSWOOD (Thornswood #9080). Who the next AddItemEx's item was taken
+// from, as the server names them (Inventory::ExtraData::owner): an NPC or a
+// faction of the load order by its form id, or a person by their character's
+// id. 0 is nobody: the item is not stolen.
+void TESModPlatform::PushOwnerState(IVM* vm, StackID stackId,
+                                    RE::StaticFunctionTag*, int32_t ownerId)
+{
+  g_owner = static_cast<uint32_t>(ownerId);
+}
+
 namespace {
+// The form the game's stolen mark (ExtraOwnership) names for a server owner.
+// An NPC or a faction of the load order is itself. A person has no form in
+// this game, so a faction made here stands for every person: nobody on this
+// game is in it, so the game shows what it marks as stolen, and the mark is
+// all this client needs (the server keeps whose it was). Game thread only.
+RE::TESForm* OwnerFormOf(uint32_t ownerId)
+{
+  if (ownerId == 0) {
+    return nullptr;
+  }
+  if (ownerId < 0xff000000) {
+    auto form = RE::TESForm::LookupByID(ownerId);
+    if (form &&
+        (form->Is(RE::FormType::NPC) || form->Is(RE::FormType::Faction))) {
+      return form;
+    }
+  }
+  static RE::TESFaction* const standIn =
+    TESModPlatform::CreateForm<RE::TESFaction>();
+  return standIn;
+}
+
 RE::ExtraDataList* CreateExtraDataList()
 {
   constexpr size_t kBaseExtraListSizeMax = 24;
@@ -717,8 +768,10 @@ void TESModPlatform::AddItemEx(
   // Consume the next-item flags even when this call is rejected while paused.
   const bool worn = g_worn;
   const bool wornLeft = g_wornLeft;
+  const uint32_t ownerId = g_owner;
   g_worn = false;
   g_wornLeft = false;
+  g_owner = 0;
   auto markType = [](RE::BaseExtraList::PresenceBitfield* presence,
                      uint32_t type, bool bCleared) {
     uint32_t index = (type >> 3);
@@ -777,10 +830,11 @@ void TESModPlatform::AddItemEx(
     if (containerRefr != RE::TESForm::LookupByID<RE::TESObjectREFR>(refrId))
       return;
 
+    RE::TESForm* const owner = OwnerFormOf(ownerId);
     RE::ExtraDataList* extraList = nullptr;
     if (item->formType != RE::FormType::Ammo && (health > 1 || enchantment || chargePercent > 0 ||
         strlen(textDisplayData.data()) > 0 || (soul > 0 && soul <= 5) ||
-        poison)) {
+        poison || owner)) {
       extraList = CreateExtraDataList();
 
       auto extraList_ = reinterpret_cast<void*>(extraList);
@@ -839,6 +893,16 @@ void TESModPlatform::AddItemEx(
         if (extra) {
           ::new (extra) RE::ExtraPoison(poison, poisonCount);
           addExtra(extraList_, static_cast<uint32_t>(RE::ExtraDataType::kPoison),
+                   extra);
+        }
+      }
+
+      if (owner) {
+        auto extra = RE::malloc<RE::ExtraOwnership>();
+        if (extra) {
+          ::new (extra) RE::ExtraOwnership(owner);
+          addExtra(extraList_,
+                   static_cast<uint32_t>(RE::ExtraDataType::kOwnership),
                    extra);
         }
       }
@@ -1213,6 +1277,11 @@ bool TESModPlatform::Register(IVM* vm)
       float, float, float, float>("MoveRefrToPosition", "TESModPlatform",
                                   MoveRefrToPosition));
   vm->BindNativeMethod(
+    new RE::BSScript::NativeFunction<true, decltype(CarryFerryPlayer), bool,
+                                     RE::StaticFunctionTag*, RE::TESWorldSpace*, float, float, float>(
+      "CarryFerryPlayer", "TESModPlatform", CarryFerryPlayer));
+
+  vm->BindNativeMethod(
     new RE::BSScript::NativeFunction<true, decltype(SetWeaponDrawnMode), void,
                                      RE::StaticFunctionTag*, RE::Actor*, int>(
       "SetWeaponDrawnMode", "TESModPlatform", SetWeaponDrawnMode));
@@ -1314,6 +1383,11 @@ bool TESModPlatform::Register(IVM* vm)
     new RE::BSScript::NativeFunction<true, decltype(PushWornState), void,
                                      RE::StaticFunctionTag*, bool, bool>(
       "PushWornState", "TESModPlatform", PushWornState));
+
+  vm->BindNativeMethod(
+    new RE::BSScript::NativeFunction<true, decltype(PushOwnerState), void,
+                                     RE::StaticFunctionTag*, int32_t>(
+      "PushOwnerState", "TESModPlatform", PushOwnerState));
 
   vm->BindNativeMethod(
     new RE::BSScript::NativeFunction<true, decltype(ResetContainer), void,

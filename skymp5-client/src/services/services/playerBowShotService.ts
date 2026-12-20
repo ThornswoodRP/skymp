@@ -58,7 +58,9 @@ export class PlayerBowShotService extends ClientListener {
                 power: e.power,
                 isSunGazing: e.isSunGazing || false
             },
-            reliability: "unreliable"
+            // Thornswood #8993: the server counts the arrows in the air
+            // from these, and places a landed arrow only for one it counted.
+            reliability: "reliable"
         });
     }
 
@@ -102,7 +104,9 @@ export class PlayerBowShotService extends ClientListener {
                 isSunGazing: false,
                 power: 1.0
             },
-            reliability: "unreliable"
+            // Thornswood #8993: the server counts the arrows in the air
+            // from these, and places a landed arrow only for one it counted.
+            reliability: "reliable"
         });
 
         // Fixes race condition when the server removes an item faster than local crossbow does that: -1 total

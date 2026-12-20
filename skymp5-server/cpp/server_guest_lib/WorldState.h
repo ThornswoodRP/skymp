@@ -1,7 +1,10 @@
 #pragma once
 #include "ConditionsEvaluator.h" // ConditionsEvaluatorSettings
+#include "EquipmentBaseOverrides.h"
+#include "RuntimeCrafting.h"
 #include "FormIndex.h"
 #include "Grid.h"
+#include "GameClock.h"
 #include "GridElement.h"
 class MerchantTransferController;
 #include "MpChangeForms.h"
@@ -85,6 +88,9 @@ public:
   uint32_t FindFurniturePlacement(uint32_t baseId,
                                   const std::string& marker) const;
 
+  uint32_t FindFerryDeck(uint32_t baseId, const std::string& marker) const;
+  void CleanupFerryDecks(const std::string& markerPrefix);
+
   void LoadChangeForm(const MpChangeForm& changeForm,
                       const FormCallbacks& callbacks);
 
@@ -133,6 +139,13 @@ public:
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;
   const std::vector<uint32_t>* GetSpellcastingRobes() const;
+  // THORNSWOOD (Thornswood #9063). The float game setting (GMST) named
+  // editorId, case ignored, as the load order sets it: the last plugin that
+  // has it wins, as in the game. gameDefault, the value the game itself
+  // starts with, when no plugin has it (Skyrim.esm leaves fArmorRatingPCBase,
+  // fPlayerMaxResistance, the bash minimums and most difficulty multipliers
+  // to the game).
+  float GetGameSetting(std::string_view editorId, float gameDefault) const;
 
   template <typename T>
   Viet::Promise<Viet::Void> SetTimer(T&& duration,
@@ -171,6 +184,11 @@ public:
 
   // No loading version of LookupFormById
   const std::shared_ptr<MpForm>& LookupFormByIdNoLoad(uint32_t formId);
+
+  // THORNSWOOD (Thornswood #9062). The saved change form of a plugin's
+  // reference that has not been made yet (it is applied when the reference
+  // is loaded), or null. Read without loading the reference.
+  const MpChangeForm* FindDeferredChangeForm(uint32_t formId) const;
 
   // eventActor (Thornswood #8192): the person the event happens for when
   // its arguments don't name one. The event also reaches the scripts of the
@@ -212,6 +230,7 @@ public:
   // THORNSWOOD (Thornswood #8376). The game's global variables, which
   // scripts and conditions share. Needs espm.
   GlobalVariables& GetGlobalVariables();
+  GameClock::RealmClock gameClock;
 
   // THORNSWOOD (Thornswood #8376). How many actors of this base are dead:
   // the ones loaded, and the placed ones not loaded by their saved state, or
@@ -260,6 +279,14 @@ public:
   };
   size_t PrepareNpcLoad();
   void SetNpcPlacementExclusions(const std::vector<uint32_t>& ids);
+
+  // THORNSWOOD (Thornswood #8886). Placed actors the gamemode keeps, which
+  // its last plugin switches off (Initially Disabled) so that no person's
+  // own game draws or runs the plugin's copy before the server's copy takes
+  // that reference over. The server makes these as if the flag were not
+  // there; every other initially disabled reference is still never made.
+  // The whole list is checked before it replaces the last one.
+  void SetServerMadeNpcPlacements(const std::vector<uint32_t>& ids);
   std::vector<uint32_t> GetLoadedNpcIds() const;
 
   // See LookupFormById comment
@@ -351,11 +378,26 @@ public:
   bool HasEspm() const;
   bool IsLoadedRace(uint32_t raceId) const;
   espm::CompressedFieldsCache& GetEspmCache();
+  // THORNSWOOD (Thornswood #8935). The bottom of the world at pos in
+  // cellOrWorld (WorldGround.h): nothing without plugins or ground there.
+  std::optional<float> LowestGround(uint32_t cellOrWorld,
+                                    const NiPoint3& pos);
+  // Reads that ground from the plugins now instead of on the first question.
+  void ReadWorldGround();
+  std::optional<float> WaterDepth(uint32_t cellOrWorld, const NiPoint3& pos);
   IScriptStorage* GetScriptStorage() const;
+  // THORNSWOOD (Thornswood #9060). True the first time this world is asked
+  // about a script the script storage does not have, by name, case blind;
+  // false every time after. A reference asks on every load, so the warning
+  // that names a missing script is said once per name, not once per load.
+  bool FirstAskForMissingScript(const std::string& scriptName);
   VirtualMachine& GetPapyrusVm();
   const std::set<uint32_t>& GetActorsByProfileId(int32_t profileId) const;
   const std::set<uint32_t>& GetActorsByPrivateIndexedProperty(
     const std::string& privateIndexedPropertyMapKey) const;
+  // Designer projection uses a UUID index that can outlive deleted forms.
+  // Resolve only the actual current dynamic object for each matching entry.
+  std::vector<uint32_t> FindCellDesignObjects(const std::string& uuidJson);
   std::string MakePrivateIndexedPropertyMapKey(
     const std::string& propertyName,
     const std::string& propertyValueStringified);
@@ -487,6 +529,52 @@ public:
 
   ConditionsEvaluatorSettings conditionsEvaluatorSettings;
   ConditionFunctionMap conditionFunctionMap;
+
+  // THORNSWOOD (the Server Mechanics package's admin panels). Runtime
+  // values the gamemode sets from its saved settings: a spell's base damage
+  // by spell id, a weapon's or an arrow's base damage by form id, and the
+  // recipe editor's recipes by COBJ id. The plugins are never changed; each
+  // replaces the record's own number where the damage formula and the craft
+  // read it (TES5DamageFormula, CraftService), and is set whole each time.
+  std::unordered_map<uint32_t, float> spellDamageOverrides;
+  EquipmentBaseOverrides equipmentBaseOverrides;
+  RuntimeCrafting runtimeCrafting;
+
+  // Staff-level percentages multiply the existing damage formula exactly
+  // once. Native difficulty, resistances, equipment, tiers and perks remain.
+  struct CombatRuleOverrides
+  {
+    float playerToPlayer = 100.f;
+    float playerToNpc = 100.f;
+    float npcToPlayer = 100.f;
+    float sneakAttack = 100.f;
+  };
+  const CombatRuleOverrides& GetCombatRuleOverrides() const;
+  void SetCombatRuleOverrides(const CombatRuleOverrides& values);
+  float CombatDirectionMultiplier(const MpActor& aggressor, const MpActor& target) const;
+  // Absolute base values for the Player NPC only. A missing field uses
+  // the race record; zero is a valid regeneration rate. Race 0 denotes
+  // the realm-wide defaults, with race-specific values taking precedence.
+  // Carry weight and speed are applied by the owner to its native AVs;
+  // their defaults are the game settings, rather than RACE DATA pools.
+  using PlayerBaseFields = std::map<espm::ActorValue, float>;
+  using PlayerBaseOverrides = std::map<uint32_t, PlayerBaseFields>;
+  const PlayerBaseOverrides& GetPlayerBaseOverrides() const;
+  PlayerBaseFields PlayerBaseFieldsFor(uint32_t raceId) const;
+  bool IsPlayableRace(uint32_t raceId);
+  void ReplacePlayerBaseOverrides(PlayerBaseOverrides values);
+
+  // THORNSWOOD (the package's persistence fences). A fence asks for a save
+  // of 1 to 64 references now and says when the save batch that carries all
+  // of them has been acknowledged by storage. Begin throws when the storage
+  // cannot say a save is durable; Poll is false while waiting, true once
+  // every reference's save is acknowledged, and throws once the fence is
+  // invalidated (the world cleared, or one of its ids reused). Cancel only
+  // stops tracking.
+  bool SupportsPersistenceFences() const;
+  uint32_t BeginPersistenceFence(const std::vector<uint32_t>& formIds);
+  bool PollPersistenceFence(uint32_t ticket) const;
+  void CancelPersistenceFence(uint32_t ticket);
   std::vector<GameModeEvent*> currentGameModeEventsStack;
 
 private:
@@ -499,13 +587,18 @@ private:
   // (forms, the deferred ChangeForms, the attach failures) calls it
   // (Thornswood #8316).
   void ForgetAllFormsOf(uint32_t formId);
+  // askedById: something asked for this one reference by its id
+  // (LookupFormById), not the cell streaming in around a person. Only then,
+  // or when it has a saved change form, is a reference placed initially
+  // disabled made, and it starts disabled (Thornswood #8917).
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,
-                        std::stringstream* optionalOutTrace = nullptr);
+                        std::stringstream* optionalOutTrace = nullptr,
+                        bool askedById = false);
 
-  bool LoadForm(uint32_t formId,
-                std::stringstream* optionalOutTrace = nullptr);
+  bool LoadForm(uint32_t formId, std::stringstream* optionalOutTrace = nullptr,
+                bool askedById = false);
   void TickSaveStorage(const std::chrono::system_clock::time_point& now);
   void TickSaveStorageImpl(const std::chrono::system_clock::time_point& now);
   void CheckSaveCompletionProgress() const;
@@ -526,6 +619,8 @@ private:
     std::map<int16_t, std::map<int16_t, bool>> loadedChunks;
   };
 
+  CombatRuleOverrides combatRuleOverrides;
+  PlayerBaseOverrides playerBaseOverrides;
   std::unordered_map<uint32_t, std::shared_ptr<MpForm>> forms;
   std::unordered_map<std::string, size_t> loadOrderMap;
   std::unordered_map<uint32_t, GridInfo> grids;

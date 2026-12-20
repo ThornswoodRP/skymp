@@ -15,6 +15,7 @@ public:
   Napi::Value NativeObjectToJsObject(Napi::Env env,
                                      const CallNative::ObjectPtr& obj);
   CallNative::AnySafe JsValueToNativeValue(const Napi::Value& v);
+  CallNative::AnySafe JsArrayToNativeValue(const Napi::Array& arr);
   Napi::Value NativeValueToJsValue(Napi::Env env,
                                    const CallNative::AnySafe& v);
 

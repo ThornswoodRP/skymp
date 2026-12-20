@@ -33,7 +33,7 @@ struct Value
 };
 
 // The functions an entry's data can use (PERK DATA's second byte).
-enum Function : uint8_t
+enum EntryFunction : uint8_t
 {
   kSetValue = 1,
   kAddValue = 2,
@@ -46,21 +46,7 @@ enum Function : uint8_t
 };
 
 // The condition functions (CTDA's function index) these entry points use.
-enum ConditionFunction : uint16_t
-{
-  kGetActorValue = 14,
-  kGetInFaction = 71,
-  kGetIsID = 72,
-  kGetLevel = 80,
-  kHasPerk = 448,
-  kHasKeyword = 560,
-  kGetEquippedItemType = 597,
-  kGetActorValuePercent = 640,
-  kWornHasKeyword = 682,
-  kEPMagicSpellHasKeyword = 693,
-  kEPMagicSpellHasSkill = 696,
-  kIsAttackType = 697,
-};
+using enum CTDA::Function;
 
 bool Contains(const std::vector<uint32_t>& ids, uint32_t id)
 {
@@ -352,25 +338,6 @@ Value CallOnForm(WorldState* worldState, const ConditionRecord& condition,
              " on a weapon or spell tab is not answered" };
 }
 
-bool Compare(float a, CTDA::Operator op, float b)
-{
-  switch (op) {
-    case CTDA::Operator::EqualTo:
-      return a == b;
-    case CTDA::Operator::NotEqualTo:
-      return a != b;
-    case CTDA::Operator::GreaterThen:
-      return a > b;
-    case CTDA::Operator::GreaterThenOrEqualTo:
-      return a >= b;
-    case CTDA::Operator::LessThen:
-      return a < b;
-    case CTDA::Operator::LessThenOrEqualTo:
-      return a <= b;
-  }
-  return false;
-}
-
 struct Answer
 {
   Holds holds = Holds::kYes;
@@ -400,7 +367,7 @@ Answer One(WorldState* worldState, const ConditionRecord& condition,
   if (!value.value) {
     return { Holds::kUnknown, value.why };
   }
-  return { Compare(*value.value, condition.ctda.GetOperator(),
+  return { CTDA::Compare(*value.value, condition.ctda.GetOperator(),
                    condition.ctda.comparisonValue)
              ? Holds::kYes
              : Holds::kNo };
