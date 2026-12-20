@@ -56,7 +56,12 @@ check('it is registered on mpClientPlugin as worldEntered',
 // 2
 const typed = (text) => /interface MpClientPlugin \{[\s\S]*?\n  worldEntered\(\): void\n[\s\S]*?\}/.test(text);
 check('the client has its type', typed(types));
-check('and so do the definitions its build compiles against', typed(definitions));
+check('and so do the definitions the platform is built from', typed(definitions));
+// The client compiles against the published platform types, so a call the
+// fork adds is declared where the client declares the fork's others.
+const listener = read('skymp5-client', 'src', 'services', 'services', 'clientListener.ts');
+check('and the client declares it beside the fork\'s other calls',
+  /declare module "skyrimPlatform" \{[\s\S]*?interface MpClientPlugin \{\s*worldEntered\(\): void;\s*\}/.test(listener));
 
 // 3
 const calls = service.split('mpClientPlugin.worldEntered()').length - 1;
