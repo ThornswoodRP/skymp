@@ -58,15 +58,15 @@ TEST_CASE("Player base overrides are realm scoped, partial and reversible",
   face.raceId = nord;
   actor.SetAppearance(&face);
   actor.SetPercentages({0.25f, 0.5f, 0.75f});
-  w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 180}, {AV::HealRate, 0}}},
-                                {nord, {{AV::Health, 220}, {AV::StaminaRate, 6}}}});
+  w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 180.f}, {AV::HealRate, 0.f}}},
+                                {nord, {{AV::Health, 220.f}, {AV::StaminaRate, 6.f}}}});
   CHECK(actor.GetMaximumValues().health == 220.f);
   CHECK(actor.GetActorValues().healRate == 0.f);
   CHECK(actor.GetActorValues().staminaRate == 6.f);
   CHECK(actor.GetActorValues().healthPercentage == 0.25f);
   CHECK(actor.GetActorValues().magickaPercentage == 0.5f);
   CHECK(actor.GetActorValues().staminaPercentage == 0.75f);
-  actor.SetGamemodeValueAdds({{AV::Health, 10}, {AV::Stamina, 12}});
+  actor.SetGamemodeValueAdds({{AV::Health, 10.f}, {AV::Stamina, 12.f}});
   CHECK(actor.GetMaximumValues().health == 230.f);
   CHECK(actor.GetMaximumValues().stamina == original.stamina + 12.f);
   actor.SetGamemodeValueAdds({});
@@ -74,10 +74,10 @@ TEST_CASE("Player base overrides are realm scoped, partial and reversible",
   CHECK(GetBaseActorValues(&w, 0x7, nord, {}, false).ToTuple() == original.ToTuple());
   CHECK(GetBaseActorValues(&w, npc, khajiit, {}).ToTuple() == npcBefore.ToTuple());
 
-  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 50}}},
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 50.f}}},
                                                 {nord, {{AV::HealRate, -0.1f}}}}));
-  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0x7, {{AV::Health, 50}}}}));
-  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, 50}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0x7, {{AV::Health, 50.f}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, 50.f}}}}));
   CHECK(actor.GetMaximumValues().health == 220.f);
   CHECK(actor.GetActorValues().healRate == 0.f);
 
