@@ -67,13 +67,23 @@ export class DetachedObservationRenderer {
         this.phase="restoring";this.since=Date.now();globals.__thornswoodObservationStage="restoring";
     }
     restored(session:string):void {
-        if(this.phase!=="restoring"||session!==this.session||globals.__thornswoodObservationOwnerReady!==true)return;
+        if(this.phase!=="restoring"||session!==this.session||globals.__thornswoodObservationOwnerReady!==true||!this.readySent)return;
         this.finish();
     }
     update():boolean {
         if(!this.active()||globals.__thornswoodObservationStage==="failed")return true;
         try {
-            if(this.loadInFlight){if(Date.now()-this.since>30000)this.closePending=true;return true;}
+            if(this.loadInFlight){
+                if(Date.now()-this.since>30000){
+                    this.closePending=true;
+                    if(!this.sp.Ui.isMenuOpen("Loading Menu")){
+                        // A returned update with no matching load event must
+                        // never admit gameplay in an unidentified world.
+                        this.loadInFlight=false;this.failClosed();return false;
+                    }
+                }
+                return true;
+            }
             if(this.phase==="waiting"||this.phase==="restoring"){
                 if(this.interrupted||this.disconnected||Date.now()-this.since>145000){this.failClosed();return false;}
                 if(this.phase==="restoring"&&globals.__thornswoodObservationOwnerReady===true&&!this.readySent){
