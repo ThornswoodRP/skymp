@@ -100,8 +100,12 @@ public:
 
   void Send(Networking::PacketData data, size_t length, bool reliable) override
   {
+    // Thornswood #8550. Reliable messages reach the server in the order they
+    // were sent, as the server's own do (Server::Send). RELIABLE alone let a
+    // resent packet arrive after a later one: a short cast's stop could reach
+    // the server, and every neighbour, before its start, which then ran on.
     peer->Send(reinterpret_cast<const char*>(data), length, MEDIUM_PRIORITY,
-               reliable ? RELIABLE : UNRELIABLE, 0, serverGuid, false);
+               reliable ? RELIABLE_ORDERED : UNRELIABLE, 0, serverGuid, false);
   }
 
   void Tick(OnPacket onPacket, void* state) override

@@ -74,6 +74,9 @@ struct Heard
   // What the neighbour got: -1 for no cast at all, 0 for a cast with no
   // durationMult, otherwise its durationMult.
   float neighbourMult = -1.f;
+  // Whether every cast the neighbour got was sent reliably (Thornswood
+  // #8550).
+  bool neighbourReliable = true;
 };
 
 // The stored face of both characters. GetPartOne reads Skyrim.esm, so the
@@ -130,6 +133,7 @@ Heard Cast(float listenerMult, std::optional<float> asked,
     if (m.userId != 1 || m.j["t"] != MsgType::SpellCast) {
       continue;
     }
+    heard.neighbourReliable = heard.neighbourReliable && m.reliable;
     auto& data = m.j["data"];
     heard.neighbourMult =
       data.contains("durationMult") && !data["durationMult"].is_null()
@@ -180,6 +184,19 @@ TEST_CASE("An interrupted cast asks nobody and carries no duration",
   auto heard = Cast(2.f, 2.f, true);
   REQUIRE(heard.casts == 0);
   REQUIRE(heard.neighbourMult == 0.f);
+}
+
+TEST_CASE("A cast and its stop reach the neighbours reliably",
+          "[SpellCastDuration]")
+{
+  // Thornswood #8550. Each is sent once: a dropped stop left Flames running
+  // on the neighbour's screen after the caster let go.
+  auto cast = Cast(0.f, 1.f);
+  REQUIRE(cast.neighbourMult == 1.f);
+  REQUIRE(cast.neighbourReliable);
+  auto stop = Cast(0.f, 1.f, true);
+  REQUIRE(stop.neighbourMult == 0.f);
+  REQUIRE(stop.neighbourReliable);
 }
 
 TEST_CASE("A duration answer that is not a number is the game's own",
