@@ -136,6 +136,24 @@ TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
   CHECK(staged.GetAngle() == NiPoint3(0, 0, 90));
   recovered.worldState.CleanupFerryDecks("12345678-1234-1234-1234-123456789a");
   CHECK(recovered.worldState.FindFerryDeck(base, marker) == 0);
+
+  constexpr auto otherMarker = "92345678-1234-1234-1234-123456789abc";
+  auto otherSaved = saved;
+  otherSaved.formDesc = FormDesc::FromFormId(0xff008001, recovered.worldState.espmFiles);
+  otherSaved.isDisabled = false;
+  otherSaved.dynamicFields.SetValueDump(MpObjectReference::kFerryDeckMarker,
+    nlohmann::json(otherMarker).dump());
+  recovered.worldState.LoadChangeForm(otherSaved, recovered.CreateFormCallbacks());
+  auto unmarked = otherSaved;
+  unmarked.formDesc = FormDesc::FromFormId(0xff008002, recovered.worldState.espmFiles);
+  unmarked.dynamicFields.SetValueDump(MpObjectReference::kFerryDeckMarker, "null");
+  recovered.worldState.LoadChangeForm(unmarked, recovered.CreateFormCallbacks());
+  auto& staticFurniture = recovered.worldState.GetFormAt<MpObjectReference>(0xff008002);
+  CHECK(recovered.worldState.FindFerryDeck(base, otherMarker) == 0xff008001);
+  recovered.worldState.CleanupFerryDecks("");
+  CHECK(recovered.worldState.FindFerryDeck(base, otherMarker) == 0);
+  CHECK_FALSE(staticFurniture.IsDeleted());
+  CHECK_FALSE(staticFurniture.IsDisabled());
 }
 
 TEST_CASE("AddForm failures", "[WorldState]")

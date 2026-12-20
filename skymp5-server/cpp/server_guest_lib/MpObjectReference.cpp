@@ -272,7 +272,7 @@ void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
 
 void MpObjectReference::PrepareFerryDeck(const std::string& marker)
 {
-  if (GetParent() || AsActor() || GetBaseType() != "STAT" || marker.empty() ||
+  if (GetParent() || AsActor() || GetBaseType() != "STAT" || !FerryDeckPose::ValidMarker(marker) ||
       !FerryDeckPose::ValidPosition(GetPos()) || GetAngle().x != 0 ||
       GetAngle().y != 0 || !FerryDeckPose::ValidYaw(GetAngle().z)) {
     throw std::invalid_argument("Invalid ferry deck placement");
@@ -286,7 +286,7 @@ void MpObjectReference::PrepareFerryDeck(const std::string& marker)
 
 bool MpObjectReference::IsFerryDeck(const std::string& marker) const
 {
-  return !marker.empty() && !IsEspmForm() && !AsActor() && !IsDeleted() &&
+  return FerryDeckPose::ValidMarker(marker) && !IsEspmForm() && !AsActor() && !IsDeleted() &&
     GetBaseType() == "STAT" &&
     GetDynamicFields().GetValueDump(kFerryDeckMarker) == nlohmann::json(marker).dump();
 }

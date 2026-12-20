@@ -3,11 +3,23 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <string_view>
 
 // An upright exterior deck uses Skyrim's clockwise yaw (+Y is forward).
 // This computes an authoritative deck-relative passenger position without
 // moving an actor, loading cells, or asking the client to supply the boat pose.
 namespace FerryDeckPose {
+inline bool ValidMarker(std::string_view marker)
+{
+  if (marker.size() != 36) return false;
+  for (std::size_t i = 0; i < marker.size(); ++i) {
+    const bool separator = i == 8 || i == 13 || i == 18 || i == 23;
+    const auto c = marker[i];
+    if (separator ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+      return false;
+  }
+  return true;
+}
 inline bool ValidPosition(const NiPoint3& pos)
 {
   // Leave a margin around the signed 16-bit exterior cell-grid limits.

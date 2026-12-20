@@ -414,6 +414,11 @@ void PartOne::AttachSaveStorage(
     }
   });
 
+  // Every active sailing has a durable ticket. The simulation recreates
+  // its vessel when passengers return after a restart. Retire the saved
+  // transient decks before accepting connections, including empty voyages.
+  worldState.CleanupFerryDecks("");
+
   auto end = std::chrono::steady_clock::now();
   auto duration =
     std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
