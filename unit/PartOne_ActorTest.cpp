@@ -456,7 +456,7 @@ TEST_CASE("Detached observation restores the same owner without changing gamepla
   appearance.name="Private Character Name";
   for(unsigned i=0;i<2;++i){
     DoConnect(partOne,i);
-    partOne.CreateActor(ownerId+i,{float(20+i*10),30.f,40.f},180.f,i?0x3c:0x800,i+1);
+    partOne.CreateActor(ownerId+i,{float(20+i*10),30.f,40.f},180.f,i?0x3c:0xff000800,i+1);
     partOne.SetUserActor(i,ownerId+i);
     partOne.worldState.GetFormAt<MpActor>(ownerId+i).SetAppearance(&appearance);
   }
