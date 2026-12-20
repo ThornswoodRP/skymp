@@ -144,6 +144,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("moveFerryDeck", &ScampServer::MoveFerryDeck),
       InstanceMethod("carryFerryPassengers", &ScampServer::CarryFerryPassengers),
       InstanceMethod("retireFerryDeck", &ScampServer::RetireFerryDeck),
+      InstanceMethod("cleanupFerryDecks", &ScampServer::CleanupFerryDecks),
       InstanceMethod("projectFerryPassenger", &ScampServer::ProjectFerryPassenger),
       InstanceMethod("placeDisabledFurniture",
                      &ScampServer::PlaceDisabledFurniture),
@@ -2120,6 +2121,18 @@ Napi::Value ScampServer::RetireFerryDeck(const Napi::CallbackInfo& info)
     if (!deck.IsFerryDeck(marker)) throw std::invalid_argument("Invalid ferry deck identity");
     deck.Disable();
     deck.Delete();
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::CleanupFerryDecks(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto prefix = NapiHelper::ExtractString(info[0], "markerPrefix", "0123456789abcdef-", {34,34});
+    FurniturePlacementMarker(Napi::String::New(info.Env(), prefix + "00"));
+    partOne->worldState.CleanupFerryDecks(prefix);
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());

@@ -615,6 +615,25 @@ uint32_t WorldState::FindFerryDeck(uint32_t baseId,
   return found;
 }
 
+void WorldState::CleanupFerryDecks(const std::string& markerPrefix)
+{
+  std::vector<std::shared_ptr<MpForm>> expired;
+  for (const auto& [id, form] : forms) {
+    auto* ref = form->AsObjectReference();
+    if (!ref || ref->IsDeleted()) continue;
+    const auto value = nlohmann::json::parse(ref->GetDynamicFields().GetValueDump(
+      MpObjectReference::kFerryDeckMarker), nullptr, false);
+    if (!value.is_string()) continue;
+    const auto marker = value.get<std::string>();
+    if (marker.starts_with(markerPrefix) && ref->IsFerryDeck(marker)) expired.push_back(form);
+  }
+  for (const auto& form : expired) {
+    auto* ref = form->AsObjectReference();
+    ref->Disable();
+    ref->Delete();
+  }
+}
+
 void WorldState::EnsureTickAllowed() const
 {
   if (pImpl->completionPhase != Impl::CompletionPhase::Active) {

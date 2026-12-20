@@ -89,6 +89,7 @@ public:
                                   const std::string& marker) const;
 
   uint32_t FindFerryDeck(uint32_t baseId, const std::string& marker) const;
+  void CleanupFerryDecks(const std::string& markerPrefix);
 
   void LoadChangeForm(const MpChangeForm& changeForm,
                       const FormCallbacks& callbacks);

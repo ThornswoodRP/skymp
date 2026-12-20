@@ -134,6 +134,8 @@ TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
   CHECK(staged.IsFerryDeck(marker));
   CHECK(staged.GetPos() == NiPoint3(100, 200, 30));
   CHECK(staged.GetAngle() == NiPoint3(0, 0, 90));
+  recovered.worldState.CleanupFerryDecks("12345678-1234-1234-1234-123456789a");
+  CHECK(recovered.worldState.FindFerryDeck(base, marker) == 0);
 }
 
 TEST_CASE("AddForm failures", "[WorldState]")

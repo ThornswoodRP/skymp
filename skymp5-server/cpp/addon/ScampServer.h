@@ -90,6 +90,7 @@ public:
   Napi::Value MoveFerryDeck(const Napi::CallbackInfo& info);
   Napi::Value CarryFerryPassengers(const Napi::CallbackInfo& info);
   Napi::Value RetireFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value CleanupFerryDecks(const Napi::CallbackInfo& info);
   Napi::Value ProjectFerryPassenger(const Napi::CallbackInfo& info);
   Napi::Value LookupEspmRecordById(const Napi::CallbackInfo& info);
   Napi::Value GetNeighborsByPosition(const Napi::CallbackInfo& info);

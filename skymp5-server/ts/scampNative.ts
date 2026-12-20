@@ -152,6 +152,7 @@ export interface ScampServer {
     minLocal: [number, number, number], maxLocal: [number, number, number],
     passengers: { actorId: number; runtimeIdentity: string }[]): number[];
   retireFerryDeck(deckId: number, marker: string): void;
+  cleanupFerryDecks(markerPrefix: string): void;
   projectFerryPassenger(deckId: number, marker: string, actorId: number,
     runtimeIdentity: string, position: [number, number, number], yaw: number,
     minLocal: [number, number, number], maxLocal: [number, number, number]): [number, number, number] | null;
