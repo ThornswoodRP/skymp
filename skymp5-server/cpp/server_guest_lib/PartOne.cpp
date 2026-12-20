@@ -107,6 +107,8 @@ struct PartOne::Impl
     std::string session;
     uint32_t frame = 0;
     std::chrono::steady_clock::time_point expires, nextFrame;
+    FormDesc ownerWorld;
+    NiPoint3 ownerPos;
   };
   std::map<Networking::UserId, Observation> observations;
   uint64_t observationSerial = 0;
@@ -359,7 +361,9 @@ bool CanObserve(const MpActor* owner, const MpActor* target)
 {
   return owner && target && owner != target && owner->GetProfileId() > 0 &&
     target->GetProfileId() > 0 && !owner->IsDead() && !target->IsDead() &&
-    !owner->IsDisabled() && PublicForObservation(*target);
+    !owner->IsDisabled() && PublicForObservation(*target) &&
+    owner->GetCellOrWorld() == target->GetCellOrWorld() &&
+    std::find(target->GetActorListeners().begin(), target->GetActorListeners().end(), owner) != target->GetActorListeners().end();
 }
 }
 
@@ -375,7 +379,8 @@ bool PartOne::BeginObservation(Networking::UserId userId, uint32_t targetActor)
   const auto now = std::chrono::steady_clock::now();
   const auto session = std::to_string(++pImpl->observationSerial);
   pImpl->observations.emplace(userId, Impl::Observation{owner->GetFormId(),targetActor,
-    owner->GetRuntimeIdentity(),target->GetRuntimeIdentity(),session,0,now+kObservationLease,now});
+    owner->GetRuntimeIdentity(),target->GetRuntimeIdentity(),session,0,now+kObservationLease,now,
+    owner->GetCellOrWorld(),owner->GetPos()});
   try {
     SendCustomPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationStart"},
       {"session",session},{"target",targetActor}}.dump());
@@ -398,7 +403,7 @@ bool PartOne::RenewObservation(Networking::UserId userId, uint32_t targetActor)
   auto* target = targetRef ? targetRef->AsActor() : nullptr;
   if (!CanObserve(owner,target) || owner->GetFormId()!=row.owner ||
       owner->GetRuntimeIdentity()!=row.ownerRuntime || target->GetRuntimeIdentity()!=row.targetRuntime ||
-      !serverState.IsConnected(serverState.UserByActor(target))) return false;
+      !serverState.IsConnected(serverState.UserByActor(target)) || owner->GetCellOrWorld()!=row.ownerWorld || owner->GetPos()!=row.ownerPos) return false;
   row.expires=std::chrono::steady_clock::now()+kObservationLease;
   return true;
 }
@@ -416,6 +421,18 @@ bool PartOne::EndObservation(Networking::UserId userId)
   return true;
 }
 
+bool PartOne::IsObserving(Networking::UserId userId) const
+{
+  return pImpl->observations.count(userId) != 0;
+}
+
+bool PartOne::CloseObservationFromClient(Networking::UserId userId, std::string_view session)
+{
+  auto it = pImpl->observations.find(userId);
+  if (it == pImpl->observations.end() || it->second.session != session) return false;
+  return EndObservation(userId);
+}
+
 void PartOne::TickObservations()
 {
   const auto now = std::chrono::steady_clock::now();
@@ -427,7 +444,8 @@ void PartOne::TickObservations()
     auto targetRef=worldState.LookupFormById(row.target);
     auto* target=targetRef?targetRef->AsActor():nullptr;
     if (!CanObserve(owner,target) || owner->GetFormId()!=row.owner || owner->GetRuntimeIdentity()!=row.ownerRuntime ||
-        target->GetRuntimeIdentity()!=row.targetRuntime || !serverState.IsConnected(serverState.UserByActor(target))) {
+        target->GetRuntimeIdentity()!=row.targetRuntime || !serverState.IsConnected(serverState.UserByActor(target)) ||
+        owner->GetCellOrWorld()!=row.ownerWorld || owner->GetPos()!=row.ownerPos) {
       ended.push_back(userId);continue;
     }
     if(now<row.nextFrame)continue;
@@ -446,7 +464,8 @@ void PartOne::TickObservations()
     std::vector<MpActor*> candidates;
     for(auto* ref:nearby){
       auto* actor=ref->AsActor();
-      if(actor&&actor!=owner&&actor!=target&&PublicForObservation(*actor)){
+      if(actor&&actor!=owner&&actor!=target&&PublicForObservation(*actor)&&
+         std::find(actor->GetActorListeners().begin(),actor->GetActorListeners().end(),owner)!=actor->GetActorListeners().end()){
         const auto& at=actor->GetPos();
         if(std::isfinite(at.x)&&std::isfinite(at.y)&&std::isfinite(at.z))candidates.push_back(actor);
       }
@@ -1275,6 +1294,24 @@ void PartOne::HandleMessagePacket(Networking::UserId userId,
     return;
   }
 
+  // The authorized camera does not participate in gameplay. Only its own
+  // exact close receipt is processed until the server releases the lease.
+  if (IsObserving(userId)) {
+    // Malformed or overly large client packets cannot release the observer.
+    if (!length || length > 32768) return;
+    try {
+      auto decoded = GetMessageSerializerInstance().Deserialize(data, length);
+      if (decoded && decoded->msgType == MsgType::CustomPacket) {
+        auto* custom = static_cast<CustomPacketMessage*>(decoded->message.get());
+        auto packet = nlohmann::json::parse(custom->contentJsonDump, nullptr, false);
+        if (packet.is_object() && packet.contains("customPacketType") &&
+            packet["customPacketType"] == "thornswoodObservationClosed" &&
+            packet.contains("session") && packet["session"].is_string())
+          CloseObservationFromClient(userId, packet["session"].get<std::string>());
+      }
+    } catch (const std::exception&) { /* the lease still owns this connection */ }
+    return;
+  }
   pImpl->packetParser->TransformPacketIntoAction(userId, data, length,
                                                  *pImpl->actionListener);
 }

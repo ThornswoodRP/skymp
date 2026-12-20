@@ -111,11 +111,13 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
     } break;
     case SKSE::MessagingInterface::kNewGame:
       CameraApi::ClearCharacterPortrait(false);
+      CameraApi::ClearLoadedObservation(false);
       GameplayMenuUnpaused::WorldLoaded(true);
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
       CameraApi::ClearCharacterPortrait(false);
+      CameraApi::ClearLoadedObservation(false);
       GameplayMenuUnpaused::WorldLoading();
       SendSimpleEventOnTick("preLoadGame");
       break;

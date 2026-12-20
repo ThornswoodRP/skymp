@@ -129,7 +129,7 @@ const main = () => {
       new EquipmentBalanceService(sp, controller),
       new CraftingEditorService(sp, controller),
       new DungeonValidationService(sp, controller),
-      new ObservationService(controller)
+      new ObservationService(sp, controller)
     ];
     SpApiInteractor.setup(listeners);
   } catch (e) {

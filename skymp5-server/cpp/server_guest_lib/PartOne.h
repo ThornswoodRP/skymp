@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include <save_storages/ISaveStorage.h>
 #include <set>
+#include <string_view>
 #include <simdjson.h>
 #include <spdlog/logger.h>
 
@@ -87,6 +88,8 @@ public:
   bool BeginObservation(Networking::UserId userId, uint32_t targetActor);
   bool RenewObservation(Networking::UserId userId, uint32_t targetActor);
   bool EndObservation(Networking::UserId userId);
+  bool IsObserving(Networking::UserId userId) const;
+  bool CloseObservationFromClient(Networking::UserId userId, std::string_view session);
 
   std::string GetActorName(uint32_t actorFormId);
   NiPoint3 GetActorPos(uint32_t actorFormId);

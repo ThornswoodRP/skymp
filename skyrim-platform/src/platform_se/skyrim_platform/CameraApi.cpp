@@ -2,6 +2,7 @@
 #include "CameraFov.h"
 #include "BrowserApi.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <optional>
@@ -84,6 +85,7 @@ Napi::Value CameraApi::SetCameraFov(const Napi::CallbackInfo& info)
 }
 
 namespace {
+bool loadedObservationActive();
 using Clock = std::chrono::steady_clock;
 constexpr float kPi = 3.14159265358979323846f;
 struct PortraitSnapshot
@@ -170,6 +172,7 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
     ClearCharacterPortrait();
     return answer("closed");
   }
+  if (loadedObservationActive()) return answer("unavailable");
   const auto yaw = NapiHelper::ExtractDouble(info[0], "angle");
   if (!std::isfinite(yaw) || std::abs(yaw) > 2.0 * kPi) {
     ClearCharacterPortrait();
@@ -239,4 +242,137 @@ void CameraApi::CheckCharacterPortrait()
       !BrowserApi::HasInputFocus()) {
     ClearCharacterPortrait();
   }
+}
+
+namespace {
+using ControlFlag = RE::ControlMap::UEFlag;
+constexpr std::array<ControlFlag, 9> kObservationControls = {
+  ControlFlag::kMovement, ControlFlag::kLooking, ControlFlag::kActivate,
+  ControlFlag::kFighting, ControlFlag::kSneaking, ControlFlag::kJumping,
+  ControlFlag::kPOVSwitch, ControlFlag::kWheelZoom, ControlFlag::kVATS
+};
+struct LoadedObservation {
+  RE::ActorHandle owner, target;
+  RE::TESObjectCELL* ownerCell;
+  std::array<bool, kObservationControls.size()> controls;
+  bool firstPerson;
+  bool autoVanity;
+  RE::NiPoint3 origin;
+  Clock::time_point began;
+  Clock::time_point refreshed;
+};
+std::optional<LoadedObservation> loadedObservation;
+bool loadedObservationActive() { return loadedObservation.has_value(); }
+
+bool ObservationSafe(RE::PlayerCamera* camera, RE::Actor* owner, RE::Actor* target)
+{
+  auto* ui = RE::UI::GetSingleton();
+  return camera && ui && owner && target && owner != target &&
+    owner->Is3DLoaded() && target->Is3DLoaded() &&
+    owner->GetParentCell() && target->GetParentCell() &&
+    owner->GetParentCell()->IsAttached() && target->GetParentCell()->IsAttached() &&
+    (owner->GetWorldspace() ? owner->GetWorldspace() == target->GetWorldspace() :
+                             owner->GetParentCell() == target->GetParentCell()) &&
+    !owner->IsDead() && !target->IsDead() && !owner->IsInCombat() &&
+    !owner->AsActorState()->IsWeaponDrawn() && BrowserApi::HasInputFocus() &&
+    !ui->IsMenuOpen("Loading Menu") && !ui->IsMenuOpen("Main Menu") &&
+    !ui->IsMenuOpen("RaceSex Menu") && !ui->IsMenuOpen("Journal Menu");
+}
+
+bool OriginStable(RE::Actor* owner, const LoadedObservation& state)
+{
+  const auto pos = owner->GetPosition();
+  const auto dx = pos.x - state.origin.x, dy = pos.y - state.origin.y, dz = pos.z - state.origin.z;
+  return owner->GetParentCell() == state.ownerCell && dx*dx + dy*dy + dz*dz <= 25.f*25.f;
+}
+}
+
+// This camera owns no scene, actor or reference. It watches an already
+// replicated actor in the loaded scene, then gives the camera back.
+void CameraApi::ClearLoadedObservation(bool restoreMode)
+{
+  if (!loadedObservation) return;
+  auto state = *loadedObservation;
+  loadedObservation.reset();
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* owner = RE::PlayerCharacter::GetSingleton();
+  auto* controls = RE::ControlMap::GetSingleton();
+  if (controls) {
+    for (size_t i = 0; i < kObservationControls.size(); ++i)
+      if (state.controls[i]) controls->ToggleControls(kObservationControls[i], true);
+  }
+  if (!camera || !owner || state.owner.get().get() != owner) return;
+  const bool ownsTarget = camera->cameraTarget == state.target;
+  if (ownsTarget) camera->cameraTarget = owner;
+  camera->allowAutoVanityMode = state.autoVanity;
+  if (ownsTarget && restoreMode && state.firstPerson && camera->IsInThirdPerson() &&
+      owner->GetParentCell() == state.ownerCell) camera->ForceFirstPerson();
+}
+
+void CameraApi::CheckLoadedObservation()
+{
+  if (!loadedObservation) return;
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* owner = RE::PlayerCharacter::GetSingleton();
+  auto target = loadedObservation->target.get();
+  const auto now = Clock::now();
+  if (!ObservationSafe(camera, owner, target.get()) ||
+      loadedObservation->owner.get().get() != owner ||
+      !OriginStable(owner, *loadedObservation) ||
+      camera->cameraTarget != loadedObservation->target ||
+      now - loadedObservation->refreshed >= std::chrono::seconds(3) ||
+      (!camera->IsInThirdPerson() &&
+       (now - loadedObservation->began >= std::chrono::seconds(2) ||
+        (!camera->IsInFirstPerson() && camera->currentState != camera->cameraStates[RE::CameraState::kPCTransition])))) {
+    ClearLoadedObservation();
+    return;
+  }
+  auto* controls = RE::ControlMap::GetSingleton();
+  if (!controls) { ClearLoadedObservation(); return; }
+  // If another menu/state takes the control map while observing, end the
+  // lease instead of competing with it or continually toggling flags.
+  for (auto flag : kObservationControls) {
+    if (controls->AreControlsEnabled(flag)) { ClearLoadedObservation(); return; }
+  }
+}
+
+Napi::Value CameraApi::ObserveLoadedActor(const Napi::CallbackInfo& info)
+{
+  auto answer = [&](bool value) { return Napi::Boolean::New(info.Env(), value); };
+  if (info[0].IsNull()) { ClearLoadedObservation(); return answer(true); }
+  const bool begin = info.Length() > 1 && info[1].IsBoolean() && info[1].As<Napi::Boolean>().Value();
+  if (REL::Module::IsVR()) return answer(false);
+  const auto id = NapiHelper::ExtractUInt32(info[0], "localActorId");
+  if (id < 0xff000000u) return answer(false);
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* owner = RE::PlayerCharacter::GetSingleton();
+  auto* controls = RE::ControlMap::GetSingleton();
+  auto* target = RE::TESForm::LookupByID<RE::Actor>(id);
+  if (loadedObservation) {
+    if (begin) return answer(false);
+    CheckLoadedObservation();
+    if (!loadedObservation || loadedObservation->target.get().get() != target) {
+      ClearLoadedObservation(); return answer(false);
+    }
+    loadedObservation->refreshed = Clock::now();
+    return answer(true);
+  }
+  if (!begin) return answer(false);
+  ClearCharacterPortrait();
+  if (!controls || !ObservationSafe(camera, owner, target) || camera->cameraTarget.get().get() != owner ||
+      (!camera->IsInFirstPerson() && !camera->IsInThirdPerson())) return answer(false);
+  // Do not borrow a character who already has movement or combat disabled
+  // by an injury, furniture, another tool, or a game transition.
+  if (!controls->IsMovementControlsEnabled() || !controls->IsFightingControlsEnabled() ||
+      !controls->IsActivateControlsEnabled()) return answer(false);
+  std::array<bool, kObservationControls.size()> saved;
+  for (size_t i=0; i<kObservationControls.size(); ++i) saved[i] = controls->AreControlsEnabled(kObservationControls[i]);
+  const auto now = Clock::now();
+  loadedObservation = LoadedObservation{RE::ActorHandle(owner), RE::ActorHandle(target), owner->GetParentCell(), saved,
+    camera->IsInFirstPerson(), camera->allowAutoVanityMode, owner->GetPosition(), now, now};
+  if (camera->IsInFirstPerson() && !camera->ForceThirdPerson()) { ClearLoadedObservation(false); return answer(false); }
+  for (auto flag : kObservationControls) controls->ToggleControls(flag, false);
+  camera->allowAutoVanityMode = false;
+  camera->cameraTarget = target;
+  return answer(true);
 }

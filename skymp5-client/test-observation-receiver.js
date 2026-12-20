@@ -31,3 +31,14 @@ assert.deepEqual(calls.slice(8), [["begin",10],["render",1],["end"]]);
 available=false;receiver.receive(start("2"),2);receiver.receive(frame("2",1),3);
 assert.deepEqual(calls.slice(11), [["begin",10],["end"]]);
 console.log("PASS observation receiver stays off without driver, requires authorized session, ignores stale frames, expires and restores on failure");
+
+const stopped=[];
+const notified=new Receiver(renderer,(session,reason)=>stopped.push([session,reason]));
+available=true;renderOk=true;
+notified.receive(start("7"),0);notified.receive(frame("7",1),1);notified.close();
+assert.deepEqual(stopped,[["7","closed"]]);
+notified.receive(start("8"),2);notified.receive(end("8"),3);
+assert.equal(stopped.length,1);
+notified.receive(start("9"),4);notified.update(3005);
+assert.deepEqual(stopped[1],["9","lease-ended"]);
+console.log("PASS exact local close, no echo on server end, expiry receipt");
