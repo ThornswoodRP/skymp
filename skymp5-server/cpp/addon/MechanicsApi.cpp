@@ -97,13 +97,15 @@ using AV = espm::ActorValue;
 constexpr std::pair<const char*, AV> kPlayerBaseFields[] = {
   { "health", AV::Health }, { "stamina", AV::Stamina },
   { "magicka", AV::Magicka }, { "healRate", AV::HealRate },
-  { "staminaRate", AV::StaminaRate }, { "magickaRate", AV::MagickaRate }
+  { "staminaRate", AV::StaminaRate }, { "magickaRate", AV::MagickaRate },
+  { "carryWeight", AV::CarryWeight }, { "speedMult", AV::SpeedMult }
 };
 
 Napi::Object ValueRow(Napi::Env env, const ActorValues& values)
 {
   auto row = Napi::Object::New(env);
   for (const auto& [name, av] : kPlayerBaseFields) {
+    if (av == AV::CarryWeight || av == AV::SpeedMult) continue;
     row.Set(name, Napi::Number::New(env, values.GetValue(av)));
   }
   return row;
@@ -131,10 +133,27 @@ void PutPlayerValues(Napi::Env env, Napi::Object& row, WorldState& world,
                      uint32_t race, const std::vector<FormDesc>& templateChain,
                      const WorldState::PlayerBaseFields& overrides)
 {
-  row.Set("original", ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain, false)));
-  row.Set("value", ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain)));
+  auto original = ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain, false));
+  auto value = ValueRow(env, GetBaseActorValues(&world, 0x7, race, templateChain));
+  // The two movement AVs are owned by the local Skyrim actor. Carry weight
+  // does not come from RACE DATA and no reliable realm-wide record exists;
+  // null asks the owner to retain its actual base. SpeedMult starts at 100.
+  original.Set("carryWeight", env.Null());
+  original.Set("speedMult", Napi::Number::New(env, 100));
+  const auto resolved = world.PlayerBaseFieldsFor(race);
+  auto carry = resolved.find(AV::CarryWeight);
+  auto speed = resolved.find(AV::SpeedMult);
+  value.Set("carryWeight", carry == resolved.end() ? env.Null() : Napi::Value(Napi::Number::New(env, carry->second)));
+  value.Set("speedMult", Napi::Number::New(env, speed == resolved.end() ? 100.f : speed->second));
+  row.Set("original", original);
+  row.Set("value", value);
   row.Set("overrides", OverrideRow(env, overrides));
 }
+}
+
+Napi::Value ScampServer::SupportsPlayerBaseMovement(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
 }
 
 Napi::Value ScampServer::GetPlayerBaseCatalog(const Napi::CallbackInfo& info)
