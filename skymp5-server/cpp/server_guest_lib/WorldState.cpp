@@ -330,9 +330,13 @@ void WorldState::ReplacePlayerBaseOverrides(PlayerBaseOverrides values)
         av == espm::ActorValue::Magicka;
       const bool rate = av == espm::ActorValue::HealRate || av == espm::ActorValue::StaminaRate ||
         av == espm::ActorValue::MagickaRate;
-      if (!std::isfinite(value) || (!vital && !rate) ||
+      const bool carry = av == espm::ActorValue::CarryWeight;
+      const bool speed = av == espm::ActorValue::SpeedMult;
+      if (!std::isfinite(value) || (!vital && !rate && !carry && !speed) ||
           (vital && (value < 1.f || value > 10000.f)) ||
-          (rate && (value < 0.f || value > 100.f))) {
+          (rate && (value < 0.f || value > 100.f)) ||
+          (carry && (value < 0.f || value > 10000.f)) ||
+          (speed && (value < 1.f || value > 1000.f))) {
         throw std::runtime_error("Invalid player base value");
       }
     }

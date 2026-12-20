@@ -77,7 +77,8 @@ TEST_CASE("Player base overrides are realm scoped, partial and reversible",
   REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::Health, 50}}},
                                                 {nord, {{AV::HealRate, -0.1f}}}}));
   REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0x7, {{AV::Health, 50}}}}));
-  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, 50}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, -50}}}}));
+  REQUIRE_THROWS(w.ReplacePlayerBaseOverrides({{0, {{AV::SpeedMult, 0}}}}));
   CHECK(actor.GetMaximumValues().health == 220.f);
   CHECK(actor.GetActorValues().healRate == 0.f);
 
@@ -85,7 +86,14 @@ TEST_CASE("Player base overrides are realm scoped, partial and reversible",
   actor.SetAppearance(&face);
   CHECK(actor.GetMaximumValues().health == 180.f);
   CHECK(actor.GetActorValues().staminaRate == GetBaseActorValues(&w, 0x7, khajiit, {}).staminaRate);
+  w.ReplacePlayerBaseOverrides({{0, {{AV::CarryWeight, 360.f}, {AV::SpeedMult, 120.f}}},
+                                {khajiit, {{AV::CarryWeight, 280.f}}}});
+  CHECK(w.PlayerBaseFieldsFor(khajiit).at(AV::CarryWeight) == 280.f);
+  CHECK(w.PlayerBaseFieldsFor(khajiit).at(AV::SpeedMult) == 120.f);
+  CHECK(w.PlayerBaseFieldsFor(nord).at(AV::CarryWeight) == 360.f);
+  CHECK(actor.GetMaximumValues().health == GetBaseActorValues(&w, 0x7, khajiit, {}, false).health);
   w.ReplacePlayerBaseOverrides({});
+  CHECK(w.PlayerBaseFieldsFor(khajiit).empty());
   const auto restored = GetBaseActorValues(&w, 0x7, khajiit, {}, false);
   CHECK(actor.GetMaximumValues().health == restored.health);
   CHECK(actor.GetActorValues().healRate == restored.healRate);

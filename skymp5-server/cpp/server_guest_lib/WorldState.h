@@ -535,6 +535,8 @@ public:
   // Absolute base values for the Player NPC only. A missing field uses
   // the race record; zero is a valid regeneration rate. Race 0 denotes
   // the realm-wide defaults, with race-specific values taking precedence.
+  // Carry weight and speed are applied by the owner to its native AVs;
+  // their defaults are the game settings, rather than RACE DATA pools.
   using PlayerBaseFields = std::map<espm::ActorValue, float>;
   using PlayerBaseOverrides = std::map<uint32_t, PlayerBaseFields>;
   const PlayerBaseOverrides& GetPlayerBaseOverrides() const;
