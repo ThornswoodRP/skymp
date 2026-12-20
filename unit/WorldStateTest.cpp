@@ -61,6 +61,51 @@ TEST_CASE("Staged furniture stays disabled through a save and reload",
   REQUIRE(recovered.worldState.GetGrids().count(tamriel) == 1);
 }
 
+TEST_CASE("Designer UUID index resolves only live current dynamic objects", "[WorldState][CellDesign]")
+{
+  const auto uuid = nlohmann::json("12345678-1234-1234-1234-123456789abc").dump();
+  constexpr auto key = "private.indexed.cellDesignObjectUuid";
+  constexpr auto retired = "private.cellDesignRetiredUuid";
+  constexpr uint32_t base = 0xe87; // measured STAT in Skyrim.esm
+  PartOne server;
+  server.AttachEspm(&GetEspmLoader());
+  auto& world = server.worldState;
+  auto add = [&](uint32_t id) -> MpObjectReference& {
+    world.AddForm(std::make_unique<MpObjectReference>(
+      LocationalData{ { 10, 20, 30 }, {}, FormDesc::Tamriel() },
+      server.CreateFormCallbacks(), base, "STAT"), id);
+    auto& ref = world.GetFormAt<MpObjectReference>(id);
+    ref.RegisterPrivateIndexedProperty(key, uuid);
+    return ref;
+  };
+  auto& current = add(0xff000100);
+  auto& duplicate = add(0xff000101);
+  auto& deleted = add(0xff000102);
+  auto& retiring = add(0xff000103);
+  deleted.Delete();
+  retiring.SetPropertyValueDump(retired, uuid, false, false);
+  const auto mapKey = world.MakePrivateIndexedPropertyMapKey(key, uuid);
+  // A stale id can remain in the legacy index after an object is destroyed.
+  world.actorIdByPrivateIndexedProperty[mapKey].insert(0xff000104);
+  const auto actorId = server.CreateActor(0xff000105, { 10, 20, 30 }, 0, 0x3c);
+  world.GetFormAt<MpActor>(actorId).RegisterPrivateIndexedProperty(key, uuid);
+  CHECK(world.FindCellDesignObjects(uuid) == (std::vector<uint32_t>{ 0xff000100, 0xff000101 }));
+  duplicate.RegisterPrivateIndexedProperty(key, "null");
+  world.actorIdByPrivateIndexedProperty[mapKey].insert(duplicate.GetFormId());
+  CHECK(world.FindCellDesignObjects(uuid) == std::vector<uint32_t>{ 0xff000100 });
+  CHECK(world.FindCellDesignObjects("null").empty());
+  CHECK(world.FindCellDesignObjects("{}").empty());
+
+  simdjson::dom::parser parser;
+  const auto serialized = MpChangeForm::ToJson(current.GetChangeForm()).dump();
+  auto json = parser.parse(serialized).value();
+  const auto saved = MpChangeForm::JsonToChangeForm(json);
+  PartOne recovered;
+  recovered.AttachEspm(&GetEspmLoader());
+  recovered.worldState.LoadChangeForm(saved, recovered.CreateFormCallbacks());
+  CHECK(recovered.worldState.FindCellDesignObjects(uuid) == std::vector<uint32_t>{ 0xff000100 });
+}
+
 TEST_CASE("AddForm failures", "[WorldState]")
 {
   WorldState worldState;
