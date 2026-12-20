@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <antigo/Context.h>
 #include <deque>
 #include <exception>
@@ -293,6 +294,32 @@ const std::chrono::steady_clock::time_point& WorldState::GetStartPoint() const
 bool WorldState::HasSaveStorageFailure() const noexcept
 {
   return pImpl->saveStorageFailed.load();
+}
+
+const WorldState::CombatRuleOverrides& WorldState::GetCombatRuleOverrides() const
+{
+  return combatRuleOverrides;
+}
+
+void WorldState::SetCombatRuleOverrides(const CombatRuleOverrides& values)
+{
+  for (const float value : {values.playerToPlayer, values.playerToNpc,
+                            values.npcToPlayer, values.sneakAttack}) {
+    if (!std::isfinite(value) || value < 0.f || value > 1000.f) {
+      throw std::runtime_error("Invalid combat rule percentage");
+    }
+  }
+  combatRuleOverrides = values;
+}
+
+float WorldState::CombatDirectionMultiplier(const MpActor& aggressor,
+                                           const MpActor& target) const
+{
+  const auto& rules = combatRuleOverrides;
+  if (aggressor.IsCreatedAsPlayer()) {
+    return (target.IsCreatedAsPlayer() ? rules.playerToPlayer : rules.playerToNpc) / 100.f;
+  }
+  return target.IsCreatedAsPlayer() ? rules.npcToPlayer / 100.f : 1.f;
 }
 
 void WorldState::AttachEspm(espm::Loader* espm_,

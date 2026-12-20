@@ -152,6 +152,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("prepareNpcLoad", &ScampServer::PrepareNpcLoad),
       InstanceMethod("setNpcServerControlled", &ScampServer::SetNpcServerControlled),
       InstanceMethod("setNpcDifficultyTier", &ScampServer::SetNpcDifficultyTier),
+      InstanceMethod("getCombatRuleOverrides", &ScampServer::GetCombatRuleOverrides),
+      InstanceMethod("setCombatRuleOverrides", &ScampServer::SetCombatRuleOverrides),
       InstanceMethod("getSpellDamageCatalog", &ScampServer::GetSpellDamageCatalog),
       InstanceMethod("setSpellDamageOverrides", &ScampServer::SetSpellDamageOverrides),
       InstanceMethod("getEquipmentBaseCatalog", &ScampServer::GetEquipmentBaseCatalog),

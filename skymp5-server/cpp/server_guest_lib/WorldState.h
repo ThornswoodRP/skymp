@@ -532,6 +532,19 @@ public:
   EquipmentBaseOverrides equipmentBaseOverrides;
   RuntimeCrafting runtimeCrafting;
 
+  // Staff-level percentages multiply the existing damage formula exactly
+  // once. Native difficulty, resistances, equipment, tiers and perks remain.
+  struct CombatRuleOverrides
+  {
+    float playerToPlayer = 100.f;
+    float playerToNpc = 100.f;
+    float npcToPlayer = 100.f;
+    float sneakAttack = 100.f;
+  };
+  const CombatRuleOverrides& GetCombatRuleOverrides() const;
+  void SetCombatRuleOverrides(const CombatRuleOverrides& values);
+  float CombatDirectionMultiplier(const MpActor& aggressor, const MpActor& target) const;
+
   // THORNSWOOD (the package's persistence fences). A fence asks for a save
   // of 1 to 64 references now and says when the save batch that carries all
   // of them has been acknowledged by storage. Begin throws when the storage
@@ -587,6 +600,7 @@ private:
     std::map<int16_t, std::map<int16_t, bool>> loadedChunks;
   };
 
+  CombatRuleOverrides combatRuleOverrides;
   std::unordered_map<uint32_t, std::shared_ptr<MpForm>> forms;
   std::unordered_map<std::string, size_t> loadOrderMap;
   std::unordered_map<uint32_t, GridInfo> grids;

@@ -151,6 +151,8 @@ export interface ScampServer {
   setNpcDifficultyTier(formId: number, tier: number): void;
   // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
   // cpp/addon/CraftingEditorApi.cpp).
+  getCombatRuleOverrides(): { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number };
+  setCombatRuleOverrides(rules: { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number }): void;
   getSpellDamageCatalog(): { id: number; desc: string; editorId?: string; name?: string; original: number }[];
   setSpellDamageOverrides(overrides: { id: number; value: number }[]): void;
   getEquipmentBaseCatalog(): { id: number; desc: string; kind: "WEAP" | "AMMO"; editorId?: string; name?: string; original: number }[];
