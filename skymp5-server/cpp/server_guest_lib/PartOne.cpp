@@ -104,9 +104,12 @@ struct PartOne::Impl
   {
     uint32_t owner = 0, target = 0;
     uint64_t ownerRuntime = 0, targetRuntime = 0;
+    std::string session;
+    uint32_t frame = 0;
     std::chrono::steady_clock::time_point expires, nextFrame;
   };
   std::map<Networking::UserId, Observation> observations;
+  uint64_t observationSerial = 0;
 };
 
 PartOne::PartOne(Networking::ISendTarget* sendTarget)
@@ -370,8 +373,17 @@ bool PartOne::BeginObservation(Networking::UserId userId, uint32_t targetActor)
   auto* target = targetRef ? targetRef->AsActor() : nullptr;
   if (!CanObserve(owner,target) || !serverState.IsConnected(serverState.UserByActor(target))) return false;
   const auto now = std::chrono::steady_clock::now();
+  const auto session = std::to_string(++pImpl->observationSerial);
   pImpl->observations.emplace(userId, Impl::Observation{owner->GetFormId(),targetActor,
-    owner->GetRuntimeIdentity(),target->GetRuntimeIdentity(),now+kObservationLease,now});
+    owner->GetRuntimeIdentity(),target->GetRuntimeIdentity(),session,0,now+kObservationLease,now});
+  try {
+    SendCustomPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationStart"},
+      {"session",session},{"target",targetActor}}.dump());
+  } catch (const std::exception& error) {
+    pImpl->observations.erase(userId);
+    spdlog::warn("Observation start delivery failed for session {}: {}",userId,error.what());
+    return false;
+  }
   return true;
 }
 
@@ -393,9 +405,12 @@ bool PartOne::RenewObservation(Networking::UserId userId, uint32_t targetActor)
 
 bool PartOne::EndObservation(Networking::UserId userId)
 {
-  if (!pImpl->observations.erase(userId)) return false;
+  auto it = pImpl->observations.find(userId);
+  if (it == pImpl->observations.end()) return false;
+  const auto session = it->second.session;
+  pImpl->observations.erase(it);
   if (serverState.IsConnected(userId) && serverState.disconnectingUserId!=userId) {
-    try { SendCustomPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationEnd"}}.dump()); }
+    try { SendCustomPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationEnd"},{"session",session}}.dump()); }
     catch(const std::exception& error) { spdlog::warn("Observation end delivery failed for session {}: {}",userId,error.what()); }
   }
   return true;
@@ -441,7 +456,7 @@ void PartOne::TickObservations()
     for(auto* actor:candidates){if(actors.size()>=kObservationActors)break;actors.push_back(makeActor(*actor));}
     // Only public poses, no private properties, inventories, equipment names,
     // host assignments or Papyrus callbacks; the receiver doesn't join a grid.
-    nlohmann::json content={{"customPacketType","thornswoodObservationFrame"},{"target",row.target},{"world",cell},{"actors",actors}};
+    nlohmann::json content={{"customPacketType","thornswoodObservationFrame"},{"session",row.session},{"sequence",++row.frame},{"target",row.target},{"world",cell},{"actors",actors}};
     // Reliable delivery is reserved for start/end. These are independent
     // frames; dropping one avoids accumulating a remote feed for a slow link.
     CustomPacketMessage frame;

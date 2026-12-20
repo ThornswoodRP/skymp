@@ -60,6 +60,7 @@ import { OwnerPanelService } from "./services/mechanics/ownerPanelService";
 import { EquipmentBalanceService } from "./services/mechanics/equipmentBalanceService";
 import { CraftingEditorService } from "./services/mechanics/craftingEditorService";
 import { DungeonValidationService } from "./services/mechanics/dungeonValidationService";
+import { ObservationService } from "./services/mechanics/observationService";
 import { SweetTaffyEvalService } from "./services/services/sweetTaffyEvalService";
 
 once("update", () => {
@@ -127,7 +128,8 @@ const main = () => {
       new OwnerPanelService(sp, controller),
       new EquipmentBalanceService(sp, controller),
       new CraftingEditorService(sp, controller),
-      new DungeonValidationService(sp, controller)
+      new DungeonValidationService(sp, controller),
+      new ObservationService(controller)
     ];
     SpApiInteractor.setup(listeners);
   } catch (e) {

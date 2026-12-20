@@ -383,24 +383,44 @@ TEST_CASE("Observation frames are private and do not join gameplay listeners", "
   REQUIRE(partOne.RenewObservation(0,targetId));
   partOne.Tick();
   size_t received=0;
+  size_t starts=0;
+  std::string session;
   for(const auto& message:partOne.Messages()){
     if(!message.j.contains("contentJsonDump"))continue;
     auto data=nlohmann::json::parse(message.j["contentJsonDump"].get<std::string>());
+    if(data.value("customPacketType",std::string{})=="thornswoodObservationStart") {
+      REQUIRE(message.userId==0);
+      REQUIRE(message.reliable);
+      REQUIRE(data["target"]==targetId);
+      session=data["session"].get<std::string>();
+      REQUIRE_FALSE(session.empty());
+      starts++;
+      continue;
+    }
     if(data.value("customPacketType",std::string{})!="thornswoodObservationFrame")continue;
     REQUIRE(message.userId==0);
     REQUIRE_FALSE(message.reliable);
     REQUIRE(data["target"]==targetId);
     REQUIRE(data["world"]==0x3c);
+    REQUIRE(data["session"]==session);
+    REQUIRE(data["sequence"]==1);
     REQUIRE(data["actors"][0]["id"]==targetId);
     REQUIRE(data["actors"][0].size()==5);
     for(const auto& actor:data["actors"]) REQUIRE(actor["id"]!=ownerId);
     received++;
   }
   REQUIRE(received==1);
+  REQUIRE(starts==1);
   REQUIRE(target.GetActorListeners()==listeners);
   REQUIRE(owner.GetPos()==origin);
   REQUIRE(owner.GetCellOrWorld()==originalCell);
+  partOne.Messages().clear();
   REQUIRE(partOne.EndObservation(0));
+  REQUIRE(partOne.Messages().size()==1);
+  const auto ended=nlohmann::json::parse(partOne.Messages()[0].j["contentJsonDump"].get<std::string>());
+  REQUIRE(ended["customPacketType"]=="thornswoodObservationEnd");
+  REQUIRE(ended["session"]==session);
+  REQUIRE(partOne.Messages()[0].reliable);
   REQUIRE_FALSE(partOne.RenewObservation(0,targetId));
   REQUIRE_FALSE(partOne.EndObservation(0));
   REQUIRE(partOne.BeginObservation(0,targetId));
