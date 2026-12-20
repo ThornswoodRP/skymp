@@ -394,6 +394,9 @@ public:
   const std::set<uint32_t>& GetActorsByProfileId(int32_t profileId) const;
   const std::set<uint32_t>& GetActorsByPrivateIndexedProperty(
     const std::string& privateIndexedPropertyMapKey) const;
+  // Designer projection uses a UUID index that can outlive deleted forms.
+  // Resolve only the actual current dynamic object for each matching entry.
+  std::vector<uint32_t> FindCellDesignObjects(const std::string& uuidJson);
   std::string MakePrivateIndexedPropertyMapKey(
     const std::string& propertyName,
     const std::string& propertyValueStringified);

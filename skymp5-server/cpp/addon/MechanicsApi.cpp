@@ -451,10 +451,12 @@ Napi::Value ScampServer::SetNpcCombatStats(const Napi::CallbackInfo& info)
     dungeonRewards, dungeonRuntimeVersion 2
                         configureDungeonReward, the reward state saved on
                         the chest, and its activation gate.
-    cellDesignOriginalMovementVersion, cellDesignObjectIdentityVersion
-                        0: the package's furniture designer is not part of
-                        this server (Thornswood keeps its own furniture
-                        block, game/gamemode/furniture.ts).
+    cellDesignOriginalMovementVersion 0
+                        Original furnishing transforms and recovery are not
+                        yet integrated with Thornswood's furniture system.
+    cellDesignObjectIdentityVersion 1
+                        The persisted UUID index resolves only current,
+                        dynamic, non-deleted objects outside retirement.
 */
 Napi::Value ScampServer::GetPersistenceCapabilities(
   const Napi::CallbackInfo& info)
@@ -468,7 +470,7 @@ Napi::Value ScampServer::GetPersistenceCapabilities(
   result.Set("dungeonRewards", Napi::Boolean::New(env, true));
   result.Set("dungeonRuntimeVersion", Napi::Number::New(env, 2));
   result.Set("cellDesignOriginalMovementVersion", Napi::Number::New(env, 0));
-  result.Set("cellDesignObjectIdentityVersion", Napi::Number::New(env, 0));
+  result.Set("cellDesignObjectIdentityVersion", Napi::Number::New(env, 1));
   result.Set("npcCombatStats", Napi::Boolean::New(env, true));
   return result;
 }

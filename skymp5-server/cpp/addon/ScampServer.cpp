@@ -3097,6 +3097,15 @@ Napi::Value ScampServer::FindFormsByPropertyValue(
     auto propertyValueStringified =
       NapiHelper::Stringify(info.Env(), propertyValue);
 
+    if (propertyName == "private.indexed.cellDesignObjectUuid") {
+      const auto ids = partOne->worldState.FindCellDesignObjects(propertyValueStringified);
+      auto result = Napi::Array::New(info.Env(), ids.size());
+      for (size_t i = 0; i < ids.size(); ++i) {
+        result.Set(static_cast<uint32_t>(i), Napi::Number::New(info.Env(), ids[i]));
+      }
+      return result;
+    }
+
     auto mapKey = partOne->worldState.MakePrivateIndexedPropertyMapKey(
       propertyName, propertyValueStringified);
 
