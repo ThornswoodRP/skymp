@@ -39,6 +39,8 @@ function check(what, ok) {
 const api = read('skyrim-platform', 'src', 'platform_se', 'skyrim_platform', 'MpClientPluginApi.cpp');
 const header = read('skyrim-platform', 'src', 'platform_se', 'skyrim_platform', 'MpClientPluginApi.h');
 const types = read('skyrim-platform', 'src', 'platform_se', 'codegen', 'convert-files', 'skyrimPlatform.ts');
+// The definitions the client's build compiles against, kept beside it by hand.
+const definitions = read('skyrim-platform', 'src', 'platform_se', 'codegen', 'convert-files', 'Definitions.txt');
 const service = process.env.SERVICE
   ? fs.readFileSync(process.env.SERVICE, 'utf8').replace(/\r/g, '')
   : read('skymp5-client', 'src', 'services', 'services', 'remoteServer.ts');
@@ -52,7 +54,9 @@ check('it is registered on mpClientPlugin as worldEntered',
   /"worldEntered",\s*Napi::Function::New\(env, NapiHelper::WrapCppExceptions\(WorldEntered\)\)/.test(header));
 
 // 2
-check('the client has its type', /interface MpClientPlugin \{[\s\S]*?\n  worldEntered\(\): void\n[\s\S]*?\}/.test(types));
+const typed = (text) => /interface MpClientPlugin \{[\s\S]*?\n  worldEntered\(\): void\n[\s\S]*?\}/.test(text);
+check('the client has its type', typed(types));
+check('and so do the definitions its build compiles against', typed(definitions));
 
 // 3
 const calls = service.split('mpClientPlugin.worldEntered()').length - 1;
