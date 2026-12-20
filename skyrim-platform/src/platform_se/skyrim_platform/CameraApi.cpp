@@ -1,6 +1,7 @@
 #include "CameraApi.h"
 #include "CameraFov.h"
 #include "BrowserApi.h"
+#include "CallNativeApi.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -83,6 +84,8 @@ Napi::Value CameraApi::SetCameraFov(const Napi::CallbackInfo& info)
   return info.Env().Undefined();
 }
 
+extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
+
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr float kPi = 3.14159265358979323846f;
@@ -109,6 +112,34 @@ struct PortraitSnapshot
   Clock::time_point refreshed = Clock::now();
 };
 std::optional<PortraitSnapshot> portrait;
+
+struct RoomCameraLease
+{
+  std::string session;
+  RE::PlayerCharacter* actor;
+  RE::TESObjectCELL* cell;
+  RE::PlayerCamera* camera;
+  RE::FreeCameraState* free;
+  RE::BSTSmartPointer<RE::TESCameraState> previous;
+  RE::NiPoint3 origin;
+  bool inputEnabled;
+  Clock::time_point refreshed;
+};
+std::optional<RoomCameraLease> roomCamera;
+constexpr float kRoomCameraRadius = 4096.f;
+
+bool SafeRoomCamera(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
+{
+  auto* ui = RE::UI::GetSingleton();
+  const auto* cell = actor ? actor->GetParentCell() : nullptr;
+  return camera && actor && ui && cell && cell->IsInteriorCell() && actor->Get3D() &&
+    camera->cameraTarget.get().get() == actor && !actor->IsDead() &&
+    !actor->IsInCombat() && !actor->GetOccupiedFurniture() &&
+    !actor->AsActorState()->IsWeaponDrawn() && !ui->IsMenuOpen("Main Menu") &&
+    !ui->IsMenuOpen("Loading Menu") && !ui->IsMenuOpen("RaceSex Menu") &&
+    BrowserApi::HasInputFocus();
+}
+
 
 RE::ThirdPersonState* ThirdPerson(RE::PlayerCamera* camera)
 {
@@ -175,6 +206,8 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
     ClearCharacterPortrait();
     return answer("unavailable");
   }
+  // The interior editor and portrait never own the camera at the same time.
+  if (roomCamera) return answer("unavailable");
   // The pinned third-person state layout describes SE/AE, not VR.
   if (REL::Module::IsVR()) return answer("unavailable");
   auto* camera = RE::PlayerCamera::GetSingleton();
@@ -234,9 +267,102 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
 // lease without waiting on a new JavaScript callback. This runs in update.
 void CameraApi::CheckCharacterPortrait()
 {
+  CheckRoomCamera();
   if (!portrait) return;
   if (Clock::now() - portrait->refreshed > std::chrono::seconds(3) ||
       !BrowserApi::HasInputFocus()) {
     ClearCharacterPortrait();
   }
+}
+
+// The experimental designer camera is a lease over the currently loaded room.
+// It never changes the local actor or shifts the world, and the browser owns
+// input. No gamemode activates this API until its renderer and controls have
+// been verified in a real game.
+void CameraApi::ClearRoomCamera(bool restoreMode)
+{
+  if (!roomCamera) return;
+  auto saved = std::move(*roomCamera);
+  roomCamera.reset();
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  if (camera != saved.camera || !camera ||
+      camera->cameraStates[RE::CameraStates::kFree].get() != saved.free) return;
+  saved.free->SetInputEventHandlingEnabled(saved.inputEnabled);
+  if (camera->IsInFreeCameraMode()) {
+    // A load/title transition must not restore the previous scene's camera.
+    // Exit our free camera if still active; only a same-room normal close can
+    // restore the exact old first/third-person state.
+    camera->ToggleFreeCameraMode(false);
+    if (restoreMode && actor == saved.actor && actor &&
+        actor->GetParentCell() == saved.cell && saved.previous) {
+      camera->SetState(saved.previous.get());
+    }
+  }
+}
+
+void CameraApi::CheckRoomCamera()
+{
+  if (!roomCamera) return;
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  if (Clock::now() - roomCamera->refreshed > std::chrono::seconds(2) ||
+      camera != roomCamera->camera || actor != roomCamera->actor ||
+      !SafeRoomCamera(camera, actor) || actor->GetParentCell() != roomCamera->cell ||
+      !camera->IsInFreeCameraMode()) {
+    ClearRoomCamera();
+  }
+}
+
+Napi::Value CameraApi::SetExperimentalRoomCamera(const Napi::CallbackInfo& info)
+{
+  auto answer = [&](const char* value) { return Napi::String::New(info.Env(), value); };
+  if (!g_nativeCallRequirements.vm) return answer("unavailable");
+  const auto session = NapiHelper::ExtractString(info[0], "sessionId");
+  const auto action = NapiHelper::ExtractString(info[1], "action");
+  if (session.empty() || session.size() > 64 ||
+      (action != "begin" && action != "frame" && action != "end")) return answer("unavailable");
+  if (action == "end") {
+    if (roomCamera && roomCamera->session == session) ClearRoomCamera();
+    return answer("closed");
+  }
+  // The camera-state offsets describe desktop SE/AE only.
+  if (REL::Module::IsVR() || portrait) return answer("unavailable");
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  CheckRoomCamera();
+  if (!SafeRoomCamera(camera, actor)) return answer("unavailable");
+  // The caller supplies only a bounded offset relative to the actor at entry,
+  // never a location, a scene ID or an arbitrary free camera target.
+  const auto dx = NapiHelper::ExtractDouble(info[2], "offsetX");
+  const auto dy = NapiHelper::ExtractDouble(info[3], "offsetY");
+  const auto dz = NapiHelper::ExtractDouble(info[4], "offsetZ");
+  const auto yaw = NapiHelper::ExtractDouble(info[5], "yaw");
+  const auto pitch = NapiHelper::ExtractDouble(info[6], "pitch");
+  if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) ||
+      !std::isfinite(yaw) || !std::isfinite(pitch) || std::abs(yaw) > 2 * kPi ||
+      std::abs(pitch) > kPi / 2 || std::hypot(dx, dy, dz) > kRoomCameraRadius) return answer("unavailable");
+  if (action == "begin" && !roomCamera) {
+    if (!camera->IsInFirstPerson() && !camera->IsInThirdPerson()) return answer("unavailable");
+    auto* free = static_cast<RE::FreeCameraState*>(camera->cameraStates[RE::CameraStates::kFree].get());
+    if (!free) return answer("unavailable");
+    const auto origin = actor->GetPosition();
+    if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z)) return answer("unavailable");
+    roomCamera = RoomCameraLease{session, actor, actor->GetParentCell(), camera, free,
+      camera->currentState, origin, free->IsInputEventHandlingEnabled(), Clock::now()};
+    camera->ToggleFreeCameraMode(false);
+    if (!camera->IsInFreeCameraMode()) {
+      roomCamera.reset();
+      return answer("unavailable");
+    }
+    free->SetInputEventHandlingEnabled(false);
+  }
+  if (!roomCamera || roomCamera->session != session || !camera->IsInFreeCameraMode()) return answer("unavailable");
+  roomCamera->free->translation = roomCamera->origin + RE::NiPoint3(
+    static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz));
+  // Free camera state uses radians. Rotation is camera-only.
+  roomCamera->free->rotation.x = static_cast<float>(pitch);
+  roomCamera->free->rotation.y = static_cast<float>(yaw);
+  roomCamera->refreshed = Clock::now();
+  return answer("live");
 }
