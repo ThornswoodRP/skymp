@@ -142,6 +142,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
                      &ScampServer::GetSavedInventoryReceipt),
       InstanceMethod("place", &ScampServer::Place),
       InstanceMethod("placeFerryDeck", &ScampServer::PlaceFerryDeck),
+      InstanceMethod("canPlaceFerryDeck", &ScampServer::CanPlaceFerryDeck),
       InstanceMethod("moveFerryDeck", &ScampServer::MoveFerryDeck),
       InstanceMethod("carryFerryPassengers", &ScampServer::CarryFerryPassengers),
       InstanceMethod("retireFerryDeck", &ScampServer::RetireFerryDeck),
@@ -2001,6 +2002,27 @@ Napi::Value ScampServer::PlaceDisabledFurniture(const Napi::CallbackInfo& info)
   }
 }
 
+namespace {
+bool IsApprovedFerryBase(WorldState& world, uint32_t baseId)
+{
+  const auto base = world.GetEspm().GetBrowser().LookupById(baseId);
+  if (!base.rec || base.rec->GetType() != "STAT") return false;
+  const auto desc = FormDesc::FromFormId(baseId, world.espmFiles);
+  const char* editorId = base.rec->GetEditorId(world.GetEspmCache());
+  return editorId && FerryDeckPose::ApprovedBase(desc.file, desc.shortFormId, editorId);
+}
+}
+
+Napi::Value ScampServer::CanPlaceFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto baseId = NapiHelper::ExtractUInt32(info[0], "baseId");
+    return Napi::Boolean::New(info.Env(), IsApprovedFerryBase(partOne->worldState, baseId));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
 Napi::Value ScampServer::PlaceFerryDeck(const Napi::CallbackInfo& info)
 {
   try {
@@ -2017,13 +2039,8 @@ Napi::Value ScampServer::PlaceFerryDeck(const Napi::CallbackInfo& info)
       throw std::runtime_error("Ferry decks require a registered hidden identity property");
     }
     const auto& browser = partOne->GetEspm().GetBrowser();
-    const auto base = browser.LookupById(baseId);
     const auto worldRecord = browser.LookupById(location.ToFormId(world.espmFiles));
-    const auto baseDesc = FormDesc::FromFormId(baseId, world.espmFiles);
-    const char* editorId = base.rec ? base.rec->GetEditorId(world.GetEspmCache()) : nullptr;
-    if (!base.rec || base.rec->GetType() != "STAT" ||
-        baseDesc.file != "Thornswood-Content.esp" || !editorId ||
-        !std::string_view(editorId).starts_with("ThornswoodFerryDeck") ||
+    if (!IsApprovedFerryBase(world, baseId) ||
         !worldRecord.rec || worldRecord.rec->GetType() != "WRLD" ||
         !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw)) {
       throw std::invalid_argument("Ferry placement requires an authored exterior deck");
