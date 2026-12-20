@@ -168,6 +168,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getNavmeshRecords", &ScampServer::GetNavmeshRecords),
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
+      InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -2249,6 +2250,11 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
+}
+
+Napi::Value ScampServer::SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info)
+{
+  return Napi::Boolean::New(info.Env(), true);
 }
 
 Napi::Value ScampServer::GetActorRuntimeIdentity(const Napi::CallbackInfo& info)

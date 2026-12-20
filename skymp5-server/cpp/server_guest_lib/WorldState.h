@@ -379,6 +379,7 @@ public:
                                     const NiPoint3& pos);
   // Reads that ground from the plugins now instead of on the first question.
   void ReadWorldGround();
+  std::optional<float> WaterDepth(uint32_t cellOrWorld, const NiPoint3& pos);
   IScriptStorage* GetScriptStorage() const;
   // THORNSWOOD (Thornswood #9060). True the first time this world is asked
   // about a script the script storage does not have, by name, case blind;

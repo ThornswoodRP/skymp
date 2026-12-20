@@ -86,6 +86,7 @@ export interface ScampServer {
       expectedRuntimeIdentity?: string}): boolean;
   /** Process-local actor/session revision; never persisted or supplied by clients. */
   getActorRuntimeIdentity(formId: number): string;
+  supportsHeavyArmourSwimming(): boolean;
   /** Queues one hidden custom property's full character snapshot without
    * editing inventory, equipment or its receipt. Native underscore-prefixed
    * fields are forbidden. Both values are limited to 16 KiB serialized JSON.
