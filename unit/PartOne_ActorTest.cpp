@@ -364,7 +364,7 @@ TEST_CASE("Observation frames are private and do not join gameplay listeners", "
   for (unsigned i=0;i<3;i++) {
     DoConnect(partOne,i);
     auto id=ownerId+i;
-    partOne.CreateActor(id,{float(i?20:20000),30.f,40.f},180.f,i?0x3c:0x800,i+1);
+    partOne.CreateActor(id,{float(i?20:20000),30.f,40.f},180.f,i?0x3c:0xff000800,i+1);
     partOne.SetUserActor(i,id);
     partOne.worldState.GetFormAt<MpActor>(id).SetAppearance(&appearance);
   }
