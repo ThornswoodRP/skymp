@@ -31,6 +31,7 @@
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
 #include "RespawnPercentagesBinding.h"
+#include "RelootTimeBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
@@ -79,6 +80,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["idx"] = std::make_shared<IdxBinding>();
   result["consoleCommandsAllowed"] =
     std::make_shared<ConsoleCommandsAllowedBinding>();
+  result["relootTime"] = std::make_shared<RelootTimeBinding>();
   result["spawnDelay"] = std::make_shared<SpawnDelayBinding>();
   result["templateChain"] = std::make_shared<TemplateChainBinding>();
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();
