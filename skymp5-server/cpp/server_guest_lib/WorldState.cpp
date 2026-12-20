@@ -20,6 +20,7 @@
 #include "libespm/ScriptData.h"
 #include "SpellcastingRobes.h"
 #include "WorldGround.h"
+#include "WorldWater.h"
 #include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
@@ -103,6 +104,7 @@ struct RelootTimeForTypesEntry
 struct WorldState::Impl
 {
   WorldGround ground;
+  WorldWater water;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
   // Thornswood #9063: the float game settings by lowercase editor id.
   std::optional<std::unordered_map<std::string, float>> floatGameSettings;
@@ -360,6 +362,7 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   formCallbacksFactory = formCallbacksFactory_;
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
+  pImpl->water = WorldWater();
   pImpl->placedActorIds.reset();
   pImpl->placedActorsByBase.reset();
   pImpl->spellcastingRobes.reset();
@@ -2177,10 +2180,17 @@ std::optional<float> WorldState::LowestGround(uint32_t cellOrWorld,
   return pImpl->ground.Lowest(espm->GetBrowser(), cellOrWorld, pos);
 }
 
+std::optional<float> WorldState::WaterDepth(uint32_t cellOrWorld,
+                                            const NiPoint3& pos)
+{
+  return pImpl->water.Depth(*this, cellOrWorld, pos);
+}
+
 void WorldState::ReadWorldGround()
 {
   if (espm) {
     pImpl->ground.Read(espm->GetBrowser());
+    pImpl->water.Read(espm->GetBrowser());
   }
 }
 
