@@ -168,6 +168,9 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getNavmeshRecords", &ScampServer::GetNavmeshRecords),
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
+      InstanceMethod("beginObservation", &ScampServer::BeginObservation),
+      InstanceMethod("renewObservation", &ScampServer::RenewObservation),
+      InstanceMethod("endObservation", &ScampServer::EndObservation),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -2248,6 +2251,38 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
     return result;
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::BeginObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetActor");
+    return Napi::Boolean::New(info.Env(), partOne->BeginObservation(partOne->GetUserByActor(owner), target));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::RenewObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetActor");
+    return Napi::Boolean::New(info.Env(), partOne->RenewObservation(partOne->GetUserByActor(owner), target));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::EndObservation(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto owner = NapiHelper::ExtractUInt32(info[0], "ownerActor");
+    return Napi::Boolean::New(info.Env(), partOne->EndObservation(partOne->GetUserByActor(owner)));
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
   }
 }
 

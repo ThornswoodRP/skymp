@@ -80,6 +80,12 @@ public:
   void SetRaceMenuOpen(uint32_t formId, bool open);
   void SendCustomPacket(Networking::UserId userId,
                         const std::string& jContent);
+  // Server-only, read-only observer data channel; never attaches an actor as
+  // a listener, moves the owner's character, or starts a cell load.
+  bool BeginObservation(Networking::UserId userId, uint32_t targetActor);
+  bool RenewObservation(Networking::UserId userId, uint32_t targetActor);
+  bool EndObservation(Networking::UserId userId);
+
   std::string GetActorName(uint32_t actorFormId);
   NiPoint3 GetActorPos(uint32_t actorFormId);
   uint32_t GetActorCellOrWorld(uint32_t actorFormId);
@@ -156,6 +162,7 @@ private:
 
   void TickPacketHistoryPlaybacks();
   void TickDeferredMessages();
+  void TickObservations();
 
   std::string SignJavaScriptSources(const std::string& src) const;
 

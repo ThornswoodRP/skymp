@@ -355,3 +355,57 @@ TEST_CASE("'isRaceMenuOpen' property should present in 'createActor'",
   REQUIRE(partOne.Messages()[0].j["t"] == MsgType::CreateActor);
   REQUIRE(partOne.Messages()[0].j["props"]["isRaceMenuOpen"] == true);
 }
+
+TEST_CASE("Observation frames are private and do not join gameplay listeners", "[PartOne][Observation]")
+{
+  PartOne partOne;
+  constexpr uint32_t ownerId=0xff000101,targetId=0xff000102,nearId=0xff000103;
+  const auto appearance=Appearance::FromJson(jAppearance["data"]);
+  for (unsigned i=0;i<3;i++) {
+    DoConnect(partOne,i);
+    auto id=ownerId+i;
+    partOne.CreateActor(id,{float(i?20:20000),30.f,40.f},180.f,i?0x3c:0x800,i+1);
+    partOne.SetUserActor(i,id);
+    partOne.worldState.GetFormAt<MpActor>(id).SetAppearance(&appearance);
+  }
+  auto& owner=partOne.worldState.GetFormAt<MpActor>(ownerId);
+  auto& target=partOne.worldState.GetFormAt<MpActor>(targetId);
+  const auto listeners=target.GetActorListeners();
+  const auto origin=owner.GetPos();
+  const auto originalCell=owner.GetCellOrWorld();
+  partOne.Messages().clear();
+  REQUIRE_FALSE(partOne.BeginObservation(0,ownerId));
+  REQUIRE_FALSE(partOne.BeginObservation(0,0x14));
+  REQUIRE_FALSE(partOne.BeginObservation(99,targetId));
+  REQUIRE(partOne.BeginObservation(0,targetId));
+  REQUIRE_FALSE(partOne.BeginObservation(0,nearId));
+  REQUIRE_FALSE(partOne.RenewObservation(0,nearId));
+  REQUIRE(partOne.RenewObservation(0,targetId));
+  partOne.Tick();
+  size_t received=0;
+  for(const auto& message:partOne.Messages()){
+    if(!message.j.contains("contentJsonDump"))continue;
+    auto data=nlohmann::json::parse(message.j["contentJsonDump"].get<std::string>());
+    if(data.value("customPacketType",std::string{})!="thornswoodObservationFrame")continue;
+    REQUIRE(message.userId==0);
+    REQUIRE_FALSE(message.reliable);
+    REQUIRE(data["target"]==targetId);
+    REQUIRE(data["world"]==0x3c);
+    REQUIRE(data["actors"][0]["id"]==targetId);
+    REQUIRE(data["actors"][0].size()==5);
+    for(const auto& actor:data["actors"]) REQUIRE(actor["id"]!=ownerId);
+    received++;
+  }
+  REQUIRE(received==1);
+  REQUIRE(target.GetActorListeners()==listeners);
+  REQUIRE(owner.GetPos()==origin);
+  REQUIRE(owner.GetCellOrWorld()==originalCell);
+  REQUIRE(partOne.EndObservation(0));
+  REQUIRE_FALSE(partOne.RenewObservation(0,targetId));
+  REQUIRE_FALSE(partOne.EndObservation(0));
+  REQUIRE(partOne.BeginObservation(0,targetId));
+  DoDisconnect(partOne,1);
+  partOne.Tick();
+  REQUIRE_FALSE(partOne.RenewObservation(0,targetId));
+  REQUIRE_FALSE(partOne.EndObservation(0));
+}
