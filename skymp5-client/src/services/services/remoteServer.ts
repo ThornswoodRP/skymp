@@ -1116,6 +1116,10 @@ export class RemoteServer extends ClientListener {
                 }
               }
             });
+            // A derived view may already have arrived while spawning. This
+            // native bootstrap has just replaced the base, so reapply the
+            // current skill totals on the first ready frame.
+            (globalThis as any).Thornswood?.playerBaseBootstrapped?.();
           }
         }
       });
@@ -1606,6 +1610,10 @@ export class RemoteServer extends ClientListener {
     this.mountedLocals.clear();
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
+    // Owner-native base/percentage bootstrap runs for each new character.
+    // Let the front discard additions and overrides belonging to an old one.
+    const front = (globalThis as any).Thornswood;
+    front?.resetPlayerBase?.();
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
     this.finishOwnerSpawn?.(false);

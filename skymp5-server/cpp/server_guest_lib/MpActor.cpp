@@ -1361,6 +1361,9 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.appearanceDump = dump;
   });
+  if (GetParent() && !GetParent()->GetPlayerBaseOverrides().empty()) {
+    RefreshPlayerBase();
+  }
 
   // While hidden, other actors were never recorded as listeners.
   // ForceSubscriptionsUpdate adds those pairs and sends CreateActor once.
@@ -1553,14 +1556,12 @@ void MpActor::VisitProperties(CreateActorMessage& message,
                               VisitPropertiesMode mode)
 {
   const auto baseId = GetBaseId();
-  const uint32_t raceId = GetAppearance() ? GetAppearance()->raceId : 0;
-
   BaseActorValues baseActorValues;
   WorldState* worldState = GetParent();
   // this "if" is needed for unit testing: tests can call VisitProperties
   // without espm attached, which will cause tests to fail
   if (worldState && worldState->HasEspm()) {
-    baseActorValues = GetBaseActorValues(worldState, baseId, raceId,
+    baseActorValues = GetBaseActorValues(worldState, baseId, GetRaceId(),
                                          ChangeForm().templateChain);
   }
 
@@ -3286,6 +3287,31 @@ void MpActor::DamageActorValue(espm::ActorValue av, float value)
     av, -std::abs(value) / GetMaximumValues().GetValue(av));
 }
 
+void MpActor::RefreshPlayerBase()
+{
+  if (GetBaseId() != 0x7 || !GetParent() || !GetParent()->HasEspm()) return;
+  RefreshPlayerBase(GetBaseValues());
+}
+
+void MpActor::RefreshPlayerBase(const BaseActorValues& base)
+{
+  // Saved percentages and active effects describe the same character before
+  // and after this rule change. Keep them, and only replace the raw bases.
+  EditChangeForm([&](MpChangeForm& form) {
+    auto& values = form.actorValues;
+    values.health = base.health;
+    values.stamina = base.stamina;
+    values.magicka = base.magicka;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::HealRate))
+      values.healRate = base.healRate;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::MagickaRate))
+      values.magickaRate = base.magickaRate;
+    if (!form.activeMagicEffects.Has(espm::ActorValue::StaminaRate) &&
+        !(IsBlockActive() && GetParent()->HasEspmFile("SweetPie.esp")))
+      values.staminaRate = base.staminaRate;
+  }, Mode::NoRequestSave);
+}
+
 BaseActorValues MpActor::GetBaseValues()
 {
   auto values = GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
@@ -3411,6 +3437,18 @@ BaseActorValues MpActor::GetMaximumValues()
       default:
         break;
     }
+  }
+  // The same relative additions the owner applies to the base, including
+  // vitality and needs. Staff base rules must not replace earned values.
+  if (GetBaseId() == 0x7) {
+    const auto& adds = GetGamemodeValueAdds();
+    auto relative = [&](espm::ActorValue av) {
+      const auto it = adds.find(av);
+      return it == adds.end() ? 0.f : it->second;
+    };
+    values.health += relative(espm::ActorValue::Health);
+    values.stamina += relative(espm::ActorValue::Stamina);
+    values.magicka += relative(espm::ActorValue::Magicka);
   }
   values.health = std::max(values.health, 1.f);
   values.stamina = std::max(values.stamina, 1.f);

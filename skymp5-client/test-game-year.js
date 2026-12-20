@@ -132,8 +132,8 @@ function rig(hoursOffset, initial) {
     calendarDays: calendarDays,
     listensForClock: function () { return typeof onGameClock === 'function'; },
     // The server's clock arrives, reading the given UTC time.
-    clock: function (iso) {
-      if (onGameClock) { inGame(function () { onGameClock({ message: { t: 36, unixMs: Date.parse(iso) } }); }); }
+    clock: function (iso, rate) {
+      if (onGameClock) { inGame(function () { onGameClock({ message: { t: 36, unixMs: Date.parse(iso), rate:rate } }); }); }
       return r;
     },
     // Time passes in the game; the PC clock may jump anywhere meanwhile.
@@ -309,6 +309,15 @@ if (r) {
   yes('getTime gives the server hour for loading the world',
     tm !== null && Math.abs(tm.newGameHourValue - 18) < 1e-9);
 }
+
+const realm = rig(0, {0x38: 3});
+realm.clock('2026-12-31T23:50:00Z', 20).update();
+const fast=realm.pass(60000).update();
+yes('realm rate advances the game calendar and hour across midnight',fast[0x37]===1&&fast[0x35]===206&&Math.abs(fast[0x38]-1/6)<1e-9&&Math.abs(fast[0x3a]-24)<1e-6);
+realm.clock('2027-01-01T08:00:00Z', 2).update();
+yes('connected client accepts live hour and rate changes',Math.abs(realm.pass(60000).getTime().newGameHourValue-(8+2/60))<1e-9);
+realm.clock('2027-01-01T12:00:00Z',0);
+yes('invalid server rate does not replace its previous anchor',Math.abs(realm.getTime().newGameHourValue-(8+2/60))<1e-9);
 
 console.log('');
 console.log(pass + ' passed, ' + fail + ' failed');

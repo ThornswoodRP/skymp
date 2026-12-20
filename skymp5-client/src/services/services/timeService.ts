@@ -56,7 +56,7 @@ export class TimeService extends ClientListener {
         const hoursOffsetMs = hoursOffset * 60 * 60 * 1000;
 
         const elapsedMs = monotonicMs() - this.serverClock.receivedAtMs;
-        const d = new Date(this.serverClock.unixMs + elapsedMs + hoursOffsetMs);
+        const d = new Date(this.serverClock.unixMs + elapsedMs * this.serverClock.rate + hoursOffsetMs);
 
         let newGameHourValue = 0;
         newGameHourValue += d.getUTCHours();
@@ -67,10 +67,12 @@ export class TimeService extends ClientListener {
     }
 
     private onGameClockMessage(event: ConnectionMessage<GameClockMessage>) {
-        this.serverClock = { unixMs: event.message.unixMs, receivedAtMs: monotonicMs() };
+        const { unixMs, rate = 1 } = event.message;
+        if (!Number.isSafeInteger(unixMs) || unixMs < 0 || !Number.isInteger(rate) || rate < 1 || rate > 60) return;
+        this.serverClock = { unixMs, rate, receivedAtMs: monotonicMs() };
     }
 
-    private serverClock: { unixMs: number, receivedAtMs: number } | null = null;
+    private serverClock: { unixMs: number, rate: number, receivedAtMs: number } | null = null;
 
     private every2seconds() {
         const gameHourId = 0x38;
@@ -122,7 +124,7 @@ export class TimeService extends ClientListener {
             this.sp.setCalendarDaysPassed(wholeDays);
         }
 
-        timeScale.setValue(gameHour.getValue() > newGameHourValue ? 0.6 : 1.2);
+        timeScale.setValue((gameHour.getValue() > newGameHourValue ? 0.6 : 1.2) * (this.serverClock?.rate || 1));
     }
 
     private onUpdate() {

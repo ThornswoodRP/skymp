@@ -42,6 +42,8 @@ public:
   Napi::Value WritePrivateEconomyLedger(const Napi::CallbackInfo& info);
   Napi::Value WriteFileWhole(const Napi::CallbackInfo& info);
   Napi::Value Tick(const Napi::CallbackInfo& info);
+  Napi::Value GetRealmClock(const Napi::CallbackInfo& info);
+  Napi::Value SetRealmClock(const Napi::CallbackInfo& info);
   Napi::Value On(const Napi::CallbackInfo& info);
   Napi::Value CreateActor(const Napi::CallbackInfo& info);
   Napi::Value SetUserActor(const Napi::CallbackInfo& info);
@@ -93,6 +95,9 @@ public:
   Napi::Value SetNpcDifficultyTier(const Napi::CallbackInfo& info);
   // THORNSWOOD: the Server Mechanics package's natives (MechanicsApi.cpp,
   // CraftingEditorApi.cpp).
+  Napi::Value GetPlayerBaseCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetPlayerBaseOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetPlayerBaseValues(const Napi::CallbackInfo& info);
   Napi::Value GetSpellDamageCatalog(const Napi::CallbackInfo& info);
   Napi::Value SetSpellDamageOverrides(const Napi::CallbackInfo& info);
   Napi::Value GetEquipmentBaseCatalog(const Napi::CallbackInfo& info);

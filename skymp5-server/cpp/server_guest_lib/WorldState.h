@@ -4,6 +4,7 @@
 #include "RuntimeCrafting.h"
 #include "FormIndex.h"
 #include "Grid.h"
+#include "GameClock.h"
 #include "GridElement.h"
 class MerchantTransferController;
 #include "MpChangeForms.h"
@@ -226,6 +227,7 @@ public:
   // THORNSWOOD (Thornswood #8376). The game's global variables, which
   // scripts and conditions share. Needs espm.
   GlobalVariables& GetGlobalVariables();
+  GameClock::RealmClock gameClock;
 
   // THORNSWOOD (Thornswood #8376). How many actors of this base are dead:
   // the ones loaded, and the placed ones not loaded by their saved state, or
@@ -532,6 +534,16 @@ public:
   EquipmentBaseOverrides equipmentBaseOverrides;
   RuntimeCrafting runtimeCrafting;
 
+  // Absolute base values for the Player NPC only. A missing field uses
+  // the race record; zero is a valid regeneration rate. Race 0 denotes
+  // the realm-wide defaults, with race-specific values taking precedence.
+  using PlayerBaseFields = std::map<espm::ActorValue, float>;
+  using PlayerBaseOverrides = std::map<uint32_t, PlayerBaseFields>;
+  const PlayerBaseOverrides& GetPlayerBaseOverrides() const;
+  PlayerBaseFields PlayerBaseFieldsFor(uint32_t raceId) const;
+  bool IsPlayableRace(uint32_t raceId);
+  void ReplacePlayerBaseOverrides(PlayerBaseOverrides values);
+
   // THORNSWOOD (the package's persistence fences). A fence asks for a save
   // of 1 to 64 references now and says when the save batch that carries all
   // of them has been acknowledged by storage. Begin throws when the storage
@@ -587,6 +599,7 @@ private:
     std::map<int16_t, std::map<int16_t, bool>> loadedChunks;
   };
 
+  PlayerBaseOverrides playerBaseOverrides;
   std::unordered_map<uint32_t, std::shared_ptr<MpForm>> forms;
   std::unordered_map<std::string, size_t> loadOrderMap;
   std::unordered_map<uint32_t, GridInfo> grids;

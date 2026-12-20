@@ -74,6 +74,7 @@ public:
   uint32_t CreateActor(uint32_t formId, const NiPoint3& pos, float angleZ,
                        uint32_t cellOrWorld, ProfileId profileId = -1);
   void SetUserActor(Networking::UserId userId, uint32_t actorFormId);
+  void SetRealmClock(const GameClock::RealmClock::Settings& settings);
   uint32_t GetUserActor(Networking::UserId userId);
   std::string GetUserGuid(Networking::UserId userId);
   Networking::UserId GetUserByActor(uint32_t formId);

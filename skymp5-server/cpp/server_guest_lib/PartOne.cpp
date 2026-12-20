@@ -1043,6 +1043,20 @@ void PartOne::Init()
   };
 }
 
+void PartOne::SetRealmClock(const GameClock::RealmClock::Settings& settings)
+{
+  worldState.gameClock.Set(settings);
+  GameClockMessage message;
+  message.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  message.rate = settings.rate;
+  for (size_t i = 0, n = serverState.maxConnectedId; i <= n; ++i) {
+    const auto user = static_cast<Networking::UserId>(i);
+    if (serverState.IsConnected(user)) {
+      GetSendTarget().Send(user, message, true);
+    }
+  }
+}
+
 void PartOne::AddUser(Networking::UserId userId, UserType type,
                       const std::string& guid)
 {
@@ -1053,10 +1067,8 @@ void PartOne::AddUser(Networking::UserId userId, UserType type,
   // anything that loads the world, and the game counts on from it by
   // elapsed time only (timeService.ts in skymp5-client).
   GameClockMessage clock;
-  clock.unixMs = static_cast<uint64_t>(
-    std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now().time_since_epoch())
-      .count());
+  clock.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  clock.rate = worldState.gameClock.Get().rate;
   GetSendTarget().Send(userId, clock, true);
 
   for (auto& listener : worldState.listeners)
