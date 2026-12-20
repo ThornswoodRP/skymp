@@ -77,6 +77,21 @@ TEST_CASE("IsEnabled reports the reference's server state",
   CHECK(papyrus.IsEnabled(VarValue::None(), {}) == VarValue(false));
 }
 
+TEST_CASE("PlayAnimation keeps the reference's last animation for the "
+          "server to read",
+          "[Papyrus][ObjectReference][9536]")
+{
+  PartOne p;
+  auto& ref = CreateMpObjectReference(p, 0xff000000);
+  PapyrusObjectReference papyrus;
+  CHECK_FALSE(ref.GetLastAnimation().has_value());
+  papyrus.PlayAnimation(ref.ToVarValue(), { VarValue("open") });
+  REQUIRE(ref.GetLastAnimation().has_value());
+  CHECK(*ref.GetLastAnimation() == "open");
+  papyrus.PlayAnimation(ref.ToVarValue(), { VarValue("close") });
+  CHECK(*ref.GetLastAnimation() == "close");
+}
+
 TEST_CASE("GetItemCount/AddItem", "[Papyrus][ObjectReference][espm]")
 {
   PartOne p;

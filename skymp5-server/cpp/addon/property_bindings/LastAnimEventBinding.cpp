@@ -15,5 +15,17 @@ Napi::Value LastAnimEventBinding::Get(Napi::Env env, ScampServer& scampServer,
     return env.Null();
   }
 
-  return env.Undefined();
+  /*
+    THORNSWOOD PATCH (Thornswood #9536). Any other reference gives the
+    animation the server last played on it (PlayAnimation and
+    PlayAnimationAndWait), the one every client that streams it in is shown:
+    a gate's "open" or "close". The server's NPC routes read it to know
+    whether a gate stands shut. Until now this was undefined for anything
+    that is not an actor, so nothing on the server could tell.
+  */
+  const auto& lastAnimation = refr.GetLastAnimation();
+  if (lastAnimation.has_value()) {
+    return Napi::String::New(env, *lastAnimation);
+  }
+  return env.Null();
 }

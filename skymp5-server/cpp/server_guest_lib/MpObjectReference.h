@@ -352,6 +352,13 @@ public:
                           MpObjectReference* listener);
 
   void SetLastAnimation(const std::string& lastAnimation);
+  // THORNSWOOD PATCH (Thornswood #9536). The animation PlayAnimation or
+  // PlayAnimationAndWait last played on this reference, as each client that
+  // streams it in is shown it; empty if none has since it was loaded.
+  const std::optional<std::string>& GetLastAnimation() const noexcept
+  {
+    return ChangeForm().lastAnimation;
+  }
   void SetNodeTextureSet(const std::string& node,
                          const espm::LookupResult& textureSet,
                          bool firstPerson);
