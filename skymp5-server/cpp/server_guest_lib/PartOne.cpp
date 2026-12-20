@@ -150,6 +150,7 @@ void PartOne::Tick()
   worldState.EnsureTickAllowed();
   TickPacketHistoryPlaybacks();
   TickDeferredMessages();
+  mounts.Tick(*this);
   worldState.Tick();
 }
 
@@ -195,6 +196,7 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     // Revoke the outgoing human and its hosted NPCs before any callback from
     // the incoming actor can observe the previous session's authority.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
       outgoing->HandOffHostedActors();
       outgoing->InvalidateRuntimeIdentity();
       // THORNSWOOD PATCH (Thornswood #8157). Their session on that actor
@@ -246,6 +248,7 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
   } else {
     // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
       outgoing->SetAnimationVariableBool(
         AnimationVariableBool::kVariable_IsSprinting, false);
       outgoing->ForgetSessionProperties();
@@ -499,6 +502,7 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
 
       this_->serverState.disconnectingUserId = userId;
       if (auto actor = this_->serverState.ActorByUser(userId)) {
+        this_->mounts.Release(*this_, actor->GetFormId());
         actor->HandOffHostedActors();
         actor->InvalidateRuntimeIdentity();
       }

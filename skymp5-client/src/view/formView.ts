@@ -1,3 +1,4 @@
+import * as sp from "skyrimPlatform";
 import { Actor, ActorBase, Cell, WorldSpace, createText, destroyText, Form, FormType, Game, Keyword, NetImmerse, ObjectReference, once, printConsole, setTextPos, setTextSize, setTextString, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
 import { setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
@@ -18,6 +19,7 @@ import { ModelApplyUtils } from "./modelApplyUtils";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
+import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
 export interface ScreenResolution {
@@ -747,8 +749,15 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone,
-              !model.serverNpcHealth, !!model.serverNpcHealth);
+            // A rider attached to a horse already has an engine transform,
+            // and the owner's game drives its own mounted horse locally.
+            const readMount = (sp as any).getCurrentMount;
+            const attached = typeof readMount === 'function' && readMount(refr.getFormID());
+            const ownRider = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer).getMyRemoteRefrId();
+            if (!attached && !(ownRider && model.thornswoodRider === ownRider)) {
+              applyMovement(refr, model.movement, !!model.isMyClone,
+                !model.serverNpcHealth, !!model.serverNpcHealth);
+            }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);

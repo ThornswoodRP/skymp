@@ -2139,6 +2139,7 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
       pos, angle, static_cast<float>(speed));
     return info.Env().Undefined();
@@ -2177,6 +2178,7 @@ Napi::Value ScampServer::StopNpcMovement(const Napi::CallbackInfo& info)
 {
   try {
     const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).StopServerMovement();
     return info.Env().Undefined();
   } catch (const std::exception& e) {

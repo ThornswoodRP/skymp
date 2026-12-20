@@ -17,6 +17,7 @@
 #include "HttpClient.h"
 #include "HttpClientApi.h"
 #include "InventoryApi.h"
+#include "MountApi.h"
 #include "CraftingEditorApi.h"
 #include "DungeonGeometryApi.h"
 #include "BookTextApi.h"
@@ -379,6 +380,7 @@ private:
       FileReadApi::Register(env, e);
       TextApi::Register(env, e);
       InventoryApi::Register(env, e);
+      MountApi::Register(env, e);
       // THORNSWOOD: the Server Mechanics package's recipe editor and dungeon
       // walkthrough check.
       CraftingEditorApi::Register(env, e);

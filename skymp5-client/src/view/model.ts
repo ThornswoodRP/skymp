@@ -11,6 +11,8 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   movement?: Movement;
   // Set by the server for NPCs whose health arrives on the reliable channel.
   serverNpcHealth?: boolean;
+  thornswoodMount?: number | null;
+  thornswoodRider?: number | null;
   placedTransform?: Transform;
   numMovementChanges?: number;
   // THORNSWOOD (Thornswood #6247). The highest moveSeq the server numbered a
