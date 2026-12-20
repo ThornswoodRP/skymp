@@ -177,6 +177,7 @@ VarValue PapyrusObjectReference::AddItem(
     runSkympHacks = true;
   }
 
+  std::vector<Inventory::Entry> additions;
   for (auto itemId : formIds) {
     auto resultItemLookupRes =
       worldState->GetEspm().GetBrowser().LookupById(itemId);
@@ -187,11 +188,18 @@ VarValue PapyrusObjectReference::AddItem(
         worldState->GetEspm().GetBrowser(), resultItemLookupRes, kCountMult,
         LeveledListUtils::kPlayerCharacterLevel);
       for (auto& p : map) {
-        selfRefr->AddItem(p.first, p.second);
+        additions.emplace_back(p.first, p.second);
       }
     } else {
-      selfRefr->AddItem(itemId, count);
+      additions.emplace_back(itemId, count);
     }
+  }
+
+  // Refuse a scripted list as a whole before granting any of its items.
+  // Retain one OnItemAdded callback per entry on a successful list.
+  selfRefr->CheckItemsAdmission(selfRefr->GetInventory(), additions);
+  for (const auto& entry : additions) {
+    selfRefr->AddItem(entry.baseId, entry.count);
   }
 
   if (runSkympHacks) {
