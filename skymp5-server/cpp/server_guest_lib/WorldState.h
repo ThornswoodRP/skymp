@@ -4,6 +4,7 @@
 #include "RuntimeCrafting.h"
 #include "FormIndex.h"
 #include "Grid.h"
+#include "GameClock.h"
 #include "GridElement.h"
 class MerchantTransferController;
 #include "MpChangeForms.h"
@@ -226,6 +227,7 @@ public:
   // THORNSWOOD (Thornswood #8376). The game's global variables, which
   // scripts and conditions share. Needs espm.
   GlobalVariables& GetGlobalVariables();
+  GameClock::RealmClock gameClock;
 
   // THORNSWOOD (Thornswood #8376). How many actors of this base are dead:
   // the ones loaded, and the placed ones not loaded by their saved state, or

@@ -96,6 +96,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("writePrivateEconomyLedger", &ScampServer::WritePrivateEconomyLedger),
       InstanceMethod("writeFileWhole", &ScampServer::WriteFileWhole),
       InstanceMethod("tick", &ScampServer::Tick),
+      InstanceMethod("getRealmClock", &ScampServer::GetRealmClock),
+      InstanceMethod("setRealmClock", &ScampServer::SetRealmClock),
       InstanceMethod("on", &ScampServer::On),
       InstanceMethod("createActor", &ScampServer::CreateActor),
       InstanceMethod("setUserActor", &ScampServer::SetUserActor),
@@ -2132,6 +2134,37 @@ Napi::Value ScampServer::SetNpcServerControlled(const Napi::CallbackInfo& info)
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::GetRealmClock(const Napi::CallbackInfo& info)
+{
+  const auto& clock = partOne->worldState.gameClock;
+  const auto real = GameClock::RealmClock::RealNowMs();
+  auto result = Napi::Object::New(info.Env());
+  result.Set("realMs", static_cast<double>(real));
+  result.Set("gameMs", static_cast<double>(clock.AtRealMs(real)));
+  result.Set("rate", clock.Get().rate);
+  return result;
+}
+
+Napi::Value ScampServer::SetRealmClock(const Napi::CallbackInfo& info)
+{
+  try {
+    if (info.Length() != 3 || !info[0].IsNumber() || !info[1].IsNumber() || !info[2].IsNumber())
+      throw std::invalid_argument("Realm clock requires real/game milliseconds and a rate");
+    const auto real = info[0].As<Napi::Number>().DoubleValue();
+    const auto game = info[1].As<Napi::Number>().DoubleValue();
+    const auto rate = info[2].As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(real) || !std::isfinite(game) || !std::isfinite(rate) ||
+        std::trunc(real) != real || std::trunc(game) != game || std::trunc(rate) != rate ||
+        real < 0 || real > GameClock::RealmClock::kMaxAnchorMs ||
+        game < 0 || game > GameClock::RealmClock::kMaxAnchorMs || rate < 1 || rate > 60)
+      throw std::invalid_argument("Invalid realm clock numbers");
+    partOne->SetRealmClock({static_cast<int64_t>(real), static_cast<int64_t>(game), static_cast<uint32_t>(rate)});
+    return info.Env().Undefined();
+  } catch(const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
   }
 }
 

@@ -16,9 +16,10 @@ struct GameClockMessage : public MessageBase<GameClockMessage>
   template <class Archive>
   void Serialize(Archive& archive)
   {
-    archive.Serialize("t", kMsgType).Serialize("unixMs", unixMs);
+    archive.Serialize("t", kMsgType).Serialize("unixMs", unixMs).Serialize("rate", rate);
   }
 
   // Milliseconds since 1970-01-01 UTC on the server's clock when it was sent
   uint64_t unixMs = 0;
+  uint32_t rate = 1;
 };

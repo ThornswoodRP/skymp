@@ -6,4 +6,5 @@ export interface GameClockMessage {
     t: MsgType.GameClock;
     // Milliseconds since 1970-01-01 UTC on the server's clock when it was sent
     unixMs: number;
+    rate: number;
 }

@@ -149,6 +149,8 @@ export interface ScampServer {
   };
   setNpcServerControlled(formId: number, controlled: boolean): void;
   setNpcDifficultyTier(formId: number, tier: number): void;
+  getRealmClock(): { realMs: number; gameMs: number; rate: number };
+  setRealmClock(realMs: number, gameMs: number, rate: number): void;
   // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
   // cpp/addon/CraftingEditorApi.cpp).
   supportsPlayerBaseMovement(): boolean;
