@@ -119,6 +119,56 @@ struct Fixture
 };
 }
 
+TEST_CASE("THORNSWOOD: bow capacity fences all pack mutations and paid delivery",
+          "[set-inventories-together][espm]")
+{
+  Fixture f;
+  auto& giver = f.Actor(kGiver);
+  auto& taker = f.Actor(kTaker);
+  constexpr uint32_t bow = 0x13985;
+  constexpr uint32_t longBow = 0x3b562;
+  auto one = Pack(50, 0);
+  one.AddItem(bow, 1);
+  taker.SetInventory(one);
+  auto give = Pack(100, 1);
+  give.AddItem(bow, 1);
+  giver.SetInventory(give);
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{}})", false, false);
+  auto two = one;
+  two.AddItem(longBow, 1);
+  auto stacked = one;
+  stacked.AddItem(bow, 1);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+  REQUIRE_THROWS(taker.AddItems({ Inventory::Entry(longBow, 1) }));
+  REQUIRE_THROWS(taker.SetInventory(two));
+  REQUIRE_THROWS(taker.CompareAndSetInventory(one, "null", stacked, 1));
+  REQUIRE_THROWS(giver.RemoveItem(bow, 1, &taker));
+  REQUIRE_THROWS(MpObjectReference::SetInventoriesTogether(giver, Pack(100, 1), taker, stacked));
+  REQUIRE(giver.GetInventory().ToJson() == give.ToJson());
+  REQUIRE(taker.GetInventory().ToJson() == one.ToJson());
+  REQUIRE(taker.GetInventoryReceiptDump() == "null");
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{"bow":1}})", false, false);
+  auto debit = one;
+  debit.RemoveItems({ Inventory::Entry(0xf, 10) });
+  MpObjectReference::InventoryPropertyChange reserve{
+    "thornswoodBowReservation", "null", "1", 0, std::nullopt };
+  REQUIRE(taker.CompareAndSetInventory(one, "null", debit, 1, &reserve));
+  REQUIRE_THROWS(taker.AddItem(longBow, 1));
+  auto delivered = debit;
+  delivered.AddItem(bow, 1);
+  MpObjectReference::InventoryPropertyChange finish{
+    "thornswoodBowReservation", "1", "null", 0, std::nullopt };
+  REQUIRE(taker.CompareAndSetInventory(debit, taker.GetInventoryReceiptDump(), delivered, 2, &finish));
+  REQUIRE(taker.GetInventory().GetItemCount(bow) == 2);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+  // An old character with two bows and no unlock can store a bow without
+  // losing existing gear. Unrelated changes to the overfull pack still work.
+  taker.SetPropertyValueDump("thornswoodCharacter", R"({"bowPolicy":1,"unlocks":{}})", false, false);
+  taker.AddItem(0xf, 1);
+  taker.RemoveItem(bow, 1, nullptr);
+  REQUIRE_THROWS(taker.AddItem(bow, 1));
+}
+
 TEST_CASE("One pack at a time: a throw after the first leaves half a trade",
           "[set-inventories-together][espm]")
 {

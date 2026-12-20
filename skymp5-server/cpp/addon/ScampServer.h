@@ -70,6 +70,7 @@ public:
   Napi::Value Get(const Napi::CallbackInfo& info);
   Napi::Value Set(const Napi::CallbackInfo& info);
   Napi::Value ValidateInventoryTransaction(const Napi::CallbackInfo& info);
+  Napi::Value ValidateInventoryAdmission(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventory(const Napi::CallbackInfo& info);
   Napi::Value SetInventoriesTogether(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventoryAndProperty(const Napi::CallbackInfo& info);

@@ -307,6 +307,8 @@ void CraftEvent::OnFireSuccess(WorldState*)
       "limit",
       actor->GetFormId(), outputBaseId, outputCount));
   }
+  actor->CheckItemsAdmission(afterInputs,
+    { Inventory::Entry(outputBaseId, outputCount, extraData) });
 
   actor->RemoveItems(fromPack);
   for (auto& [refr, containerEntries] : containers) {

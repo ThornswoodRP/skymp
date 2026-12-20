@@ -92,6 +92,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("attachSaveStorage", &ScampServer::AttachSaveStorage),
       InstanceMethod("completeSavesForShutdown", &ScampServer::CompleteSavesForShutdown),
       InstanceMethod("validateInventoryTransaction", &ScampServer::ValidateInventoryTransaction),
+      InstanceMethod("validateInventoryAdmission", &ScampServer::ValidateInventoryAdmission),
       InstanceMethod("writePrivateEconomyLedger", &ScampServer::WritePrivateEconomyLedger),
       InstanceMethod("writeFileWhole", &ScampServer::WriteFileWhole),
       InstanceMethod("tick", &ScampServer::Tick),
@@ -732,6 +733,22 @@ Napi::Value ScampServer::ValidateInventoryTransaction(const Napi::CallbackInfo& 
     return Napi::Boolean::New(info.Env(), true);
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::ValidateInventoryAdmission(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = InventoryActorId(info[0]);
+    const auto runtime = partOne->worldState.GetFormAt<MpActor>(id).GetRuntimeIdentity();
+    const auto inventory = InventorySnapshot(info[1]);
+    MpObjectReference::ValidateTransactionInventory(inventory);
+    auto& actor = partOne->worldState.GetFormAt<MpActor>(id);
+    if (!actor.HasRuntimeIdentity(runtime)) return Napi::Boolean::New(info.Env(), false);
+    actor.CheckInventoryAdmission(inventory);
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
   }
 }
 
