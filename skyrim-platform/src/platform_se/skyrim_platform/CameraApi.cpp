@@ -5,6 +5,8 @@
 #include "SkyrimPlatform.h"
 #include <atomic>
 #include <array>
+#include <RE/B/BSMultiBoundNode.h>
+#include <RE/B/BSFadeNode.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -166,6 +168,10 @@ void StripPreviewCollision(RE::NiAVObject* node)
 {
   node->collisionObject = nullptr;
   node->SetUserData(nullptr);
+  node->SetAppCulled(false);
+  node->fadeAmount=1.f;
+  node->GetFlags().set(RE::NiAVObject::Flag::kIgnoreFade);
+  if (auto* fade=node->AsFadeNode()) fade->GetRuntimeData().currentFade=1.f;
   if (auto* group = node->AsNode()) {
     for (const auto& child : group->GetChildren()) {
       if (child) StripPreviewCollision(child.get());
@@ -191,9 +197,10 @@ struct PreviewRequest {
   float x, y, angle;
   RE::NiPoint3 position, origin;
 };
-struct PreviewResult { const char* status; RE::NiPoint3 position{}; };
+struct PreviewResult { const char* status; RE::NiPoint3 position{}; uint32_t target = 0; };
+struct RoomRayHit { RE::NiPoint3 position; uint32_t target; };
 
-std::optional<RE::NiPoint3> RoomRay(RE::TESObjectCELL& cell, float x, float y)
+std::optional<RoomRayHit> RoomRay(RE::TESObjectCELL& cell, float x, float y)
 {
   auto* camera = RE::Main::WorldRootCamera();
   if (!camera) return std::nullopt;
@@ -248,7 +255,27 @@ std::optional<RE::NiPoint3> RoomRay(RE::TESObjectCELL& cell, float x, float y)
   havok->CastRay(input, output);
   if (!output.HasHit() || !std::isfinite(output.hitFraction) ||
       output.hitFraction < 0.f || output.hitFraction > 1.f) return std::nullopt;
-  return from + (to - from)*output.hitFraction;
+  uint32_t target=0;
+  if (auto* owner=output.rootCollidable->GetOwner<RE::hkpWorldObject>())
+    if (auto* ref=owner->GetUserData()) target=ref->GetFormID();
+  return RoomRayHit{from + (to - from)*output.hitFraction,target};
+}
+
+// Portal interiors render through the bound room branches; a preview attached
+// to the loose cell root can disappear behind a portal traversal.
+RE::NiNode* FindPreviewRoom(RE::NiNode* group, const RE::NiPoint3& point, bool& bounded, unsigned depth=0)
+{
+  if (auto* room=group->AsMultiBoundNode(); room && room->GetMultiBoundRoom()) {
+    bounded=true;
+    return room->QPointWithin(point)?room:nullptr;
+  }
+  if (depth>=4 || group->AsFadeNode()) return nullptr;
+  for (const auto& child:group->GetChildren()) {
+    if (auto* node=child?child->AsNode():nullptr) {
+      if (auto* room=FindPreviewRoom(node,point,bounded,depth+1)) return room;
+    }
+  }
+  return nullptr;
 }
 
 PreviewResult PreviewOnGameTask(const PreviewRequest& request)
@@ -263,21 +290,26 @@ PreviewResult PreviewOnGameTask(const PreviewRequest& request)
     return {"unavailable"};
   }
   auto position = request.position;
+  uint32_t target=0;
   if (request.ray) {
     const auto hit = RoomRay(*cell, request.x, request.y);
     if (!hit) return {"no-hit"};
-    position = *hit;
+    position = hit->position; target=hit->target;
   }
   if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
       !std::isfinite(position.z) || request.origin.GetDistance(position) > kRoomCameraRadius)
     return {"unavailable"};
   if (!request.base) {
     ClearPreviewOnGameTask(request.generation);
-    return {"hit", position};
+    return {"hit", position, target};
   }
   auto* data = cell->GetRuntimeData().loadedData;
-  auto* parent = data ? data->cell3D.get() : nullptr;
-  if (!parent) return {"unavailable"};
+  auto* scene = data ? data->cell3D.get() : nullptr;
+  if (!scene) return {"unavailable"};
+  bool bounded=false;
+  auto* parent=FindPreviewRoom(scene,position,bounded);
+  if (!parent && data->portalGraph && bounded) return {"unavailable"};
+  if (!parent) parent=scene;
   if (roomPreview.base != request.base || roomPreview.parent.get() != parent ||
       roomPreview.generation != request.generation || !roomPreview.node) {
     ClearPreviewOnGameTask(request.generation);
@@ -298,7 +330,7 @@ PreviewResult PreviewOnGameTask(const PreviewRequest& request)
   RE::NiUpdateData update{};
   update.flags = RE::NiUpdateData::Flag::kDisableCollision;
   roomPreview.node->Update(update);
-  return {"preview", position};
+  return {"preview", position, target};
 }
 
 bool SafeRoomCamera(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
@@ -585,6 +617,7 @@ Napi::Value CameraApi::UpdateRoomPreview(const Napi::CallbackInfo& info)
         if (static_cast<napi_env>(env) != static_cast<napi_env>(deferred.Env())) return;
         auto value = Napi::Object::New(env);
         value.Set("status", result.status);
+        value.Set("target", result.target);
         auto pos = Napi::Array::New(env, 3);
         pos.Set(uint32_t(0), result.position.x); pos.Set(uint32_t(1), result.position.y); pos.Set(uint32_t(2), result.position.z);
         value.Set("position", pos);
