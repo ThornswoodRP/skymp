@@ -6,6 +6,7 @@
 #include "ConditionsEvaluator.h"
 #include "FormCallbacks.h"
 #include "FormDesc.h"
+#include "FerryDeckPose.h"
 #include "GamemodeApi.h"
 #include "MpChangeForms.h"
 #include "NapiHelper.h"
@@ -139,6 +140,9 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getSavedInventoryReceipt",
                      &ScampServer::GetSavedInventoryReceipt),
       InstanceMethod("place", &ScampServer::Place),
+      InstanceMethod("placeFerryDeck", &ScampServer::PlaceFerryDeck),
+      InstanceMethod("moveFerryDeck", &ScampServer::MoveFerryDeck),
+      InstanceMethod("projectFerryPassenger", &ScampServer::ProjectFerryPassenger),
       InstanceMethod("placeDisabledFurniture",
                      &ScampServer::PlaceDisabledFurniture),
       InstanceMethod("lookupEspmRecordById",
@@ -1985,6 +1989,109 @@ Napi::Value ScampServer::PlaceDisabledFurniture(const Napi::CallbackInfo& info)
     const auto id = world.GenerateFormId();
     world.AddForm(std::move(reference), id);
     return Napi::Number::New(info.Env(), id);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::PlaceFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto baseId = NapiHelper::ExtractUInt32(info[0], "baseId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto location = FormDesc::FromString(NapiHelper::ExtractString(info[2], "world"));
+    const auto pos = NapiHelper::ExtractNiPoint3(info[3], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[4], "yaw");
+    auto& world = partOne->worldState;
+    const auto property = gamemodeApiState.createdProperties.find(MpObjectReference::kFerryDeckMarker);
+    if (property == gamemodeApiState.createdProperties.end() ||
+        property->second.isVisibleByOwner || property->second.isVisibleByNeighbors ||
+        property->second.isSession) {
+      throw std::runtime_error("Ferry decks require a registered hidden identity property");
+    }
+    const auto& browser = partOne->GetEspm().GetBrowser();
+    const auto base = browser.LookupById(baseId);
+    const auto worldRecord = browser.LookupById(location.ToFormId(world.espmFiles));
+    const auto baseDesc = FormDesc::FromFormId(baseId, world.espmFiles);
+    const char* editorId = base.rec ? base.rec->GetEditorId(world.GetEspmCache()) : nullptr;
+    if (!base.rec || base.rec->GetType() != "STAT" ||
+        baseDesc.file != "Thornswood-Content.esp" || !editorId ||
+        !std::string_view(editorId).starts_with("ThornswoodFerryDeck") ||
+        !worldRecord.rec || worldRecord.rec->GetType() != "WRLD" ||
+        !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw)) {
+      throw std::invalid_argument("Ferry placement requires an authored exterior deck");
+    }
+    if (const auto existing = world.FindFerryDeck(baseId, marker)) {
+      const auto& deck = world.GetFormAt<MpObjectReference>(existing);
+      if (deck.GetCellOrWorld() != location) {
+        throw std::runtime_error("Ferry deck identity belongs to another world");
+      }
+      return Napi::Number::New(info.Env(), existing);
+    }
+    const LocationalData initial{ pos, { 0, 0, yaw }, location };
+    auto deck = std::make_unique<MpObjectReference>(initial,
+      partOne->CreateFormCallbacks(), baseId, "STAT");
+    deck->PrepareFerryDeck(marker);
+    const auto id = world.GenerateFormId();
+    world.AddForm(std::move(deck), id);
+    return Napi::Number::New(info.Env(), id);
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::MoveFerryDeck(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto pos = NapiHelper::ExtractNiPoint3(info[2], "position");
+    const auto yaw = NapiHelper::ExtractFloat(info[3], "yaw");
+    auto& deck = partOne->worldState.GetFormAt<MpObjectReference>(id);
+    deck.MoveFerryDeck(marker, pos, yaw);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// Read-only carrier projection for a specific live rider of a trusted deck.
+// Ticket membership remains in the gamemode; nobody is transported by this API.
+Napi::Value ScampServer::ProjectFerryPassenger(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto deckId = NapiHelper::ExtractUInt32(info[0], "deckId");
+    const auto marker = FurniturePlacementMarker(info[1]);
+    const auto actorId = NapiHelper::ExtractUInt32(info[2], "actorId");
+    const auto runtime = NapiHelper::ExtractString(info[3], "runtimeIdentity", "0123456789", {1,20});
+    const auto pos = NapiHelper::ExtractNiPoint3(info[4], "nextDeckPosition");
+    const auto yaw = NapiHelper::ExtractFloat(info[5], "nextDeckYaw");
+    const auto minLocal = NapiHelper::ExtractNiPoint3(info[6], "deckLocalMinimum");
+    const auto maxLocal = NapiHelper::ExtractNiPoint3(info[7], "deckLocalMaximum");
+    auto& world = partOne->worldState;
+    const auto& deckForm = world.LookupFormByIdNoLoad(deckId);
+    const auto& riderForm = world.LookupFormByIdNoLoad(actorId);
+    const auto* deck = deckForm ? deckForm->AsObjectReference() : nullptr;
+    const auto* rider = riderForm ? riderForm->AsActor() : nullptr;
+    if (!deck || !rider || !deck->IsFerryDeck(marker) || deck->IsDisabled() ||
+        !rider->IsCreatedAsPlayer() || rider->GetProfileId() < 0 || rider->IsDead() ||
+        rider->IsDisabled() || rider->IsDeleted() || rider->IsRaceMenuOpen() ||
+        rider->GetUserId() == Networking::InvalidUserId ||
+        !rider->HasRuntimeIdentity(rider->GetRuntimeIdentity()) ||
+        std::to_string(rider->GetRuntimeIdentity()) != runtime ||
+        !FerryDeckPose::ValidPosition(pos) || !FerryDeckPose::ValidYaw(yaw) ||
+        rider->GetCellOrWorld() != deck->GetCellOrWorld() ||
+        (pos - deck->GetPos()).SqrLength() > 1024.f * 1024.f) {
+      return info.Env().Null();
+    }
+    const auto carried = FerryDeckPose::CarryPosition(rider->GetPos(), deck->GetPos(),
+      deck->GetAngle().z, pos, yaw, minLocal, maxLocal);
+    if (!carried) return info.Env().Null();
+    auto result = Napi::Array::New(info.Env(), 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+      result.Set(i, Napi::Number::New(info.Env(), (*carried)[i]));
+    }
+    return result;
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }

@@ -106,6 +106,14 @@ public:
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
   void PrepareFurniturePlacement(const std::string& marker);
+  // A ferry deck is a separately marked dynamic STATIC, staged disabled at
+  // its real exterior location. A caller must settle its identity before
+  // enabling it or advancing its authoritative transform.
+  static constexpr const char* kFerryDeckMarker = "thornswoodFerryDeckMarker";
+  void PrepareFerryDeck(const std::string& marker);
+  bool IsFerryDeck(const std::string& marker) const;
+  void MoveFerryDeck(const std::string& marker, const NiPoint3& pos, float yaw);
+
   // Thornswood #8917. A plugin reference placed initially disabled starts
   // disabled, as every person's own game holds it, until a script enables
   // it. Before it is added to the world, as PrepareFurniturePlacement.

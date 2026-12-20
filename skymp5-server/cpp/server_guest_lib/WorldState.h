@@ -88,6 +88,8 @@ public:
   uint32_t FindFurniturePlacement(uint32_t baseId,
                                   const std::string& marker) const;
 
+  uint32_t FindFerryDeck(uint32_t baseId, const std::string& marker) const;
+
   void LoadChangeForm(const MpChangeForm& changeForm,
                       const FormCallbacks& callbacks);
 

@@ -598,6 +598,23 @@ uint32_t WorldState::FindFurniturePlacement(uint32_t baseId,
   return found;
 }
 
+uint32_t WorldState::FindFerryDeck(uint32_t baseId,
+                                   const std::string& marker) const
+{
+  const auto dump = nlohmann::json(marker).dump();
+  uint32_t found = 0;
+  for (const auto& [id, form] : forms) {
+    const auto* ref = form->AsObjectReference();
+    if (!ref || ref->GetDynamicFields().GetValueDump(
+          MpObjectReference::kFerryDeckMarker) != dump || ref->IsDeleted()) continue;
+    if (found || !ref->IsFerryDeck(marker) || ref->GetBaseId() != baseId) {
+      throw std::runtime_error("Ferry deck marker matches an unexpected reference");
+    }
+    found = id;
+  }
+  return found;
+}
+
 void WorldState::EnsureTickAllowed() const
 {
   if (pImpl->completionPhase != Impl::CompletionPhase::Active) {

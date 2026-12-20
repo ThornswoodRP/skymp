@@ -142,6 +142,14 @@ export interface ScampServer {
   /** Finds or queues a disabled furniture reference with its hidden marker
    * set. Bind the returned reference durably before positioning and enabling. */
   placeDisabledFurniture(baseId: number, placementMarker: string): number;
+  /** Experimental exterior deck groundwork; no active voyage uses these APIs. */
+  placeFerryDeck(baseId: number, marker: string, world: string,
+    position: [number, number, number], yaw: number): number;
+  moveFerryDeck(deckId: number, marker: string,
+    position: [number, number, number], yaw: number): void;
+  projectFerryPassenger(deckId: number, marker: string, actorId: number,
+    runtimeIdentity: string, position: [number, number, number], yaw: number,
+    minLocal: [number, number, number], maxLocal: [number, number, number]): [number, number, number] | null;
   prepareNpcLoad(): number;
   loadNpcBatch(cursor: number, limit: number): {
     nextCursor: number;

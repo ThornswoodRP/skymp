@@ -61,6 +61,35 @@ TEST_CASE("Staged furniture stays disabled through a save and reload",
   REQUIRE(recovered.worldState.GetGrids().count(tamriel) == 1);
 }
 
+TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
+{
+  constexpr auto marker = "12345678-1234-1234-1234-123456789abc";
+  constexpr uint32_t base = 0x7e8c9;
+  PartOne first;
+  first.AttachEspm(&GetEspmLoader());
+  auto object = std::make_unique<MpObjectReference>(
+    LocationalData{ { 100, 200, 30 }, { 0, 0, 90 }, FormDesc::Tamriel() },
+    first.CreateFormCallbacks(), base, "STAT");
+  object->PrepareFerryDeck(marker);
+  const auto id = first.worldState.GenerateFormId();
+  first.worldState.AddForm(std::move(object), id);
+  auto& created = first.worldState.GetFormAt<MpObjectReference>(id);
+  REQUIRE(created.IsDisabled());
+  REQUIRE_THROWS(created.PrepareFerryDeck(marker));
+  simdjson::dom::parser parser;
+  const auto saved = MpChangeForm::JsonToChangeForm(parser.parse(
+    MpChangeForm::ToJson(created.GetChangeForm()).dump()).value());
+  PartOne recovered;
+  recovered.AttachEspm(&GetEspmLoader());
+  recovered.worldState.LoadChangeForm(saved, recovered.CreateFormCallbacks());
+  const auto& staged = recovered.worldState.GetFormAt<MpObjectReference>(id);
+  REQUIRE(recovered.worldState.FindFerryDeck(base, marker) == id);
+  REQUIRE(staged.IsDisabled());
+  CHECK(staged.IsFerryDeck(marker));
+  CHECK(staged.GetPos() == NiPoint3(100, 200, 30));
+  CHECK(staged.GetAngle() == NiPoint3(0, 0, 90));
+}
+
 TEST_CASE("AddForm failures", "[WorldState]")
 {
   WorldState worldState;

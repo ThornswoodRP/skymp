@@ -86,6 +86,9 @@ public:
   Napi::Value GetSavedInventoryReceipt(const Napi::CallbackInfo& info);
   Napi::Value Place(const Napi::CallbackInfo& info);
   Napi::Value PlaceDisabledFurniture(const Napi::CallbackInfo& info);
+  Napi::Value PlaceFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value MoveFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value ProjectFerryPassenger(const Napi::CallbackInfo& info);
   Napi::Value LookupEspmRecordById(const Napi::CallbackInfo& info);
   Napi::Value GetNeighborsByPosition(const Napi::CallbackInfo& info);
   Napi::Value GetAllForms(const Napi::CallbackInfo& info);
