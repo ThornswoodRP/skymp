@@ -286,7 +286,9 @@ export class RemoteServer extends ClientListener {
       const remoteId = form.refrId;
       const mine = remoteId === own;
       const desired = form.thornswoodMount || 0;
-      if (!desired && !this.mountedLocals.has(remoteId) && !this.mountAttempts.has(remoteId) && !mine) continue;
+      const knownMount = this.mountedLocals.has(remoteId) || this.mountAttempts.has(remoteId);
+      if (form.thornswoodMount === undefined && !knownMount) continue;
+      if (!desired && !knownMount && !mine) continue;
       alive.add(remoteId);
       const localId = mine ? 0x14 : remoteIdToLocalId(remoteId);
       const rider = localId ? Actor.from(Game.getFormEx(localId)) : null;
