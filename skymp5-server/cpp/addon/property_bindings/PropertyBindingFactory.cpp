@@ -28,6 +28,7 @@
 #include "OnlinePlayersBinding.h"
 #include "OwnerBinding.h"
 #include "PercentagesBinding.h"
+#include "PickupNameBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
 #include "RespawnPercentagesBinding.h"
@@ -70,6 +71,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
   result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();
+  // Thornswood #9215. See PickupNameBinding.cpp.
+  result["pickupName"] = std::make_shared<PickupNameBinding>();
   result["pos"] = std::make_shared<PosBinding>();
   result["profileId"] = std::make_shared<ProfileIdBinding>();
   result["spawnPoint"] = std::make_shared<SpawnPointBinding>();
