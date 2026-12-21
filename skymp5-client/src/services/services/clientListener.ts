@@ -53,10 +53,11 @@ declare module "skyrimPlatform" {
     // Thornswood #8993. An arrow came to rest in the world: stuck in the
     // ground or in something that is not a body. Where it lies, and how it
     // is turned in degrees. The projectile is this game's own drawn arrow.
+    // Ammo is undefined for one a spell fired (Thornswood #8569).
     interface ArrowLandedEvent {
         projectile: ObjectReference | undefined;
         shooter: Actor | undefined;
-        ammo: Ammo;
+        ammo: Ammo | undefined;
         stuckIn: ObjectReference | undefined;
         x: number;
         y: number;

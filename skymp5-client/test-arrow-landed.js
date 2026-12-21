@@ -151,6 +151,47 @@ for (const id of [NPC, SPAWNED_NPC]) {
     !/reliability:\s*"unreliable"/.test(src) && (src.match(/reliability:\s*"reliable"/g) || []).length === 2);
 }
 
+// Thornswood #8569. A spell can fire an arrow-type projectile: it sticks
+// like an arrow, but no ammo fired it, so there is no item to put down.
+// The platform used to drop such a landing before the scripts heard of it,
+// so no screen took it away and each cast left one more stuck on the
+// caster's screen and on each screen that replayed the cast.
+function spellArrow(shooterId) {
+  const e = arrow(shooterId);
+  e.ammo = undefined;
+  return e;
+}
+function landSafely(e) {
+  try { return land(e); } catch (err) { return { sent: [], threw: String(err && err.message || err) }; }
+}
+{
+  const e = spellArrow(PLAYER);
+  const w = landSafely(e);
+  yes('F1 my own spell\'s stuck projectile is taken away from my screen' + (w.threw ? ' (threw: ' + w.threw + ')' : ''),
+    !w.threw && e.projectile.disabled && e.projectile.deleted);
+  yes('F2 and the server is told nothing, as no ammo fired it and there is nothing to pick up',
+    !w.threw && w.sent.length === 0);
+}
+{
+  const e = spellArrow(OTHER_PERSON);
+  const w = landSafely(e);
+  yes('F3 another person\'s spell projectile, replayed here, is taken away from my screen',
+    !w.threw && e.projectile.disabled && e.projectile.deleted && w.sent.length === 0);
+}
+{
+  const e = spellArrow(NPC);
+  const w = landSafely(e);
+  yes('F4 an NPC\'s spell projectile stays as my game drew it', !w.threw && !e.projectile.deleted && w.sent.length === 0);
+}
+{
+  const hook = fs.readFileSync(path.join(__dirname, '..', 'skyrim-platform', 'src', 'platform_se', 'skyrim_platform', 'ArrowLandedHook.cpp'), 'utf8');
+  const skip = (hook.match(/if \(result != RE::ImpactResult::kStick[^)]*\)/) || [''])[0];
+  yes('G1 the platform tells the scripts of a stuck arrow whatever fired it, ammo or a spell',
+    /kStick/.test(skip) && !/ammoSource/.test(skip));
+  yes('G2 and hands no ammo on for one no ammo fired, rather than dropping it',
+    !/if \(!ammo\)\s*\{\s*continue;/.test(hook));
+}
+
 console.log('');
 console.log(pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
