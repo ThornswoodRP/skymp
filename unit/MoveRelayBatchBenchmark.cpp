@@ -21,6 +21,7 @@
 // cost of RakPeer::Send queueing each one (its lock, its copy) is the real
 // one, and RakNet's own thread then drops them.
 #include "MoveRelayBatch.h"
+#include "PacketBatch.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
@@ -33,11 +34,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <string>
 #include <random>
-#include <thread>
 #include <slikenet/BitStream.h>
 #include <slikenet/peerinterface.h>
+#include <string>
+#include <thread>
 
 namespace {
 
@@ -48,11 +49,11 @@ namespace {
 class CrowdBenchCounter
 {
 public:
-  void Add()
+  void Add(uint64_t n = 1)
   {
     const size_t slot =
       std::hash<std::thread::id>{}(std::this_thread::get_id()) % kSlots;
-    counts[slot].n.fetch_add(1, std::memory_order_relaxed);
+    counts[slot].n.fetch_add(n, std::memory_order_relaxed);
   }
   uint64_t Load() const
   {
@@ -71,6 +72,17 @@ private:
   };
   std::array<Slot, kSlots> counts;
 };
+
+// The messages in one send: a PacketBatch's (Thornswood #9117), or one.
+uint64_t CrowdBenchMessages(Networking::PacketData data, size_t length)
+{
+  uint64_t n = 0;
+  if (!PacketBatch::ForEach(data, length,
+                            [&](const uint8_t*, size_t) { ++n; })) {
+    n = 1;
+  }
+  return n;
+}
 
 class CrowdBenchRakNet : public Networking::ISendTarget
 {
@@ -97,11 +109,13 @@ public:
                MEDIUM_PRIORITY, reliable ? RELIABLE_ORDERED : UNRELIABLE, 0,
                SLNet::RakNetGUID(1000000 + to), false);
     sends.Add();
+    relays.Add(CrowdBenchMessages(data, length));
   }
 
   bool IsSendThreadSafe() const override { return true; }
 
   CrowdBenchCounter sends;
+  CrowdBenchCounter relays;
 
 private:
   SLNet::RakPeerInterface* peer = nullptr;
@@ -111,13 +125,15 @@ private:
 class CrowdBenchNull : public Networking::ISendTarget
 {
 public:
-  void Send(Networking::UserId, Networking::PacketData, size_t,
+  void Send(Networking::UserId, Networking::PacketData data, size_t length,
             bool) override
   {
     sends.Add();
+    relays.Add(CrowdBenchMessages(data, length));
   }
   bool IsSendThreadSafe() const override { return true; }
   CrowdBenchCounter sends;
+  CrowdBenchCounter relays;
 };
 
 enum class CrowdBenchMode
@@ -130,7 +146,8 @@ enum class CrowdBenchMode
 struct CrowdBenchResult
 {
   double microsPerPump = 0;
-  double relaysPerPump = 0;
+  double relaysPerPump = 0; // moves relayed, each counted once
+  double sendsPerPump = 0;  // sends they went in
   double offloadedShare = 0;
 };
 
@@ -138,8 +155,7 @@ constexpr uint32_t kCrowdBenchFirstForm = 0xff020000;
 
 template <class Target = CrowdBenchRakNet>
 CrowdBenchResult CrowdBenchRun(int people, float radius, double movesPerPump,
-                               CrowdBenchMode mode, size_t workers,
-                               int pumps)
+                               CrowdBenchMode mode, size_t workers, int pumps)
 {
   Target target;
   PartOne partOne(&target);
@@ -203,10 +219,12 @@ CrowdBenchResult CrowdBenchRun(int people, float radius, double movesPerPump,
   const int warmup = pumps / 10;
   std::chrono::nanoseconds timed{ 0 };
   uint64_t sendsBefore = 0;
+  uint64_t relaysBefore = 0;
   partOne.GetMoveRelays().TakeStats();
   for (int p = 0; p < pumps; ++p) {
     if (p == warmup) {
       sendsBefore = target.sends.Load();
+      relaysBefore = target.relays.Load();
       partOne.GetMoveRelays().TakeStats();
     }
     const auto start = std::chrono::steady_clock::now();
@@ -227,6 +245,8 @@ CrowdBenchResult CrowdBenchRun(int people, float radius, double movesPerPump,
   CrowdBenchResult r;
   r.microsPerPump = timed.count() / 1000.0 / counted;
   r.relaysPerPump =
+    static_cast<double>(target.relays.Load() - relaysBefore) / counted;
+  r.sendsPerPump =
     static_cast<double>(target.sends.Load() - sendsBefore) / counted;
   r.offloadedShare = stats.batches
     ? static_cast<double>(stats.offloadedBatches) / stats.batches
@@ -236,8 +256,7 @@ CrowdBenchResult CrowdBenchRun(int people, float radius, double movesPerPump,
 
 }
 
-TEST_CASE("Move relay batch against a synthetic crowd",
-          "[MoveRelayBench][.]")
+TEST_CASE("Move relay batch against a synthetic crowd", "[MoveRelayBench][.]")
 {
   // A shared machine's timings wander by a third from one run to the next,
   // so each load is run five times, the three ways in turn, and the median
@@ -247,11 +266,11 @@ TEST_CASE("Move relay batch against a synthetic crowd",
   std::printf("move relay batch, %zu worker threads besides the caller, "
               "median of %d rounds\n",
               workers, kRounds);
-  std::printf("%6s %7s %6s %8s %10s %10s %10s %8s %9s\n", "people",
-              "radius", "load", "moves", "relays", "at once", "measured",
-              "workers", "measured");
-  std::printf("%6s %7s %6s %8s %10s %10s %10s %8s %9s\n", "", "", "",
-              "a pump", "sent", "us", "us", "us", "offload");
+  std::printf("%6s %7s %6s %8s %10s %10s %10s %10s %8s %9s\n", "people",
+              "radius", "load", "moves", "relays", "batched", "at once",
+              "measured", "workers", "measured");
+  std::printf("%6s %7s %6s %8s %10s %10s %10s %10s %8s %9s\n", "", "", "",
+              "a pump", "sent", "sends", "us", "us", "us", "offload");
 
   struct Load
   {
@@ -264,8 +283,8 @@ TEST_CASE("Move relay batch against a synthetic crowd",
   };
   for (int people : { 50, 110, 200, 400 }) {
     for (float radius : { 1500.f, 6000.f }) {
-      for (Load load : { Load{ "5 ms", 5 }, Load{ "80 ms", 80 },
-                         Load{ "every", 0 } }) {
+      for (Load load :
+           { Load{ "5 ms", 5 }, Load{ "80 ms", 80 }, Load{ "every", 0 } }) {
         const double moves =
           load.millis ? people * load.millis / 130.0 : people;
         const int pumps = std::max(100, static_cast<int>(20000 / moves));
@@ -275,6 +294,7 @@ TEST_CASE("Move relay batch against a synthetic crowd",
         std::vector<double> micros[3];
         std::vector<double> offloaded;
         double relays = 0;
+        double batchedSends = 0;
         for (int round = 0; round < kRounds; ++round) {
           for (int k = 0; k < 3; ++k) {
             const int m = (round + k) % 3;
@@ -293,13 +313,15 @@ TEST_CASE("Move relay batch against a synthetic crowd",
             }
             if (order[m] == CrowdBenchMode::Measured) {
               offloaded.push_back(r.offloadedShare);
+              batchedSends = r.sendsPerPump;
             }
           }
         }
-        std::printf("%6d %7.0f %6s %8.1f %10.0f %10.1f %10.1f %8.1f %8.0f%%\n",
-                    people, radius, load.name, moves, relays,
-                    median(micros[0]), median(micros[1]), median(micros[2]),
-                    median(offloaded) * 100);
+        std::printf(
+          "%6d %7.0f %6s %8.1f %10.0f %10.0f %10.1f %10.1f %8.1f %8.0f%%\n",
+          people, radius, load.name, moves, relays, batchedSends,
+          median(micros[0]), median(micros[1]), median(micros[2]),
+          median(offloaded) * 100);
         std::fflush(stdout);
       }
     }
@@ -334,7 +356,8 @@ TEST_CASE("Move relay batch, one load from the environment",
     : CrowdBenchRun<CrowdBenchRakNet>(people, radius, moves, mode, workers,
                                       pumps);
   std::printf("%d people, radius %.0f, %.1f moves a pump, %s, %s: %.1f us a "
-              "pump, %.0f relays, %.0f%% offloaded\n",
+              "pump, %.0f relays in %.0f sends, %.0f%% offloaded\n",
               people, radius, moves, modeName.c_str(), targetName.c_str(),
-              r.microsPerPump, r.relaysPerPump, r.offloadedShare * 100);
+              r.microsPerPump, r.relaysPerPump, r.sendsPerPump,
+              r.offloadedShare * 100);
 }

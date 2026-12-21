@@ -1,6 +1,7 @@
 #include "MoveRelayBatch.h"
 #include "MoveInterest.h"
 #include "MpActor.h"
+#include "PacketBatch.h"
 #include "PartOne.h"
 #include "parallel/CoreCount.h"
 #include "parallel/ThreadPool.h"
@@ -8,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace {
 
@@ -130,8 +132,8 @@ void MoveRelayBatch::Configure(const MoveRelayConfig& newConfig)
   sizeClasses = {};
   lastBatchOffloaded = false;
   if (config.enabled) {
-    pool = std::make_unique<MpParallel::ThreadPool>(
-      config.ResolveWorkerThreads());
+    pool =
+      std::make_unique<MpParallel::ThreadPool>(config.ResolveWorkerThreads());
   }
 }
 
@@ -227,15 +229,13 @@ void MoveRelayBatch::Flush()
 
   const bool offload = ChooseOffload(totalRelays);
   const auto start = std::chrono::steady_clock::now();
-  if (offload) {
-    FlushOffloaded(actors, relaysPerJob, totalRelays);
-  } else {
-    FlushInline(actors);
-  }
-  const auto nanos = static_cast<uint64_t>(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now() - start)
-      .count());
+  const uint64_t sends = offload
+    ? FlushOffloaded(actors, relaysPerJob, totalRelays)
+    : FlushInline(actors);
+  const auto nanos =
+    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count());
 
   Record(totalRelays, offload, nanos);
   lastBatchOffloaded = offload;
@@ -244,6 +244,7 @@ void MoveRelayBatch::Flush()
     ++s->batches;
     s->moves += jobs.size();
     s->relays += totalRelays;
+    s->sends += sends;
     if (offload) {
       ++s->offloadedBatches;
       s->offloadedRelays += totalRelays;
@@ -254,35 +255,79 @@ void MoveRelayBatch::Flush()
   }
 }
 
-void MoveRelayBatch::FlushInline(const std::vector<MpActor*>& actors)
+void MoveRelayBatch::SendPerPerson(
+  const std::vector<const std::vector<Decided>*>& lists, uint64_t& sends)
 {
+  // Thornswood #9117: each person's moves of the batch, in the order they
+  // came, sent as few times as PacketBatch lets: the moves that may be lost
+  // apart from the settled ones, which must arrive, so each goes with the
+  // reliability it had alone. One mover is queued once in a batch, so this
+  // reorders nothing one mover sent.
+  struct Person
+  {
+    Networking::UserId to = Networking::InvalidUserId;
+    std::vector<uint32_t> unreliable;
+    std::vector<uint32_t> reliable;
+  };
+  std::unordered_map<Networking::UserId, size_t> slotOf;
+  std::vector<Person> people;
+  for (const auto* list : lists) {
+    for (const Decided& d : *list) {
+      auto [it, inserted] = slotOf.try_emplace(d.to, people.size());
+      if (inserted) {
+        people.push_back(Person{ d.to, {}, {} });
+      }
+      Person& person = people[it->second];
+      (jobs[d.job].reliable ? person.reliable : person.unreliable)
+        .push_back(d.job);
+    }
+  }
+
   auto& sendTarget = partOne.GetSendTarget();
+  PacketBatch::Writer writer;
+  for (const Person& person : people) {
+    for (const bool reliable : { false, true }) {
+      const auto send = [&](const uint8_t* data, size_t length) {
+        sendTarget.Send(person.to, data, length, reliable);
+        ++sends;
+      };
+      for (const uint32_t j : reliable ? person.reliable : person.unreliable) {
+        writer.Add(bytes.data() + jobs[j].offset, jobs[j].length, send);
+      }
+      writer.Finish(send);
+    }
+  }
+}
+
+uint64_t MoveRelayBatch::FlushInline(const std::vector<MpActor*>& actors)
+{
+  std::vector<Decided> decided;
   for (size_t i = 0; i < jobs.size(); ++i) {
     if (!actors[i]) {
       continue;
     }
     const Job& job = jobs[i];
-    const auto data = bytes.data() + job.offset;
-    FanOut(partOne, *actors[i], job.senderUserId, job.reliable,
-           job.weaponDrawn, job.movedTo, job.relaySeq,
-           [&](Networking::UserId targetUserId) {
-             sendTarget.Send(targetUserId, data, job.length, job.reliable);
-           });
+    FanOut(
+      partOne, *actors[i], job.senderUserId, job.reliable, job.weaponDrawn,
+      job.movedTo, job.relaySeq, [&](Networking::UserId targetUserId) {
+        decided.push_back(Decided{ static_cast<uint32_t>(i), targetUserId });
+      });
   }
+  uint64_t sends = 0;
+  SendPerPerson({ &decided }, sends);
+  return sends;
 }
 
-void MoveRelayBatch::FlushOffloaded(const std::vector<MpActor*>& actors,
-                                    const std::vector<size_t>& relaysPerJob,
-                                    size_t totalRelays)
+uint64_t MoveRelayBatch::FlushOffloaded(
+  const std::vector<MpActor*>& actors, const std::vector<size_t>& relaysPerJob,
+  size_t totalRelays)
 {
-  auto& sendTarget = partOne.GetSendTarget();
-  const bool sendOnWorkers = sendTarget.IsSendThreadSafe();
+  const bool sendOnWorkers = partOne.GetSendTarget().IsSendThreadSafe();
 
   // Contiguous runs of moves of about equal relays, twice as many as there
   // are threads so a slow run does not hold the rest.
   const size_t wanted = std::max<size_t>(
-    1,
-    std::min(pool->GetSlotCount() * 2, totalRelays / kMinRelaysPerTask));
+    1, std::min(pool->GetSlotCount() * 2, totalRelays / kMinRelaysPerTask));
   const size_t perTask = (totalRelays + wanted - 1) / wanted;
 
   std::vector<std::pair<size_t, size_t>> ranges;
@@ -300,11 +345,14 @@ void MoveRelayBatch::FlushOffloaded(const std::vector<MpActor*>& actors,
     ranges.emplace_back(begin, jobs.size());
   }
 
-  // When the target is not thread safe the workers only decide; each run's
-  // list of (move, person) is then sent here, runs in order, so moves go
-  // out in the order they came.
-  std::vector<std::vector<std::pair<size_t, Networking::UserId>>> decided(
-    sendOnWorkers ? 0 : ranges.size());
+  // First the workers decide, each for its run of moves, who is sent what.
+  // Each decision goes to the share of its person (Thornswood #9117): one
+  // person's moves are all in one share, so one thread puts them in as few
+  // sends as they fit. Where the send target is not thread safe there is
+  // one share, sent here.
+  const size_t shares = sendOnWorkers ? ranges.size() : 1;
+  std::vector<std::vector<std::vector<Decided>>> decided(
+    ranges.size(), std::vector<std::vector<Decided>>(shares));
   std::vector<std::exception_ptr> errors(ranges.size());
 
   std::vector<MpParallel::ThreadPool::Task> tasks;
@@ -317,41 +365,19 @@ void MoveRelayBatch::FlushOffloaded(const std::vector<MpActor*>& actors,
             continue;
           }
           const Job& job = jobs[i];
-          const auto data = bytes.data() + job.offset;
-          if (sendOnWorkers) {
-            FanOut(partOne, *actors[i], job.senderUserId, job.reliable,
-                   job.weaponDrawn, job.movedTo, job.relaySeq,
-                   [&](Networking::UserId targetUserId) {
-                     sendTarget.Send(targetUserId, data, job.length,
-                                     job.reliable);
-                   });
-          } else {
-            auto& out = decided[t];
-            FanOut(partOne, *actors[i], job.senderUserId, job.reliable,
-                   job.weaponDrawn, job.movedTo, job.relaySeq,
-                   [&](Networking::UserId targetUserId) {
-                     out.emplace_back(i, targetUserId);
-                   });
-          }
+          FanOut(partOne, *actors[i], job.senderUserId, job.reliable,
+                 job.weaponDrawn, job.movedTo, job.relaySeq,
+                 [&](Networking::UserId targetUserId) {
+                   decided[t][targetUserId % shares].push_back(
+                     Decided{ static_cast<uint32_t>(i), targetUserId });
+                 });
         }
       } catch (...) {
         errors[t] = std::current_exception();
       }
     });
   }
-
   pool->Run(tasks);
-
-  for (size_t t = 0; t < decided.size(); ++t) {
-    if (errors[t]) {
-      break;
-    }
-    for (auto [i, targetUserId] : decided[t]) {
-      const Job& job = jobs[i];
-      sendTarget.Send(targetUserId, bytes.data() + job.offset, job.length,
-                      job.reliable);
-    }
-  }
 
   // As one thread would: the first failure stops the pump's handling of
   // this batch and reaches whoever handles the pump's errors.
@@ -360,6 +386,44 @@ void MoveRelayBatch::FlushOffloaded(const std::vector<MpActor*>& actors,
       std::rethrow_exception(error);
     }
   }
+
+  // Then each share is sent, runs in order, so a person gets the moves in
+  // the order they came.
+  std::vector<uint64_t> sends(shares, 0);
+  std::vector<std::exception_ptr> sendErrors(shares);
+  const auto sendShare = [&](size_t k) {
+    try {
+      std::vector<const std::vector<Decided>*> lists;
+      lists.reserve(ranges.size());
+      for (size_t t = 0; t < ranges.size(); ++t) {
+        lists.push_back(&decided[t][k]);
+      }
+      SendPerPerson(lists, sends[k]);
+    } catch (...) {
+      sendErrors[k] = std::current_exception();
+    }
+  };
+  if (sendOnWorkers) {
+    std::vector<MpParallel::ThreadPool::Task> sendTasks;
+    sendTasks.reserve(shares);
+    for (size_t k = 0; k < shares; ++k) {
+      sendTasks.emplace_back([&, k](size_t) { sendShare(k); });
+    }
+    pool->Run(sendTasks);
+  } else {
+    sendShare(0);
+  }
+  for (auto& error : sendErrors) {
+    if (error) {
+      std::rethrow_exception(error);
+    }
+  }
+
+  uint64_t total = 0;
+  for (uint64_t n : sends) {
+    total += n;
+  }
+  return total;
 }
 
 bool MoveRelayBatch::ChooseOffload(size_t relays)
@@ -432,10 +496,10 @@ void MoveRelayBatch::MaybeLog()
     return relays ? static_cast<double>(nanos) / relays : 0.0;
   };
   spdlog::info("move relays: {} batches, {} on {} workers; {} moves, {} "
-               "relays, {} on the workers; {:.0f} ns a relay inline, {:.0f} "
-               "on the workers",
+               "relays, {} on the workers; {} sends; {:.0f} ns a relay "
+               "inline, {:.0f} on the workers",
                s.batches, s.offloadedBatches, GetWorkerCount(), s.moves,
-               s.relays, s.offloadedRelays,
+               s.relays, s.offloadedRelays, s.sends,
                perRelay(s.inlineNanos, s.relays - s.offloadedRelays),
                perRelay(s.offloadedNanos, s.offloadedRelays));
 }

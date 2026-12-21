@@ -58,5 +58,10 @@ enum class MsgType : uint8_t
   // Thornswood #8991
   TrapHit = 39,
 
+  // Thornswood #9117: several messages to one person in one send
+  // (PacketBatch.h). Never a message of its own: a client takes it apart
+  // before anything reads a message.
+  PacketBatch = 40,
+
   Max
 };

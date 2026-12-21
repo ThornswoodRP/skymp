@@ -47,11 +47,13 @@ class ThreadPool;
 //    go out in order;
 //  - at the end of the pump.
 //
-// Each send goes from a worker only when the send target says Send is
-// thread safe (RakNet's queue, the mock server under its lock); one actor's
-// queued moves are always in one worker's run, so each person still gets a
-// mover's moves in order. Otherwise the workers only decide, and the
-// calling thread sends the relays, moves in the order they came.
+// A batch sends each person their moves of it together (Thornswood #9117):
+// as few sends as PacketBatch.h lets, where each relayed move was a send of
+// its own, each one queued under RakNet's locks. The workers first decide
+// who is sent what; then, when the send target says Send is thread safe
+// (RakNet's queue, the mock server under its lock), each worker sends the
+// people of its share, so one person's moves are all sent by one thread, in
+// the order they came. Otherwise the calling thread sends them.
 //
 // Whether a batch runs inline or on the workers is measured, not guessed:
 // the cost per relay of each path is kept for each size of batch (a power
@@ -92,6 +94,7 @@ public:
     uint64_t moves = 0;
     uint64_t relays = 0;          // entries of the movers' listener lists
     uint64_t offloadedRelays = 0; // of those, on the workers
+    uint64_t sends = 0;           // sends that carried them (#9117)
     uint64_t inlineNanos = 0;
     uint64_t offloadedNanos = 0;
   };
@@ -155,12 +158,23 @@ private:
     uint32_t decisions = 0;
   };
 
+  // One move of the batch for one person.
+  struct Decided
+  {
+    uint32_t job = 0;
+    Networking::UserId to = Networking::InvalidUserId;
+  };
+
   bool ChooseOffload(size_t relays);
   void Record(size_t relays, bool offloaded, uint64_t nanos);
-  void FlushInline(const std::vector<MpActor*>& actors);
-  void FlushOffloaded(const std::vector<MpActor*>& actors,
-                      const std::vector<size_t>& relaysPerJob,
-                      size_t totalRelays);
+  // Each return the number of sends made.
+  uint64_t FlushInline(const std::vector<MpActor*>& actors);
+  uint64_t FlushOffloaded(const std::vector<MpActor*>& actors,
+                          const std::vector<size_t>& relaysPerJob,
+                          size_t totalRelays);
+  // Sends each person in the lists, read in order, their moves (#9117).
+  void SendPerPerson(const std::vector<const std::vector<Decided>*>& lists,
+                     uint64_t& sends);
   void MaybeLog();
 
   PartOne& partOne;
