@@ -100,7 +100,10 @@ TEST_CASE("A trigger in a model is counted and sent to people near it",
       0, "ACTI", NiPoint3(40, 40, 7), Primitive::Shape::Box, NiPoint3(0, 0, 7),
       inModel);
     p.worldState.AddForm(std::move(refr), formId);
-    return &p.worldState.GetFormAt<MpObjectReference>(formId);
+    auto* placed = &p.worldState.GetFormAt<MpObjectReference>(formId);
+    // On the grid, as a placed reference is once its cell loads.
+    placed->ForceSubscriptionsUpdate();
+    return placed;
   };
   auto* plate = addTrigger(0xff00b011, { 3000, 3000, 0 }, true);
   auto* box = addTrigger(0xff00b012, { 3100, 3000, 0 }, false);
