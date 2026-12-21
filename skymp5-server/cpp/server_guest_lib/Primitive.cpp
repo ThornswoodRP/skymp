@@ -40,11 +40,9 @@ std::array<std::array<float, 3>, 3> Primitive::RotationOf(
   return res;
 }
 
-Primitive::Volume Primitive::CreateVolume(const NiPoint3& pos,
-                                          const NiPoint3& rotRad,
-                                          const NiPoint3& boundsDiv2,
-                                          Shape shape,
-                                          const NiPoint3& localCenter)
+Primitive::Volume Primitive::CreateVolume(
+  const NiPoint3& pos, const NiPoint3& rotRad, const NiPoint3& boundsDiv2,
+  Shape shape, const NiPoint3& localCenter, std::vector<ConvexPlane> planes)
 {
   Volume volume;
   volume.rotation = RotationOf(rotRad);
@@ -56,6 +54,7 @@ Primitive::Volume Primitive::CreateVolume(const NiPoint3& pos,
   }
   volume.halfSizes = boundsDiv2;
   volume.shape = shape;
+  volume.planes = std::move(planes);
   return volume;
 }
 
@@ -102,14 +101,22 @@ bool Primitive::IsInside(const NiPoint3& point, const Volume& volume)
     return offset.SqrLength() <= h.x * h.x;
   }
 
-  // A box; a plane or a line is taken as the box of its bounds. The point
-  // in the reference's own axes is the rotation's transpose times the
-  // offset.
+  // The point in the reference's own axes is the rotation's transpose
+  // times the offset.
   const auto& r = volume.rotation;
   float local[3];
   for (int j = 0; j < 3; ++j) {
     local[j] = r[0][j] * offset.x + r[1][j] * offset.y + r[2][j] * offset.z;
   }
+
+  if (volume.shape == Shape::Convex) {
+    return std::all_of(
+      volume.planes.begin(), volume.planes.end(), [&](const ConvexPlane& n) {
+        return n[0] * local[0] + n[1] * local[1] + n[2] * local[2] + n[3] <= 0;
+      });
+  }
+
+  // A box; a plane or a line is taken as the box of its bounds.
   return std::abs(local[0]) <= h.x && std::abs(local[1]) <= h.y &&
     std::abs(local[2]) <= h.z;
 }
@@ -173,54 +180,15 @@ bool Primitive::FiresForPeople(const espm::Type& baseType,
   return personTriggerLayers.count(xtriLayer.value_or(kDefaultLayer)) > 0;
 }
 
-std::optional<Primitive::ModelTrigger> Primitive::ModelTriggerOf(
-  std::string_view model)
+Primitive::ModelTrigger Primitive::ModelTrigger::Scaled(float scale) const
 {
-  // THORNSWOOD (Thornswood #8991). Read from the game's own models with
-  // Thornswood's List-ModelNodes.py on 21 Dec 2026: each phantom's layer
-  // (12, L_TRIGGER), its bhkTransformShape's translation and its
-  // bhkBoxShape's half extents, in Skyrim's units. Every phantom read sits
-  // on the model's root node with no turn of its own.
-  struct Entry
-  {
-    const char* model;
-    ModelTrigger trigger;
-  };
-  static const Entry kTable[] = {
-    { "traps\\pressureplate\\trapstonepressureplate01.nif",
-      { { 0, 0, 7 }, { 21, 30, 7 }, 12 } },
-    { "traps\\pressureplate\\trapstonepressureplate02.nif",
-      { { 0, 0, 7 }, { 40, 40, 7 }, 12 } },
-    { "traps\\bonealarm01\\trapbonealarmhavok01.nif",
-      { { 0, 0, 29.2f }, { 122.5f, 3, 6 }, 12 } },
-    { "traps\\pressureplatefire\\nortrapfireplate01.nif",
-      { { 0, 0, 7 }, { 64, 64, 7 }, 12 } },
-    { "traps\\pressureplatedwe\\trappressureplatedwe01.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\pressureplatemetal\\trappressureplatemetal01.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\skypressureplate01\\trappressureplateskyhaven01.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\skypressureplate02\\trappressureplateskyhaven02.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\skypressureplate03\\trappressureplateskyhaven03.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\skypressureplate04\\trappressureplateskyhaven04.nif",
-      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
-    { "traps\\tripwire\\traptripwire01.nif",
-      { { 0, 0, 16 }, { 81, 3, 3 }, 12 } },
-  };
-
-  std::string key(model);
-  for (auto& ch : key) {
-    ch = ch == '/'
-      ? '\\'
-      : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  // A plane n . p + d <= 0 through the model's points p is
+  // n . (scale * p) + scale * d <= 0 through the drawn ones.
+  ModelTrigger res = *this;
+  res.center = center * scale;
+  res.halfSizes = halfSizes * scale;
+  for (auto& plane : res.planes) {
+    plane[3] *= scale;
   }
-  for (const auto& entry : kTable) {
-    if (key == entry.model) {
-      return entry.trigger;
-    }
-  }
-  return std::nullopt;
+  return res;
 }

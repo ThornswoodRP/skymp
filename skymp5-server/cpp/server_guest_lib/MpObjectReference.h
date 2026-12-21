@@ -101,9 +101,7 @@ public:
                     const FormCallbacks& callbacks, uint32_t baseId,
                     std::string baseType,
                     std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt,
-                    Primitive::Shape primitiveShape = Primitive::Shape::Box,
-                    const NiPoint3& primitiveLocalCenter = { 0, 0, 0 },
-                    bool primitiveInModel = false);
+                    Primitive::Shape primitiveShape = Primitive::Shape::Box);
 
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
@@ -123,6 +121,8 @@ public:
 
   const NiPoint3& GetPos() const;
   const NiPoint3& GetAngle() const;
+  // GetAngle() in radians, as a trigger volume is built from them.
+  NiPoint3 GetAngleRadians() const;
   const FormDesc& GetCellOrWorld() const;
   const uint32_t& GetBaseId() const;
   const std::string& GetBaseType() const;
@@ -209,8 +209,12 @@ public:
                                 bool value);
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
-  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape,
-                    const NiPoint3& localCenter = { 0, 0, 0 });
+  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
+  // THORNSWOOD (Thornswood #8991). Makes the triggers of the model the
+  // reference is drawn with its primitive, scaled already: a point is
+  // inside when it is inside any of them, as the game fires the reference's
+  // OnTriggerEnter from each of its model's phantoms.
+  void SetModelTriggers(const std::vector<Primitive::ModelTrigger>& triggers);
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.

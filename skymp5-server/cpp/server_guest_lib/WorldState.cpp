@@ -1267,8 +1267,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   }
   std::optional<NiPoint3> primitiveBoundsDiv2;
   auto primitiveShape = static_cast<Primitive::Shape>(data.primitiveType);
-  NiPoint3 primitiveLocalCenter = { 0, 0, 0 };
-  bool primitiveInModel = false;
+  std::vector<Primitive::ModelTrigger> modelTriggers;
   if (data.boundsDiv2 &&
       Primitive::FiresForPeople(t, data.collisionLayer,
                                 *pImpl->personTriggerLayers)) {
@@ -1282,14 +1281,11 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     // script never heard anybody and the trap it sets off never went.
     const auto model =
       reinterpret_cast<const espm::ACTI*>(base.rec)->GetData(cache).model;
-    const auto trigger = Primitive::ModelTriggerOf(model);
-    if (trigger &&
-        Primitive::FiresForPeople(t, trigger->layer,
-                                  *pImpl->personTriggerLayers)) {
-      primitiveBoundsDiv2 = trigger->halfSizes * data.scale;
-      primitiveLocalCenter = trigger->center * data.scale;
-      primitiveShape = Primitive::Shape::Box;
-      primitiveInModel = true;
+    for (const auto& trigger : Primitive::ModelTriggersOf(model)) {
+      if (Primitive::FiresForPeople(t, trigger.layer,
+                                    *pImpl->personTriggerLayers)) {
+        modelTriggers.push_back(trigger.Scaled(data.scale));
+      }
     }
   }
 
@@ -1305,8 +1301,10 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   if (!isNpc) {
     auto placed = std::make_unique<MpObjectReference>(
       formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
-      primitiveBoundsDiv2, primitiveShape, primitiveLocalCenter,
-      primitiveInModel);
+      primitiveBoundsDiv2, primitiveShape);
+    if (!modelTriggers.empty()) {
+      placed->SetModelTriggers(modelTriggers);
+    }
     if (heldDisabled) {
       placed->PrepareInitiallyDisabled();
     }
