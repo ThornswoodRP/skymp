@@ -100,6 +100,7 @@ if (require.main === module) {
       const secs = ((Date.now() - began) / 1000).toFixed(1);
       const ok = p.status === 0 && !p.error;
       console.log((ok ? 'PASS  ' : 'FAIL  ') + shown + '  (' + secs + ' s)');
+      if (/inventoryReceipt/.test(r.test)) for (const l of ((p.stdout || '') + (p.stderr || '')).split(/\r?\n/).slice(-20)) console.log('      | ' + l);
       if (!ok) {
         failed++;
         const said = ((p.stdout || '') + (p.stderr || '')).split(/\r?\n/);
