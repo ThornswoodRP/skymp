@@ -1262,15 +1262,35 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   // OnTriggerEnter for when a person walks in is a trigger here. The rest
   // (a bookshelf's or a mannequin's click volume on L_NONCOLLIDABLE, a dead
   // body zone, a primitive on furniture or a container) never was one.
-  if (data.boundsDiv2 && !pImpl->personTriggerLayers) {
+  if ((data.boundsDiv2 || isActivator) && !pImpl->personTriggerLayers) {
     pImpl->personTriggerLayers = Primitive::PersonTriggerLayers(br);
   }
   std::optional<NiPoint3> primitiveBoundsDiv2;
+  auto primitiveShape = static_cast<Primitive::Shape>(data.primitiveType);
+  NiPoint3 primitiveLocalCenter = { 0, 0, 0 };
+  bool primitiveInModel = false;
   if (data.boundsDiv2 &&
       Primitive::FiresForPeople(t, data.collisionLayer,
                                 *pImpl->personTriggerLayers)) {
     primitiveBoundsDiv2 =
       NiPoint3(data.boundsDiv2[0], data.boundsDiv2[1], data.boundsDiv2[2]);
+  } else if (!data.boundsDiv2 && isActivator) {
+    // THORNSWOOD (Thornswood #8991). A pressure plate or a tripwire has no
+    // XPRM: its trigger is a phantom in its model, and the game fires
+    // OnTriggerEnter from that when a person steps on it. Before this the
+    // server made no trigger for it, so its PressurePlate or Tripwire
+    // script never heard anybody and the trap it sets off never went.
+    const auto model =
+      reinterpret_cast<const espm::ACTI*>(base.rec)->GetData(cache).model;
+    const auto trigger = Primitive::ModelTriggerOf(model);
+    if (trigger &&
+        Primitive::FiresForPeople(t, trigger->layer,
+                                  *pImpl->personTriggerLayers)) {
+      primitiveBoundsDiv2 = trigger->halfSizes * data.scale;
+      primitiveLocalCenter = trigger->center * data.scale;
+      primitiveShape = Primitive::Shape::Box;
+      primitiveInModel = true;
+    }
   }
 
   auto typeStr = t.ToString();
@@ -1285,7 +1305,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   if (!isNpc) {
     auto placed = std::make_unique<MpObjectReference>(
       formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
-      primitiveBoundsDiv2, static_cast<Primitive::Shape>(data.primitiveType));
+      primitiveBoundsDiv2, primitiveShape, primitiveLocalCenter,
+      primitiveInModel);
     if (heldDisabled) {
       placed->PrepareInitiallyDisabled();
     }

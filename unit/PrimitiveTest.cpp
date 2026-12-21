@@ -383,4 +383,76 @@ TEST_CASE("Click volumes and furniture primitives are not triggers",
   CHECK(p.worldState.GetFormAt<MpObjectReference>(0x6f84f).HasPrimitive());
   CHECK(p.worldState.GetFormAt<MpObjectReference>(0x71658).HasPrimitive());
 }
+
+// THORNSWOOD (Thornswood #8991). A pressure plate's trigger is a phantom in
+// its model, not an XPRM: Bleak Falls Barrow's 0x567f2
+// (TrapStonePressurePlate02) has no XPRM, and its model's phantom is a box
+// 40 by 40 by 7 half sizes, 7 up, on L_TRIGGER. Before this the server made
+// no trigger for it, so nobody ever stepped on it. The plate is drawn, so
+// it is sent to people like any other reference.
+TEST_CASE("A pressure plate's trigger comes from its model",
+          "[primitive][espm][8991]")
+{
+  const auto stone = Primitive::ModelTriggerOf(
+    "Traps\\PressurePlate\\TrapStonePressurePlate02.nif");
+  REQUIRE(stone);
+  CHECK(stone->layer == 12);
+  CHECK(stone->center.z == Catch::Approx(7));
+  CHECK(stone->halfSizes.x == Catch::Approx(40));
+  CHECK(stone->halfSizes.y == Catch::Approx(40));
+  CHECK(stone->halfSizes.z == Catch::Approx(7));
+  // Case and the slash do not matter, as in the game's file lookup.
+  CHECK(Primitive::ModelTriggerOf(
+    "traps/pressureplate/trapstonepressureplate02.NIF"));
+  CHECK_FALSE(Primitive::ModelTriggerOf(
+    "Traps\\SwingingBlade\\TrapBladeSwinging01.nif"));
+  CHECK_FALSE(Primitive::ModelTriggerOf(""));
+
+  auto& br = GetEspmLoader().GetBrowser();
+  const uint32_t plateId = 0x567f2;
+  auto refr = espm::Convert<espm::REFR>(br.LookupById(plateId).rec);
+  REQUIRE(refr);
+  espm::CompressedFieldsCache cache;
+  const auto data = refr->GetData(cache);
+  REQUIRE(data.loc);
+  CHECK_FALSE(data.boundsDiv2);
+  auto base = espm::Convert<espm::ACTI>(br.LookupById(data.baseId).rec);
+  REQUIRE(base);
+  CHECK(base->GetData(cache).model ==
+        "Traps\\PressurePlate\\TrapStonePressurePlate02.nif");
+
+  auto& p = GetPartOne();
+  auto& plate = p.worldState.GetFormAt<MpObjectReference>(plateId);
+  REQUIRE(plate.HasPrimitive());
+  CHECK(plate.IsPrimitiveInModel());
+
+  const NiPoint3 rotRad = { data.loc->rotRadians[0], data.loc->rotRadians[1],
+                            data.loc->rotRadians[2] };
+  const Axes axes = AxesOf(Primitive::RotationOf(rotRad));
+  const NiPoint3 pos = plate.GetPos();
+  const float s = data.scale;
+  // Standing on it: feet at the plate's top, anywhere across it.
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, 7 * s)));
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, 36 * s, -36 * s, 2 * s)));
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, -36 * s, 36 * s, 12 * s)));
+  // Beside it, or a step above it.
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 45 * s, 0, 7 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, -45 * s, 7 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, 16 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, -2 * s)));
+}
+
+// A trigger centred away from the reference's origin moves with its turn.
+TEST_CASE("A trigger's centre turns with its reference", "[primitive][8991]")
+{
+  const auto volume =
+    Primitive::CreateVolume({ 100, 200, 300 }, { 0, 0, kBoxPi / 2 },
+                            { 5, 5, 5 }, Primitive::Shape::Box, { 0, 50, 0 });
+  // Turned a quarter around Z, ahead (local +y) is world +x.
+  CHECK(volume.center.x == Catch::Approx(150).margin(0.01));
+  CHECK(volume.center.y == Catch::Approx(200).margin(0.01));
+  CHECK(volume.center.z == Catch::Approx(300).margin(0.01));
+  CHECK(Primitive::IsInside({ 150, 200, 300 }, volume));
+  CHECK_FALSE(Primitive::IsInside({ 100, 250, 300 }, volume));
+}
 }

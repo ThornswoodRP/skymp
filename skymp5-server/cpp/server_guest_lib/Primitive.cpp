@@ -1,7 +1,9 @@
 #include "Primitive.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
+#include <string>
 
 std::array<std::array<float, 3>, 3> Primitive::RotationOf(
   const NiPoint3& rotRad)
@@ -41,11 +43,17 @@ std::array<std::array<float, 3>, 3> Primitive::RotationOf(
 Primitive::Volume Primitive::CreateVolume(const NiPoint3& pos,
                                           const NiPoint3& rotRad,
                                           const NiPoint3& boundsDiv2,
-                                          Shape shape)
+                                          Shape shape,
+                                          const NiPoint3& localCenter)
 {
   Volume volume;
-  volume.center = pos;
   volume.rotation = RotationOf(rotRad);
+  volume.center = pos;
+  const auto& r = volume.rotation;
+  for (int i = 0; i < 3; ++i) {
+    volume.center[i] += r[i][0] * localCenter.x + r[i][1] * localCenter.y +
+      r[i][2] * localCenter.z;
+  }
   volume.halfSizes = boundsDiv2;
   volume.shape = shape;
   return volume;
@@ -163,4 +171,56 @@ bool Primitive::FiresForPeople(const espm::Type& baseType,
     return false;
   }
   return personTriggerLayers.count(xtriLayer.value_or(kDefaultLayer)) > 0;
+}
+
+std::optional<Primitive::ModelTrigger> Primitive::ModelTriggerOf(
+  std::string_view model)
+{
+  // THORNSWOOD (Thornswood #8991). Read from the game's own models with
+  // Thornswood's List-ModelNodes.py on 21 Dec 2026: each phantom's layer
+  // (12, L_TRIGGER), its bhkTransformShape's translation and its
+  // bhkBoxShape's half extents, in Skyrim's units. Every phantom read sits
+  // on the model's root node with no turn of its own.
+  struct Entry
+  {
+    const char* model;
+    ModelTrigger trigger;
+  };
+  static const Entry kTable[] = {
+    { "traps\\pressureplate\\trapstonepressureplate01.nif",
+      { { 0, 0, 7 }, { 21, 30, 7 }, 12 } },
+    { "traps\\pressureplate\\trapstonepressureplate02.nif",
+      { { 0, 0, 7 }, { 40, 40, 7 }, 12 } },
+    { "traps\\bonealarm01\\trapbonealarmhavok01.nif",
+      { { 0, 0, 29.2f }, { 122.5f, 3, 6 }, 12 } },
+    { "traps\\pressureplatefire\\nortrapfireplate01.nif",
+      { { 0, 0, 7 }, { 64, 64, 7 }, 12 } },
+    { "traps\\pressureplatedwe\\trappressureplatedwe01.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\pressureplatemetal\\trappressureplatemetal01.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\skypressureplate01\\trappressureplateskyhaven01.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\skypressureplate02\\trappressureplateskyhaven02.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\skypressureplate03\\trappressureplateskyhaven03.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\skypressureplate04\\trappressureplateskyhaven04.nif",
+      { { 0, 0, 7 }, { 30, 30, 7 }, 12 } },
+    { "traps\\tripwire\\traptripwire01.nif",
+      { { 0, 0, 16 }, { 81, 3, 3 }, 12 } },
+  };
+
+  std::string key(model);
+  for (auto& ch : key) {
+    ch = ch == '/'
+      ? '\\'
+      : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  for (const auto& entry : kTable) {
+    if (key == entry.model) {
+      return entry.trigger;
+    }
+  }
+  return std::nullopt;
 }

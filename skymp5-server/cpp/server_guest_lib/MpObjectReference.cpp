@@ -191,6 +191,7 @@ public:
   std::unique_ptr<ScriptState> scriptState;
   AnimGraphHolder animGraphHolder;
   std::optional<Primitive::Volume> primitive;
+  bool primitiveInModel = false;
   bool teleportFlag = false;
   bool setPropertyCalled = false;
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
@@ -242,7 +243,8 @@ MpChangeForm MakeChangeForm(const LocationalData& locationalData)
 MpObjectReference::MpObjectReference(
   const LocationalData& locationalData_, const FormCallbacks& callbacks_,
   uint32_t baseId_, std::string baseType_,
-  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape)
+  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape,
+  const NiPoint3& primitiveLocalCenter, bool primitiveInModel)
   : callbacks(new FormCallbacks(callbacks_))
   , baseId(baseId_)
   , baseType(baseType_)
@@ -251,8 +253,10 @@ MpObjectReference::MpObjectReference(
   pImpl.reset(new Impl);
   asObjectReference = this;
 
-  if (primitiveBoundsDiv2)
-    SetPrimitive(*primitiveBoundsDiv2, primitiveShape);
+  if (primitiveBoundsDiv2) {
+    SetPrimitive(*primitiveBoundsDiv2, primitiveShape, primitiveLocalCenter);
+    pImpl->primitiveInModel = primitiveInModel;
+  }
 }
 
 void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
@@ -451,6 +455,11 @@ bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 bool MpObjectReference::HasPrimitive() const
 {
   return pImpl->primitive.has_value();
+}
+
+bool MpObjectReference::IsPrimitiveInModel() const
+{
+  return pImpl->primitive.has_value() && pImpl->primitiveInModel;
 }
 
 int MpObjectReference::GetTriggerObjectCount() const
@@ -1221,7 +1230,8 @@ bool MpObjectReference::MayPair(const MpObjectReference* a,
 }
 
 void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
-                                     Primitive::Shape shape)
+                                     Primitive::Shape shape,
+                                     const NiPoint3& localCenter)
 {
   // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the volume
   // is built from radians; passing degrees turned every trigger box by a
@@ -1232,7 +1242,7 @@ void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
                                              { angle.x * kDegreesToRadians,
                                                angle.y * kDegreesToRadians,
                                                angle.z * kDegreesToRadians },
-                                             boundsDiv2, shape);
+                                             boundsDiv2, shape, localCenter);
 }
 
 void MpObjectReference::UpdateHoster(uint32_t newHosterId)
@@ -2078,7 +2088,9 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
 
   emitter->actorListenerArray.push_back(actorListener);
 
-  if (!hasPrimitive) {
+  // THORNSWOOD (Thornswood #8991). A trigger in the model is part of a
+  // thing people see (a plate that goes down), so its reference is sent.
+  if (!hasPrimitive || emitter->IsPrimitiveInModel()) {
     emitter->callbacks->subscribe(emitter, listener);
   }
 
@@ -2109,7 +2121,7 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
 
   const bool hasPrimitive = emitter->HasPrimitive();
 
-  if (!hasPrimitive) {
+  if (!hasPrimitive || emitter->IsPrimitiveInModel()) {
     emitter->callbacks->unsubscribe(emitter, listener);
   }
 
