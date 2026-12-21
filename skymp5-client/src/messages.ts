@@ -51,5 +51,10 @@ export enum MsgType {
   BreakLockpick = 38,
 
   // Thornswood #8991
-  TrapHit = 39
+  TrapHit = 39,
+
+  // Thornswood #9117: several messages in one send. The client plugin
+  // (MpClientPlugin::Tick) hands each one over on its own, so none arrives
+  // here with this type.
+  PacketBatch = 40
 }
