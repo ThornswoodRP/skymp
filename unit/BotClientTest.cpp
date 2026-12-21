@@ -200,7 +200,11 @@ TEST_CASE("A bot client reads each message of a packet batch as its own",
       }
       REQUIRE(e.deserialized);
       auto j = nlohmann::json::parse(e.content);
-      REQUIRE(j.value("t", -1) == static_cast<int>(MsgType::CustomPacket));
+      // The server's own messages, such as the game clock it sends on
+      // connect, can arrive here too; only the batch's parts are counted.
+      if (j.value("t", -1) != static_cast<int>(MsgType::CustomPacket)) {
+        continue;
+      }
       got.push_back(
         nlohmann::json::parse(j["contentJsonDump"].get<std::string>())["n"]);
     }
