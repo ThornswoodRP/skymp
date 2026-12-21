@@ -48,5 +48,8 @@ export enum MsgType {
   OpenLock = 37,
 
   // Thornswood #9463
-  BreakLockpick = 38
+  BreakLockpick = 38,
+
+  // Thornswood #8991
+  TrapHit = 39
 }

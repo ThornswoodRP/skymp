@@ -1008,6 +1008,32 @@ VarValue PapyrusObjectReference::GetTriggerObjectCount(
   return VarValue(0);
 }
 
+// THORNSWOOD (Thornswood #8991). A trap's TrapHitBase answers
+// OnTrapHitStart with akTarget.ProcessTrapHit(self, damage, pushback, ...),
+// and that is the only way a trap hurts anybody. The server had no such
+// function, so the call did nothing. The target loses afDamage health, asked
+// of the gamemode first as every other loss of health is
+// (MpActor::DamageActorValue, NetSetPercentages). The push and the stagger
+// are the game's physics on the person's own screen and are not done here.
+VarValue PapyrusObjectReference::ProcessTrapHit(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error(
+      "Papyrus ObjectReference.ProcessTrapHit: wrong argument count");
+  }
+  auto target = GetFormPtr<MpActor>(self);
+  if (!target || target->IsDead()) {
+    return VarValue::None();
+  }
+  const double damage = static_cast<double>(arguments[1]);
+  if (damage > 0) {
+    target->DamageActorValue(espm::ActorValue::Health,
+                             static_cast<float>(damage));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusObjectReference::GetAllItemsCount(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -1132,6 +1158,7 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "IsLocked", &PapyrusObjectReference::IsLocked);
   AddMethod(vm, "GetLockLevel", &PapyrusObjectReference::GetLockLevel);
   AddMethod(vm, "SetLockLevel", &PapyrusObjectReference::SetLockLevel);
+  AddMethod(vm, "ProcessTrapHit", &PapyrusObjectReference::ProcessTrapHit);
   AddMethod(vm, "GetTriggerObjectCount",
             &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);

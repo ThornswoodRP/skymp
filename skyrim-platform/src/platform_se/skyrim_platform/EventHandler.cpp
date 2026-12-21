@@ -1615,6 +1615,37 @@ EventResult EventHandler::ProcessEvent(
     });
   return EventResult::kContinue;
 }
+// Thornswood #8991. A trap's moving part touched somebody. The server has
+// no physics, so the game that saw the touch tells it (TrapHitService).
+// kind is the event's flag: 2 when the touch starts, 0 while it goes on, 1
+// when it ends.
+EventResult EventHandler::ProcessEvent(
+  const RE::TESTrapHitEvent* event, RE::BSTEventSource<RE::TESTrapHitEvent>*)
+{
+  if (!event) {
+    return EventResult::kContinue;
+  }
+
+  auto trapId = event->trap.get() ? event->trap.get()->GetFormID() : 0;
+  auto targetId = event->target.get() ? event->target.get()->GetFormID() : 0;
+  auto kind = event->flag;
+
+  SkyrimPlatform::GetSingleton()->AddUpdateTask(
+    [trapId, targetId, kind](Napi::Env env) {
+      auto obj = Napi::Object::New(env);
+
+      auto trap = RE::TESForm::LookupByID<RE::TESObjectREFR>(trapId);
+      auto target = RE::TESForm::LookupByID<RE::TESObjectREFR>(targetId);
+
+      AddObjProperty(&obj, "trap", trap, "ObjectReference");
+      AddObjProperty(&obj, "target", target, "ObjectReference");
+      AddObjProperty(&obj, "kind", kind);
+
+      SendEvent("trapHit", obj);
+    });
+
+  return EventResult::kContinue;
+}
 EventResult EventHandler::ProcessEvent(
   const RE::TESTriggerEnterEvent* event,
   RE::BSTEventSource<RE::TESTriggerEnterEvent>* eventSource)

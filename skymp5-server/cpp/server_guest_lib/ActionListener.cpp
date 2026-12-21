@@ -1236,6 +1236,64 @@ void ActionListener::OnBreakLockpick(const RawMessageData& rawMsgData,
   target->BreakLockpicks(*ac, msg.count);
 }
 
+void ActionListener::OnTrapHit(const RawMessageData& rawMsgData,
+                               const TrapHitMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnTrapHit - no actor for user {}",
+                         rawMsgData.userId);
+  }
+  auto trap = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.trapId));
+  if (!trap || trap->AsActor()) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - no trap {:x}",
+                        ac->GetFormId(), msg.trapId);
+  }
+  // A game reports only what touches its own person, and only a trap near
+  // them can: one the server does not count them near is refused.
+  const auto& near = trap->GetActorListeners();
+  if (std::find(near.begin(), near.end(), ac) == near.end()) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - trap {:x} is not "
+                        "near them",
+                        ac->GetFormId(), msg.trapId);
+  }
+  if (ac->IsDead()) {
+    return;
+  }
+
+  // The game's TESTrapHitEvent flag (game/Events.h in the platform): 2 when
+  // the touch starts, 0 while it goes on, 1 when it ends. The event's speed
+  // and place of the touch are not read by the platform yet; the scripts
+  // get 0 for them (TrapHitBase passes them on to ProcessTrapHit only, for
+  // the push).
+  spdlog::info("ActionListener::OnTrapHit {:x} - trap {:x} kind {}",
+               ac->GetFormId(), msg.trapId, msg.kind);
+  if (msg.kind == 1) {
+    VarValue args[1] = { VarValue(ac->ToGameObject()) };
+    return trap->SendPapyrusEvent("OnTrapHitStop", args, 1);
+  }
+  if (msg.kind != 0 && msg.kind != 2) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - kind {} is not "
+                        "a trap hit",
+                        ac->GetFormId(), msg.kind);
+  }
+  const bool start = msg.kind == 2;
+  VarValue args[10] = {
+    VarValue(ac->ToGameObject()),      // akTarget
+    VarValue(0.0),                     // afXVel
+    VarValue(0.0),                     // afYVel
+    VarValue(0.0),                     // afZVel
+    VarValue(0.0),                     // afXPos
+    VarValue(0.0),                     // afYPos
+    VarValue(0.0),                     // afZPos
+    VarValue(static_cast<int32_t>(0)), // aeMaterial
+    VarValue(start),                   // abInitialHit
+    VarValue(static_cast<int32_t>(0))  // aeMotionType
+  };
+  trap->SendPapyrusEvent(start ? "OnTrapHitStart" : "OnTrapHit", args, 10);
+}
+
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                        const FinishSpSnippetMessage& msg)
 {

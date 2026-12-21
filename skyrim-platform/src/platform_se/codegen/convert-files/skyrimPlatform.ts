@@ -257,6 +257,14 @@ export interface TrackedStatsEvent {
   newValue: number
 }
 
+// Thornswood #8991. A trap's moving part touched somebody. kind is the
+// game's flag: 2 when the touch starts, 0 while it goes on, 1 when it ends.
+export interface TrapHitEvent {
+  trap: ObjectReference | undefined
+  target: ObjectReference | undefined
+  kind: number
+}
+
 export interface InitScriptEvent {
   initializedObject: ObjectReference
 }
@@ -677,6 +685,9 @@ export declare function once(eventName: 'uniqueIdChange', callback: (event: Uniq
 
 export declare function on(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
 export declare function once(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
+
+export declare function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
+export declare function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
 
 export declare function on(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
 export declare function once(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
