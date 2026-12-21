@@ -28,6 +28,7 @@
 #    define NOMINMAX
 #  endif
 #  include <Windows.h>
+#  include <tlhelp32.h>
 #  include <werapi.h>
 #endif
 
@@ -312,6 +313,165 @@ void PrintFolder(const std::string& name, const fs::path& dir)
   }
 }
 
+// Every WerFault.exe and WerFaultSecure.exe running now, with its parent,
+// when it started and its command line, which names the process it reports
+// ("-p <pid>"). Thornswood #8428: on a miss WER logs event 1000 for the
+// child and never writes the dump; a WerFault still running for the child
+// when it has ended says WER is still working on it, none says it stopped.
+struct Processes
+{
+  std::string at;
+  std::vector<std::string> lines;
+};
+
+std::string CommandLineOf(HANDLE process)
+{
+  // NtQueryInformationProcess's ProcessCommandLineInformation (60), which
+  // needs only PROCESS_QUERY_LIMITED_INFORMATION.
+  using Query = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  static Query query = reinterpret_cast<Query>(GetProcAddress(
+    GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+  if (!query) {
+    return "(ntdll has no NtQueryInformationProcess)";
+  }
+  struct Text
+  {
+    USHORT length;
+    USHORT maximumLength;
+    PWSTR buffer;
+  };
+  std::vector<unsigned char> data(4096);
+  ULONG got = 0;
+  LONG status = query(process, 60, data.data(),
+                      static_cast<ULONG>(data.size()), &got);
+  if (status < 0) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "(not read, status 0x%08lX)",
+                  static_cast<unsigned long>(status));
+    return text;
+  }
+  const Text* line = reinterpret_cast<const Text*>(data.data());
+  std::wstring wide(line->buffer, line->length / sizeof(wchar_t));
+  int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                 static_cast<int>(wide.size()), nullptr, 0,
+                                 nullptr, nullptr);
+  std::string out(size > 0 ? static_cast<size_t>(size) : 0, '\0');
+  if (size > 0) {
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                        static_cast<int>(wide.size()), out.data(), size,
+                        nullptr, nullptr);
+  }
+  return out;
+}
+
+Processes WerProcesses()
+{
+  Processes found;
+  found.at = UtcNow();
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    found.lines.push_back("(no process list, error " +
+                          std::to_string(GetLastError()) + ")");
+    return found;
+  }
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = Process32FirstW(snapshot, &entry); more;
+       more = Process32NextW(snapshot, &entry)) {
+    std::string name = Lower(fs::path(entry.szExeFile).string());
+    if (name.rfind("werfault", 0) != 0) {
+      continue;
+    }
+    std::string line = fs::path(entry.szExeFile).string() + "  process " +
+      std::to_string(entry.th32ProcessID) + ", parent " +
+      std::to_string(entry.th32ParentProcessID);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                 entry.th32ProcessID);
+    if (!process) {
+      line += ", not opened (error " + std::to_string(GetLastError()) + ")";
+    } else {
+      FILETIME created{}, exited{}, kernel{}, user{};
+      if (GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+        line += ", started " + Utc(created);
+      }
+      line += ", command line: " + CommandLineOf(process);
+      CloseHandle(process);
+    }
+    found.lines.push_back(line);
+  }
+  CloseHandle(snapshot);
+  return found;
+}
+
+void PrintProcesses(const Processes& found, const std::string& when)
+{
+  std::cout << "      WER's processes " << when << ", listed at " << found.at
+            << ":\n";
+  if (found.lines.empty()) {
+    std::cout << "        (none)\n";
+  }
+  for (const auto& line : found.lines) {
+    std::cout << "        " << line << "\n";
+  }
+}
+
+// What WER's own event logs said in the last five minutes, and how WER and
+// a postmortem debugger are set up on this machine (Thornswood #8428). The
+// Application log's event 1000 is all the earlier readout had; these are the
+// logs WER writes its own steps to, read from whichever of them this Windows
+// has, so a miss shows whether WER gave up on the dump or never started it.
+void PrintWerSetup()
+{
+  std::string channels = Run("wevtutil el 2>&1");
+  std::istringstream names(channels);
+  std::string name;
+  bool any = false;
+  while (std::getline(names, name)) {
+    if (!name.empty() && name.back() == '\r') {
+      name.pop_back();
+    }
+    std::string lower = Lower(name);
+    if (lower.find("error reporting") == std::string::npos &&
+        lower.find("wer-") == std::string::npos) {
+      continue;
+    }
+    any = true;
+    std::string command = "wevtutil qe \"" + name +
+      "\" /rd:true /c:20 /f:text "
+      "\"/q:*[System[TimeCreated[timediff(@SystemTime) <= 300000]]]\" 2>&1";
+    std::string text = Run(command);
+    std::cout << "      > " << command << "\n";
+    if (text.empty()) {
+      std::cout << "        (no events)\n";
+    }
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+      std::cout << "        " << line << "\n";
+    }
+  }
+  if (!any) {
+    std::cout << "      no event log of WER's on this Windows (wevtutil el "
+                 "names none)\n";
+  }
+  const char* keys[] = {
+    "reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error "
+    "Reporting\" /s 2>&1",
+    "reg query \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows "
+    "Error Reporting\" /s 2>&1",
+    "reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\"
+    "AeDebug\" 2>&1"
+  };
+  for (const char* command : keys) {
+    std::cout << "      > " << command << "\n";
+    std::istringstream lines(Run(command));
+    std::string line;
+    while (std::getline(lines, line)) {
+      std::cout << "        " << line << "\n";
+    }
+  }
+}
+
 // Thornswood #8428, measuring only. What the earlier measurement settled:
 // on 20 Dec (a merge group run, 2:46 AM UTC) the test missed its dump again,
 // and listed LocalDumps again 120 s later: still no file. So the dump is not
@@ -326,7 +486,7 @@ void PrintFolder(const std::string& name, const fs::path& dir)
 // every Windows run, so a miss can be set beside a pass. Nothing here changes
 // what the test checks.
 void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
-                     const Listing& atCount)
+                     const Listing& atCount, const Processes& werAtCount)
 {
   std::ostringstream hex;
   hex << "0x" << std::hex << pid;
@@ -420,6 +580,9 @@ void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
   if (!local.empty()) {
     PrintFolder("%LOCALAPPDATA%\\CrashDumps", local / L"CrashDumps");
   }
+  PrintProcesses(werAtCount, "when the test counted");
+  PrintProcesses(WerProcesses(), "after looking for WER's report");
+  PrintWerSetup();
 }
 
 // What Windows recorded about crashes in the last two minutes: the
@@ -458,7 +621,8 @@ void PrintWhatWindowsRecorded(DWORD pid)
 // says what it ended with, how many dumps it left and which process it was,
 // when it ended, and what the folder held at the count.
 void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
-               int& dumps, DWORD& pid, ULONGLONG& endedTick, Listing& atCount)
+               int& dumps, DWORD& pid, ULONGLONG& endedTick, Listing& atCount,
+               Processes& werAtCount)
 {
   std::error_code ec;
   fs::remove_all(dir, ec);
@@ -496,6 +660,7 @@ void CrashOnce(const std::wstring& how, const fs::path& dir, DWORD& exitCode,
   endedTick = GetTickCount64();
   dumps = Dumps(dir);
   atCount = List(dir);
+  werAtCount = WerProcesses();
 }
 #endif
 
@@ -561,8 +726,9 @@ int main(int argc, char** argv)
     DWORD pid = 0;
     ULONGLONG ended = 0;
     Listing atCount;
+    Processes werAtCount;
     CrashOnce(L"crash-as-node", root / "as-node", code, dumps, pid, ended,
-              atCount);
+              atCount, werAtCount);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "with libuv's error mode alone the crash ends the process with "
           "0xC0000005, as the dev server's task did (exit code " +
@@ -572,7 +738,7 @@ int main(int argc, char** argv)
             std::to_string(dumps) + " dumps)");
 
     CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps, pid, ended,
-              atCount);
+              atCount, werAtCount);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "after Allow the same crash ends it with 0xC0000005 (exit code " +
             std::to_string(code) + ")");
@@ -581,7 +747,7 @@ int main(int argc, char** argv)
     // Every run, so a run that keeps its dump shows what Windows records
     // when it works, beside the run that misses one.
     PrintWhatWindowsRecorded(pid);
-    FollowTheReport(pid, root / "as-addon", ended, atCount);
+    FollowTheReport(pid, root / "as-addon", ended, atCount, werAtCount);
 
     RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kLocalDumps, 0, 0);
   }
