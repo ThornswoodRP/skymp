@@ -96,6 +96,12 @@ PexInstruction Assign(const std::string& variable, PexValue value)
   return { kOpAssign, { Id(variable), std::move(value) }, false, {} };
 }
 
+// variable = a + b, whole numbers.
+PexInstruction IAdd(const std::string& variable, PexValue a, PexValue b)
+{
+  return { 0x01, { Id(variable), std::move(a), std::move(b) }, false, {} };
+}
+
 // ThornswoodTestProbe.Hit(tag, value): what a script reports to the test.
 PexInstruction Report(const std::string& tag, PexValue value)
 {
@@ -669,8 +675,9 @@ TEST_CASE("A quest's state on the server survives a restart",
   }
 
   // After it: the quest is running at stage 10 with what was in its alias,
-  // its scripts are new and get OnInit, and stage 10's fragment, which ran
-  // before the restart, does not run again.
+  // its scripts take back what they held without OnInit (Thornswood #8402),
+  // and stage 10's fragment, which ran before the restart, does not run
+  // again.
   {
     Server server(GateStopScripts());
     auto storage = folder.Open();
@@ -687,12 +694,14 @@ TEST_CASE("A quest's state on the server survives a restart",
     REQUIRE_FALSE(HeldBy(server, kInteriorGate, *quest));
     // Other quests that start with the game start beside it, some with
     // the same scripts, so what each script reports is told apart by who
-    // reported it.
-    REQUIRE(InitsOf(server, *quest) == 1);
+    // reported it. Its scripts and its alias's ran before the restart, so
+    // they take back what they held and get no OnInit again (Thornswood
+    // #8402).
+    REQUIRE(InitsOf(server, *quest) == 0);
     auto aliasInits = server.Reported("alias init");
     REQUIRE(std::count_if(aliasInits.begin(), aliasInits.end(), [&](auto& v) {
               return FormIdOf(v) == kCritterSpawner;
-            }) == 1);
+            }) == 0);
     REQUIRE(server.Reported("fragment stage").empty());
     REQUIRE_FALSE(quest->SetStage(10, nullptr));
 
@@ -750,6 +759,251 @@ TEST_CASE("A quest's state is written and read back whole", "[save]")
   REQUIRE(nlohmann::json::parse(json).count("quest") == 0);
   element = parser.parse(json).value();
   REQUIRE_FALSE(MpChangeForm::JsonToChangeForm(element).quest.has_value());
+}
+
+namespace server_scripts_test {
+
+// What a script reported under tag, each report followed by one under
+// tag + " by" naming who reported it, kept for the reports by that one.
+std::vector<int32_t> CountsBy(const Server& server, const std::string& tag,
+                              const std::function<bool(const VarValue&)>& by)
+{
+  std::vector<int32_t> res;
+  const auto& hits = *server.hits;
+  for (size_t i = 0; i + 1 < hits.size(); ++i) {
+    if (hits[i].tag == tag && hits[i + 1].tag == tag + " by" &&
+        by(hits[i + 1].value)) {
+      res.push_back(static_cast<int32_t>(hits[i].value));
+    }
+  }
+  return res;
+}
+
+size_t ReportsBy(const Server& server, const std::string& tag,
+                 const std::function<bool(const VarValue&)>& by)
+{
+  size_t n = 0;
+  for (auto& value : server.Reported(tag)) {
+    n += by(value) ? 1 : 0;
+  }
+  return n;
+}
+
+// The gate stop quest's scripts and a critter spawner's, each counting
+// what reaches it in a variable of its own, and the quest's and the
+// spawner's waiting a second for an update from their OnInit.
+std::shared_ptr<MemoryScriptStorage> CountingScripts()
+{
+  auto scripts = GateStopScripts();
+  auto count = [](const std::string& tag) {
+    return std::vector<PexInstruction>{ IAdd("count", Id("count"), Int(1)),
+                                        Report(tag, Id("count")),
+                                        Report(tag + " by", Id("self")) };
+  };
+  auto updateInOneSecond =
+    CallMethod("RegisterForSingleUpdate", "self", "::NoneVar", { Int(1) });
+  scripts->Put(
+    "WhiterunStableScene3Script",
+    PexBuilder("WhiterunStableScene3Script", "Quest")
+      .Variable("count", "Int")
+      .Function({ "OnInit",
+                  {},
+                  {},
+                  { Report("quest init", Id("self")), updateInOneSecond } })
+      .Function({ "ThornswoodCount", {}, {}, count("quest count") })
+      .Function({ "OnUpdate", {}, {}, { Report("quest update", Id("self")) } })
+      .Build());
+  scripts->Put(
+    "defaultsetstagealiasscript",
+    PexBuilder("defaultsetstagealiasscript", "ReferenceAlias")
+      .Variable("count", "Int")
+      .Function({ "OnInit", {}, {}, { Report("alias init", Id("self")) } })
+      .Function({ "OnActivate",
+                  { { "akActionRef", "ObjectReference" } },
+                  {},
+                  count("alias count") })
+      .Build());
+  scripts->Put(
+    "CritterSpawn",
+    PexBuilder("CritterSpawn", "ObjectReference")
+      .Variable("count", "Int")
+      .Function({ "OnInit",
+                  {},
+                  {},
+                  { Report("ref init", Id("self")), updateInOneSecond } })
+      .Function({ "OnActivate",
+                  { { "akActionRef", "ObjectReference" } },
+                  {},
+                  count("ref count") })
+      .Function({ "OnUpdate", {}, {}, { Report("ref update", Id("self")) } })
+      .Build());
+  return scripts;
+}
+
+}
+
+TEST_CASE("A script's variables and its single update survive a restart, "
+          "with no second OnInit",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kGateStop = 0xd1984; // DialogueWhiterunGuardGateStop
+  constexpr uint32_t kInteriorGate = 0x1b1f3;
+  constexpr uint32_t kCritterSpawner = 0x77d2f;
+  WorldFolder folder;
+  // Both servers' timers run on this clock, which only the test moves.
+  auto clock = std::chrono::system_clock::now();
+
+  auto isRef = [&](const VarValue& v) {
+    return FormIdOf(v) == kCritterSpawner;
+  };
+
+  // Before the restart: each script counts to 2, and the quest's and the
+  // spawner's wait on an update a second away, which has not come.
+  {
+    Server server(CountingScripts());
+    server.World().SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->Start(nullptr));
+    auto isQuest = [&](const VarValue& v) {
+      return static_cast<IGameObject*>(v) == quest.get();
+    };
+    auto alias = quest->GetAlias(6);
+    auto isAlias = [&](const VarValue& v) {
+      return static_cast<IGameObject*>(v) == alias.get();
+    };
+    REQUIRE(ReportsBy(server, "quest init", isQuest) == 1);
+    REQUIRE(ReportsBy(server, "alias init", isAlias) == 1);
+    for (int i = 0; i < 2; ++i) {
+      server.World().GetQuests().SendEvent(quest, "ThornswoodCount", {},
+                                           nullptr);
+    }
+    REQUIRE(CountsBy(server, "quest count", isQuest) ==
+            std::vector<int32_t>{ 1, 2 });
+
+    auto& critters =
+      server.World().GetFormAt<MpObjectReference>(kCritterSpawner);
+    auto& visitor = server.AddPerson(critters, 0xff000000);
+    MpObjectReference::Subscribe(&critters, &visitor);
+    REQUIRE(ReportsBy(server, "ref init", isRef) == 1);
+    VarValue visitorValue(visitor.ToGameObject());
+    auto& gate = server.World().GetFormAt<MpObjectReference>(kInteriorGate);
+    for (int i = 0; i < 2; ++i) {
+      server.World().SendPapyrusEvent(&critters, "OnActivate", &visitorValue,
+                                      1);
+      server.World().SendPapyrusEvent(&gate, "OnActivate", &visitorValue, 1);
+    }
+    REQUIRE(CountsBy(server, "ref count", isRef) ==
+            std::vector<int32_t>{ 1, 2 });
+    REQUIRE(CountsBy(server, "alias count", isAlias) ==
+            std::vector<int32_t>{ 1, 2 });
+
+    server.World().Tick();
+    REQUIRE(server.Reported("quest update").empty());
+    REQUIRE(server.Reported("ref update").empty());
+    StopWorld(*server.partOne);
+  }
+
+  // After it: no OnInit, each count goes on from 2, and the updates come
+  // when their second is up, not before.
+  {
+    Server server(CountingScripts());
+    server.World().SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    server.World().GetQuests().StartQuests();
+
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->IsRunning());
+    auto isQuest = [&](const VarValue& v) {
+      return static_cast<IGameObject*>(v) == quest.get();
+    };
+    auto alias = quest->GetAlias(6);
+    auto isAlias = [&](const VarValue& v) {
+      return static_cast<IGameObject*>(v) == alias.get();
+    };
+    REQUIRE(ReportsBy(server, "quest init", isQuest) == 0);
+    REQUIRE(ReportsBy(server, "alias init", isAlias) == 0);
+    server.World().GetQuests().SendEvent(quest, "ThornswoodCount", {},
+                                         nullptr);
+    REQUIRE(CountsBy(server, "quest count", isQuest) ==
+            std::vector<int32_t>{ 3 });
+
+    auto& critters =
+      server.World().GetFormAt<MpObjectReference>(kCritterSpawner);
+    auto& visitor = server.AddPerson(critters, 0xff000001);
+    MpObjectReference::Subscribe(&critters, &visitor);
+    REQUIRE(ReportsBy(server, "ref init", isRef) == 0);
+    VarValue visitorValue(visitor.ToGameObject());
+    auto& gate = server.World().GetFormAt<MpObjectReference>(kInteriorGate);
+    server.World().SendPapyrusEvent(&critters, "OnActivate", &visitorValue, 1);
+    server.World().SendPapyrusEvent(&gate, "OnActivate", &visitorValue, 1);
+    REQUIRE(CountsBy(server, "ref count", isRef) == std::vector<int32_t>{ 3 });
+    REQUIRE(CountsBy(server, "alias count", isAlias) ==
+            std::vector<int32_t>{ 3 });
+
+    server.World().Tick();
+    REQUIRE(server.Reported("quest update").empty());
+    REQUIRE(server.Reported("ref update").empty());
+    clock += std::chrono::seconds(2);
+    server.World().Tick();
+    REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
+    REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
+  }
+}
+
+TEST_CASE("A script object's saved state is written and read back whole",
+          "[save]")
+{
+  SavedScripts saved;
+  saved.updateDue = 1767225600123;
+  SavedScript script;
+  script.name = "CritterSpawn";
+  script.state = "Waiting";
+  script.variables = { { "::Count_var", R"({"i":3})" },
+                       { "target", R"({"form":"77d2f:Skyrim.esm"})" },
+                       { "words", R"({"array":12,"items":[{"s":"a"}]})" } };
+  saved.scripts = { script };
+
+  // A reference's.
+  MpChangeForm reference;
+  reference.formDesc = FormDesc(0x77d2f, "Skyrim.esm");
+  reference.scripts = saved;
+  auto json = MpChangeForm::ToJson(reference).dump();
+  simdjson::dom::parser parser;
+  auto element = parser.parse(json).value();
+  auto read = MpChangeForm::JsonToChangeForm(element);
+  REQUIRE(read.scripts == saved);
+  REQUIRE(read == reference);
+
+  // A quest's own and its alias's.
+  MpChangeForm quest;
+  quest.recType = MpChangeForm::QUST;
+  quest.formDesc = FormDesc(0xd1984, "Skyrim.esm");
+  quest.baseDesc = quest.formDesc;
+  QuestState state;
+  state.running = true;
+  state.scripts = saved;
+  SavedScripts aliasSaved;
+  aliasSaved.scripts = { script };
+  state.aliasScripts = { { 6, aliasSaved } };
+  quest.quest = state;
+  json = MpChangeForm::ToJson(quest).dump();
+  element = parser.parse(json).value();
+  read = MpChangeForm::JsonToChangeForm(element);
+  REQUIRE(read.quest == quest.quest);
+  REQUIRE(read == quest);
+
+  // Nothing saved writes nothing.
+  MpChangeForm plain;
+  plain.formDesc = FormDesc(0x77d2f, "Skyrim.esm");
+  json = MpChangeForm::ToJson(plain).dump();
+  REQUIRE(nlohmann::json::parse(json).count("scripts") == 0);
+  element = parser.parse(json).value();
+  REQUIRE_FALSE(MpChangeForm::JsonToChangeForm(element).scripts.has_value());
 }
 
 // THORNSWOOD (Thornswood #8375). The alias fills the game has beside a
