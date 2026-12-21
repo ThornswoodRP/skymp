@@ -162,8 +162,11 @@ TEST_CASE("A bot client reads each message of a packet batch as its own",
   // into one send. A bot, like the game, hands each on by itself, in order.
   BotRig rig("pw");
   BotClient bot("127.0.0.1", kBotTestPort, "pw", 4000);
+  // The bot hears it was accepted before the server has made it a user, so
+  // the send below waits for both.
   REQUIRE(rig.Pump(bot, [&] {
-    return rig.Has(Networking::PacketType::ClientSideConnectionAccepted);
+    return rig.Has(Networking::PacketType::ClientSideConnectionAccepted) &&
+      rig.partOne->IsConnected(0);
   }));
 
   auto serializer = MessageSerializerFactory::CreateMessageSerializer();
