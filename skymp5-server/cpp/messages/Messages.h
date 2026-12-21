@@ -30,6 +30,7 @@
 #include "TakeItemMessage.h"
 #include "TeleportMessage.h"
 #include "TeleportMessage2.h"
+#include "TrapHitMessage.h"
 #include "UpdateAnimVariablesMessage.h"
 #include "UpdateAnimationMessage.h"
 #include "UpdateAppearanceMessage.h"
@@ -64,6 +65,7 @@
   REGISTER_MESSAGE(ArrowLandedMessage)                                        \
   REGISTER_MESSAGE(OpenLockMessage)                                           \
   REGISTER_MESSAGE(BreakLockpickMessage)                                      \
+  REGISTER_MESSAGE(TrapHitMessage)                                            \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \
   REGISTER_MESSAGE(SetRaceMenuOpenMessage)                                    \

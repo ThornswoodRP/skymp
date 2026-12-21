@@ -67,6 +67,16 @@ declare module "skyrimPlatform" {
     }
     function on(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
     function once(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
+    // Thornswood #8991. A trap's moving part touched somebody: the game's
+    // TESTrapHitEvent. kind is its flag: 2 when the touch starts, 0 while it
+    // goes on, 1 when it ends.
+    interface TrapHitEvent {
+        trap: ObjectReference | undefined;
+        target: ObjectReference | undefined;
+        kind: number;
+    }
+    function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
+    function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
     // Thornswood #9057. A hook script: JavaScript source defining enter(ctx)
     // and/or leave(ctx), run on the game thread that sends the event, so the
     // game never waits for this thread. It sees its ctx, hooksStorage and its

@@ -55,5 +55,8 @@ enum class MsgType : uint8_t
   // Thornswood #9463
   BreakLockpick = 38,
 
+  // Thornswood #8991
+  TrapHit = 39,
+
   Max
 };

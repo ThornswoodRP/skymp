@@ -64,6 +64,7 @@ class EventHandler final
   , public RE::BSTEventSink<RE::TESSpellCastEvent>
   , public RE::BSTEventSink<RE::TESSwitchRaceCompleteEvent>
   , public RE::BSTEventSink<RE::TESTrackedStatsEvent>
+  , public RE::BSTEventSink<RE::TESTrapHitEvent>
   , public RE::BSTEventSink<RE::TESTriggerEnterEvent>
   , public RE::BSTEventSink<RE::TESTriggerEvent>
   , public RE::BSTEventSink<RE::TESTriggerLeaveEvent>
@@ -349,6 +350,9 @@ public:
     const RE::TESTrackedStatsEvent* event,
     RE::BSTEventSource<RE::TESTrackedStatsEvent>*) override;
 
+  EventResult ProcessEvent(const RE::TESTrapHitEvent* event,
+                           RE::BSTEventSource<RE::TESTrapHitEvent>*) override;
+
   EventResult ProcessEvent(
     const RE::TESTriggerEnterEvent* event,
     RE::BSTEventSource<RE::TESTriggerEnterEvent>*) override;
@@ -526,6 +530,7 @@ private:
       std::vector({ "switchRaceComplete" }));
     AppendSinkScriptEvent<RE::TESTrackedStatsEvent>(
       std::vector({ "trackedStats" }));
+    AppendSinkScriptEvent<RE::TESTrapHitEvent>(std::vector({ "trapHit" }));
     AppendSinkScriptEvent<RE::TESTriggerEnterEvent>(
       std::vector({ "triggerEnter" }));
     AppendSinkScriptEvent<RE::TESTriggerEvent>(std::vector({ "trigger" }));

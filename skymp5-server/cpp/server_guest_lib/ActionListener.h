@@ -70,6 +70,11 @@ public:
   virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
                                const BreakLockpickMessage& msg);
 
+  // THORNSWOOD (Thornswood #8991). A trap's moving part touched the person;
+  // the trap's scripts hear OnTrapHitStart, OnTrapHit or OnTrapHitStop.
+  virtual void OnTrapHit(const RawMessageData& rawMsgData,
+                         const TrapHitMessage& msg);
+
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);
 
