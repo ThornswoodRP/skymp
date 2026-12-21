@@ -78,6 +78,17 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/thornswood_compiler_cache.cmake NO_POLIC
 project(skymp)
 enable_testing()
 
+# THORNSWOOD (Thornswood #9762): no step copies vcpkg's DLLs next to each
+# program. The x64-windows-sp triplet links every port statically, so that
+# step (vcpkg's z-applocal, which vcpkg.cmake adds after every executable,
+# shared library and module it builds) has nothing to copy. libnode.dll
+# lies under bin/node-embedder-api, where the step does not look, and its
+# own copy rule puts it in dist. All the step still did was open each
+# program the moment it was linked, and in the merge queue's build of
+# skymp #440 that open was refused ("Access is denied.") on a freshly
+# linked test program, failing the build.
+set(VCPKG_APPLOCAL_DEPS OFF)
+
 # Check the Visual Studio version
 if(MSVC)
   if(NOT CMAKE_GENERATOR MATCHES "^Visual Studio (17 2022|18 2026)$")
