@@ -100,11 +100,21 @@ assert.deepEqual(server.get(human,property),next);
 assert.deepEqual(server.get(human,'inventory'),before);
 const questReceipt=server.getInventoryReceipt(human);
 assert.equal(JSON.parse(questReceipt).sequence,2);
-const deadline=Date.now()+10000;
+// Thornswood #9692: the save is waited on itself, not on a clock. A
+// persistence fence on the actor settles when the save that holds its
+// latest change is acknowledged, and throws if that save fails; the
+// harness bounds the whole test.
+const fence=server.beginPersistenceFence([human]);
+const changeForms=path.join(fixture,'world','changeForms');
+const started=Date.now();
+let ticks=0;
 (async()=>{
-  while(server.getSavedInventoryReceipt(human)!==questReceipt && Date.now()<deadline) {
-    server.tick();await new Promise(resolve=>setTimeout(resolve,20));
+  while(!server.pollPersistenceFence(fence)) {
+    server.tick();ticks++;await new Promise(resolve=>setTimeout(resolve,20));
   }
+  const savedMs=Date.now()-started;
+  const files=fs.readdirSync(changeForms).filter(name=>name.endsWith('.json')).length;
+  console.log(JSON.stringify({savedMs,ticks,files}));
   assert.equal(server.getSavedInventoryReceipt(human),questReceipt,'real FileDatabase completion acknowledges the exact receipt');
   assert.deepEqual(server.get(human,property),next);
   console.log(JSON.stringify({passed:true,plugins:installed.loadOrder.length,profile:42,sequence:2,metadataPreserved:true,replayRefused:true,saved:true,privateQuest:true}));
