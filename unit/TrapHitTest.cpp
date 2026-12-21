@@ -107,8 +107,9 @@ TEST_CASE("A trap hit is taken only from a trap near the person",
   auto& trapRef = p.worldState.GetFormAt<MpObjectReference>(0xff00c002);
   trapRef.ForceSubscriptionsUpdate();
   auto& actor = p.worldState.GetFormAt<MpActor>(0xff000000);
-  const auto& near = trapRef.GetActorListeners();
-  REQUIRE(std::find(near.begin(), near.end(), &actor) != near.end());
+  const auto& listeners = trapRef.GetActorListeners();
+  REQUIRE(std::find(listeners.begin(), listeners.end(), &actor) !=
+          listeners.end());
 
   auto events = std::make_shared<TrapEvents>();
   p.AddListener(events);
@@ -138,7 +139,8 @@ TEST_CASE("A trap hit is taken only from a trap near the person",
   // A trap far from the person is not heard either.
   actor.SetPos({ 200000, 200000, 0 });
   p.worldState.Tick();
-  REQUIRE(std::find(near.begin(), near.end(), &actor) == near.end());
+  REQUIRE(std::find(listeners.begin(), listeners.end(), &actor) ==
+          listeners.end());
   hit(0xff00c002, 2);
   CHECK(events->heard.empty());
 

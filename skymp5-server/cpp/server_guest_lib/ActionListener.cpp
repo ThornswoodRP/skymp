@@ -1252,8 +1252,9 @@ void ActionListener::OnTrapHit(const RawMessageData& rawMsgData,
   }
   // A game reports only what touches its own person, and only a trap near
   // them can: one the server does not count them near is refused.
-  const auto& near = trap->GetActorListeners();
-  if (std::find(near.begin(), near.end(), ac) == near.end()) {
+  // (Not named "near": Windows headers make that word a macro.)
+  const auto& listeners = trap->GetActorListeners();
+  if (std::find(listeners.begin(), listeners.end(), ac) == listeners.end()) {
     return spdlog::warn("ActionListener::OnTrapHit {:x} - trap {:x} is not "
                         "near them",
                         ac->GetFormId(), msg.trapId);
