@@ -17,6 +17,36 @@ export function noticeServerModsUnreachable(): ScreenNotice {
   };
 }
 
+export function noticeLoadOrderUnavailable(): ScreenNotice {
+  return {
+    text: "Load order could not be checked completely.\nCheck console for details.",
+    color: [255, 255, 0, 1],
+    clearDelay: 5,
+  };
+}
+
+// Exactly the Steam-owned files the launcher Verify.cs and the game front
+// check by name/order only. Steam can supply different official revisions.
+const storefront = new Set([
+  'skyrim.esm', 'update.esm', 'dawnguard.esm', 'hearthfires.esm', 'dragonborn.esm',
+  'ccbgssse001-fish.esm', 'ccbgssse025-advdsgs.esm', 'ccbgssse037-curios.esl',
+  'ccqdrsse001-survivalmode.esl', '_resourcepack.esl',
+]);
+
+export function isStorefrontPlugin(filename: string): boolean {
+  return storefront.has(filename.toLowerCase());
+}
+
+export function validPluginList(mods: unknown): mods is Mod[] {
+  return Array.isArray(mods) && mods.every(mod => mod && typeof mod.filename === 'string' &&
+    mod.filename.length > 0);
+}
+
+function measured(mod: Mod): boolean {
+  return Number.isFinite(mod.size) && mod.size > 0 && Number.isSafeInteger(mod.crc32) &&
+    mod.crc32 >= 0 && mod.crc32 <= 0xffffffff;
+}
+
 export function noticeTooManyClientMods(): ScreenNotice {
   return {
     text:
@@ -52,6 +82,7 @@ export type PluginList = "full" | "light";
 
 export type LoadOrderEval =
   | { kind: "unreachable" }
+  | { kind: "unavailable" }
   | { kind: "ok" }
   | { kind: "tooManyClientMods"; list: PluginList }
   | {
@@ -60,7 +91,8 @@ export type LoadOrderEval =
       serverCount: number;
       clientCount: number;
     }
-  | { kind: "mismatch"; list: PluginList; indices: number[] };
+  | { kind: "mismatch"; list: PluginList; indices: number[] }
+  | { kind: "unmeasured"; list: PluginList; indices: number[] };
 
 export interface ClientMods {
   mods: Mod[];
@@ -84,19 +116,22 @@ function evaluateList(
     return { kind: "tooManyClientMods", list };
   }
   const indices: number[] = [];
+  const unmeasured: number[] = [];
   for (let i = 0; i < serverMods.length; ++i) {
-    if (
-      clientMods[i].filename.toLowerCase() !==
-        serverMods[i].filename.toLowerCase() ||
-      clientMods[i].size !== serverMods[i].size ||
-      clientMods[i].crc32 !== serverMods[i].crc32
-    ) {
+    const client = clientMods[i], server = serverMods[i];
+    if (client.filename.toLowerCase() !== server.filename.toLowerCase()) {
       indices.push(i);
+      continue;
     }
+    if (isStorefrontPlugin(server.filename)) continue;
+    if (!measured(client) || !measured(server)) {
+      unmeasured.push(i);
+      continue;
+    }
+    if (client.size !== server.size || client.crc32 !== server.crc32) indices.push(i);
   }
-  if (indices.length !== 0) {
-    return { kind: "mismatch", list, indices };
-  }
+  if (indices.length !== 0) return { kind: "mismatch", list, indices };
+  if (unmeasured.length !== 0) return { kind: "unmeasured", list, indices: unmeasured };
   return { kind: "ok" };
 }
 
@@ -110,11 +145,15 @@ export function evaluateLoadOrder(
   if (serverMods === null) {
     return { kind: "unreachable" };
   }
-  const full = evaluateList("full", clientMods.mods, serverMods.mods);
-  if (full.kind !== "ok" || serverMods.light === undefined) {
-    return full;
+  if (!validPluginList(clientMods.mods) || !validPluginList(serverMods.mods) ||
+      !validPluginList(clientMods.light) || (serverMods.light !== undefined && !validPluginList(serverMods.light))) {
+    return { kind: "unavailable" };
   }
-  return evaluateList("light", clientMods.light, serverMods.light);
+  const full = evaluateList("full", clientMods.mods, serverMods.mods);
+  if ((full.kind !== "ok" && full.kind !== "unmeasured") || serverMods.light === undefined) return full;
+  const light = evaluateList("light", clientMods.light, serverMods.light);
+  // A missing file measurement cannot conceal definite mismatched light order.
+  return light.kind === "ok" || (light.kind === "unmeasured" && full.kind === "unmeasured") ? full : light;
 }
 
 // Screen text for a completed evaluation. Null when nothing should be shown.
@@ -125,6 +164,9 @@ export function screenNoticeForEval(
   switch (result.kind) {
     case "unreachable":
       return noticeServerModsUnreachable();
+    case "unavailable":
+    case "unmeasured":
+      return noticeLoadOrderUnavailable();
     case "tooManyClientMods":
       return noticeTooManyClientMods();
     case "tooFewClientMods":

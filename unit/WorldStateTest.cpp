@@ -61,6 +61,101 @@ TEST_CASE("Staged furniture stays disabled through a save and reload",
   REQUIRE(recovered.worldState.GetGrids().count(tamriel) == 1);
 }
 
+TEST_CASE("Designer UUID index resolves only live current dynamic objects", "[WorldState][CellDesign]")
+{
+  const auto uuid = nlohmann::json("12345678-1234-1234-1234-123456789abc").dump();
+  constexpr auto key = "private.indexed.cellDesignObjectUuid";
+  constexpr auto retired = "private.cellDesignRetiredUuid";
+  constexpr uint32_t base = 0xe87; // measured STAT in Skyrim.esm
+  PartOne server;
+  server.AttachEspm(&GetEspmLoader());
+  auto& world = server.worldState;
+  auto add = [&](uint32_t id) -> MpObjectReference& {
+    world.AddForm(std::make_unique<MpObjectReference>(
+      LocationalData{ { 10, 20, 30 }, {}, FormDesc::Tamriel() },
+      server.CreateFormCallbacks(), base, "STAT"), id);
+    auto& ref = world.GetFormAt<MpObjectReference>(id);
+    ref.RegisterPrivateIndexedProperty(key, uuid);
+    return ref;
+  };
+  auto& current = add(0xff000100);
+  auto& duplicate = add(0xff000101);
+  auto& deleted = add(0xff000102);
+  auto& retiring = add(0xff000103);
+  deleted.Delete();
+  retiring.SetPropertyValueDump(retired, uuid, false, false);
+  const auto mapKey = world.MakePrivateIndexedPropertyMapKey(key, uuid);
+  // A stale id can remain in the legacy index after an object is destroyed.
+  world.actorIdByPrivateIndexedProperty[mapKey].insert(0xff000104);
+  const auto actorId = server.CreateActor(0xff000105, { 10, 20, 30 }, 0, 0x3c);
+  world.GetFormAt<MpActor>(actorId).RegisterPrivateIndexedProperty(key, uuid);
+  CHECK(world.FindCellDesignObjects(uuid) == (std::vector<uint32_t>{ 0xff000100, 0xff000101 }));
+  duplicate.RegisterPrivateIndexedProperty(key, "null");
+  world.actorIdByPrivateIndexedProperty[mapKey].insert(duplicate.GetFormId());
+  CHECK(world.FindCellDesignObjects(uuid) == std::vector<uint32_t>{ 0xff000100 });
+  CHECK(world.FindCellDesignObjects("null").empty());
+  CHECK(world.FindCellDesignObjects("{}").empty());
+
+  simdjson::dom::parser parser;
+  const auto serialized = MpChangeForm::ToJson(current.GetChangeForm()).dump();
+  auto json = parser.parse(serialized).value();
+  const auto saved = MpChangeForm::JsonToChangeForm(json);
+  PartOne recovered;
+  recovered.AttachEspm(&GetEspmLoader());
+  recovered.worldState.LoadChangeForm(saved, recovered.CreateFormCallbacks());
+  CHECK(recovered.worldState.FindCellDesignObjects(uuid) == std::vector<uint32_t>{ 0xff000100 });
+}
+
+TEST_CASE("Staged ferry deck identity survives persistence", "[FerryDeck]")
+{
+  constexpr auto marker = "12345678-1234-1234-1234-123456789abc";
+  constexpr uint32_t base = 0xe87; // measured STAT in Skyrim.esm
+  PartOne first;
+  first.AttachEspm(&GetEspmLoader());
+  auto object = std::make_unique<MpObjectReference>(
+    LocationalData{ { 100, 200, 30 }, { 0, 0, 90 }, FormDesc::Tamriel() },
+    first.CreateFormCallbacks(), base, "STAT");
+  object->PrepareFerryDeck(marker);
+  const auto id = first.worldState.GenerateFormId();
+  first.worldState.AddForm(std::move(object), id);
+  auto& created = first.worldState.GetFormAt<MpObjectReference>(id);
+  REQUIRE(created.IsDisabled());
+  REQUIRE_THROWS(created.PrepareFerryDeck(marker));
+  simdjson::dom::parser parser;
+  const auto serialized = MpChangeForm::ToJson(created.GetChangeForm()).dump();
+  auto json = parser.parse(serialized).value();
+  const auto saved = MpChangeForm::JsonToChangeForm(json);
+  PartOne recovered;
+  recovered.AttachEspm(&GetEspmLoader());
+  recovered.worldState.LoadChangeForm(saved, recovered.CreateFormCallbacks());
+  const auto& staged = recovered.worldState.GetFormAt<MpObjectReference>(id);
+  REQUIRE(recovered.worldState.FindFerryDeck(base, marker) == id);
+  REQUIRE(staged.IsDisabled());
+  CHECK(staged.IsFerryDeck(marker));
+  CHECK(staged.GetPos() == NiPoint3(100, 200, 30));
+  CHECK(staged.GetAngle() == NiPoint3(0, 0, 90));
+  recovered.worldState.CleanupFerryDecks("12345678-1234-1234-1234-123456789a");
+  CHECK(recovered.worldState.FindFerryDeck(base, marker) == 0);
+
+  constexpr auto otherMarker = "92345678-1234-1234-1234-123456789abc";
+  auto otherSaved = saved;
+  otherSaved.formDesc = FormDesc::FromFormId(0xff008001, recovered.worldState.espmFiles);
+  otherSaved.isDisabled = false;
+  otherSaved.dynamicFields.SetValueDump(MpObjectReference::kFerryDeckMarker,
+    nlohmann::json(otherMarker).dump());
+  recovered.worldState.LoadChangeForm(otherSaved, recovered.CreateFormCallbacks());
+  auto unmarked = otherSaved;
+  unmarked.formDesc = FormDesc::FromFormId(0xff008002, recovered.worldState.espmFiles);
+  unmarked.dynamicFields.SetValueDump(MpObjectReference::kFerryDeckMarker, "null");
+  recovered.worldState.LoadChangeForm(unmarked, recovered.CreateFormCallbacks());
+  auto& staticFurniture = recovered.worldState.GetFormAt<MpObjectReference>(0xff008002);
+  CHECK(recovered.worldState.FindFerryDeck(base, otherMarker) == 0xff008001);
+  recovered.worldState.CleanupFerryDecks("");
+  CHECK(recovered.worldState.FindFerryDeck(base, otherMarker) == 0);
+  CHECK_FALSE(staticFurniture.IsDeleted());
+  CHECK_FALSE(staticFurniture.IsDisabled());
+}
+
 TEST_CASE("AddForm failures", "[WorldState]")
 {
   WorldState worldState;

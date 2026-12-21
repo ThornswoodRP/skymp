@@ -1,4 +1,6 @@
 import { ClientListener, CombinedController, Sp } from "./clientListener";
+import { ConnectionMessage } from "../events/connectionMessage";
+import { GameClockMessage } from "../messages/gameClockMessage";
 
 // Thornswood #8043: the world is 4E 205 in 2026, after Skyrim's Civil War and
 // the Dragon Crisis. Each real year advances the Fourth Era by one year.
@@ -24,18 +26,37 @@ export function wholeDaysOf(date: Date) {
     return Math.floor((date.getTime() - FIRST_SUNDAS_MS) / MS_PER_DAY);
 }
 
+// Thornswood #9083: a clock that only counts on, whatever the PC clock says
+// or is changed to while the game runs.
+function monotonicMs() {
+    const performance = (globalThis as { performance?: { now?: () => number } }).performance;
+    return performance && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+
 export class TimeService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         controller.on("update", () => this.onUpdate());
+        controller.emitter.on("gameClockMessage", (e) => this.onGameClockMessage(e));
     }
 
+    // THORNSWOOD PATCH (Thornswood #9083). The hour came from Date.now(), the
+    // person's own PC clock, so a PC whose clock was wrong showed a different
+    // hour than everybody else and than the server's GameClock. The server
+    // sends its clock as the game connects (GameClockMessage), and the hour is
+    // that clock plus the time elapsed since, counted on a clock that only
+    // counts on. Until it arrives there is no hour to give.
     public getTime() {
+        if (!this.serverClock) {
+            return null;
+        }
+
         const hoursOffsetSetting = this.sp.settings["skymp5-client"]["hoursOffset"];
         const hoursOffset = typeof hoursOffsetSetting === "number" ? hoursOffsetSetting : 0;
         const hoursOffsetMs = hoursOffset * 60 * 60 * 1000;
 
-        const d = new Date(Date.now() + hoursOffsetMs);
+        const elapsedMs = monotonicMs() - this.serverClock.receivedAtMs;
+        const d = new Date(this.serverClock.unixMs + elapsedMs * this.serverClock.rate + hoursOffsetMs);
 
         let newGameHourValue = 0;
         newGameHourValue += d.getUTCHours();
@@ -44,6 +65,14 @@ export class TimeService extends ClientListener {
         newGameHourValue += d.getUTCMilliseconds() / 60 / 60 / 1000;
         return { newGameHourValue, date: d };
     }
+
+    private onGameClockMessage(event: ConnectionMessage<GameClockMessage>) {
+        const { unixMs, rate = 1 } = event.message;
+        if (!Number.isSafeInteger(unixMs) || unixMs < 0 || !Number.isInteger(rate) || rate < 1 || rate > 60) return;
+        this.serverClock = { unixMs, rate, receivedAtMs: monotonicMs() };
+    }
+
+    private serverClock: { unixMs: number, rate: number, receivedAtMs: number } | null = null;
 
     private every2seconds() {
         const gameHourId = 0x38;
@@ -64,7 +93,11 @@ export class TimeService extends ClientListener {
             return;
         }
 
-        const { newGameHourValue, date } = this.getTime();
+        const time = this.getTime();
+        if (!time) {
+            return;
+        }
+        const { newGameHourValue, date } = time;
 
         const diff = Math.abs(gameHour.getValue() - newGameHourValue);
 
@@ -91,7 +124,7 @@ export class TimeService extends ClientListener {
             this.sp.setCalendarDaysPassed(wholeDays);
         }
 
-        timeScale.setValue(gameHour.getValue() > newGameHourValue ? 0.6 : 1.2);
+        timeScale.setValue((gameHour.getValue() > newGameHourValue ? 0.6 : 1.2) * (this.serverClock?.rate || 1));
     }
 
     private onUpdate() {

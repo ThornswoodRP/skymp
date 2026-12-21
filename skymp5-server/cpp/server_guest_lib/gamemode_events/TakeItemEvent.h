@@ -14,6 +14,9 @@ public:
 
   const char* GetName() const override;
 
+  // [sourceRefrId, actorId, baseId, count, owner]: owner is who the item is
+  // taken from, the owner it will carry in actorId's pack (Thornswood #9080,
+  // MpObjectReference::OwnerOfTaken), or 0 when it is no theft.
   std::string GetArgumentsJsonArray() const override;
 
 private:
@@ -22,4 +25,5 @@ private:
   MpActor* actor = nullptr;
   MpObjectReference* sourceRefr = nullptr;
   const Inventory::Entry& entry;
+  uint32_t owner = 0;
 };

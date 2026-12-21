@@ -81,8 +81,20 @@ export declare function getExteriorCellCoordinates(cellId: number): number[] | u
 export declare function loadGame(pos: number[], angle: number[], worldOrCell: number, changeFormNpc?: ChangeFormNpc, loadOrder?: string[], time?: { seconds: number, minutes: number, hours: number }, inventory?: InitialInventory, lightLoadOrder?: string[]): void
 
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
+/** Pan the active native map in its own worldspace; never changes the shown world. */
+export declare function centerWorldMap(worldId: number, x: number, y: number): "centered" | "pending" | "other-world" | "unavailable"
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
+/** Bounded same-room furniture designer camera lease. */
+export declare function setExperimentalRoomCamera(sessionId: string, action: "begin" | "frame" | "end",
+  offsetX: number, offsetY: number, offsetZ: number, yaw: number, pitch: number): "live" | "closed" | "unavailable"
+
+/** Render-only furniture preview and loaded-cell collision ray. Call in update. */
+export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
+  baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
+
+export declare function setCharacterPortraitCamera(angle: number | null): "live" | "pending" | "closed" | "unavailable"
 /** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
  * the day of the week from them (whole days modulo 7, Sundas first) and writes the
  * GameDaysPassed global from them every frame, so a write of that global alone is lost.
@@ -97,6 +109,9 @@ interface MpClientPlugin {
   createClient(host: string, port: number): void
   destroyClient(): void
   isConnected(): boolean
+  /** Thornswood #9522: the character was placed in the world by a move, with no save loaded.
+   * Begins the live world for the game's menus, as a finished load does. */
+  worldEntered(): void
   tick(tickHandler: (packetType: PacketType, rawContent: ArrayBuffer | null, error: string) => void): void
   send(jsonContent: string, reliable: boolean): void
   sendRaw(data: ArrayBuffer, size: number, reliable: boolean): void
@@ -131,7 +146,7 @@ export interface Win32 {
 export declare let win32: Win32
 
 export interface ExtraData {
-  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft'
+  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft' | 'Ownership'
 }
 export interface ExtraHealth extends ExtraData {
   type: 'Health'
@@ -170,6 +185,11 @@ export interface ExtraWorn extends ExtraData {
 export interface ExtraWornLeft extends ExtraData {
   type: 'WornLeft'
 }
+// The game's stolen mark: the form the item belongs to (Thornswood #9080)
+export interface ExtraOwnership extends ExtraData {
+  type: 'Ownership'
+  ownerId: number
+}
 export type BaseExtraList = ExtraData[]
 export interface InventoryChangesEntry {
   countDelta: number
@@ -182,7 +202,13 @@ export interface InventoryEntry {
   count: number
   baseId: number
 }
+// The live mount relationship; last-ridden horses are not active mounts.
+export declare function getCurrentMount(actorId: number): number | null
 export declare let getContainer: (baseId: number) => InventoryEntry[]
+// Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
+export declare function getFavorites(): number[]
+// Thornswood #9059: marks the item, spell or shout `formId` a favourite of the player, or takes the mark off, as the inventory and magic menus do, after the frame's inventory work. False, doing nothing, when the player holds no such item and knows no such spell or shout.
+export declare function setFavorited(formId: number, favorited: boolean): boolean
 
 export interface ActivateEvent {
   target: ObjectReference
@@ -229,6 +255,14 @@ export interface UniqueIDChangeEvent {
 export interface TrackedStatsEvent {
   statName: string
   newValue: number
+}
+
+// Thornswood #8991. A trap's moving part touched somebody. kind is the
+// game's flag: 2 when the touch starts, 0 while it goes on, 1 when it ends.
+export interface TrapHitEvent {
+  trap: ObjectReference | undefined
+  target: ObjectReference | undefined
+  kind: number
 }
 
 export interface InitScriptEvent {
@@ -282,6 +316,10 @@ export interface ActiveEffectApplyRemoveEvent {
   effect: MagicEffect
   caster: ObjectReference
   target: ObjectReference
+  // The effect as the target has it when the event is delivered, found by its
+  // unique id; null once the target no longer has it, which is usual for
+  // effectFinish.
+  activeEffect: ActiveMagicEffect | null
 }
 
 export interface MenuOpenEvent {
@@ -292,8 +330,9 @@ export interface MenuCloseEvent {
   name: string
 }
 
+// The game's own event carries no active effect (like Papyrus's
+// OnMagicEffectApply): use effectStart for the effect itself.
 export interface MagicEffectApplyEvent {
-  activeEffect: ActiveMagicEffect
   effect: MagicEffect
   caster: ObjectReference
   target: ObjectReference
@@ -575,6 +614,8 @@ export interface LocationDiscoveryEvent {
   isVisible: boolean
   canTravelTo: boolean
   isShowAllHidden: boolean
+  // Thornswood #9059: the map marker reference that was found, 0 when the game could not be asked.
+  markerRefId: number
 }
 
 export interface ShoutAttackEvent {
@@ -644,6 +685,9 @@ export declare function once(eventName: 'uniqueIdChange', callback: (event: Uniq
 
 export declare function on(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
 export declare function once(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
+
+export declare function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
+export declare function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
 
 export declare function on(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
 export declare function once(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
@@ -1562,12 +1606,30 @@ export const enum SpriteEffects {
   FlipVertically = 2
 }
 
+// Thornswood #9057. hooks.<name>.add takes a hook script or a handler.
+//
+// A hook script is JavaScript source text that defines enter(ctx) and/or
+// leave(ctx). It runs on the game thread that sent the event, in a small
+// engine of its own, so the game never waits for the script thread. It sees
+// only its ctx, hooksStorage and the variables it declares itself (those keep
+// their values between events). Setting ctx.animEventName in enter changes
+// the event, and '' blanks it.
+//
+// A handler (an object with enter and/or leave) is told about the event after
+// the game has finished it, on the script thread, with the name the game got.
+// It cannot change the event.
 export declare namespace SendAnimationEventHook {
   class Context {
     readonly selfId: number
     animEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only: when the game finished the event, as Date.now() reads.
+    readonly time?: number
+    // Handlers only: the name the game sent, before any hook script changed
+    // or blanked it.
+    readonly originalEventName?: string
   }
 
   class LeaveContext extends Context {
@@ -1575,12 +1637,13 @@ export declare namespace SendAnimationEventHook {
   }
 
   class Handler {
-    enter(ctx: Context): void
-    leave(ctx: LeaveContext): void
+    enter?(ctx: Context): void
+    leave?(ctx: LeaveContext): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1592,14 +1655,20 @@ export declare namespace SendPapyrusEventHook {
     readonly papyrusEventName: string
 
     readonly storage: Map<string, unknown>
+
+    // Handlers only, as for sendAnimationEvent.
+    readonly time?: number
+    readonly originalEventName?: string
   }
 
   class Handler {
-    enter(ctx: Context): void
+    enter?(ctx: Context): void
+    leave?(ctx: Context): void
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   class Target {
+    add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     add(handler: Handler, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number
     remove(id: number): void
   }
@@ -1612,6 +1681,31 @@ export declare class Hooks {
 
 export declare let hooks: Hooks
 
+// What the client tells its hook scripts and they tell it (Thornswood #9057).
+// Booleans, numbers and strings; setting undefined erases the key. Cleared
+// when the scripts are reloaded.
+export type HooksStorageValue = boolean | number | string
+
+export declare class HooksStorage {
+  get(key: string): HooksStorageValue | undefined
+  set(key: string, value: HooksStorageValue | undefined): void
+  has(key: string): boolean
+  erase(key: string): void
+  // In one step, as the client and a game thread may count the same key:
+  // add puts delta (default 1) on the number there and drops the key at 0 or
+  // below; take uses up one (true when there was one to take).
+  add(key: string, delta?: number): number
+  take(key: string): boolean
+  // append adds text to the end of the string there; pop returns what is
+  // there and erases it, in one step: lines a hook script hands the client.
+  append(key: string, text: string): void
+  pop(key: string): HooksStorageValue | undefined
+}
+
+export declare let hooksStorage: HooksStorage
+
+// status 0 means no answer came: error says why (httplib's error, such as
+// "Read" or "ConnectionTimeout", or the exception's message).
 export declare class HttpResponse {
     body: string;
     status: number;
@@ -1621,8 +1715,10 @@ export type HttpHeaders = Record<string, string>
 
 export declare class HttpClient {
     constructor(url: string);
-    get(path: string, options?: { headers?: HttpHeaders }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
-    post(path: string, options: { body: string, contentType: string, headers?: HttpHeaders }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
+    // timeout: milliseconds for connecting, sending and each wait for the
+    // answer; left out, cpp-httplib's own 300 seconds each.
+    get(path: string, options?: { headers?: HttpHeaders, timeout?: number }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
+    post(path: string, options: { body: string, contentType: string, headers?: HttpHeaders, timeout?: number }, callback?: (result: HttpResponse) => void): Promise<HttpResponse>;
 }
 
 export declare function createText(xPos: number, yPos: number, text: string, color: number[], name?: string): number; //default name is Tavern
@@ -3353,7 +3449,9 @@ export declare class TESModPlatform extends PapyrusObject {
   static getNthVtableElement(pointer: Form | null, pointerOffset: number, elementIndex: number): number
   static getSkinColor(base: ActorBase | null): ColorForm | null
   static isPlayerRunningEnabled(): boolean
+  static carryFerryPlayer(world: WorldSpace, x: number, y: number, z: number): boolean
   static moveRefrToPosition(refr: ObjectReference | null, cell: Cell | null, world: WorldSpace | null, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number): void
+  static pushOwnerState(ownerId: number): void
   static pushTintMask(targetActor: Actor | null, type: number, argb: number, texturePath: string): void
   static pushWornState(worn: boolean, wornLeft: boolean): void
   static resetContainer(container: Form | null): void

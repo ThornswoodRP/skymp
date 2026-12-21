@@ -14,14 +14,16 @@ class PickUpItemEvent : public GameModeEvent
 {
 public:
   PickUpItemEvent(uint32_t refrId_, uint32_t actorId_, uint32_t baseId_,
-                  uint32_t count_, uint32_t droppedBy_);
+                  uint32_t count_, uint32_t droppedBy_, uint32_t owner_ = 0);
 
   const char* GetName() const override;
 
-  // [refrId, actorId, baseId, count, droppedBy]: the reference picked up,
-  // who took it, what and how many, and the character who dropped it there
+  // [refrId, actorId, baseId, count, droppedBy, owner]: the reference picked
+  // up, who took it, what and how many, the character who dropped it there
   // (0 when nobody did: a reference of the load order, a harvest, a placed
-  // one).
+  // one), and who it was taken from, the owner it carries in actorId's pack
+  // (Thornswood #9080, MpObjectReference::OwnerOfTaken), or 0 when it is no
+  // theft.
   std::string GetArgumentsJsonArray() const override;
 
 private:
@@ -33,4 +35,5 @@ private:
   uint32_t baseId = 0;
   uint32_t count = 0;
   uint32_t droppedBy = 0;
+  uint32_t owner = 0;
 };

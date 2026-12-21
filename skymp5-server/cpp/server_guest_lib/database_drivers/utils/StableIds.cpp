@@ -179,6 +179,14 @@ void StableIds::EncodeExtra(nlohmann::json& extra, bool hasBaseId,
       poisonId = EncodeId(*id, where + " poisonId", notes);
     }
   }
+  // Thornswood #9080: an NPC or a faction of the load order, or a
+  // character, whose ids are the server's own and kept as they are.
+  if (Has(extra, "owner")) {
+    auto& owner = extra["owner"];
+    if (auto id = Number(owner)) {
+      owner = EncodeId(*id, where + " owner", notes);
+    }
+  }
 }
 
 bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
@@ -266,6 +274,14 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
     } else {
       extra.erase("poisonId");
       extra.erase("poisonCount");
+    }
+  }
+  if (Has(extra, "owner")) {
+    // An owner from a forgotten plugin is gone, and the item is nobody's.
+    if (auto id = DecodeId(extra.at("owner"), where + " owner", raw, notes)) {
+      extra["owner"] = *id;
+    } else {
+      extra.erase("owner");
     }
   }
   return true;
@@ -384,6 +400,13 @@ void StableIds::Encode(nlohmann::json& changeForm, Notes& notes) const
     EncodeExtra(changeForm["pickupExtra"], false, form + " pickupExtra",
                 notes);
   }
+
+  // Thornswood #9080: who the gamemode said owns this reference.
+  if (Has(changeForm, "owner")) {
+    if (auto id = Number(changeForm["owner"])) {
+      changeForm["owner"] = EncodeId(*id, form + " owner", notes);
+    }
+  }
 }
 
 void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
@@ -477,5 +500,16 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
   if (Has(changeForm, "pickupExtra")) {
     DecodeExtra(changeForm["pickupExtra"], false, form + " pickupExtra",
                 RawIds::Refuse, notes);
+  }
+
+  if (Has(changeForm, "owner")) {
+    // An owner from a forgotten plugin is gone: the reference is owned as
+    // the load order has it again.
+    if (auto id = DecodeId(changeForm["owner"], form + " owner",
+                           RawIds::Refuse, notes)) {
+      changeForm["owner"] = *id;
+    } else {
+      changeForm.erase("owner");
+    }
   }
 }

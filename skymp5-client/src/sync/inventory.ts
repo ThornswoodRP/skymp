@@ -14,6 +14,7 @@ import {
   ExtraSoul,
   ExtraTextDisplayData,
   ExtraCharge,
+  ExtraData,
   Enchantment,
   Potion,
   Actor,
@@ -85,6 +86,11 @@ export interface Extra {
   poisonCount?: number;
   worn?: boolean;
   wornLeft?: boolean;
+  // Thornswood #9080: who the item was taken from, when it is stolen. The
+  // server names them (an NPC or a faction of the load order, or a person's
+  // character); the game's mark names a form of its own for a person, so the
+  // two sides are compared by whether there is a mark, never by its id.
+  owner?: number;
 }
 
 export interface BasicEntry {
@@ -218,6 +224,7 @@ const extrasEqual = (a: Entry, b: Entry, ignoreWorn = false) => {
     a.soul === b.soul &&
     a.poisonId === b.poisonId &&
     a.poisonCount === b.poisonCount &&
+    !!a.owner === !!b.owner &&
     ((!!a.worn === !!b.worn && !!a.wornLeft === !!b.wornLeft) || ignoreWorn)
   );
 };
@@ -444,7 +451,7 @@ const extractExtraData = (
   }
 
   (extraList || []).forEach((extra) => {
-    switch (extra.type) {
+    switch (extra.type as ExtraData["type"] | ExtraOwnership["type"]) {
       case "Health":
         out.health = healthOf({ baseId: out.baseId, count: 0, health: (extra as ExtraHealth).health });
         if (out.health === undefined) {
@@ -480,16 +487,45 @@ const extractExtraData = (
       case "WornLeft":
         out.wornLeft = true;
         break;
+      case "Ownership": {
+        // Thornswood #9080. What the player form or the player's faction owns
+        // is this character's own, so it is no stolen mark. Arrows keep no
+        // list of their own here (TESModPlatform.addItemEx), so they carry
+        // none on either side.
+        const ownerId = (extra as unknown as ExtraOwnership).ownerId;
+        if (ownerId && ownerId !== playerBaseId && ownerId !== playerFactionId &&
+            !Ammo.from(item)) {
+          out.owner = ownerId;
+        }
+        break;
+      }
     }
   });
 };
+
+// Thornswood #9080. The client is typed by the npm skyrim-platform, which
+// is older than the fork's platform: it has neither the Ownership extra
+// (InventoryApi.cpp) nor TESModPlatform.pushOwnerState, so both are named
+// here, as clientListener.ts names the fork's other functions.
+interface ExtraOwnership {
+  type: "Ownership";
+  ownerId: number;
+}
+declare module "skyrimPlatform" {
+  namespace TESModPlatform {
+    function pushOwnerState(ownerId: number): void;
+  }
+}
+
+const playerBaseId = 0x7;
+const playerFactionId = 0xdb1;
 
 // Ordinary named rows can only match the same cropName, or a broad row whose
 // missing/tempered/legacy name still needs namesEqual. Never turn that comparator
 // into a new canonical equality rule. Accessors and non-primitive extras retain
 // the old comparison path, including its type and exception behavior.
 const indexedFields = ["health", "made", "madeEnchantment", "enchantmentId", "maxCharge",
-  "removeEnchantmentOnUnequip", "chargePercent", "soul", "poisonId", "poisonCount", "worn", "wornLeft"];
+  "removeEnchantmentOnUnequip", "chargePercent", "soul", "poisonId", "poisonCount", "worn", "wornLeft", "owner"];
 const indexedPrimitiveTypes = ["undefined", "boolean", "number", "string"];
 const indexedName = (entry: Entry): string | undefined => {
   const name = Object.getOwnPropertyDescriptor(entry, "name");
@@ -854,9 +890,60 @@ const takeAway = (refr: ObjectReference, entries: Entry[]): void => {
         `[thornswood] inventory: the game refused to take away ${baseId.toString(16)} ` +
         `(paused, or its lists changed since they were read)`
       );
+      return;
+    }
+    if (refr.getFormID() === 0x14) {
+      packMoved(baseId, -counts.reduce((a, b) => a + b, plainCount));
     }
   });
 };
+
+/*
+  THORNSWOOD PATCH (Thornswood #9544). What the server's pack moves in this
+  person's own pack is kept count of, so it is not taken for what the game did.
+
+  The game takes a broken lockpick away with no container to go to, and so
+  does takeAway when the server's pack holds fewer: to a containerChanged
+  handler the two are the same. The lockpicking game does not put the game in
+  menu mode, so the server's pack is applied while it is open, and the pick
+  the server took for a break was taken here again and counted as another
+  break: one a second and a half, one for each pack the server sent, until
+  the menu closed or the picks ran out (measured on Main, 18 December: every
+  removeInventoryItems(14, a, 0, [], 1) followed by a break 17 ms later).
+
+  So every unit the apply takes off the player is counted by base id before
+  the game's event for it is delivered (the event is queued; this runs
+  first), and ownRemovals takes that many off the next such events. The net
+  the apply moved is kept as well, for a count of the pack taken at a
+  menu's open and close (ActivationService.tellUnheardBreaks).
+*/
+const packTook = new Map<number, number>();
+const packNet = new Map<number, number>();
+
+const packMoved = (baseId: number, n: number): void => {
+  if (!n) {
+    return;
+  }
+  packNet.set(baseId, (packNet.get(baseId) || 0) + n);
+  if (n < 0) {
+    packTook.set(baseId, (packTook.get(baseId) || 0) - n);
+  }
+};
+
+// Of n units of baseId that just left the player for nowhere, how many the
+// server's pack took away. Each is counted once.
+export const ownRemovals = (baseId: number, n: number): number => {
+  const took = packTook.get(baseId) || 0;
+  const mine = Math.min(took, Math.max(0, n));
+  if (mine > 0) {
+    packTook.set(baseId, took - mine);
+  }
+  return mine;
+};
+
+// What the server's pack has added to the player, less what it took, since
+// this client started: two readings of it give what it moved between them.
+export const packNetOnPlayer = (baseId: number): number => packNet.get(baseId) || 0;
 
 export const applyInventory = (
   refr: ObjectReference,
@@ -873,6 +960,18 @@ export const applyInventory = (
     return false;
   }
   resetInventoryBase(refr);
+  // Thornswood #9080: arrows carry no stolen mark in the game (see
+  // extractExtraData), so the server's is left out of the comparison.
+  newInventory = {
+    entries: newInventory.entries.map((e) => {
+      if (!e.owner || !Ammo.from(Game.getFormEx(e.baseId))) {
+        return e;
+      }
+      const plain: Entry = { ...e };
+      delete plain.owner;
+      return plain;
+    }),
+  };
   // Thornswood #1649: every brewed bottle the server sends exists here, under
   // the server's id, before the pack is compared with it.
   newInventory.entries.forEach((e) => {
@@ -1045,7 +1144,7 @@ export const applyInventory = (
       else on it, addItemEx makes no list, the units join the ones already
       there, and takeAway takes such units as plain ones (#2146).
     */
-    const plainName = !e.name && !worn && !wornLeft && (
+    const plainName = !e.name && !worn && !wornLeft && !e.owner && (
       type === FormType.Misc ||
       type === FormType.Potion ||
       type === FormType.Ingredient ||
@@ -1058,6 +1157,10 @@ export const applyInventory = (
       if (worn || wornLeft) {
         TESModPlatform.pushWornState(!!worn, !!wornLeft);
         queueNiNodeUpdateNeeded = true;
+      }
+      // Thornswood #9080: the stolen mark, for this add only.
+      if (e.owner) {
+        TESModPlatform.pushOwnerState(e.owner | 0);
       }
 
       let addItemExArgs: [
@@ -1103,10 +1206,14 @@ export const applyInventory = (
       });
 
       printConsole(
-        `TESModPlatform.addItemEx(${argsToPrint.join(", ")})`
+        `TESModPlatform.addItemEx(${argsToPrint.join(", ")})` +
+        (e.owner ? ` owner ${e.owner.toString(16)}` : "")
       );
 
       TESModPlatform.addItemEx(...addItemExArgs);
+    }
+    if (refr.getFormID() === 0x14) {
+      packMoved(e.baseId, e.count);
     }
 
     if (queueNiNodeUpdateNeeded) {

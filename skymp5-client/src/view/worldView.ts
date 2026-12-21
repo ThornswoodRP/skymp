@@ -54,6 +54,8 @@ export class WorldView extends ClientListener {
   }
 
   private onUpdate() {
+    const observation = (globalThis as any).__thornswoodObservationStage;
+    if (observation && observation !== 'restoring') return;
     this.resetAllFormViewsIfPlayerChangedWorld();
 
     const singlePlayerService = this.controller.lookupListener(SinglePlayerService);

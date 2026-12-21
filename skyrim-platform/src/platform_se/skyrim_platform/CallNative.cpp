@@ -113,6 +113,30 @@ CallNative::ObjectPtr GetSingleObjectPtr(
     }
   }
 
+  // Thornswood #9073 (upstream SkyMP 2489): aliases and active effects are
+  // not forms, and their handles carry VM type ids past the last form type
+  // (CommonLibSSE: BGSBaseAlias 139, BGSRefAlias 140, BGSLocAlias 141,
+  // ActiveEffect 142), so the loop above never found them and Quest's
+  // getNthAlias or getAliasByName gave null. Such an object is named by what
+  // it is, since a script attached to it names a class the platform does
+  // not have, and a cast to ReferenceAlias from Alias is not possible.
+  if (!objPtr) {
+    static const std::pair<RE::VMTypeID, const char*> kNotForms[] = {
+      { RE::BGSRefAlias::VMTYPEID, "ReferenceAlias" },
+      { RE::BGSLocAlias::VMTYPEID, "LocationAlias" },
+      { RE::BGSBaseAlias::VMTYPEID, "Alias" },
+      { RE::ActiveEffect::VMTYPEID, "ActiveMagicEffect" },
+    };
+    for (auto& [typeId, typeName] : kNotForms) {
+      if (policy->HandleIsType(typeId, object->handle)) {
+        if (void* p = object->Resolve(typeId)) {
+          return std::make_shared<Object>(typeName, p);
+        }
+        return ObjectPtr();
+      }
+    }
+  }
+
   if (objPtr) {
     auto objectTypeInfo = r.varType.GetTypeInfo();
     if (!objectTypeInfo) {
@@ -147,17 +171,26 @@ CallNative::AnySafe VariableToAnySafe(
       throw std::runtime_error(
         "Functions with NoneArray return type are not supported");
     case TypeInfo::RawType::kObjectArray: {
+      // Thornswood #9073 (upstream SkyMP 2489): a None array is an empty
+      // one, and each element is named by the array's element type, as a
+      // single return value is named by the function's return type.
       auto array = r.GetArray();
       std::vector<CallNative::ObjectPtr> out{};
+      if (!array) {
+        return out;
+      }
       out.reserve(array->size());
       for (const auto& item : *array) {
-        out.push_back(GetSingleObjectPtr(item));
+        out.push_back(GetSingleObjectPtr(item, className));
       }
       return out;
     }
     case TypeInfo::RawType::kStringArray: {
       auto array = r.GetArray();
       std::vector<std::string> out{};
+      if (!array) {
+        return out;
+      }
       out.reserve(array->size());
       for (const auto& item : *array) {
         out.push_back(item.GetString().data());
@@ -167,6 +200,9 @@ CallNative::AnySafe VariableToAnySafe(
     case TypeInfo::RawType::kIntArray: {
       auto array = r.GetArray();
       std::vector<double> out{};
+      if (!array) {
+        return out;
+      }
       out.reserve(array->size());
       for (int i = 0; i < array->size(); ++i) {
         out.push_back(static_cast<double>((*array)[i].GetSInt()));
@@ -176,6 +212,9 @@ CallNative::AnySafe VariableToAnySafe(
     case TypeInfo::RawType::kFloatArray: {
       auto array = r.GetArray();
       std::vector<double> out{};
+      if (!array) {
+        return out;
+      }
       out.reserve(array->size());
       for (int i = 0; i < array->size(); ++i) {
         out.push_back(static_cast<double>((*array)[i].GetFloat()));
@@ -185,6 +224,9 @@ CallNative::AnySafe VariableToAnySafe(
     case TypeInfo::RawType::kBoolArray: {
       auto array = r.GetArray();
       std::vector<bool> out{};
+      if (!array) {
+        return out;
+      }
       out.reserve(array->size());
       for (const auto& item : *array) {
         out.push_back(item.GetBool());
@@ -194,6 +236,128 @@ CallNative::AnySafe VariableToAnySafe(
     default:
       throw std::runtime_error("Unknown function return type");
   }
+}
+
+// Thornswood #9073 (upstream SkyMP 449): a native's parameter that is an
+// array. A JavaScript array came here as a vector and was refused ("Unable to
+// cast the argument to Variable"), so no native that takes an array could be
+// called. It becomes a Papyrus array of the parameter's own element type,
+// made by the VM, each element converted as a single argument is. None for
+// an array parameter is a None array, as in Papyrus.
+std::vector<CallNative::AnySafe> ArrayElements(const CallNative::AnySafe& v)
+{
+  using namespace CallNative;
+  return std::visit(
+    Viet::Overloaded{
+      [](const std::vector<double>& a) {
+        return std::vector<AnySafe>(a.begin(), a.end());
+      },
+      [](const std::vector<std::string>& a) {
+        return std::vector<AnySafe>(a.begin(), a.end());
+      },
+      [](const std::vector<bool>& a) {
+        std::vector<AnySafe> out;
+        out.reserve(a.size());
+        for (bool b : a) {
+          out.push_back(b);
+        }
+        return out;
+      },
+      [](const std::vector<ObjectPtr>& a) {
+        return std::vector<AnySafe>(a.begin(), a.end());
+      },
+      [](auto&&) -> std::vector<AnySafe> {
+        throw std::runtime_error("Expected an array for an array parameter");
+      } },
+    v);
+}
+
+Variable ArgumentToVariable(const CallNative::AnySafe& v,
+                            const TypeInfo& paramType)
+{
+  using namespace CallNative;
+
+  if (!paramType.IsArray()) {
+    return AnySafeToVariable(v, paramType.IsInt());
+  }
+
+  if (std::holds_alternative<ObjectPtr>(v)) {
+    if (std::get<ObjectPtr>(v)) {
+      throw std::runtime_error("Expected an array for an array parameter");
+    }
+    Variable none;
+    none.SetNone();
+    return none;
+  }
+
+  std::vector<AnySafe> elements = ArrayElements(v);
+
+  TypeInfo::RawType elementType;
+  size_t expectedIndex;
+  switch (paramType.GetUnmangledRawType()) {
+    case TypeInfo::RawType::kIntArray:
+      elementType = TypeInfo::RawType::kInt;
+      expectedIndex = GetIndexFor<double>();
+      break;
+    case TypeInfo::RawType::kFloatArray:
+      elementType = TypeInfo::RawType::kFloat;
+      expectedIndex = GetIndexFor<double>();
+      break;
+    case TypeInfo::RawType::kStringArray:
+      elementType = TypeInfo::RawType::kString;
+      expectedIndex = GetIndexFor<std::string>();
+      break;
+    case TypeInfo::RawType::kBoolArray:
+      elementType = TypeInfo::RawType::kBool;
+      expectedIndex = GetIndexFor<bool>();
+      break;
+    case TypeInfo::RawType::kObjectArray:
+      elementType = TypeInfo::RawType::kObject;
+      expectedIndex = GetIndexFor<ObjectPtr>();
+      break;
+    default:
+      throw std::runtime_error("Arrays of this parameter type are not "
+                               "supported");
+  }
+
+  for (size_t i = 0; i < elements.size(); ++i) {
+    if (elements[i].index() != expectedIndex) {
+      throw std::runtime_error("Array element " + std::to_string(i) +
+                               " does not match the parameter's type");
+    }
+  }
+
+  static auto vm = VM::GetSingleton(); // hotpath, optimize with static
+  if (!vm) {
+    throw NullPointerException("vm");
+  }
+
+  RE::BSTSmartPointer<RE::BSScript::Array> array;
+  const auto size = static_cast<uint32_t>(elements.size());
+  bool created = false;
+  if (elementType == TypeInfo::RawType::kObject) {
+    auto elementInfo = paramType.GetTypeInfo();
+    if (!elementInfo) {
+      throw NullPointerException("elementInfo");
+    }
+    created = vm->CreateArray(elementType,
+                              RE::BSFixedString(elementInfo->GetName()), size,
+                              array);
+  } else {
+    created = vm->CreateArray(TypeInfo(elementType), size, array);
+  }
+  if (!created || !array) {
+    throw std::runtime_error("The VM could not make the array argument");
+  }
+
+  for (uint32_t i = 0; i < size; ++i) {
+    (*array)[i] = AnySafeToVariable(elements[i],
+                                    elementType == TypeInfo::RawType::kInt);
+  }
+
+  Variable res;
+  res.SetArray(std::move(array));
+  return res;
 }
 
 bool IsActorOrObjectRefr(const std::string& className)
@@ -222,6 +386,35 @@ bool IsRemoveItem(const std::string& className, const std::string& classFunc,
   return IsActorOrObjectRefr(className) &&
     !stricmp(classFunc.data(), "removeItem") && rawSelf &&
     IsActorOrObjectRefr(rawSelf->formType.get());
+}
+
+// Thornswood #9073 (upstream SkyMP 563): the items an addItem or removeItem
+// call moves. Papyrus's AddItem and RemoveItem take a form list as well as an
+// item and move aiCount of every item in it: the game's handlers (SkyrimSE
+// 1.6.1170 ids 22000 and 22001) walk the list's own forms, once, and take
+// each that is a bound object (TESForm vfunc 0x27, IsBoundObject); a nested
+// list and the forms a script added are skipped. These two calls never reach
+// those handlers, so a form list moved nothing, and any form that was not an
+// item was used as one.
+template <class F>
+void ForEachContainerItem(const CallNative::ObjectPtr& obj, F&& f)
+{
+  auto form =
+    obj ? reinterpret_cast<RE::TESForm*>(obj->GetNativeObjectPtr()) : nullptr;
+  if (!form) {
+    return;
+  }
+  if (auto list = form->As<RE::BGSListForm>()) {
+    for (RE::TESForm* item : list->forms) {
+      if (item && item->IsBoundObject()) {
+        f(static_cast<RE::TESBoundObject*>(item));
+      }
+    }
+    return;
+  }
+  if (form->IsBoundObject()) {
+    f(static_cast<RE::TESBoundObject*>(form));
+  }
 }
 }
 
@@ -385,32 +578,26 @@ CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
 
   if (IsAddItem(className, classFunc, rawSelf)) {
 
-    if (auto actor = reinterpret_cast<RE::Actor*>(rawSelf)) {
+    if (auto refr = reinterpret_cast<RE::TESObjectREFR*>(rawSelf)) {
 
       auto obj = std::get<CallNative::ObjectPtr>(args_.args[0]);
       int32_t count = std::get<double>(args_.args[1]);
 
-      RE::TESBoundObject* boundObject = obj
-        ? reinterpret_cast<RE::TESBoundObject*>(obj->GetNativeObjectPtr())
-        : nullptr;
-
-      if (boundObject)
-        actor->AddObjectToContainer(boundObject, nullptr, count, nullptr);
+      ForEachContainerItem(
+        obj, [&](RE::TESBoundObject* boundObject) {
+          refr->AddObjectToContainer(boundObject, nullptr, count, nullptr);
+        });
     }
     return ObjectPtr();
   }
 
   if (IsRemoveItem(className, classFunc, rawSelf)) {
 
-    if (auto actor = reinterpret_cast<RE::Actor*>(rawSelf)) {
+    if (auto refr = reinterpret_cast<RE::TESObjectREFR*>(rawSelf)) {
 
       auto obj = std::get<CallNative::ObjectPtr>(args_.args[0]);
       int32_t count = std::get<double>(args_.args[1]);
       auto objToMove = std::get<CallNative::ObjectPtr>(args_.args[3]);
-
-      RE::TESBoundObject* boundObject = obj
-        ? reinterpret_cast<RE::TESBoundObject*>(obj->GetNativeObjectPtr())
-        : nullptr;
 
       RE::TESObjectREFR* refrToMove = objToMove
         ? reinterpret_cast<RE::TESObjectREFR*>(objToMove->GetNativeObjectPtr())
@@ -419,9 +606,12 @@ CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
       if (count < 0)
         count = std::numeric_limits<int32_t>::max();
 
-      if (boundObject)
-        actor->RemoveItem(boundObject, count, RE::ITEM_REMOVE_REASON::kRemove,
-                          nullptr, refrToMove);
+      ForEachContainerItem(
+        obj, [&](RE::TESBoundObject* boundObject) {
+          refr->RemoveItem(boundObject, count,
+                           RE::ITEM_REMOVE_REASON::kRemove, nullptr,
+                           refrToMove);
+        });
     }
     return ObjectPtr();
   }
@@ -432,7 +622,7 @@ CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
     TypeInfo typeOut;
     f->GetParam(i, unusedNameOut, typeOut);
 
-    topArgs[i] = AnySafeToVariable(args[i], typeOut.IsInt());
+    topArgs[i] = ArgumentToVariable(args[i], typeOut);
   }
 
   if (funcInfo->IsLatent()) {
@@ -442,7 +632,7 @@ CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
         FixedString unusedNameOut;
         TypeInfo typeOut;
         f->GetParam(i, unusedNameOut, typeOut);
-        return AnySafeToVariable(args_.args[i], typeOut.IsInt());
+        return ArgumentToVariable(args_.args[i], typeOut);
       },
       (void*)numArgs);
     auto fsClassName = AnySafeToVariable(className).GetString();

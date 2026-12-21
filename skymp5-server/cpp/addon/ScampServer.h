@@ -42,6 +42,8 @@ public:
   Napi::Value WritePrivateEconomyLedger(const Napi::CallbackInfo& info);
   Napi::Value WriteFileWhole(const Napi::CallbackInfo& info);
   Napi::Value Tick(const Napi::CallbackInfo& info);
+  Napi::Value GetRealmClock(const Napi::CallbackInfo& info);
+  Napi::Value SetRealmClock(const Napi::CallbackInfo& info);
   Napi::Value On(const Napi::CallbackInfo& info);
   Napi::Value CreateActor(const Napi::CallbackInfo& info);
   Napi::Value SetUserActor(const Napi::CallbackInfo& info);
@@ -70,6 +72,7 @@ public:
   Napi::Value Get(const Napi::CallbackInfo& info);
   Napi::Value Set(const Napi::CallbackInfo& info);
   Napi::Value ValidateInventoryTransaction(const Napi::CallbackInfo& info);
+  Napi::Value ValidateInventoryAdmission(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventory(const Napi::CallbackInfo& info);
   Napi::Value SetInventoriesTogether(const Napi::CallbackInfo& info);
   Napi::Value CompareAndSetInventoryAndProperty(const Napi::CallbackInfo& info);
@@ -83,6 +86,13 @@ public:
   Napi::Value GetSavedInventoryReceipt(const Napi::CallbackInfo& info);
   Napi::Value Place(const Napi::CallbackInfo& info);
   Napi::Value PlaceDisabledFurniture(const Napi::CallbackInfo& info);
+  Napi::Value PlaceFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value CanPlaceFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value MoveFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value CarryFerryPassengers(const Napi::CallbackInfo& info);
+  Napi::Value RetireFerryDeck(const Napi::CallbackInfo& info);
+  Napi::Value CleanupFerryDecks(const Napi::CallbackInfo& info);
+  Napi::Value ProjectFerryPassenger(const Napi::CallbackInfo& info);
   Napi::Value LookupEspmRecordById(const Napi::CallbackInfo& info);
   Napi::Value GetNeighborsByPosition(const Napi::CallbackInfo& info);
   Napi::Value GetAllForms(const Napi::CallbackInfo& info);
@@ -90,14 +100,44 @@ public:
   Napi::Value PrepareNpcLoad(const Napi::CallbackInfo& info);
   Napi::Value SetNpcServerControlled(const Napi::CallbackInfo& info);
   Napi::Value SetNpcDifficultyTier(const Napi::CallbackInfo& info);
+  // THORNSWOOD: the Server Mechanics package's natives (MechanicsApi.cpp,
+  // CraftingEditorApi.cpp).
+  Napi::Value GetCombatRuleOverrides(const Napi::CallbackInfo& info);
+  Napi::Value SetCombatRuleOverrides(const Napi::CallbackInfo& info);
+  Napi::Value SupportsPlayerBaseMovement(const Napi::CallbackInfo& info);
+  Napi::Value GetPlayerBaseCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetPlayerBaseOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetPlayerBaseValues(const Napi::CallbackInfo& info);
+  Napi::Value GetSpellDamageCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetSpellDamageOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetEquipmentBaseCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetEquipmentBaseOverrides(const Napi::CallbackInfo& info);
+  Napi::Value GetCraftingEditorCatalog(const Napi::CallbackInfo& info);
+  Napi::Value SetCraftingEditorOverrides(const Napi::CallbackInfo& info);
+  Napi::Value ConfigureDungeonReward(const Napi::CallbackInfo& info);
+  Napi::Value SetNpcCombatStats(const Napi::CallbackInfo& info);
+  Napi::Value GetPersistenceCapabilities(const Napi::CallbackInfo& info);
+  Napi::Value BeginPersistenceFence(const Napi::CallbackInfo& info);
+  Napi::Value PollPersistenceFence(const Napi::CallbackInfo& info);
+  Napi::Value CancelPersistenceFence(const Napi::CallbackInfo& info);
   Napi::Value UpdateNpcMovement(const Napi::CallbackInfo& info);
   Napi::Value StopNpcMovement(const Napi::CallbackInfo& info);
   Napi::Value GetNavmeshRecords(const Napi::CallbackInfo& info);
+  Napi::Value GetNavmeshObstacles(const Napi::CallbackInfo& info);
   Napi::Value GetNpcAIState(const Napi::CallbackInfo& info);
   Napi::Value GetActorRuntimeIdentity(const Napi::CallbackInfo& info);
+  Napi::Value IsObservationActive(const Napi::CallbackInfo& info);
+  Napi::Value SupportsDetachedObservation(const Napi::CallbackInfo& info);
+  Napi::Value BeginObservation(const Napi::CallbackInfo& info);
+  Napi::Value RenewObservation(const Napi::CallbackInfo& info);
+  Napi::Value EndObservation(const Napi::CallbackInfo& info);
+  Napi::Value SupportsMountAuthority(const Napi::CallbackInfo& info);
+  Napi::Value SupportsHeavyArmourSwimming(const Napi::CallbackInfo& info);
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
+  Napi::Value StaggerNpc(const Napi::CallbackInfo& info);
   Napi::Value SheatheNpcWeapon(const Napi::CallbackInfo& info);
+  Napi::Value PlayNpcIdle(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedFormCount(const Napi::CallbackInfo& info);
   Napi::Value SetNpcPlacementExclusions(const Napi::CallbackInfo& info);
   Napi::Value SetServerMadeNpcPlacements(const Napi::CallbackInfo& info);
@@ -181,4 +221,17 @@ private:
   std::optional<std::map<uint32_t, std::vector<uint32_t>>> navmeshParents;
   std::map<std::tuple<uint32_t, int16_t, int16_t>, std::vector<uint32_t>> navmeshRegions;
   void EnsureNavmeshIndex();
+  // THORNSWOOD (Thornswood #9536). Placed activators whose base is marked
+  // Obstacle: the gates, poles and portcullises that cut the navmesh under
+  // them in the game. Read once, by place like the navmeshes.
+  struct NavmeshObstacle
+  {
+    uint32_t id = 0, base = 0;
+    std::array<float, 3> pos{}, rot{};
+    float scale = 1;
+    std::array<int16_t, 6> bounds{};
+  };
+  std::optional<std::map<uint32_t, std::vector<NavmeshObstacle>>> obstacleParents;
+  std::map<std::tuple<uint32_t, int16_t, int16_t>, std::vector<NavmeshObstacle>> obstacleRegions;
+  void EnsureObstacleIndex();
 };

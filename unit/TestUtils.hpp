@@ -91,6 +91,16 @@ inline void GiveStoredAppearance(MpActor& actor,
 // cmake/thornswood_unity_build.cmake), so two files of a batch that each kept
 // their own copy in an anonymous namespace would be one file saying it twice.
 
+// A stored face whose race is Skyrim.esm's NordRace. GetPartOne reads
+// Skyrim.esm, so the race has to be a race there, not the 0x1 that
+// jAppearance carries.
+inline nlohmann::json NordAppearance()
+{
+  auto data = jAppearance["data"];
+  data["raceId"] = 0x13746; // NordRace, Skyrim.esm
+  return data;
+}
+
 // Skyrim.esm and the masters the tests read (GetEspmLoader). Created-actor
 // FormDesc encoding and AttachSaveStorage FF checks need the real plugin
 // list; empty espmFiles stores full ff ids and breaks the save ack.

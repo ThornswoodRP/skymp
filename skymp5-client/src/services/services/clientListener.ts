@@ -9,6 +9,12 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    // Thornswood #9522. The character was placed in the world by a move, with
+    // no save loaded: begins the live world for the game's menus, as a
+    // finished load does.
+    interface MpClientPlugin {
+        worldEntered(): void;
+    }
     // Poll completion of work queued before this call. It does not imply
     // successful mutation: compare inventory after completion and retry.
     function getInventoryQueueFence(): () => boolean;
@@ -61,6 +67,46 @@ declare module "skyrimPlatform" {
     }
     function on(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
     function once(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle;
+    // Thornswood #8991. A trap's moving part touched somebody: the game's
+    // TESTrapHitEvent. kind is its flag: 2 when the touch starts, 0 while it
+    // goes on, 1 when it ends.
+    interface TrapHitEvent {
+        trap: ObjectReference | undefined;
+        target: ObjectReference | undefined;
+        kind: number;
+    }
+    function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
+    function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
+    // Thornswood #9057. A hook script: JavaScript source defining enter(ctx)
+    // and/or leave(ctx), run on the game thread that sends the event, so the
+    // game never waits for this thread. It sees its ctx, hooksStorage and its
+    // own variables only; ctx.animEventName = "" blanks the event. A handler
+    // object is now told after the game finished the event, and cannot
+    // change it.
+    namespace SendAnimationEventHook {
+        interface Target {
+            add(script: string, minSelfId?: number, maxSelfId?: number, eventPattern?: string): number;
+        }
+    }
+    // Thornswood #9057. What the client tells its hook scripts and they tell
+    // it: booleans, numbers and strings; undefined erases the key.
+    type HooksStorageValue = boolean | number | string;
+    interface HooksStorage {
+        get(key: string): HooksStorageValue | undefined;
+        set(key: string, value: HooksStorageValue | undefined): void;
+        has(key: string): boolean;
+        erase(key: string): void;
+        // In one step, as this thread and a game thread may count the same
+        // key: add puts delta (default 1) on the number there, dropping the
+        // key at 0 or below; take uses up one (a number above 0, or true).
+        add(key: string, delta?: number): number;
+        take(key: string): boolean;
+        // append adds text to the end of the string there; pop returns what
+        // is there and erases it, in one step.
+        append(key: string, text: string): void;
+        pop(key: string): HooksStorageValue | undefined;
+    }
+    let hooksStorage: HooksStorage;
 }
 
 export type Sp = Omit<typeof sp, "on" | "once">;

@@ -16,18 +16,22 @@
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
 #include "IsDisabledBinding.h"
-#include "IsHarvestedBinding.h"
 #include "IsGodModeBinding.h"
+#include "IsHarvestedBinding.h"
+#include "IsLockedBinding.h"
+#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
 #include "LocationalDataBinding.h"
 #include "NeighborsBinding.h"
 #include "OnlinePlayersBinding.h"
+#include "OwnerBinding.h"
 #include "PercentagesBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
 #include "RespawnPercentagesBinding.h"
+#include "RelootTimeBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
@@ -58,9 +62,13 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["isHarvested"] = std::make_shared<IsHarvestedBinding>();
   result["isOnline"] = std::make_shared<IsOnlineBinding>();
   result["isOpen"] = std::make_shared<IsOpenBinding>();
+  // Thornswood #9062. See MpObjectReference::HasLock.
+  result["isLocked"] = std::make_shared<IsLockedBinding>();
+  result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
+  result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();
   result["pos"] = std::make_shared<PosBinding>();
   result["profileId"] = std::make_shared<ProfileIdBinding>();
@@ -72,6 +80,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["idx"] = std::make_shared<IdxBinding>();
   result["consoleCommandsAllowed"] =
     std::make_shared<ConsoleCommandsAllowedBinding>();
+  result["relootTime"] = std::make_shared<RelootTimeBinding>();
   result["spawnDelay"] = std::make_shared<SpawnDelayBinding>();
   result["templateChain"] = std::make_shared<TemplateChainBinding>();
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();

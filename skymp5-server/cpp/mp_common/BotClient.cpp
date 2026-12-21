@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "MessageSerializerFactory.h"
 #include "Networking.h"
+#include "PacketBatch.h"
 #include <nlohmann/json.hpp>
 #include <slikenet/BitStream.h>
 #include <tuple>
@@ -37,29 +38,43 @@ std::vector<BotClient::Event> BotClient::Tick()
   cl->Tick(
     [](void* rawState, Networking::PacketType packetType,
        Networking::PacketData data, size_t length, const char* error) {
-      auto& [out, messageSerializer] = *reinterpret_cast<
+      auto& held = *reinterpret_cast<
         std::tuple<std::vector<Event>*, MessageSerializer*>*>(rawState);
+      std::vector<Event>* const out = std::get<0>(held);
+      MessageSerializer* const messageSerializer = std::get<1>(held);
 
-      Event event;
-      event.type = packetType;
-      event.error = error ? error : "";
+      const auto push = [&](Networking::PacketData message,
+                            size_t messageLength) {
+        Event event;
+        event.type = packetType;
+        event.error = error ? error : "";
 
-      if (packetType == Networking::PacketType::Message && length > 0) {
-        // As MpClientPlugin::Tick: the serializer first, and the text after
-        // the packet id when it does not know the packet.
-        auto result = messageSerializer->Deserialize(data, length);
-        if (result) {
-          nlohmann::json j;
-          result->message->WriteJson(j);
-          event.content = j.dump();
-          event.deserialized = true;
-        } else {
-          event.content =
-            std::string(reinterpret_cast<const char*>(data) + 1, length - 1);
+        if (packetType == Networking::PacketType::Message &&
+            messageLength > 0) {
+          // As MpClientPlugin::Tick: the serializer first, and the text
+          // after the packet id when it does not know the packet.
+          auto result = messageSerializer->Deserialize(message, messageLength);
+          if (result) {
+            nlohmann::json j;
+            result->message->WriteJson(j);
+            event.content = j.dump();
+            event.deserialized = true;
+          } else {
+            event.content = std::string(
+              reinterpret_cast<const char*>(message) + 1, messageLength - 1);
+          }
         }
-      }
 
-      out->push_back(std::move(event));
+        out->push_back(std::move(event));
+      };
+
+      // THORNSWOOD (Thornswood #9117): a batch is taken apart as the game's
+      // client plugin does, one event for each of its messages.
+      if (packetType == Networking::PacketType::Message &&
+          PacketBatch::ForEach(data, length, push)) {
+        return;
+      }
+      push(data, length);
     },
     &locals);
 

@@ -30,9 +30,10 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
     Ui: { isMenuOpen: () => seated }
   };
   const inventoryApi = { getInventory: () => inventory, getDiff: () => ({ entries: [] }), applyInventory() { throw Error('unchanged pack must not be rewritten'); } };
-  let Ex;
+  let Ex, Locks;
   function stub(name) {
     if (name === 'skyrimPlatform') return sp;
+    if (name.endsWith('/serverLocks')) return Locks;
     if (name.endsWith('/clientListener')) return { ClientListener: class {} };
     if (name.endsWith('/formTypeEx')) return { FormTypeEx: { isItem: () => false } };
     if (name.endsWith('/objectReferenceEx')) return { ObjectReferenceEx: Ex };
@@ -43,6 +44,8 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
     if (name.endsWith('/logging')) return { logTrace() {}, logError() {} };
     return {};
   }
+  // The client's record of the server's locks (Thornswood #9062), the real one.
+  Locks = load('skymp5-client/src/view/serverLocks.ts', stub);
   Ex = load('skymp5-client/src/extensions/objectReferenceEx.ts', stub).ObjectReferenceEx;
   const Act = load('skymp5-client/src/services/services/activationService.ts', stub).ActivationService;
   const Remote = load('skymp5-client/src/services/services/remoteServer.ts', stub).RemoteServer;
@@ -90,6 +93,12 @@ function yes(name, condition) { if (condition) { pass++; console.log('PASS ' + n
   const craft = fixture(40, true); craft.press(); craft.answer(); await craft.flush();
   yes('an accepted crafting bench still processes once through the same server answer', craft.calls.length === 1 && craft.calls[0].defaultOnly === true);
   craft.stand(); await craft.flush();
+  // Thornswood #9072 (upstream issue 1609): a bench the server refuses, for
+  // instance one a script blocked, is not used. The server's half is
+  // unit/BlockedFurnitureTest.cpp.
+  const refusedBench = fixture(40, true, false, 0, false, true); refusedBench.press(); await refusedBench.flush();
+  yes('a crafting bench loaded with its cell waits for the server, and a refused press has no native default effect',
+      refusedBench.blocked() && refusedBench.calls.length === 0 && refusedBench.sent.length === 1);
   const lever = fixture(24); lever.press();
   yes('an ordinary activator keeps its existing local default processing', !lever.blocked() && lever.calls.length === 1 && lever.calls[0].defaultOnly === false);
   const locked = fixture(28, false, true); locked.press();

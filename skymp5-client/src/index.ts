@@ -44,6 +44,7 @@ import { AnimDebugService } from "./services/services/animDebugService";
 import { TimersService } from "./services/services/timersService";
 import { PlayerBowShotService } from "./services/services/playerBowShotService";
 import { ArrowLandedService } from "./services/services/arrowLandedService";
+import { TrapHitService } from "./services/services/trapHitService";
 import { GamemodeEventSourceService } from "./services/services/gamemodeEventSourceService";
 import { GamemodeUpdateService } from "./services/services/gamemodeUpdateService";
 import { FrontHotReloadService } from "./services/services/frontHotReloadService";
@@ -56,6 +57,11 @@ import { SettingsService } from "./services/services/settingsService";
 import { SweetCameraEnforcementService } from "./services/services/sweetCameraEnforcementService";
 import { SweetTaffyNicknamesService } from "./services/services/sweetTaffyNicknamesService";
 import { ServerJsVerificationService } from "./services/services/serverJsVerificationService";
+import { OwnerPanelService } from "./services/mechanics/ownerPanelService";
+import { EquipmentBalanceService } from "./services/mechanics/equipmentBalanceService";
+import { CraftingEditorService } from "./services/mechanics/craftingEditorService";
+import { DungeonValidationService } from "./services/mechanics/dungeonValidationService";
+import { ObservationService } from "./services/mechanics/observationService";
 import { SweetTaffyEvalService } from "./services/services/sweetTaffyEvalService";
 
 once("update", () => {
@@ -109,6 +115,7 @@ const main = () => {
       new TimersService(sp, controller),
       new PlayerBowShotService(sp, controller),
       new ArrowLandedService(sp, controller),
+      new TrapHitService(sp, controller),
       new GamemodeEventSourceService(sp, controller),
       new GamemodeUpdateService(sp, controller),
       new FrontHotReloadService(sp, controller),
@@ -118,7 +125,13 @@ const main = () => {
       new MagicSyncService(sp, controller),
       new ProfilingService(sp, controller),
       new SweetTaffyNicknamesService(sp, controller),
-      new ServerJsVerificationService(sp, controller)
+      new ServerJsVerificationService(sp, controller),
+      // THORNSWOOD: the Server Mechanics package's client services.
+      new OwnerPanelService(sp, controller),
+      new EquipmentBalanceService(sp, controller),
+      new CraftingEditorService(sp, controller),
+      new DungeonValidationService(sp, controller),
+      new ObservationService(sp, controller)
     ];
     SpApiInteractor.setup(listeners);
   } catch (e) {

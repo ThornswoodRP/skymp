@@ -17,6 +17,8 @@ These properties can be modified by a script with `mp.set`.
 - appearance
 - isOpen
 - isDisabled
+- isLocked (whether a door's or a container's lock is shut, kept and saved by the server for everybody; setting it shuts or opens the lock, as Papyrus `Lock` does)
+- lockLatch (a latch on one half of a load door: a press on it goes through while the lock is shut and leaves the lock shut, so a lock keeps people out without shutting them in; kept and saved by the server; a door that does not teleport takes none)
 
 ### Readonly properties
 

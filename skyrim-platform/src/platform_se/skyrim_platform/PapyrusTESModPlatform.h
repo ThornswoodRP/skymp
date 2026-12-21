@@ -16,6 +16,9 @@ void MoveRefrToPosition(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
                         RE::TESWorldSpace* world, float posX, float posY,
                         float posZ, float rotX, float rotY, float rotZ);
 
+bool CarryFerryPlayer(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
+                      RE::TESWorldSpace* world, float x, float y, float z);
+
 enum
 {
   WEAP_DRAWN_MODE_DEFAULT = -1,
@@ -74,6 +77,9 @@ void PushTintMask(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
 
 void PushWornState(IVM* vm, StackID stackId, RE::StaticFunctionTag*, bool worn,
                    bool wornLeft);
+
+void PushOwnerState(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
+                    int32_t ownerId);
 
 void AddItemEx(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
                RE::TESObjectREFR* containerRefr, RE::TESForm* item,

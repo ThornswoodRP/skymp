@@ -9,6 +9,14 @@ ACTI::Data ACTI::GetData(
 {
   Data result;
   GetScriptData(&result.scriptData, compressedFieldsCache);
+  RecordHeaderAccess::IterateFields(
+    this,
+    [&](const char* type, uint32_t size, const char* data) {
+      if (!std::memcmp(type, "MODL", 4) && size > 0) {
+        result.model.assign(data, strnlen(data, size));
+      }
+    },
+    compressedFieldsCache);
   return result;
 }
 

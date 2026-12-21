@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -71,6 +72,9 @@ private:
 
 struct Networking::MockServer::Impl
 {
+  // Send may be called from several threads at once (IsSendThreadSafe), and
+  // two of them may be sending to the same client.
+  std::mutex sendMutex;
   std::vector<std::weak_ptr<NetworkingMock::MockClient>> clients;
   std::vector<
     std::pair<Networking::UserId, std::unique_ptr<NetworkingMock::Packet>>>
@@ -142,10 +146,12 @@ void Networking::MockServer::Send(UserId targetUserId, PacketData data,
                              " found on MockServer");
   }
 
-  cl->AddPacket(
+  auto packet =
     std::unique_ptr<NetworkingMock::Packet>(new NetworkingMock::Packet(
       { Networking::PacketType::Message,
-        std::vector<uint8_t>(data, data + length) })));
+        std::vector<uint8_t>(data, data + length) }));
+  std::lock_guard<std::mutex> lock(pImpl->sendMutex);
+  cl->AddPacket(std::move(packet));
 }
 
 void Networking::MockServer::Tick(OnPacket onPacket, void* state)

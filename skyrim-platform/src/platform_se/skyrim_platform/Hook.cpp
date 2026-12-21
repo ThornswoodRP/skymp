@@ -1,189 +1,119 @@
 #include "Hook.h"
+#include "ExceptionPrinter.h"
 #include "Handler.h"
 #include "SkyrimPlatform.h"
 
+Handler::Handler(const Napi::Object& handler)
+{
+  auto e = handler.Get("enter");
+  if (e.IsFunction()) {
+    enter = Napi::Persistent(e.As<Napi::Function>());
+  }
+  auto l = handler.Get("leave");
+  if (l.IsFunction()) {
+    leave = Napi::Persistent(l.As<Napi::Function>());
+  }
+}
+
+namespace {
+// A hook script that threw is said on the script thread, where errors have
+// always been printed to the console.
+void SayOnScriptThread(const std::string& error)
+{
+  SkyrimPlatform::GetSingleton()->AddUpdateTask(
+    [error](Napi::Env) { throw std::runtime_error(error); });
+}
+}
+
 Hook::Hook(std::string hookName_, std::string eventNameVariableName_,
            std::optional<std::string> succeededVariableName_)
-  : hookName(hookName_)
-  , eventNameVariableName(eventNameVariableName_)
-  , succeededVariableName(succeededVariableName_)
+  : core(std::move(hookName_), std::move(eventNameVariableName_),
+         std::move(succeededVariableName_), SayOnScriptThread)
 {
 }
 
-uint32_t Hook::AddHandler(const std::shared_ptr<Handler>& handler)
+uint32_t Hook::AddScript(const std::string& source, HookFilter filter)
 {
-  if (addRemoveBlocker) {
-    throw std::runtime_error("Trying to add hook inside hook context");
-  }
-  handlers.emplace(hCounter, handler);
-  return hCounter++;
+  return core.AddScript(source, std::move(filter));
 }
 
-void Hook::RemoveHandler(const uint32_t& id)
+uint32_t Hook::AddHandler(const std::shared_ptr<Handler>& handler,
+                          HookFilter filter)
 {
-  if (addRemoveBlocker) {
-    throw std::runtime_error("Trying to remove hook inside hook context");
-  }
+  uint32_t id = core.AddObserver(std::move(filter));
+  handlers[id] = handler;
+  return id;
+}
+
+void Hook::Remove(uint32_t id)
+{
+  core.Remove(id);
   handlers.erase(id);
+}
+
+void Hook::ReleaseHandlers()
+{
+  core.RemoveObservers();
+  handlers.clear();
 }
 
 std::string Hook::GetName() const
 {
-  return hookName;
+  return core.GetName();
 }
 
 void Hook::Enter(uint32_t selfId, std::string& eventName)
 {
-  addRemoveBlocker++;
-  DWORD owningThread = GetCurrentThreadId();
-
-  if (hookName == "sendPapyrusEvent") {
-    // If there are no handlers, do not do g_taskQueue
-    bool anyMatch = false;
-    for (auto& hp : handlers) {
-      auto* h = hp.second.get();
-      if (h->Matches(selfId, eventName)) {
-        anyMatch = true;
-        break;
-      }
-    }
-    if (!anyMatch) {
-      return;
-    }
-
-    return SkyrimPlatform::GetSingleton()->AddUpdateTask(
-      [this, owningThread, selfId, eventName](Napi::Env env) {
-        std::string s = eventName;
-        HandleEnter(owningThread, selfId, s, env);
-      });
-  }
-
-  auto f = [&](Napi::Env env) {
-    try {
-      if (inProgressThreads.count(owningThread))
-        throw std::runtime_error("'" + hookName + "' is already processing");
-      inProgressThreads.insert(owningThread);
-      HandleEnter(owningThread, selfId, eventName, env);
-    } catch (std::exception& e) {
-      auto err = std::string(e.what()) + " (while performing enter on '" +
-        hookName + "')";
-      SkyrimPlatform::GetSingleton()->AddUpdateTask(
-        [err](Napi::Env) { throw std::runtime_error(err); });
-    }
-  };
-  SkyrimPlatform::GetSingleton()->PushAndWait(f);
-  addRemoveBlocker--;
+  core.Enter(selfId, eventName);
 }
 
 void Hook::Leave(bool succeeded)
 {
-  addRemoveBlocker++;
-  DWORD owningThread = GetCurrentThreadId();
-
-  if (hookName == "sendPapyrusEvent") {
+  auto finished = core.Leave(succeeded);
+  if (!finished) {
     return;
   }
+  SkyrimPlatform::GetSingleton()->AddUpdateTask(
+    [self = shared_from_this(), f = std::move(*finished)](Napi::Env env) {
+      self->Tell(env, f);
+    });
+}
 
-  auto f = [&](Napi::Env env) {
+void Hook::Tell(Napi::Env env, const HookCore::Finished& finished)
+{
+  const auto& nameKey = core.GetEventNameVariableName();
+  const auto& succeededKey = core.GetSucceededVariableName();
+
+  for (uint32_t id : finished.observerIds) {
+    // Looked up each time: a handler may remove itself or another one.
+    auto it = handlers.find(id);
+    if (it == handlers.end()) {
+      continue;
+    }
+    std::shared_ptr<Handler> handler = it->second;
     try {
-      if (!inProgressThreads.count(owningThread))
-        throw std::runtime_error("'" + hookName + "' is not processing");
-      inProgressThreads.erase(owningThread);
-      HandleLeave(owningThread, succeeded, env);
-
-    } catch (std::exception& e) {
-      std::string what = e.what();
-      SkyrimPlatform::GetSingleton()->AddUpdateTask([what](Napi::Env) {
-        throw std::runtime_error(what + " (in SendAnimationEventLeave)");
-      });
+      auto ctx = Napi::Object::New(env);
+      ctx.Set("selfId",
+              Napi::Number::New(env, static_cast<double>(finished.selfId)));
+      ctx.Set(nameKey, Napi::String::New(env, finished.eventName));
+      // What the game sent before any hook script changed or blanked it.
+      ctx.Set("originalEventName",
+              Napi::String::New(env, finished.originalEventName));
+      // The handler runs later than the event; this is when it happened.
+      ctx.Set("time", Napi::Number::New(env, finished.time));
+      ctx.Set("storage", env.Global().Get("Map").As<Napi::Function>().New({}));
+      if (handler->enter) {
+        handler->enter->Call(env.Undefined(), { ctx });
+      }
+      if (succeededKey) {
+        ctx.Set(*succeededKey, Napi::Boolean::New(env, finished.succeeded));
+      }
+      if (handler->leave) {
+        handler->leave->Call(env.Undefined(), { ctx });
+      }
+    } catch (const std::exception& e) {
+      logger::error("'{}' handler: {}", core.GetName(), e.what());
+      ExceptionPrinter::Print(e);
     }
-  };
-  SkyrimPlatform::GetSingleton()->PushAndWait(f);
-  addRemoveBlocker--;
-}
-
-void Hook::HandleEnter(DWORD owningThread, uint32_t selfId,
-                       std::string& eventName, const Napi::Env& env)
-{
-  for (auto& hp : handlers) {
-    Handler* h = hp.second.get();
-    auto& perThread = h->perThread[owningThread];
-
-    perThread.matchesCondition = h->Matches(selfId, eventName);
-    if (!perThread.matchesCondition) {
-      continue;
-    }
-
-    PrepareContext(perThread, env);
-    ClearContextStorage(perThread, env);
-
-    perThread.context->Value().As<Napi::Object>().Set(
-      "selfId", Napi::Number::New(env, static_cast<double>(selfId)));
-    perThread.context->Value().As<Napi::Object>().Set(
-      eventNameVariableName, Napi::String::New(env, eventName));
-    h->enter.Value().As<Napi::Function>().Call(env.Undefined(),
-                                               { perThread.context->Value() });
-
-    // Retrieve the updated eventName from the context
-    Napi::Value updatedEventName =
-      perThread.context->Value().As<Napi::Object>().Get(eventNameVariableName);
-    eventName = updatedEventName.As<Napi::String>().Utf8Value();
-  }
-}
-
-void Hook::PrepareContext(HandlerInfoPerThread& h, const Napi::Env& env)
-{
-  if (!h.context) {
-    auto object = Napi::Object::New(env);
-    h.context.reset(new Napi::Reference<Napi::Object>(
-      Napi::Persistent<Napi::Object>(object)));
-  }
-
-  Napi::Value standardMap = env.Global().Get("Map");
-
-  if (!h.storage) {
-    Napi::Object mapInstance = standardMap.As<Napi::Function>().New({});
-    h.storage.reset(
-      new Napi::Reference<Napi::Object>(Napi::Persistent(mapInstance)));
-    h.context->Value().As<Napi::Object>().Set("storage", h.storage->Value());
-  }
-}
-
-void Hook::ClearContextStorage(HandlerInfoPerThread& h, Napi::Env env)
-{
-  if (!h.storage) {
-    return;
-  }
-
-  Napi::Object global = env.Global();
-  Napi::Object standardMap = global.Get("Map").As<Napi::Object>();
-  Napi::Function clear = standardMap.Get("prototype")
-                           .As<Napi::Object>()
-                           .Get("clear")
-                           .As<Napi::Function>();
-
-  clear.Call(h.storage->Value(), {});
-}
-
-void Hook::HandleLeave(DWORD owningThread, bool succeeded, Napi::Env env)
-{
-  for (auto& hp : handlers) {
-    Handler* h = hp.second.get();
-    auto& perThread = h->perThread.at(owningThread);
-
-    if (!perThread.matchesCondition) {
-      continue;
-    }
-
-    PrepareContext(perThread, env);
-
-    if (succeededVariableName.has_value()) {
-      perThread.context->Value().As<Napi::Object>().Set(
-        succeededVariableName.value(), Napi::Boolean::New(env, succeeded));
-    }
-
-    h->leave.Value().As<Napi::Function>().Call(env.Undefined(),
-                                               { perThread.context->Value() });
-    h->perThread.erase(owningThread);
   }
 }

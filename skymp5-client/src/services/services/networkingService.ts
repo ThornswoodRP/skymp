@@ -14,6 +14,16 @@ import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 // internal, so this is how thornswood-front.js hears why it was refused.
 export const connectionDeniedStorageKey = "thornswoodConnectionDenied";
 
+// Thornswood #8956. The connection's own events, left for the game's own
+// plugins the same way: { state, error, at, seq }, state one of "accepted"
+// (the server took the connection), "lost" (it closed the connection, or was
+// not heard from for the client's timeout) and "failed" (a connection was
+// asked for and nothing at the server's address answered RakNet's handshake).
+// seq goes up by one with every event, across hot reloads too, so two events
+// in one millisecond are still two. thornswood-front.js acts on these: a
+// connection lost in a world and then failed means the server is not there.
+export const connectionStateStorageKey = "thornswoodConnection";
+
 export class NetworkingService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
@@ -25,15 +35,24 @@ export class NetworkingService extends ClientListener {
   }
 
   private onSendMessage(e: SendMessageEvent<AnyMessage>) {
+    if ((globalThis as any).__thornswoodObservationStage) {
+      if(e.message.t !== MsgType.CustomPacket) return;
+      try {
+        const type=JSON.parse(e.message.contentJsonDump).customPacketType;
+        if(!["thornswoodObservationClosed","thornswoodObservationRestoreRequest","thornswoodObservationRestoreReady"].includes(type))return;
+      } catch (_) { return; }
+    }
     this.sp.mpClientPlugin.send(JSON.stringify(e.message), this.isReliable(e.reliability));
   }
 
   private onSendRawMessage(e: SendRawMessageEvent) {
+    if ((globalThis as any).__thornswoodObservationStage) return;
     // @ts-expect-error
     this.sp.mpClientPlugin.sendRaw(e.rawMessage, e.rawMessage.byteLength, this.isReliable(e.reliability));
   }
 
   private onSendMessageWithRefrId(e: SendMessageWithRefrIdEvent<AnyMessage>) {
+    if ((globalThis as any).__thornswoodObservationStage) return;
     const refrId = e.message._refrId;
 
     const remoteServer = this.controller.lookupListener(RemoteServer);
@@ -77,6 +96,7 @@ export class NetworkingService extends ClientListener {
     this.sp.mpClientPlugin.tick((packetType, rawContent, error) => {
       switch (packetType) {
         case "connectionAccepted":
+          this.leaveConnectionState("accepted", "");
           this.controller.emitter.emit("connectionAccepted", {});
           break;
         case "connectionDenied":
@@ -84,8 +104,9 @@ export class NetworkingService extends ClientListener {
           this.onConnectionDenied(error);
           break;
         case "connectionFailed":
+          this.leaveConnectionState("failed", "");
           this.controller.emitter.emit("connectionFailed", {});
-          this.reconnect();
+          if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
         case "disconnect":
           // THORNSWOOD (Thornswood #6568): which end it was, a server that
@@ -93,8 +114,9 @@ export class NetworkingService extends ClientListener {
           // connection can be told from a kick in this game's log and matched
           // to the server's "user N left" line.
           logTrace(this, "disconnected: " + (error || "no reason given"));
+          this.leaveConnectionState("lost", error || "");
           this.controller.emitter.emit("connectionDisconnect", {});
-          this.reconnect();
+          if (!(globalThis as any).__thornswoodObservationStage) this.reconnect();
           break;
         case "message":
           // TODO: in theory can be empty jsonContent and non-empty error
@@ -109,10 +131,19 @@ export class NetworkingService extends ClientListener {
             msgAny = JSON.parse(this.sp.decodeUtf8(rawContent as unknown as ArrayBuffer));
           } else {
             // assume raw
+            const stage=(globalThis as any).__thornswoodObservationStage;
+            if(stage && stage!=="restoring") return;
             const event = { rawContent: rawContent as unknown as ArrayBuffer};
             return this.controller.emitter.emit("anyRawMessage", event);
           }
 
+          const stage=(globalThis as any).__thornswoodObservationStage;
+          if(stage && stage!=="restoring") {
+            if(msgAny.t!==MsgType.CustomPacket)return;
+            let type;
+            try {type=JSON.parse(msgAny.contentJsonDump).customPacketType;}catch(_){return;}
+            if(!["thornswoodObservationStart","thornswoodObservationEnd","thornswoodObservationFrame","thornswoodObservationRestore","thornswoodObservationRestored"].includes(type))return;
+          }
           if (msgAny.t === MsgType.OpenContainer) {
             const event = { message: msgAny };
             this.controller.emitter.emit("openContainerMessage", event);
@@ -201,6 +232,10 @@ export class NetworkingService extends ClientListener {
             const event = { message: msgAny };
             this.controller.emitter.emit("killMoveMessage", event);
             this.controller.emitter.emit("anyMessage", event);
+          } else if (msgAny.t === MsgType.GameClock) {
+            const event = { message: msgAny };
+            this.controller.emitter.emit("gameClockMessage", event);
+            this.controller.emitter.emit("anyMessage", event);
           } else {
             // throw new NeverError(msgAny);
             throw new Error("Unhandled MsgType " + msgAny.t);
@@ -224,6 +259,22 @@ export class NetworkingService extends ClientListener {
     this.sp.storage[connectionDeniedStorageKey] = { error: reason, at: Date.now() };
     // Not from inside mpClientPlugin.tick's own callback.
     this.controller.once("tick", () => this.close());
+  }
+
+  // Thornswood #8956. See connectionStateStorageKey.
+  private leaveConnectionState(state: "accepted" | "lost" | "failed", error: unknown) {
+    let seq = 0;
+    try {
+      // By type: an unset key in storage is a function, not undefined.
+      const last = this.sp.storage[connectionStateStorageKey] as { seq?: unknown } | undefined;
+      if (last && typeof last === "object") {
+        seq = Number(last.seq) || 0;
+      }
+    } catch (e) {
+      seq = 0;
+    }
+    const reason = typeof error === "string" ? error : String(error ?? "");
+    this.sp.storage[connectionStateStorageKey] = { state, error: reason, at: Date.now(), seq: seq + 1 };
   }
 
   private createClientSafe() {

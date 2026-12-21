@@ -33,5 +33,7 @@ std::string PutItemEvent::GetArgumentsJsonArray() const
 void PutItemEvent::OnFireSuccess(WorldState*)
 {
   std::vector<Inventory::Entry> entries = { entry };
-  actor->RemoveItems(entries, sourceRefr);
+  // Thornswood #9080: what is put in somebody else's chest stays the
+  // putter's (MpObjectReference::OwnerOfPut).
+  actor->RemoveItems(entries, sourceRefr, sourceRefr->ArrivalOfPut(*actor));
 }

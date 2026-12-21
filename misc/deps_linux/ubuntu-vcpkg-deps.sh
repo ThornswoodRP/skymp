@@ -12,7 +12,9 @@ if [[ "$1" == "--ensure-deps-noninteractive" ]]; then
     echo "This isn't CI environment! Are you sure you didn't want to use just --ensure-deps?"
     exit 1
   fi
-  echo Nothing to prepare, vcpkg-deps image already contains all we need
+  # The image has every build dependency; PowerShell is the one thing the
+  # tests need that it lacks (install-pwsh.sh says why).
+  misc/deps_linux/install-pwsh.sh
   exit
 fi
 

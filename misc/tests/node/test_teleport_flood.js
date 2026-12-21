@@ -50,6 +50,7 @@ try {
   const validation = read('MovementValidation.cpp');
   fs.writeFileSync(path.join(work, 'MovementValidationUnderTest.inc'),
     'namespace MovementValidation {\n' +
+    (functionAt(validation, 'bool FinitePose(', 'MovementValidation.cpp') || '') +
     need(functionAt(validation, 'bool Validate(PartOne& partOne,', 'MovementValidation.cpp'), 'MovementValidation::Validate') +
     '}\n');
 

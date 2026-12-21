@@ -26,6 +26,9 @@ public:
       std::make_shared<SweetHidePlayerNamesService>(partOne_);
   }
 
+  // Sends the moves queued in this network pump (Thornswood #9058).
+  void FlushMoveRelays();
+
   virtual void OnCustomPacket(const RawMessageData& rawMsgData,
                               const CustomPacketMessage& msg);
 
@@ -56,6 +59,21 @@ public:
   // came to rest; the server puts it there for everybody.
   virtual void OnArrowLanded(const RawMessageData& rawMsgData,
                              const ArrowLandedMessage& msg);
+
+  // THORNSWOOD (Thornswood #9062). A lock the server keeps shut opened in
+  // the person's game; the server opens it for everybody if they could have.
+  virtual void OnOpenLock(const RawMessageData& rawMsgData,
+                          const OpenLockMessage& msg);
+
+  // THORNSWOOD (Thornswood #9463). Lockpicks broke in the person's
+  // lockpicking game; the server takes them from its copy of the pack.
+  virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
+                               const BreakLockpickMessage& msg);
+
+  // THORNSWOOD (Thornswood #8991). A trap's moving part touched the person;
+  // the trap's scripts hear OnTrapHitStart, OnTrapHit or OnTrapHitStop.
+  virtual void OnTrapHit(const RawMessageData& rawMsgData,
+                         const TrapHitMessage& msg);
 
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);

@@ -177,6 +177,7 @@ VarValue PapyrusObjectReference::AddItem(
     runSkympHacks = true;
   }
 
+  std::vector<Inventory::Entry> additions;
   for (auto itemId : formIds) {
     auto resultItemLookupRes =
       worldState->GetEspm().GetBrowser().LookupById(itemId);
@@ -187,11 +188,18 @@ VarValue PapyrusObjectReference::AddItem(
         worldState->GetEspm().GetBrowser(), resultItemLookupRes, kCountMult,
         LeveledListUtils::kPlayerCharacterLevel);
       for (auto& p : map) {
-        selfRefr->AddItem(p.first, p.second);
+        additions.emplace_back(p.first, p.second);
       }
     } else {
-      selfRefr->AddItem(itemId, count);
+      additions.emplace_back(itemId, count);
     }
+  }
+
+  // Refuse a scripted list as a whole before granting any of its items.
+  // Retain one OnItemAdded callback per entry on a successful list.
+  selfRefr->CheckItemsAdmission(selfRefr->GetInventory(), additions);
+  for (const auto& entry : additions) {
+    selfRefr->AddItem(entry.baseId, entry.count);
   }
 
   if (runSkympHacks) {
@@ -942,6 +950,90 @@ VarValue PapyrusObjectReference::GetOpenState(VarValue self,
   return VarValue(0);
 }
 
+// THORNSWOOD (Thornswood #9062). Lock(abLock = true, abAsOwner = false):
+// shuts or opens the reference's lock for everybody. abAsOwner is the
+// game's way to keep the owner's crime out of it; the server has no lock
+// crime, so it changes nothing here.
+VarValue PapyrusObjectReference::Lock(VarValue self,
+                                      const std::vector<VarValue>& arguments)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    const bool lock =
+      arguments.empty() ? true : static_cast<bool>(arguments[0].CastToBool());
+    selfRefr->SetLocked(lock);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::IsLocked(VarValue self,
+                                          const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->IsLocked());
+  }
+  return VarValue(false);
+}
+
+VarValue PapyrusObjectReference::GetLockLevel(VarValue self,
+                                              const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(static_cast<int32_t>(selfRefr->GetLockLevel()));
+  }
+  return VarValue(0);
+}
+
+VarValue PapyrusObjectReference::SetLockLevel(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    spdlog::error("SetLockLevel: not enough arguments");
+    return VarValue::None();
+  }
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    selfRefr->SetLockLevel(
+      static_cast<int32_t>(static_cast<int>(arguments[0])));
+  }
+  return VarValue::None();
+}
+
+// THORNSWOOD (Thornswood #9022). A pressure plate's script counts what
+// stands on it (dunSerpentsBluffPressurePlate, once a second).
+VarValue PapyrusObjectReference::GetTriggerObjectCount(
+  VarValue self, const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->GetTriggerObjectCount());
+  }
+  return VarValue(0);
+}
+
+// THORNSWOOD (Thornswood #8991). A trap's TrapHitBase answers
+// OnTrapHitStart with akTarget.ProcessTrapHit(self, damage, pushback, ...),
+// and that is the only way a trap hurts anybody. The server had no such
+// function, so the call did nothing. The target loses afDamage health, asked
+// of the gamemode first as every other loss of health is
+// (MpActor::DamageActorValue, NetSetPercentages). The push and the stagger
+// are the game's physics on the person's own screen and are not done here.
+VarValue PapyrusObjectReference::ProcessTrapHit(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error(
+      "Papyrus ObjectReference.ProcessTrapHit: wrong argument count");
+  }
+  auto target = GetFormPtr<MpActor>(self);
+  if (!target || target->IsDead()) {
+    return VarValue::None();
+  }
+  const double damage = static_cast<double>(arguments[1]);
+  if (damage > 0) {
+    target->DamageActorValue(espm::ActorValue::Health,
+                             static_cast<float>(damage));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusObjectReference::GetAllItemsCount(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -1062,6 +1154,13 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetNthLinkedRef", &PapyrusObjectReference::GetNthLinkedRef);
   AddMethod(vm, "GetParentCell", &PapyrusObjectReference::GetParentCell);
   AddMethod(vm, "GetOpenState", &PapyrusObjectReference::GetOpenState);
+  AddMethod(vm, "Lock", &PapyrusObjectReference::Lock);
+  AddMethod(vm, "IsLocked", &PapyrusObjectReference::IsLocked);
+  AddMethod(vm, "GetLockLevel", &PapyrusObjectReference::GetLockLevel);
+  AddMethod(vm, "SetLockLevel", &PapyrusObjectReference::SetLockLevel);
+  AddMethod(vm, "ProcessTrapHit", &PapyrusObjectReference::ProcessTrapHit);
+  AddMethod(vm, "GetTriggerObjectCount",
+            &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);
   AddMethod(vm, "IsContainerEmpty", &PapyrusObjectReference::IsContainerEmpty);
   AddMethod(vm, "SetDisplayName", &PapyrusObjectReference::SetDisplayName);

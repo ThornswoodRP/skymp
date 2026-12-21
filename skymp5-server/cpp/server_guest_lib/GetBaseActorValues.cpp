@@ -24,7 +24,8 @@ void BaseActorValues::VisitBaseActorValuesAndPercentages(
 // TODO: implement auto-calc flag
 BaseActorValues GetBaseActorValues(WorldState* worldState, uint32_t baseId,
                                    uint32_t raceIdOverride,
-                                   const std::vector<FormDesc>& templateChain)
+                                   const std::vector<FormDesc>& templateChain,
+                                   bool applyPlayerOverrides)
 {
 
   auto npcData = espm::GetData<espm::NPC_>(baseId, worldState);
@@ -82,6 +83,20 @@ BaseActorValues GetBaseActorValues(WorldState* worldState, uint32_t baseId,
     "GetBaseActorValues {:x} {:x} - startingHealth={}, healthOffset={}",
     baseId, raceIdOverride, raceData.startingHealth,
     attributesNpcData.healthOffset);
+
+  if (baseId == 0x7 && applyPlayerOverrides) {
+    for (const auto& [av, value] : worldState->PlayerBaseFieldsFor(raceId)) {
+      switch (av) {
+        case espm::ActorValue::Health: actorValues.health = value; break;
+        case espm::ActorValue::Stamina: actorValues.stamina = value; break;
+        case espm::ActorValue::Magicka: actorValues.magicka = value; break;
+        case espm::ActorValue::HealRate: actorValues.healRate = value; break;
+        case espm::ActorValue::StaminaRate: actorValues.staminaRate = value; break;
+        case espm::ActorValue::MagickaRate: actorValues.magickaRate = value; break;
+        default: break; // ReplacePlayerBaseOverrides validates the field set.
+      }
+    }
+  }
 
   return actorValues;
 }

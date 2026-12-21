@@ -79,6 +79,7 @@ TEST_CASE("UpdateMovement", "[PartOne]")
   auto doMovement = [&] { DoMessage(partOne, 0, jMovement); };
 
   DoConnect(partOne, 0);
+  partOne.Messages().clear(); // the game clock sent on connect (#9083)
 
   doMovement();
   REQUIRE(partOne.Messages().size() == 0); // No actor - no movement

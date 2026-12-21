@@ -74,6 +74,19 @@ public:
 
   VarValue GetOpenState(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #9062). The game's lock natives, on the lock the
+  // server keeps (MpObjectReference::IsLocked).
+  VarValue Lock(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsLocked(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
+  // THORNSWOOD (Thornswood #8991). See the definition.
+  VarValue ProcessTrapHit(VarValue self,
+                          const std::vector<VarValue>& arguments);
+
+  VarValue GetTriggerObjectCount(VarValue self,
+                                 const std::vector<VarValue>& arguments);
+
   VarValue GetAllItemsCount(VarValue self,
                             const std::vector<VarValue>& arguments);
 

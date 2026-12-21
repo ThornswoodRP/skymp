@@ -36,12 +36,19 @@ struct ControlledWorld
       throw std::runtime_error("terminal world refuses ticking");
   }
 };
+struct ControlledMoveRelays
+{
+  void Begin() {}
+  void End() {}
+};
 struct PartOne
 {
   ControlledWorld worldState;
+  ControlledMoveRelays moveRelays;
   unsigned ticks = 0;
   static void HandlePacket() {}
   void Tick() { ++ticks; }
+  ControlledMoveRelays& GetMoveRelays() { return moveRelays; }
 };
 struct ControlledNetwork
 {

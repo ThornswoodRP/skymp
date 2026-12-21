@@ -1,5 +1,7 @@
 import { ObjectReference, Game, FormType, TextureSet, NetImmerse } from "skyrimPlatform";
 import { Inventory, applyInventory } from "../sync/inventory";
+import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
+import { ServerLocks } from "./serverLocks";
 import { logError, logTrace } from "../logging";
 import { SetNodeScaleEntry, SetNodeTextureSetEntry } from "src/services/messages/createActorMessage";
 
@@ -53,6 +55,49 @@ export class ModelApplyUtils {
       refr.damageObject(missing).catch((e) => {
         logError("ModelApplyUtils", `damageObject failed for ${id.toString(16)}:`, e);
       });
+    }
+  }
+
+  /*
+    THORNSWOOD (Thornswood #9062). The server keeps each lock
+    (MpObjectReference::HasLock), so a lock one person picked is open in
+    every game and stays open over a restart. This game shows the server's
+    lock with the game's own Lock, and notes what the server said
+    (ServerLocks), so that when the lock opens here (the lockpicking game
+    was won, or a key opened it) ActivationService can tell the server and
+    send the press with it. Null or absent: the server keeps no lock here
+    at all, and the game's own is left as it is.
+  */
+  static applyModelIsLocked(refr: ObjectReference, remoteId: number, isLocked: boolean | null | undefined): void {
+    const id = refr.getFormID();
+    if (typeof isLocked !== "boolean") {
+      ServerLocks.set(id, remoteId, null);
+      return;
+    }
+    // Before Lock, so the lockChanged it raises finds the server's lock.
+    ServerLocks.set(id, remoteId, isLocked);
+    if (refr.isLocked() !== isLocked) {
+      refr.lock(isLocked, false);
+      // A locked reference is left to Skyrim's lockpicking, an open one
+      // waits for the server (ObjectReferenceEx.dealWithRef).
+      const base = refr.getBaseObject();
+      if (base) {
+        ObjectReferenceEx.dealWithRef(refr, base);
+      }
+    }
+  }
+
+  // THORNSWOOD (Thornswood #9062). A latch on this half of a load door
+  // (ServerLocks): its activation is set again, blocked while it is latched.
+  static applyModelLockLatch(refr: ObjectReference, remoteId: number, latch: boolean | undefined): void {
+    const id = refr.getFormID();
+    if (ServerLocks.latched(id, remoteId) === !!latch) {
+      return;
+    }
+    ServerLocks.setLatch(id, remoteId, !!latch);
+    const base = refr.getBaseObject();
+    if (base) {
+      ObjectReferenceEx.dealWithRef(refr, base);
     }
   }
 

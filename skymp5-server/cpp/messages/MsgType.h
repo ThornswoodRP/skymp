@@ -46,5 +46,22 @@ enum class MsgType : uint8_t
   // Thornswood #8993
   ArrowLanded = 35,
 
+  // Thornswood #9083
+  GameClock = 36,
+
+  // Thornswood #9062
+  OpenLock = 37,
+
+  // Thornswood #9463
+  BreakLockpick = 38,
+
+  // Thornswood #8991
+  TrapHit = 39,
+
+  // Thornswood #9117: several messages to one person in one send
+  // (PacketBatch.h). Never a message of its own: a client takes it apart
+  // before anything reads a message.
+  PacketBatch = 40,
+
   Max
 };

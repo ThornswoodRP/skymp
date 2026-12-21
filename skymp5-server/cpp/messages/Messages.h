@@ -1,5 +1,7 @@
 #pragma once
 #include "ActivateMessage.h"
+#include "ArrowLandedMessage.h"
+#include "BreakLockpickMessage.h"
 #include "ChangeValuesMessage.h"
 #include "ConsoleCommandMessage.h"
 #include "CraftItemMessage.h"
@@ -10,23 +12,25 @@
 #include "DestroyActorMessage.h"
 #include "DropItemMessage.h"
 #include "FinishSpSnippetMessage.h"
+#include "GameClockMessage.h"
 #include "HitMessage.h"
 #include "HostMessage.h"
 #include "HostStartMessage.h"
 #include "HostStopMessage.h"
+#include "KillMoveMessage.h"
 #include "OnEquipMessage.h"
 #include "OpenContainerMessage.h"
+#include "OpenLockMessage.h"
 #include "PlayerBowShotMessage.h"
-#include "ArrowLandedMessage.h"
 #include "PutItemMessage.h"
 #include "SetInventoryMessage.h"
-#include "KillMoveMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "SpSnippetMessage.h"
 #include "SpellCastMessage.h"
 #include "TakeItemMessage.h"
 #include "TeleportMessage.h"
 #include "TeleportMessage2.h"
+#include "TrapHitMessage.h"
 #include "UpdateAnimVariablesMessage.h"
 #include "UpdateAnimationMessage.h"
 #include "UpdateAppearanceMessage.h"
@@ -59,6 +63,9 @@
   REGISTER_MESSAGE(OnEquipMessage)                                            \
   REGISTER_MESSAGE(PlayerBowShotMessage)                                      \
   REGISTER_MESSAGE(ArrowLandedMessage)                                        \
+  REGISTER_MESSAGE(OpenLockMessage)                                           \
+  REGISTER_MESSAGE(BreakLockpickMessage)                                      \
+  REGISTER_MESSAGE(TrapHitMessage)                                            \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \
   REGISTER_MESSAGE(SetRaceMenuOpenMessage)                                    \
@@ -70,4 +77,5 @@
   REGISTER_MESSAGE(UpdateAppearanceMessage)                                   \
   REGISTER_MESSAGE(UpdateGameModeDataMessage)                                 \
   REGISTER_MESSAGE(CreateActorMessage)                                        \
-  REGISTER_MESSAGE(KillMoveMessage)
+  REGISTER_MESSAGE(KillMoveMessage)                                           \
+  REGISTER_MESSAGE(GameClockMessage)
