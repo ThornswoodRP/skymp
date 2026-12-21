@@ -21,6 +21,7 @@
 #include "INGR.h"
 #include "KEYM.h"
 #include "KYWD.h"
+#include "LCRT.h"
 #include "LCTN.h"
 #include "LIGH.h"
 #include "LVLI.h"
