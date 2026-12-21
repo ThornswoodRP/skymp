@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <vector>
 
 // THORNSWOOD (Thornswood #9070, #9076). A placed reference's primitive (its
@@ -37,8 +38,11 @@ public:
 
   // rotRad is in radians, as a record holds it. A reference's GetAngle() is
   // in degrees.
+  // localCenter is where the volume's middle is in the reference's own axes
+  // (a model's trigger need not sit at the model's origin).
   static Volume CreateVolume(const NiPoint3& pos, const NiPoint3& rotRad,
-                             const NiPoint3& boundsDiv2, Shape shape);
+                             const NiPoint3& boundsDiv2, Shape shape,
+                             const NiPoint3& localCenter = { 0, 0, 0 });
   static Volume CreateVolume(const espm::REFR* refr);
 
   // The game's rotation matrix for a reference's angles, from
@@ -73,4 +77,22 @@ public:
   static bool FiresForPeople(const espm::Type& baseType,
                              const std::optional<uint32_t>& xtriLayer,
                              const std::set<uint32_t>& personTriggerLayers);
+
+  // THORNSWOOD (Thornswood #8991). The trigger volume a model carries in its
+  // own collision: a bhkSimpleShapePhantom on the model's root node, its
+  // shape a box (bhkBoxShape, through a bhkTransformShape that moves it).
+  // A pressure plate's or a tripwire's reference has no XPRM; the game
+  // fires OnTriggerEnter and OnTriggerLeave from this phantom when a person
+  // steps into it. In the model's units, before the reference's scale.
+  struct ModelTrigger
+  {
+    NiPoint3 center;
+    NiPoint3 halfSizes;
+    uint32_t layer = 0;
+  };
+
+  // The trigger of a model, by its path as a base record's MODL gives it
+  // (case and the slash do not matter), or nothing for a model that
+  // carries none.
+  static std::optional<ModelTrigger> ModelTriggerOf(std::string_view model);
 };

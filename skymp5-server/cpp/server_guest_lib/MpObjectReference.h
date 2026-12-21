@@ -101,7 +101,9 @@ public:
                     const FormCallbacks& callbacks, uint32_t baseId,
                     std::string baseType,
                     std::optional<NiPoint3> primitiveBoundsDiv2 = std::nullopt,
-                    Primitive::Shape primitiveShape = Primitive::Shape::Box);
+                    Primitive::Shape primitiveShape = Primitive::Shape::Box,
+                    const NiPoint3& primitiveLocalCenter = { 0, 0, 0 },
+                    bool primitiveInModel = false);
 
   static constexpr const char* kFurniturePlacementMarker =
     "thornswoodFurniturePlacement";
@@ -138,6 +140,11 @@ public:
   bool GetAnimationVariableBool(AnimationVariableBool variable) const;
   bool IsPointInsidePrimitive(const NiPoint3& point) const;
   bool HasPrimitive() const;
+  // THORNSWOOD (Thornswood #8991). Whether the primitive is a trigger inside
+  // the model the reference is drawn with (a pressure plate), not an XPRM
+  // box of its own. Such a reference is something people see, so it is
+  // sent to them like any other.
+  bool IsPrimitiveInModel() const;
   // THORNSWOOD (Thornswood #9022). How many references stand inside this
   // reference's trigger volume now: the game's
   // ObjectReference.GetTriggerObjectCount, which a pressure plate's script
@@ -202,7 +209,8 @@ public:
                                 bool value);
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
-  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
+  void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape,
+                    const NiPoint3& localCenter = { 0, 0, 0 });
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.
