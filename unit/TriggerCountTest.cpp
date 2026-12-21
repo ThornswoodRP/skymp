@@ -97,8 +97,11 @@ TEST_CASE("A trigger in a model is counted and sent to people near it",
   auto addTrigger = [&](uint32_t formId, const NiPoint3& pos, bool inModel) {
     auto refr = std::make_unique<MpObjectReference>(
       LocationalData{ pos, {}, FormDesc::Tamriel() }, p.CreateFormCallbacks(),
-      0, "ACTI", NiPoint3(40, 40, 7), Primitive::Shape::Box, NiPoint3(0, 0, 7),
-      inModel);
+      0, "ACTI", NiPoint3(40, 40, 7), Primitive::Shape::Box);
+    if (inModel) {
+      refr->SetModelTriggers(
+        { { { 0, 0, 7 }, { 40, 40, 7 }, Primitive::Shape::Box, 12 } });
+    }
     p.worldState.AddForm(std::move(refr), formId);
     auto* placed = &p.worldState.GetFormAt<MpObjectReference>(formId);
     // On the grid, as a placed reference is once its cell loads.

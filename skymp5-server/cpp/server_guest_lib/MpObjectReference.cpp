@@ -190,7 +190,9 @@ public:
   bool scriptsInited = false;
   std::unique_ptr<ScriptState> scriptState;
   AnimGraphHolder animGraphHolder;
-  std::optional<Primitive::Volume> primitive;
+  // Empty for a reference with no trigger; more than one only for a model
+  // with more than one trigger (Thornswood #8991).
+  std::vector<Primitive::Volume> primitive;
   bool primitiveInModel = false;
   bool teleportFlag = false;
   bool setPropertyCalled = false;
@@ -243,8 +245,7 @@ MpChangeForm MakeChangeForm(const LocationalData& locationalData)
 MpObjectReference::MpObjectReference(
   const LocationalData& locationalData_, const FormCallbacks& callbacks_,
   uint32_t baseId_, std::string baseType_,
-  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape,
-  const NiPoint3& primitiveLocalCenter, bool primitiveInModel)
+  std::optional<NiPoint3> primitiveBoundsDiv2, Primitive::Shape primitiveShape)
   : callbacks(new FormCallbacks(callbacks_))
   , baseId(baseId_)
   , baseType(baseType_)
@@ -254,8 +255,7 @@ MpObjectReference::MpObjectReference(
   asObjectReference = this;
 
   if (primitiveBoundsDiv2) {
-    SetPrimitive(*primitiveBoundsDiv2, primitiveShape, primitiveLocalCenter);
-    pImpl->primitiveInModel = primitiveInModel;
+    SetPrimitive(*primitiveBoundsDiv2, primitiveShape);
   }
 }
 
@@ -446,20 +446,23 @@ bool MpObjectReference::GetAnimationVariableBool(
 
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
-  if (pImpl->primitive && !IsDisabled()) {
-    return Primitive::IsInside(point, *pImpl->primitive);
+  if (IsDisabled()) {
+    return false;
   }
-  return false;
+  return std::any_of(pImpl->primitive.begin(), pImpl->primitive.end(),
+                     [&](const Primitive::Volume& volume) {
+                       return Primitive::IsInside(point, volume);
+                     });
 }
 
 bool MpObjectReference::HasPrimitive() const
 {
-  return pImpl->primitive.has_value();
+  return !pImpl->primitive.empty();
 }
 
 bool MpObjectReference::IsPrimitiveInModel() const
 {
-  return pImpl->primitive.has_value() && pImpl->primitiveInModel;
+  return HasPrimitive() && pImpl->primitiveInModel;
 }
 
 int MpObjectReference::GetTriggerObjectCount() const
@@ -1230,19 +1233,34 @@ bool MpObjectReference::MayPair(const MpObjectReference* a,
 }
 
 void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
-                                     Primitive::Shape shape,
-                                     const NiPoint3& localCenter)
+                                     Primitive::Shape shape)
+{
+  pImpl->primitive = { Primitive::CreateVolume(GetPos(), GetAngleRadians(),
+                                               boundsDiv2, shape) };
+  pImpl->primitiveInModel = false;
+}
+
+void MpObjectReference::SetModelTriggers(
+  const std::vector<Primitive::ModelTrigger>& triggers)
+{
+  pImpl->primitive.clear();
+  for (const auto& trigger : triggers) {
+    pImpl->primitive.push_back(
+      Primitive::CreateVolume(GetPos(), GetAngleRadians(), trigger.halfSizes,
+                              trigger.shape, trigger.center, trigger.planes));
+  }
+  pImpl->primitiveInModel = !triggers.empty();
+}
+
+NiPoint3 MpObjectReference::GetAngleRadians() const
 {
   // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the volume
   // is built from radians; passing degrees turned every trigger box by a
   // different wrong amount (about 67 degrees on the one upstream measured).
   static const float kDegreesToRadians = std::acos(-1.f) / 180.f;
   const NiPoint3& angle = GetAngle();
-  pImpl->primitive = Primitive::CreateVolume(GetPos(),
-                                             { angle.x * kDegreesToRadians,
-                                               angle.y * kDegreesToRadians,
-                                               angle.z * kDegreesToRadians },
-                                             boundsDiv2, shape, localCenter);
+  return { angle.x * kDegreesToRadians, angle.y * kDegreesToRadians,
+           angle.z * kDegreesToRadians };
 }
 
 void MpObjectReference::UpdateHoster(uint32_t newHosterId)

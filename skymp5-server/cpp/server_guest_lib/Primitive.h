@@ -22,8 +22,15 @@ public:
     Box = 1,
     Sphere = 2,
     Plane = 3,
-    Line = 4
+    Line = 4,
+    // THORNSWOOD (Thornswood #8991). Not an XPRM type: a convex hull in a
+    // model's collision (bhkConvexVerticesShape), held as its planes.
+    Convex = 0x100
   };
+
+  // A plane [nx, ny, nz, d] of a convex volume, in the volume's own axes
+  // from its center: a point p is inside when n . p + d <= 0 for every one.
+  using ConvexPlane = std::array<float, 4>;
 
   struct Volume
   {
@@ -34,6 +41,8 @@ public:
     // radius three times for a sphere.
     NiPoint3 halfSizes;
     Shape shape = Shape::Box;
+    // A convex volume's planes; halfSizes is then the box around it.
+    std::vector<ConvexPlane> planes;
   };
 
   // rotRad is in radians, as a record holds it. A reference's GetAngle() is
@@ -42,7 +51,8 @@ public:
   // (a model's trigger need not sit at the model's origin).
   static Volume CreateVolume(const NiPoint3& pos, const NiPoint3& rotRad,
                              const NiPoint3& boundsDiv2, Shape shape,
-                             const NiPoint3& localCenter = { 0, 0, 0 });
+                             const NiPoint3& localCenter = { 0, 0, 0 },
+                             std::vector<ConvexPlane> planes = {});
   static Volume CreateVolume(const espm::REFR* refr);
 
   // The game's rotation matrix for a reference's angles, from
@@ -78,21 +88,30 @@ public:
                              const std::optional<uint32_t>& xtriLayer,
                              const std::set<uint32_t>& personTriggerLayers);
 
-  // THORNSWOOD (Thornswood #8991). The trigger volume a model carries in its
-  // own collision: a bhkSimpleShapePhantom on the model's root node, its
-  // shape a box (bhkBoxShape, through a bhkTransformShape that moves it).
-  // A pressure plate's or a tripwire's reference has no XPRM; the game
-  // fires OnTriggerEnter and OnTriggerLeave from this phantom when a person
-  // steps into it. In the model's units, before the reference's scale.
+  // THORNSWOOD (Thornswood #8991). A trigger volume a model carries in its
+  // own collision: a bhkSimpleShapePhantom, its shape a box, a sphere or a
+  // convex hull (bhkBoxShape, bhkSphereShape, bhkConvexVerticesShape,
+  // through the bhkTransformShape and the nodes that place it). A pressure
+  // plate's or a tripwire's reference has no XPRM; the game fires
+  // OnTriggerEnter and OnTriggerLeave from this phantom when a person steps
+  // into it. In the model's own axes and units, before the reference's
+  // scale.
   struct ModelTrigger
   {
     NiPoint3 center;
+    // A sphere's radius three times, as an XPRM sphere holds it.
     NiPoint3 halfSizes;
+    Shape shape = Shape::Box;
     uint32_t layer = 0;
+    // A convex trigger's planes, from its center.
+    std::vector<ConvexPlane> planes;
+
+    // The same trigger on a reference drawn at this scale.
+    ModelTrigger Scaled(float scale) const;
   };
 
-  // The trigger of a model, by its path as a base record's MODL gives it
-  // (case and the slash do not matter), or nothing for a model that
-  // carries none.
-  static std::optional<ModelTrigger> ModelTriggerOf(std::string_view model);
+  // The triggers of a model, by its path as a base record's MODL gives it
+  // (case and the slash do not matter): none for a model that carries none,
+  // more than one for a model with a phantom on each of two layers.
+  static std::vector<ModelTrigger> ModelTriggersOf(std::string_view model);
 };
