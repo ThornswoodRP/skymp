@@ -2,6 +2,7 @@
 
 #include "MyRenderHandler.h"
 #include "PageFrame.h"
+#include "PortraitPicture.h"
 #include "TextToDraw.h"
 #include <DirectXTK/CommonStates.h>
 #include <DirectXTK/SpriteBatch.h>
@@ -47,6 +48,13 @@ struct DX11RenderHandler : MyRenderHandler
     return g_cursorDrawn;
   }
 
+  // Thornswood #9329: the picture of the character the page asks to keep.
+  static PortraitPicture& Portrait()
+  {
+    static PortraitPicture g_portrait;
+    return g_portrait;
+  }
+
   struct Renderer
   {
     Renderer() = default;
@@ -79,6 +87,7 @@ protected:
   void GetRenderTargetSize();
   void CreateRenderTexture();
   void Upload();
+  void KeepPortrait();
 
 private:
   uint32_t m_width{ 0 };
