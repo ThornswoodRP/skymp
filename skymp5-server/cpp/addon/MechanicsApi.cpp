@@ -19,6 +19,8 @@
     configureDungeonReward(refrId, commandJson)
                                        MpObjectReference::ConfigureDungeonReward
     setNpcCombatStats(actorId, statsJson | null)  MpActor::SetNpcCombatStats
+                                       {healthMultiplier or health,
+                                        damageMultiplier}
     getPersistenceCapabilities()       what this build supports, see below
     beginPersistenceFence([formId...]) -> ticket
     pollPersistenceFence(ticket)       -> bool, throws once invalidated

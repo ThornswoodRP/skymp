@@ -31,7 +31,7 @@ function rig() {
     './clientListener': { ClientListener: class {} },
   });
   new SweetTaffyNicknamesService(sp, controller);
-  const { FormView } = load('view/formView.ts', {
+  const game = {
     skyrimPlatform: {
       storage, once() {}, Actor: { from: () => null },
       FormType: { Activator: 24, Container: 28, Door: 29, Furniture: 40, NPC: 43 },
@@ -48,6 +48,11 @@ function rig() {
         texts.get(id).size = size;
       },
     },
+  };
+  game['./screenResolution'] = load('view/screenResolution.ts', game);
+  game['./nameTag'] = load('view/nameTag.ts', game);
+  const { FormView } = load('view/formView.ts', {
+    ...game,
     '../sync/animation': { setDefaultAnimsDisabled() {} },
     './modelApplyUtils': { ModelApplyUtils: new Proxy({}, { get: () => () => {} }) },
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 } },

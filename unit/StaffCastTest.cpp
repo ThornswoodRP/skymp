@@ -186,7 +186,8 @@ std::vector<float> HealthAfterHits(uint32_t weapon, Inventory::Worn hand,
                                    uint32_t source)
 {
   PartOne& partOne = GetPartOne();
-  partOne.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  partOne.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   DoConnect(partOne, 0);
   partOne.CreateActor(kCaster, { 0.f, 0.f, 0.f }, 0.f, 0x3c);
   partOne.SetUserActor(0, kCaster);

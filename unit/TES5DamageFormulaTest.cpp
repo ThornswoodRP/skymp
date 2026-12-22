@@ -86,7 +86,7 @@ TEST_CASE("Oakflesh reduces the damage of a punch while it is active",
   Equipment equipment;
   equipment.rightSpell = oakflesh;
   actor.SetEquipment(equipment);
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   HitData punch{};
   punch.aggressor = attackerId;
   punch.target = actorId;
@@ -131,7 +131,8 @@ TEST_CASE("A bound weapon works only while its cast and worn hand agree",
           "[TES5DamageFormula][espm][8784]")
 {
   PartOne p;
-  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   p.AttachEspm(&GetEspmLoader());
   DoConnect(p, 0);
   constexpr uint32_t casterId = 0xff000ABC;
@@ -314,7 +315,7 @@ TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   // 4, times the Nord person's One-Handed 20, landing on a person.
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
           Catch::Approx(4.4f * kExpertOnPersonMult));
@@ -352,7 +353,7 @@ TEST_CASE("Damage is reduced based on target's armor", "[TES5DamageFormula]")
   eq.inv.entries.push_back(Inventory::Entry(77389, 1, kExtraWornFalse));
   ac.SetEquipment(eq);
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   // 22 * 0.12% and fArmorBaseFactor's 3% a piece: 8.64% off.
   // 4 * 1.1 (the skill) * (1 - 0.0864) = 4.01984
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
@@ -398,7 +399,7 @@ TEST_CASE("Formula is race-dependent for unarmed attack",
   hitData.source = 0x1f4; // unarmed attack
 
   {
-    TES5DamageFormula formula{};
+    const auto formula = DamageFormulaWithoutCriticals();
     REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
             Catch::Approx(4.0f * kExpertOnPersonMult));
   }
@@ -411,7 +412,7 @@ TEST_CASE("Formula is race-dependent for unarmed attack",
   {
     // The race's 10, and Thornswood #8416: the RaceKhajiitClaws ability's
     // +12 UnarmedDamage, which the game adds and the server left out.
-    TES5DamageFormula formula{};
+    const auto formula = DamageFormulaWithoutCriticals();
     REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
             Catch::Approx(22.0f * kExpertOnPersonMult));
   }
@@ -434,7 +435,7 @@ TEST_CASE("THORNSWOOD: a weapon at 120% condition does 5% more damage",
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   auto with = [&](std::vector<Inventory::Entry> entries) {
     Equipment eq;
     eq.inv.entries = std::move(entries);
@@ -501,7 +502,7 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage, carried in no hand
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
 
   // 77382 = 0x12e46: Iron Gauntlets, rating = 10
   // 77387 = 0x12e4b: Iron Boots, rating = 10
@@ -570,7 +571,7 @@ TEST_CASE("THORNSWOOD: a worn piece loses up to a quarter as it wears below "
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   auto with = [&](std::vector<Inventory::Entry> entries) {
     Equipment eq;
     eq.inv.entries = std::move(entries);
@@ -631,7 +632,7 @@ TEST_CASE("THORNSWOOD: a crude or masterwork weapon does a tenth less or more "
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   auto with = [&](std::vector<Inventory::Entry> entries) {
     Equipment eq;
     eq.inv.entries = std::move(entries);
@@ -709,7 +710,7 @@ TEST_CASE("THORNSWOOD: a crude or masterwork armour piece gives a tenth less "
   hitData.aggressor = 0x14;
   hitData.source = 0x0001397E; // iron dagger 4 damage, carried in no hand
 
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
   auto with = [&](const char* gauntlets) {
     Equipment eq;
     // 77382 = 0x12e46: Iron Gauntlets, rating = 10
@@ -813,7 +814,8 @@ struct DamageDuel
 
   float Blow(const HitData& hit) const
   {
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hit);
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           hit);
   }
 
   // Thornswood #9089: the blow whose critical roll, 0 to 999, is this one.
@@ -830,8 +832,7 @@ struct DamageDuel
     return (Blow(hit, roll) - Blow(hit, kNoCritical)) / kExpertOnPersonMult;
   }
 
-  // No roll is this high, so no chance makes it critical.
-  static constexpr uint32_t kNoCritical = 1000000;
+  static constexpr uint32_t kNoCritical = kNoCriticalRoll;
 
   PartOne& p;
   MpActor* attacker = nullptr;
@@ -1004,8 +1005,9 @@ TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
   bandit.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking,
                                   true);
   hit.isSneakAttack = true;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hit) ==
-          Catch::Approx(4.f * 1.4f * 0.5f * 1.5f));
+  REQUIRE(
+    DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target, hit) ==
+    Catch::Approx(4.f * 1.4f * 0.5f * 1.5f));
 }
 
 TEST_CASE("THORNSWOOD: the difficulty takes a person's blows on an NPC down "
@@ -1019,10 +1021,11 @@ TEST_CASE("THORNSWOOD: the difficulty takes a person's blows on an NPC down "
   // Expert: fDiffMultHPByPCH 0.75 on the NPC, fDiffMultHPToPCH 1.5 on the
   // person. The bandit's own blow: One-Handed 20 from 1 to 3 (1.4) and its
   // crNerfDamage05 0.5.
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(*t.attacker, bandit, hit) ==
-          Catch::Approx(4.4f * 0.75f));
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hit) ==
-          Catch::Approx(4.f * 1.4f * 0.5f * 1.5f));
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(
+            *t.attacker, bandit, hit) == Catch::Approx(4.4f * 0.75f));
+  REQUIRE(
+    DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target, hit) ==
+    Catch::Approx(4.f * 1.4f * 0.5f * 1.5f));
 
   // An NPC's armour skill goes from 1 to fArmorRatingMax 2.5: the bandit's
   // Heavy Armor 15 makes the cuirass's 25 30.625, rounded up 31; its Light
@@ -1030,7 +1033,8 @@ TEST_CASE("THORNSWOOD: the difficulty takes a person's blows on an NPC down "
   // each of the 2 pieces: 10.56% off.
   DamageDuel::Wear(bandit, { DuelWorn(kDuelIronCuirass),
                              DuelWorn(kDuelHideBoots) });
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(*t.attacker, bandit, hit) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(*t.attacker, bandit,
+                                                          hit) ==
           Catch::Approx(4.4f * 0.75f * 0.8944f));
 }
 

@@ -117,8 +117,15 @@ public:
 private:
   void OnSpellHit(MpActor* aggressor, MpObjectReference* targetRef,
                   const HitData& hitData);
+  // pacedByServer: a server NPC's blow, landed at its attack's hit frame
+  // (ServerNpcAttack), which the swing pacing a client's hit is held to
+  // does not apply to.
   void OnWeaponHit(MpActor* aggressor, MpObjectReference* targetRef,
-                   HitData hitData, bool isUnarmed);
+                   HitData hitData, bool isUnarmed, bool pacedByServer = false);
+  // Thornswood #8986. A server NPC's blow at its swing's hit frame.
+  void LandServerNpcBlow(uint32_t aggressorId, uint64_t aggressorRuntime,
+                         uint64_t swing, uint32_t targetId,
+                         uint64_t targetLife, const HitData& hit);
 
   void SendPapyrusOnHitEvent(MpActor* aggressor, MpObjectReference* target,
                              const HitData& hitData);

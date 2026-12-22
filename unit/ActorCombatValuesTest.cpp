@@ -84,7 +84,8 @@ struct Pair
   {
     HitData hitData;
     hitData.source = weapon;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hitData) /
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           hitData) /
       kLandsOnPersonAtExpert;
   }
 
@@ -108,7 +109,8 @@ struct Pair
   {
     SpellCastData cast;
     cast.spell = kFlames;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, cast) /
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           cast) /
       kLandsOnPersonAtExpert;
   }
 
@@ -289,7 +291,8 @@ TEST_CASE("A blow is multiplied by its weapon skill",
   REQUIRE(ActorCombatValues::Get(bandit, espm::ActorValue::OneHanded) == 20.f);
   HitData hitData;
   hitData.source = kIronDagger;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(4.f * 1.4f * 0.5f * kLandsOnPersonAtExpert));
 }
 
@@ -302,10 +305,12 @@ TEST_CASE("The perks an NPC holds change its blows and what lands on it",
   auto& bandit = t.Npc(0xff000010, kEncBandit04TemplateMelee);
   HitData hitData;
   hitData.source = kIronDagger;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(4.f * 1.96f * 2.f * kLandsOnPersonAtExpert));
   hitData.source = kIronGreatsword;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(15.f * 2.06f * 1.5f * kLandsOnPersonAtExpert));
 
   // crDragonResistNPCs: what lands on the dragon from an NPC is halved, from
