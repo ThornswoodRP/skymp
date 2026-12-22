@@ -91,7 +91,10 @@ Napi::Value MagicApi::CastSpellImmediate(const Napi::CallbackInfo& info)
 
      animVars = skymp::magic::details::GetAnimationVariablesFromJSArg(
        NapiHelper::ExtractObject(info[6], "animationVariables"))](Viet::Void) {
-      auto* pSpell = RE::TESForm::LookupByID<RE::SpellItem>(spellFormId);
+      // THORNSWOOD PATCH (Thornswood #9590): any magic item, not SpellItem
+      // alone. A staff casts its enchantment (EnchantmentItem), which is no
+      // SpellItem, so a staff's cast found nothing here and was never drawn.
+      auto* pSpell = RE::TESForm::LookupByID<RE::MagicItem>(spellFormId);
 
       auto* pActor = RE::TESForm::LookupByID<RE::Actor>(actorFormId);
 
@@ -151,7 +154,7 @@ Napi::Value MagicApi::CastSpellImmediate(const Napi::CallbackInfo& info)
         origin.z += (boundMax.z - boundMin.z) * 0.7f;
       }
 
-      if (pSpell->data.delivery ==
+      if (pSpell->GetDelivery() ==
           RE::MagicSystem::Delivery::kTargetLocation) {
         // TODO we need recalculate origin, cast ray from head to crosshair
         auto rotation = pActor->Get3D2()->world.rotate.entry;

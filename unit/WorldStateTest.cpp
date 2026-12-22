@@ -301,6 +301,17 @@ TEST_CASE("Loads VirtualMachine with all scripts", "[WorldState]")
   p.worldState.GetPapyrusVm();
 }
 
+// Thornswood #5035: without its natives each call of Math's logged "Function
+// not found" and gave the script None.
+TEST_CASE("The world's script machine has Math's natives", "[WorldState]")
+{
+  auto& vm = GetPartOne().worldState.GetPapyrusVm();
+  std::vector<VarValue> arguments{ VarValue(-2.5) };
+  auto result = vm.CallStatic("Math", "Abs", arguments);
+  REQUIRE(result.GetType() == VarValue::kType_Float);
+  REQUIRE(static_cast<double>(result) == 2.5);
+}
+
 TEST_CASE("HasEspmFile is working correctly", "[WorldState]")
 {
   WorldState worldState;
