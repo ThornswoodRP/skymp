@@ -6,6 +6,7 @@
 #include "NullPointerException.h"
 #include "PapyrusUpdateWay.h"
 #include "PersonBases.h"
+#include "TemplateFormsFor.h"
 
 #include <RE/B/BSPointerHandle.h>
 #include <RE/N/NiPoint3.h>
@@ -375,15 +376,6 @@ static RE::TESNPC* CloneNpc(uint32_t npcId, AiPackagesMode aiPackagesMode)
   return npc;
 }
 
-template <class VectorT>
-static void FillFormsArray(VectorT& leak, std::vector<RE::TESNPC*> cursorStack)
-{
-  leak.reserve(cursorStack.size());
-  for (auto it = cursorStack.begin(); it != cursorStack.end(); ++it) {
-    leak.push_back(*it);
-  }
-}
-
 RE::TESNPC* TESModPlatform::CreateNpc(IVM* vm, StackID stackId,
                                       RE::StaticFunctionTag*)
 {
@@ -455,22 +447,14 @@ RE::TESNPC* TESModPlatform::EvaluateLeveledNpc(
         OutputDebugStringA(str.data());
       }
       copiedNpc->baseTemplateForm = cursorStack.back();
-      // copiedNpc->baseTemplateForm = nullptr;
 
-      // auto leak = new std::vector<RE::TESActorBase *>();
-      // leak->reserve(10);
-      auto leak = new RE::BSTArray<RE::TESActorBase*>();
-      FillFormsArray(*leak, cursorStack);
-
-      // copiedNpc->CopyFromTemplateForms(leak->data());
-
-      auto leak2 = new RE::BSTArray<RE::TESActorBase*>();
-      leak2->resize(100, 0);
-
-      // copiedNpc->templateForms = reinterpret_cast<RE::TESForm**>(leak2);
-
-      copiedNpc->CopyFromTemplateForms(
-        reinterpret_cast<RE::TESActorBase**>(leak));
+      // THORNSWOOD (Thornswood #9799). The template built just before this
+      // NPC, which already carries the rest of the chain, in every entry
+      // (TemplateFormsFor.h). This was the address of a BSTArray cast to
+      // TESActorBase**, whose header the game read as actor bases.
+      auto templateForms = TemplateFormsFor::Make<RE::TESActorBase>(
+        cursorStack.back());
+      copiedNpc->CopyFromTemplateForms(templateForms.data());
     } else {
       OutputDebugStringA("cursorStack.size() == 0\n");
     }
