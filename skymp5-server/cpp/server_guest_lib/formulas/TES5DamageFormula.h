@@ -3,6 +3,9 @@
 #include "IDamageFormula.h"
 #include "libespm/ActorValue.h"
 
+#include <cstdint>
+#include <functional>
+
 class WorldState;
 namespace espm {
 struct LookupResult;
@@ -15,6 +18,13 @@ struct LookupResult;
 class TES5DamageFormula : public IDamageFormula
 {
 public:
+  // THORNSWOOD (Thornswood #9089). A critical hit's roll: a whole number
+  // from 0 to 999.
+  using CriticalRoll = std::function<uint32_t()>;
+
+  // Rolls at random unless given another roll (the unit tests' own).
+  explicit TES5DamageFormula(CriticalRoll criticalRoll = {});
+
   [[nodiscard]] float CalculateDamage(const MpActor& aggressor,
                                       const MpActor& target,
                                       const HitData& hitData) const override;
@@ -34,4 +44,7 @@ public:
   // value that resists the effect let through.
   static float ResistanceMult(const MpActor& target,
                               espm::ActorValue resistValue);
+
+private:
+  CriticalRoll criticalRoll;
 };

@@ -38,15 +38,15 @@ struct LookupResult;
   actor holds the perk at a rank above the entry's own (PRKR ranks are 1),
   and every tab's conditions hold, each tab running on its own subject (the
   perk's owner, the weapon or spell, the other actor). A condition the server
-  cannot answer (IsAttackType: a hit says it was a power attack, not which
-  one; GetActorValue of a value the server keeps no state of; a condition
-  run on another reference than its tab's) leaves the entry out, and the log
-  says which perk and why, once.
+  cannot answer (GetActorValue of a value the server keeps no state of; a
+  condition run on another reference than its tab's) leaves the entry out,
+  and the log says which perk and why, once.
 
   The function changes the number: Set, Add, Multiply, or by one of the
   owner's values (the hidden perks multiply by 1 + value x 0.01). Entries go
   in their priority's order, the lower first; every one measured on these
-  entry points multiplies, so the order changes nothing for them.
+  entry points multiplies, so the order changes nothing for them, but those
+  on a critical hit's chance (Thornswood #9089: Bladesman sets it to 10).
 */
 namespace PerkEntryPoints {
 
@@ -57,6 +57,12 @@ enum class EntryPoint : uint8_t
   // silver weapon's +20 on the undead), Mod Sneak Attack Mult, Mod Bashing
   // Damage, Mod Percent Blocked and Mod Armor Rating.
   kCalculateWeaponDamage = 0,
+  // Thornswood #9089: a critical hit's chance and damage, by the attacker's
+  // perks (Bladesman, Deep Wounds, Critical Shot), and its chance again by
+  // the target's.
+  kCalculateMyCriticalHitChance = 1,
+  kCalculateMyCriticalHitDamage = 2,
+  kModEnemyCriticalHitChance = 17,
   kModSneakAttackMult = 18,
   kModBashingDamage = 26,
   kModPowerAttackDamage = 28,
@@ -81,6 +87,15 @@ struct Subject
   {
     Subject s;
     s.actor = &actor;
+    return s;
+  }
+  // Thornswood #9089: the actor whose blow this is. attackType is the type
+  // of the attack it strikes with (a keyword's global id), 0 when that has
+  // none or the blow is no attack of its race, as a shot is not.
+  static Subject Striker(const MpActor& actor, uint32_t attackType)
+  {
+    Subject s = Actor(actor);
+    s.attackType = attackType;
     return s;
   }
   static Subject Weapon(uint32_t weaponId)
@@ -117,6 +132,7 @@ struct Subject
   // effects that already landed on actor, which HasMagicEffectKeyword reads.
   const MpActor* caster = nullptr;
   const std::vector<uint32_t>* landedKeywords = nullptr;
+  std::optional<uint32_t> attackType;
 };
 
 // value after the effects on entryPoint of every perk owner holds. tabs are
@@ -127,6 +143,9 @@ struct Subject
 //   Mod Spell Magnitude: the caster, the effect, the target;
 //   Calculate Weapon Damage, Mod Sneak Attack Mult: the attacker, the
 //     weapon, the target;
+//   Calculate My Critical Hit Chance and Damage: the attacker, the weapon,
+//     the target;
+//   Mod Enemy Critical Hit Chance: the target, the weapon, the attacker;
 //   Mod Bashing Damage: the attacker, the weapon;
 //   Mod Percent Blocked: the blocker;
 //   Mod Armor Rating: the wearer, the armour piece.

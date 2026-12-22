@@ -501,7 +501,17 @@ std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
   if (!race) {
     return {};
   }
-  auto data = race->GetData(cache);
+  // The attack types are local to the file of the record that lists them.
+  auto attacksOf = [&](const espm::LookupResult& from, const espm::RACE& of) {
+    auto attacks = of.GetData(cache).attacks;
+    for (auto& attack : attacks) {
+      if (attack.attackType) {
+        attack.attackType = from.ToGlobalId(attack.attackType);
+      }
+    }
+    return attacks;
+  };
+  const auto data = race->GetData(cache);
   if (data.attacks.empty() && data.attackRace) {
     const auto attackLookup =
       browser.LookupById(lookup.ToGlobalId(data.attackRace));
@@ -509,9 +519,9 @@ std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
     if (!attackRace) {
       return {};
     }
-    data = attackRace->GetData(cache);
+    return attacksOf(attackLookup, *attackRace);
   }
-  return data.attacks;
+  return attacksOf(lookup, *race);
 }
 
 std::optional<espm::RACE::Data::Attack> AttackOf(const MpActor& aggressor,

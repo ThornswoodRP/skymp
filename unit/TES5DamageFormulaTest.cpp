@@ -1,9 +1,12 @@
 #include "TestUtils.hpp"
+#include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <chrono>
-#include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "GetBaseActorValues.h"
 #include "HitMessage.h"
@@ -813,6 +816,23 @@ struct DamageDuel
     return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hit);
   }
 
+  // Thornswood #9089: the blow whose critical roll, 0 to 999, is this one.
+  float Blow(const HitData& hit, uint32_t roll) const
+  {
+    return TES5DamageFormula([roll] { return roll; })
+      .CalculateDamage(*attacker, *target, hit);
+  }
+
+  // What a critical hit adds to the blow, before the difficulty; 0 when the
+  // roll does not make it one.
+  float CriticalAdds(const HitData& hit, uint32_t roll) const
+  {
+    return (Blow(hit, roll) - Blow(hit, kNoCritical)) / kExpertOnPersonMult;
+  }
+
+  // No roll is this high, so no chance makes it critical.
+  static constexpr uint32_t kNoCritical = 1000000;
+
   PartOne& p;
   MpActor* attacker = nullptr;
   MpActor* target = nullptr;
@@ -1106,4 +1126,254 @@ TEST_CASE("THORNSWOOD: an equipment override replaces a bow's and an "
   overrides.Replace({ { kDuelHuntingBow, 9.f } });
   REQUIRE_THROWS(overrides.Replace({ { kDuelHuntingBow, 1.5f } }));
   REQUIRE(overrides.WeaponDamage(kDuelHuntingBow) == 9.f);
+}
+
+// THORNSWOOD (Thornswood #9089): critical hits, the attack's type and a
+// weapon's resistance.
+namespace {
+constexpr uint32_t kCritIronSword = 0x12eb7;      // critical 3, chance times 0
+constexpr uint32_t kCritIronGreatsword = 0x1359d; // critical 7
+constexpr uint32_t kCritIrileth = 0x13bb8;        // Bladesman, first rank
+constexpr uint32_t kCritMjoll = 0x1336b;          // Deep Wounds, first rank
+constexpr uint32_t kCritDrahff = 0x95f7e;         // Critical Shot, first rank
+constexpr uint32_t kCritRalis = 0x40179c7;        // Bladesman, second rank
+constexpr uint32_t kCritEbonyWarrior = 0x40285c3; // and Critical Charge
+constexpr uint32_t kTypeBrynjolf = 0x1b07d;       // Savage Strike
+constexpr uint32_t kTypeSeverin = 0x4018284;      // Dual Savagery
+
+HitData PowerHit(uint32_t source, const char* attackEvent)
+{
+  HitData hit = DuelHit(source, attackEvent);
+  hit.isPowerAttack = true;
+  return hit;
+}
+
+// A plugin with one weapon, 10 damage, a critical of 4, which the target's
+// Poison Resist resists: no weapon in the masters names such a value.
+std::string PluginWithResistedWeapon()
+{
+  auto number = [](auto v) {
+    return std::string(reinterpret_cast<const char*>(&v), sizeof(v));
+  };
+  auto field = [&](const char* type, const std::string& data) {
+    return std::string(type, 4) + number(static_cast<uint16_t>(data.size())) +
+      data;
+  };
+  auto record = [&](const char* type, uint32_t id, const std::string& fields) {
+    return std::string(type, 4) +
+      number(static_cast<uint32_t>(fields.size())) + number(uint32_t(0)) +
+      number(id) + number(uint32_t(0)) + number(uint16_t(44)) +
+      number(uint16_t(0)) + fields;
+  };
+  std::string dnam(100, '\0');
+  dnam[0] = static_cast<char>(espm::WEAP::AnimType::OneHandDagger);
+  dnam.replace(0x58, 4,
+               number(static_cast<int32_t>(espm::ActorValue::PoisonResist)));
+  std::string crdt(24, '\0');
+  crdt.replace(0, 2, number(uint16_t(4)));
+  crdt.replace(4, 4, number(1.f));
+  const std::string weapon = record(
+    "WEAP", 0x01000800,
+    field("EDID", std::string("ResistedDagger") + '\0') +
+      field("DATA", number(int32_t(1)) + number(1.f) + number(int16_t(10))) +
+      field("DNAM", dnam) + field("CRDT", crdt));
+  return record("TES4", 0,
+                field("HEDR",
+                      number(1.7f) + number(uint32_t(1)) +
+                        number(uint32_t(0x801))) +
+                  field("MAST", std::string("Skyrim.esm") + '\0') +
+                  field("DATA", std::string(8, '\0'))) +
+    std::string("GRUP") + number(static_cast<uint32_t>(24 + weapon.size())) +
+    std::string("WEAP") + std::string(12, '\0') + weapon;
+}
+}
+
+TEST_CASE("THORNSWOOD: a perk's chance makes a weapon's blow critical",
+          "[TES5DamageFormula][espm][9089]")
+{
+  DamageDuel t(GetPartOne());
+  auto strikes = [&](uint32_t formId, uint32_t baseId, uint32_t weapon) {
+    t.attacker = &t.Npc(formId, baseId);
+    DamageDuel::Wear(*t.attacker, { DuelWorn(weapon) });
+    return DuelHit(weapon, "attackStart");
+  };
+
+  // Bladesman: 10% with a sword, though an iron sword's own chance is 0, and
+  // the sword's 3 is added.
+  auto hit = strikes(0xff000d10, kCritIrileth, kCritIronSword);
+  REQUIRE(t.CriticalAdds(hit, 0) == Catch::Approx(3.f));
+  REQUIRE(t.CriticalAdds(hit, 99) == Catch::Approx(3.f));
+  REQUIRE(t.CriticalAdds(hit, 100) == 0.f);
+  // Not with a dagger.
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
+  REQUIRE(t.CriticalAdds(DuelHit(kDuelIronDagger, "attackStart"), 0) == 0.f);
+
+  // Its second rank: 15%, and the critical is a quarter bigger.
+  hit = strikes(0xff000d11, kCritRalis, kCritIronSword);
+  REQUIRE(t.CriticalAdds(hit, 149) == Catch::Approx(3.75f));
+  REQUIRE(t.CriticalAdds(hit, 150) == 0.f);
+
+  // Deep Wounds with a greatsword.
+  hit = strikes(0xff000d12, kCritMjoll, kCritIronGreatsword);
+  REQUIRE(t.CriticalAdds(hit, 99) == Catch::Approx(7.f));
+  REQUIRE(t.CriticalAdds(hit, 100) == 0.f);
+
+  // Critical Shot with a bow: the bow's 3.
+  t.attacker = &t.Npc(0xff000d13, kCritDrahff);
+  DamageDuel::Wear(*t.attacker,
+                   { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
+  REQUIRE(t.CriticalAdds(DuelHit(kDuelHuntingBow), 99) == Catch::Approx(3.f));
+  REQUIRE(t.CriticalAdds(DuelHit(kDuelHuntingBow), 100) == 0.f);
+}
+
+TEST_CASE("THORNSWOOD: CritChance counts a fifth with a weapon, whole with "
+          "fists",
+          "[TES5DamageFormula][espm][9089]")
+{
+  DamageDuel t(GetPartOne());
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
+  const auto dagger = DuelHit(kDuelIronDagger, "attackStart");
+  // Nobody starts with any.
+  REQUIRE(t.CriticalAdds(dagger, 0) == 0.f);
+
+  using espm::ActorValue;
+  t.attacker->SetGamemodeValueAdds({ { ActorValue::CritChance, 50.f } });
+  REQUIRE(t.CriticalAdds(dagger, 99) == Catch::Approx(2.f));
+  REQUIRE(t.CriticalAdds(dagger, 100) == 0.f);
+
+  // An iron sword takes none of it.
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kCritIronSword) });
+  REQUIRE(t.CriticalAdds(DuelHit(kCritIronSword, "attackStart"), 0) == 0.f);
+
+  // With fists it is 50%, and the blow counts twice.
+  DamageDuel::Wear(*t.attacker, {});
+  const auto punch = DuelHit(kDuelUnarmed, "attackStart");
+  const float plain = t.Blow(punch, DamageDuel::kNoCritical);
+  REQUIRE(plain > 0.f);
+  REQUIRE(t.Blow(punch, 499) == Catch::Approx(plain * 2.f));
+  REQUIRE(t.Blow(punch, 500) == Catch::Approx(plain));
+
+  // A bash is never critical.
+  auto bash = DuelHit(kDuelUnarmed, "bashStart");
+  bash.isBashAttack = true;
+  REQUIRE(t.CriticalAdds(bash, 0) == 0.f);
+
+  // What it adds goes through AttackDamageMult and the armour like the blow.
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
+  t.attacker->SetGamemodeValueAdds({ { ActorValue::CritChance, 50.f },
+                                     { ActorValue::AttackDamageMult, 1.f } });
+  t.target->SetGamemodeValueAdds({ { ActorValue::DamageResist, 100.f } });
+  REQUIRE(t.CriticalAdds(dagger, 0) == Catch::Approx(2.f * 2.f * 0.88f));
+  t.attacker->SetGamemodeValueAdds({});
+  t.target->SetGamemodeValueAdds({});
+}
+
+TEST_CASE("THORNSWOOD: a perk on an attack's type counts for that attack",
+          "[TES5DamageFormula][espm][9089]")
+{
+  DamageDuel t(GetPartOne());
+  const auto none = DamageDuel::kNoCritical;
+
+  // Savage Strike: a standing power attack a quarter harder, no other.
+  t.attacker = &t.Npc(0xff000d20, kTypeBrynjolf);
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kCritIronSword) });
+  auto power = [](const char* attackEvent) {
+    return PowerHit(kCritIronSword, attackEvent);
+  };
+  const float side = t.Blow(power("attackPowerStartLeft"), none);
+  REQUIRE(side > 0.f);
+  REQUIRE(t.Blow(power("attackPowerStartForward"), none) ==
+          Catch::Approx(side));
+  REQUIRE(t.Blow(power("attackPowerStartInPlace"), none) ==
+          Catch::Approx(side * 1.25f));
+  // One that names no attack has no type and the game's multiplier of 1.
+  auto unnamed = power("");
+  unnamed.attackEvent = std::nullopt;
+  REQUIRE(t.Blow(unnamed, none) == Catch::Approx(side * 0.5f));
+
+  // Dual Savagery: with a weapon in each hand, a forward power attack or the
+  // dual one (a standing type, itself times 1.5) half as hard again.
+  t.attacker = &t.Npc(0xff000d21, kTypeSeverin);
+  DamageDuel::Wear(
+    *t.attacker, { DuelWorn(kCritIronSword), DuelWorn(kCritIronSword, true) });
+  const float dualSide = t.Blow(power("attackPowerStartLeft"), none);
+  REQUIRE(t.Blow(power("attackPowerStartForward"), none) ==
+          Catch::Approx(dualSide * 1.5f));
+  REQUIRE(t.Blow(power("attackPowerStartDualWield"), none) ==
+          Catch::Approx(dualSide * 1.5f * 0.75f));
+
+  // Critical Charge: a forward power attack out of a sprint is always
+  // critical, for twice the damage, on top of Bladesman's third rank (20%,
+  // half as much again).
+  t.attacker = &t.Npc(0xff000d22, kCritEbonyWarrior);
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kCritIronSword) });
+  const auto charge = power("attackPowerStartForward");
+  REQUIRE(t.CriticalAdds(charge, 199) == Catch::Approx(4.5f));
+  REQUIRE(t.CriticalAdds(charge, 200) == 0.f);
+  t.attacker->SetAnimationVariableBool(
+    AnimationVariableBool::kVariable_IsSprinting, true);
+  REQUIRE(t.CriticalAdds(charge, 999) == Catch::Approx(9.f));
+  REQUIRE(t.CriticalAdds(power("attackPowerStartLeft"), 200) == 0.f);
+}
+
+TEST_CASE("THORNSWOOD: BlockMod raises what a block stops",
+          "[TES5DamageFormula][espm][9089]")
+{
+  DamageDuel t(GetPartOne());
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
+  auto hit = DuelHit(kDuelIronDagger);
+  hit.isHitBlocked = true;
+  t.target->SetIsBlockActive(true);
+  // Block 20 with bare hands stops 0.3104 of an iron dagger's blow.
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f) * 1.5f));
+  t.target->SetGamemodeValueAdds({ { espm::ActorValue::BlockMod, 25.f } });
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f * 1.25f) * 1.5f));
+  t.target->SetGamemodeValueAdds({});
+  t.target->SetIsBlockActive(false);
+}
+
+TEST_CASE("THORNSWOOD: the value a weapon names resists its blow",
+          "[TES5DamageFormula][espm][9089]")
+{
+  namespace fs = std::filesystem;
+  const fs::path dir =
+    fs::temp_directory_path() / "thornswood-resisted-weapon-9089";
+  fs::create_directories(dir);
+  const fs::path plugin = dir / "Resisted.esp";
+  {
+    std::ofstream f(plugin, std::ios::binary);
+    f << PluginWithResistedWeapon();
+  }
+  {
+    espm::Loader loader(
+      std::vector<fs::path>{ fs::path(GetDataDir()) / "Skyrim.esm", plugin });
+    PartOne p;
+    p.AttachEspm(&loader);
+    DamageDuel t(p);
+    constexpr uint32_t kResisted = 0x01000800;
+    DamageDuel::Wear(*t.attacker, { DuelWorn(kResisted) });
+    const auto hit = DuelHit(kResisted, "attackStart");
+    using espm::ActorValue;
+    auto resisting = [&](float percent) {
+      t.target->SetGamemodeValueAdds(
+        { { ActorValue::PoisonResist, percent } });
+      return t.Blow(hit, DamageDuel::kNoCritical);
+    };
+
+    const float plain = resisting(0.f);
+    REQUIRE(plain == Catch::Approx(10.f * kNordBlowOnPerson));
+    REQUIRE(resisting(40.f) == Catch::Approx(plain * 0.6f));
+    // All of it at 100 and past it; a weakness adds nothing.
+    REQUIRE(resisting(150.f) == Catch::Approx(0.f).margin(1e-4));
+    REQUIRE(resisting(-50.f) == Catch::Approx(plain));
+    // Another value does not.
+    t.target->SetGamemodeValueAdds({ { ActorValue::FireResist, 40.f } });
+    REQUIRE(t.Blow(hit, DamageDuel::kNoCritical) == Catch::Approx(plain));
+
+    // Its critical is resisted with it.
+    t.attacker->SetGamemodeValueAdds({ { ActorValue::CritChance, 500.f } });
+    t.target->SetGamemodeValueAdds({ { ActorValue::PoisonResist, 50.f } });
+    REQUIRE(t.CriticalAdds(hit, 0) == Catch::Approx(2.f));
+  }
+  fs::remove_all(dir);
 }

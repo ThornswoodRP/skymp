@@ -34,7 +34,8 @@ export class ValueModsService extends ClientListener {
     }
     const wanted = new Map<string, number>(own.valueMods || []);
     const applied = (this.sp.storage[kAppliedKey] || {}) as Record<string, number>;
-    const names = [...wanted.keys(), ...Object.keys(applied).filter((name) => !wanted.has(name))];
+    const names = Array.from(wanted.keys()).concat(
+      Object.keys(applied).filter((name) => !wanted.has(name)));
     const changed = names.filter((name) =>
       Math.abs((wanted.get(name) || 0) - (applied[name] || 0)) >= kEpsilon);
     if (changed.length === 0) {
