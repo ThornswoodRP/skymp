@@ -70,7 +70,10 @@ async function find(commit, repositoryId, get) {
     if (lacks.length) { why = `the queue's run ${r.id} keeps no ${lacks.join(' and no ')}: its libraries were new, or its artifacts have expired`; continue; }
     const caches = await get(`actions/caches?ref=${encodeURIComponent('refs/heads/' + r.head_branch)}&per_page=100`);
     if (caches.total_count !== 0) { why = `the queue branch of run ${r.id} holds a cache, so what its build read is not only the branch's`; continue; }
-    return { run: r.id, why: `the merge queue built ${commit} in run ${r.id} (${r.html_url})` };
+    // It becomes a line of the job's output, so nothing but a number may.
+    const run = Number(r.id);
+    if (!Number.isSafeInteger(run) || run <= 0) throw new Error('GitHub gave a run whose id is not a number');
+    return { run, why: `the merge queue built ${commit} in run ${run}` };
   }
   return { run: null, why };
 }

@@ -82,6 +82,13 @@ async function finding() {
   await no('an expired build', { artifacts: [{ name: buildName(COMMIT), expired: true }, { name: storeName(COMMIT), expired: false }] });
   await no('a queue branch that holds a cache', { caches: { total_count: 1 } });
   await no('an answer about its caches that does not count them', { caches: {} });
+  let odd = '';
+  try { await find(COMMIT, ID, async p => {
+    const a = await stand()(p.replace('77\nx=1', '77'));
+    if (a.workflow_runs) a.workflow_runs[0].id = '77\nx=1';
+    return a;
+  }); } catch (e) { odd = e.message; }
+  yes('a run id that is not a number never reaches the job\'s output', /not a number/.test(odd));
   let threw = false;
   try { await find('main', ID, stand()); } catch { threw = true; }
   yes('a name that is not a full commit is refused', threw);
