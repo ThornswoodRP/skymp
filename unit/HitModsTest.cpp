@@ -76,7 +76,8 @@ struct ModsPair
 
   float Blow(const HitData& hit) const
   {
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hit);
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           hit);
   }
 
   static HitData Hit(uint32_t source)
@@ -287,4 +288,3 @@ TEST_CASE("THORNSWOOD: the tree's per-point values change a blow",
   t.target->SetGamemodeValueAdds({});
   t.target->SetIsBlockActive(false);
 }
-

@@ -563,9 +563,9 @@ float Apply(EntryPoint entryPoint, const MpActor& owner,
           break;
         }
         const auto withDagger = WithDagger(perkId, perk, effect.tabs[t]);
-        const Answer tab = All(worldState,
-                               withDagger ? *withDagger : effect.tabs[t],
-                               perk, tabs[t]);
+        const Answer tab =
+          All(worldState, withDagger ? *withDagger : effect.tabs[t], perk,
+              tabs[t]);
         if (tab.holds == Holds::kNo) {
           answer = tab;
           break;
