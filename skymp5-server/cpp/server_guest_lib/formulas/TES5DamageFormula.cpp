@@ -63,14 +63,21 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
   WorldState& world, const espm::LookupResult& spell)
 {
   std::vector<SpellDamageEffect> res;
-  const auto* spellRecord = espm::Convert<espm::SPEL>(spell.rec);
-  if (!spellRecord) {
+  auto& cache = world.GetEspmCache();
+  bool concentration = false;
+  if (const auto* spellRecord = espm::Convert<espm::SPEL>(spell.rec)) {
+    const auto spellData = spellRecord->GetData(cache);
+    concentration = spellData.spellItem &&
+      spellData.spellItem->castType == espm::SPEL::CastType::Concentration;
+  } else if (const auto* staffRecord = espm::Convert<espm::ENCH>(spell.rec)) {
+    // THORNSWOOD PATCH (Thornswood #9591): a staff casts its enchantment.
+    const auto staffData = staffRecord->GetData(cache);
+    concentration = staffData.enchantmentItem &&
+      staffData.enchantmentItem->castType ==
+        espm::SPEL::CastType::Concentration;
+  } else {
     return res;
   }
-  auto& cache = world.GetEspmCache();
-  const auto spellData = spellRecord->GetData(cache);
-  const bool concentration = spellData.spellItem &&
-    spellData.spellItem->castType == espm::SPEL::CastType::Concentration;
   for (const auto& effect : spell.GetGlobalEffects(cache)) {
     if (effect.effectId == 0) {
       continue;
@@ -859,9 +866,11 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
   // damage effect was looked up as another record or none.
   const auto spell =
     espmProvider->GetEspm().GetBrowser().LookupById(spellCastData.spell);
-  if (!spell.rec || spell.rec->GetType() != "SPEL") {
-    throw std::runtime_error(
-      fmt::format("Expected record {:#x} to be SPEL", spellCastData.spell));
+  if (!spell.rec ||
+      (spell.rec->GetType() != espm::SPEL::kType &&
+       spell.rec->GetType() != espm::ENCH::kType)) {
+    throw std::runtime_error(fmt::format(
+      "Expected record {:#x} to be SPEL or ENCH", spellCastData.spell));
   }
 
   // THORNSWOOD (the package's spell damage panel): the effects and their
