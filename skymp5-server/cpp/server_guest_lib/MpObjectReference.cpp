@@ -2110,7 +2110,12 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
     // person came near, so they are the person each is sent for: a
     // CritterSpawn's OnLoad asks Game.GetPlayer() how far away they are.
     auto arrived = listener->AsActor();
-    emitter->SendPapyrusEvent("OnInit", nullptr, 0, arrived);
+    // THORNSWOOD (Thornswood #8402). Scripts saved before a restart had
+    // their OnInit then, and keep what it set.
+    const auto& savedScripts = emitter->ChangeForm().scripts;
+    if (!savedScripts || savedScripts->scripts.empty()) {
+      emitter->SendPapyrusEvent("OnInit", nullptr, 0, arrived);
+    }
     emitter->SendPapyrusEvent("OnCellLoad", nullptr, 0, arrived);
     emitter->SendPapyrusEvent("OnLoad", nullptr, 0, arrived);
   }
@@ -3127,6 +3132,12 @@ void MpObjectReference::ApplyChangeForm(const MpChangeForm& changeForm)
     ArmDeleteTimer(changeForm.deleteDatetime);
   }
 
+  // THORNSWOOD (Thornswood #8402). The single update its scripts waited on
+  // before the restart.
+  if (changeForm.scripts && changeForm.scripts->updateDue) {
+    ArmSingleUpdate(changeForm.scripts->updateDue);
+  }
+
   // Perform all required grid operations
   // Mirrors MpActor impl
   if (!AsActor()) {
@@ -3534,6 +3545,88 @@ void MpObjectReference::ArmDeleteTimer(uint64_t deleteDatetimeMs)
       spdlog::trace("MpObjectReference {:x} - deleted at its delete time",
                     formId);
       self->Delete();
+    });
+}
+
+// THORNSWOOD (Thornswood #8402).
+namespace {
+int64_t SavedScriptsTimerNowMs(WorldState& worldState)
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+           worldState.GetTimerNow().time_since_epoch())
+    .count();
+}
+}
+
+void MpObjectReference::SaveScriptsIfChanged()
+{
+  // None of its scripts ran since the server started: what was saved still
+  // stands.
+  if (!pImpl->scriptsInited) {
+    return;
+  }
+  const auto& earlier = ChangeForm().scripts;
+  auto now = GetSavedScripts(ListActivePexInstances(), earlier,
+                             earlier ? earlier->updateDue : 0);
+  std::optional<SavedScripts> next;
+  if (!now.IsEmpty()) {
+    next = std::move(now);
+  }
+  if (next == earlier) {
+    return;
+  }
+  EditChangeForm([&](MpChangeForm& f) { f.scripts = std::move(next); });
+}
+
+void MpObjectReference::RegisterForSingleUpdate(double seconds)
+{
+  auto worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const int64_t due = SavedScriptsTimerNowMs(*worldState) +
+    static_cast<int64_t>(std::llround(seconds * 1000.0));
+  ArmSingleUpdate(due);
+  EditChangeForm([&](MpChangeForm& f) {
+    if (!f.scripts) {
+      f.scripts.emplace();
+    }
+    f.scripts->updateDue = due;
+  });
+}
+
+void MpObjectReference::ArmSingleUpdate(int64_t dueMs)
+{
+  auto worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  if (auto existing = GetSingleUpdateTimerId()) {
+    worldState->RemoveTimer(*existing);
+  }
+  const auto wait = std::chrono::milliseconds(
+    std::max<int64_t>(0, dueMs - SavedScriptsTimerNowMs(*worldState)));
+  uint32_t timerId = 0;
+  auto promise = worldState->SetTimer(wait, &timerId);
+  SetSingleUpdateTimerId(timerId);
+  promise.Then(
+    [worldState, formId = GetFormId(), self = this, dueMs](const Viet::Void&) {
+      if (self != worldState->LookupFormById(formId).get()) {
+        spdlog::error("form mismatch on timer resolve: formId={:x}", formId);
+        return;
+      }
+      self->SetSingleUpdateTimerId(std::nullopt);
+      // It came, so nothing waits now, unless its OnUpdate registers again.
+      const auto& scripts = self->ChangeForm().scripts;
+      if (scripts && scripts->updateDue == dueMs) {
+        self->EditChangeForm([](MpChangeForm& f) {
+          f.scripts->updateDue = 0;
+          if (f.scripts->IsEmpty()) {
+            f.scripts.reset();
+          }
+        });
+      }
+      self->Update();
     });
 }
 
@@ -3999,6 +4092,12 @@ void MpObjectReference::InitScripts()
     }
 
     GetParent()->GetPapyrusVm().AddObject(ToGameObject(), scriptInfo);
+
+    // THORNSWOOD (Thornswood #8402). What its scripts held before a restart,
+    // taken back before any of them runs.
+    if (ChangeForm().scripts) {
+      SetSavedScripts(ListActivePexInstances(), *ChangeForm().scripts);
+    }
   }
 }
 

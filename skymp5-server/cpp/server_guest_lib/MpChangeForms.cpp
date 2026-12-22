@@ -2,6 +2,8 @@
 #include "JsonUtils.h"
 #include "archives/JsonInputArchive.h"
 #include "archives/JsonOutputArchive.h"
+#include <algorithm>
+#include <cctype>
 #include <spdlog/spdlog.h>
 
 namespace {
@@ -178,6 +180,23 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
       { "stagesDone", quest.stagesDone },
       { "aliasFills", aliases }
     };
+    // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+    if (quest.scripts.has_value()) {
+      res["quest"]["scripts"] = SavedScriptsToJson(*quest.scripts);
+    }
+    if (!quest.aliasScripts.empty()) {
+      auto aliasScripts = nlohmann::json::array();
+      for (const auto& [aliasId, saved] : quest.aliasScripts) {
+        aliasScripts.push_back(
+          { { "id", aliasId }, { "scripts", SavedScriptsToJson(saved) } });
+      }
+      res["quest"]["aliasScripts"] = aliasScripts;
+    }
+  }
+
+  // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+  if (changeForm.scripts.has_value()) {
+    res["scripts"] = SavedScriptsToJson(*changeForm.scripts);
   }
 
   return res;
@@ -547,9 +566,112 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
       ReadEx(jFill, formDesc, &filledBy);
       state.aliasFills.emplace_back(aliasId, FormDesc::FromString(filledBy));
     }
+
+    // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+    static const JsonPointer scripts("scripts");
+    static const JsonPointer aliasScripts("aliasScripts");
+    if (jQuest.at_pointer(scripts.GetData()).error() ==
+        simdjson::error_code::SUCCESS) {
+      simdjson::dom::element jScripts;
+      ReadEx(jQuest, scripts, &jScripts);
+      state.scripts = SavedScriptsFromJson(jScripts);
+    }
+    if (jQuest.at_pointer(aliasScripts.GetData()).error() ==
+        simdjson::error_code::SUCCESS) {
+      std::vector<simdjson::dom::element> entries;
+      ReadVector(jQuest, aliasScripts, &entries);
+      for (auto& jEntry : entries) {
+        int32_t aliasId = 0;
+        ReadEx(jEntry, id, &aliasId);
+        simdjson::dom::element jScripts;
+        ReadEx(jEntry, scripts, &jScripts);
+        state.aliasScripts.emplace_back(aliasId,
+                                        SavedScriptsFromJson(jScripts));
+      }
+    }
     res.quest = std::move(state);
   }
 
+  // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+  static const JsonPointer scripts("scripts");
+  if (element.at_pointer(scripts.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    simdjson::dom::element jScripts;
+    ReadEx(element, scripts, &jScripts);
+    res.scripts = SavedScriptsFromJson(jScripts);
+  }
+
+  return res;
+}
+
+const SavedScript* SavedScripts::Find(const std::string& name) const
+{
+  // Script names are told apart without case, as the game does.
+  auto same = [](const std::string& a, const std::string& b) {
+    return a.size() == b.size() &&
+      std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+             return std::tolower(static_cast<unsigned char>(x)) ==
+               std::tolower(static_cast<unsigned char>(y));
+           });
+  };
+  for (auto& script : scripts) {
+    if (same(script.name, name)) {
+      return &script;
+    }
+  }
+  return nullptr;
+}
+
+nlohmann::json SavedScriptsToJson(const SavedScripts& saved)
+{
+  auto list = nlohmann::json::array();
+  for (auto& script : saved.scripts) {
+    auto variables = nlohmann::json::array();
+    for (auto& [name, value] : script.variables) {
+      variables.push_back({ { "name", name }, { "value", value } });
+    }
+    list.push_back({ { "name", script.name },
+                     { "state", script.state },
+                     { "variables", variables } });
+  }
+  nlohmann::json res = { { "list", list } };
+  if (saved.updateDue) {
+    res["updateDue"] = saved.updateDue;
+  }
+  return res;
+}
+
+SavedScripts SavedScriptsFromJson(const simdjson::dom::element& element)
+{
+  static const JsonPointer list("list");
+  static const JsonPointer updateDue("updateDue");
+  static const JsonPointer name("name");
+  static const JsonPointer state("state");
+  static const JsonPointer variables("variables");
+  static const JsonPointer value("value");
+
+  SavedScripts res;
+  if (element.at_pointer(updateDue.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, updateDue, &res.updateDue);
+  }
+  std::vector<simdjson::dom::element> jScripts;
+  ReadVector(element, list, &jScripts);
+  for (auto& jScript : jScripts) {
+    SavedScript script;
+    ReadEx(jScript, name, &script.name);
+    ReadEx(jScript, state, &script.state);
+    std::vector<simdjson::dom::element> jVariables;
+    ReadVector(jScript, variables, &jVariables);
+    for (auto& jVariable : jVariables) {
+      std::string variableName, variableValue;
+      ReadEx(jVariable, name, &variableName);
+      ReadEx(jVariable, value, &variableValue);
+      script.variables.emplace_back(std::move(variableName),
+                                    std::move(variableValue));
+    }
+    res.scripts.push_back(std::move(script));
+  }
   return res;
 }
 
