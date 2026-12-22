@@ -259,8 +259,9 @@ TEST_CASE("An enable parent's switch reaches who stands by what follows it, "
   auto& marker = ByScript(world, kFarMarker);
   REQUIRE(marker.IsDisabled());
   REQUIRE_FALSE(world.LookupFormByIdNoLoad(kFarChild));
-  const auto& near = marker.GetActorListeners();
-  REQUIRE(std::find(near.begin(), near.end(), &person.Actor()) == near.end());
+  const auto& listeners = marker.GetActorListeners();
+  REQUIRE(std::find(listeners.begin(), listeners.end(), &person.Actor()) ==
+          listeners.end());
   p.Messages().clear();
 
   PapyrusObjectReference().Enable(marker.ToVarValue(), {});
