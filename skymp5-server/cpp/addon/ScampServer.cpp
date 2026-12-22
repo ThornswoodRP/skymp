@@ -585,7 +585,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       serverSettings["conditionsEvaluatorSettings"];
 
     std::unique_ptr<IDamageFormula> formula;
-    formula = std::make_unique<TES5DamageFormula>();
+    formula = std::make_unique<TES5DamageFormula>(
+      TES5DamageFormula::RandomCriticalRoll());
     formula = std::make_unique<DamageMultFormula>(std::move(formula),
                                                   damageMultFormulaSettings);
     formula = std::make_unique<SweetPieDamageFormula>(

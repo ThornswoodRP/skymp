@@ -60,12 +60,14 @@ public:
   {
     ++calls;
     last = hit;
-    return TES5DamageFormula().CalculateDamage(aggressor, target, hit);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           hit);
   }
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const SpellCastData& spell) const override
   {
-    return TES5DamageFormula().CalculateDamage(aggressor, target, spell);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           spell);
   }
   mutable size_t calls = 0;
   mutable HitData last;
@@ -1788,6 +1790,32 @@ TEST_CASE("NPC combat stats refuse people, unknown keys and values out of "
   REQUIRE_THROWS(
     f.Human().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 2 } }));
   f.Npc().SetNpcCombatStats(nullptr);
+}
+
+TEST_CASE("An NPC's own health takes the place of its record's and its "
+          "tier's (Thornswood #8615)",
+          "[NpcCombatStats][ServerNpcCombat][8615]")
+{
+  CombatFixture f;
+  const auto health = f.Npc().GetBaseValues().health;
+  f.Npc().SetNpcDifficultyTier(4);
+  f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "health", 24 }, { "damageMultiplier", 2 } });
+  REQUIRE(f.Npc().GetBaseValues().health == 24.f);
+  REQUIRE(f.Npc().GetMaximumValues().health == 24.f);
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 1.f, 2.f });
+
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json{ { "health", 0 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "health", "24" } }));
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "health", 24 }, { "healthMultiplier", 2 } }));
+  REQUIRE(f.Npc().GetBaseValues().health == 24.f);
+
+  f.Npc().SetNpcCombatStats(nullptr);
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health * 2, 0.001));
+  f.Npc().SetNpcDifficultyTier(0);
 }
 
 TEST_CASE("Realm combat rules scale both native damage paths without changing healing or NPC tiers",
