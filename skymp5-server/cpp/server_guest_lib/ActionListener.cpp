@@ -1559,6 +1559,16 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
       sendOutMsg = true;
     }
 
+    // Thornswood #8550, #9553. Health a person's own game took away, which
+    // the server dealt no blow or spell for: a fall, or what that game drew
+    // landing on them (another's spell stream). Said so each such loss can be
+    // told from the server's own "weapon hit" and spell lines.
+    if (av == espm::ActorValue::Health && newVal < currentVal &&
+        !MathUtils::IsNearlyEqual(newVal, currentVal)) {
+      spdlog::info("health from {:x}'s own game: {:.1f}% -> {:.1f}%",
+                   actor->GetFormId(), currentVal * 100.f, newVal * 100.f);
+    }
+
     actor->SetPercentage(av, newVal);
   };
 
@@ -2527,7 +2537,11 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
       caster->EndSelfHealing(spellCastData.castingSource, spellCastData.spell,
                              partOne.worldState.GetTimerNow());
     }
-    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
+    // Thornswood #8550. Sent once and never again, so it goes reliable and
+    // in order behind its cast: relayed unreliably, a dropped stop left a
+    // concentration stream (Flames, Frostbite) running on that screen after
+    // the caster let go, and a stop could overtake its own start.
+    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, true);
     return;
   }
 
@@ -2590,7 +2604,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   spellCastEvent.Fire(&partOne.worldState);
 
   forwarded.data.durationMult = spellCastEvent.GetDurationMult();
-  SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
+  // Thornswood #8550. Reliable and ordered, like its stop above.
+  SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, true);
 
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
