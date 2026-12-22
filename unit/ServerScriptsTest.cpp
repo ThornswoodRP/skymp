@@ -2102,9 +2102,9 @@ TEST_CASE("The base everybody shares, placed at no person, copies nobody",
     fight.World().GetEspm().GetBrowser().LookupById(0x7);
   const VarValue base(std::make_shared<EspmGameObject>(everybody));
   PapyrusObjectReference references;
-  REQUIRE_FALSE(references.PlaceActorAtMe(
-    fight.bandit->ToVarValue(),
-    { base, VarValue(4), VarValue::None() }));
+  const VarValue placed = references.PlaceActorAtMe(
+    fight.bandit->ToVarValue(), { base, VarValue(4), VarValue::None() });
+  REQUIRE(placed == VarValue::None());
   DoDisconnect(*fight.partOne, 0);
 }
 
