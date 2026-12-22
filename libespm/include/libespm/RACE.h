@@ -83,6 +83,13 @@ public:
       // attackStart 1, the power attacks 2, attackPowerStartDualWield 1.5,
       // bashStart 0.5, bashPowerStart 1.5).
       float damageMult = 1.f;
+      // THORNSWOOD (Thornswood #9089). ATKD's attack type, a keyword
+      // (NordRace: attackPowerStartInPlace PowerAttackTypeStanding,
+      // attackPowerStartForward PowerAttackTypeForward), which the
+      // condition IsAttackType asks for; 0 for none. As stored, a form id
+      // local to the record's file; ActorCombatValues::RaceAttacks gives it
+      // as a global id.
+      uint32_t attackType = 0;
     };
     std::vector<Attack> attacks = {};
     // ATKR, as stored: the race whose attacks this one uses. A form id local
@@ -115,6 +122,15 @@ public:
     // BretonRace 1 and 0.95).
     float maleHeight = 1.f;
     float femaleHeight = 1.f;
+
+    // THORNSWOOD (Thornswood #8986). The behaviour graphs, male then female:
+    // the MODL after NAM3's MNAM and after its FNAM, a project file under
+    // meshes (Skyrim.esm: FrostbiteSpiderRace both
+    // Actors\FrostbiteSpider\FrostbiteSpiderProject.hkx, NordRace
+    // Actors\Character\DefaultMale.hkx and DefaultFemale.hkx). Read on the
+    // box on 22 Dec 2026. Empty when the race names none.
+    std::string maleBehaviorGraph;
+    std::string femaleBehaviorGraph;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;
