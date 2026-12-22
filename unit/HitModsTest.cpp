@@ -9,9 +9,11 @@
 #include "ActorCombatValues.h"
 #include "HitData.h"
 #include "HitMods.h"
+#include "PerkEntryPoints.h"
 #include "formulas/TES5DamageFormula.h"
 
 #include <chrono>
+#include <spdlog/spdlog.h>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -287,4 +289,55 @@ TEST_CASE("THORNSWOOD: the tree's per-point values change a blow",
   REQUIRE(t.Blow(blow) < blocked);
   t.target->SetGamemodeValueAdds({});
   t.target->SetIsBlockActive(false);
+}
+
+// MEASUREMENT (Thornswood #9823, Patrick's A on 22 Dec: daggers count). What
+// the two hidden perks every person holds ask before a One-Handed Mod or
+// PowerMod counts, printed into the log so the dagger's place in them can be
+// written from the record itself. Holds nothing yet; the change replaces it.
+TEST_CASE("THORNSWOOD: the hidden perks' One-Handed entries, measured",
+          "[HitMods][PerkEntryPoints]")
+{
+  auto& p = GetPartOne();
+  auto& browser = p.worldState.GetEspm().GetBrowser();
+  auto& cache = p.worldState.GetEspmCache();
+  for (uint32_t perkId : { 0xcf788u, 0xa725cu }) {
+    const auto perk = browser.LookupById(perkId);
+    const auto record = espm::Convert<espm::PERK>(perk.rec);
+    REQUIRE(record);
+    const auto data = record->GetData(cache);
+    size_t i = 0;
+    for (const auto& effect : data.entryPoints) {
+      ++i;
+      if (effect.dataType != 2 || effect.values.empty()) {
+        continue;
+      }
+      const auto av =
+        static_cast<espm::ActorValue>(static_cast<int32_t>(effect.values[0]));
+      if (av != espm::ActorValue::OneHandedMod &&
+          av != espm::ActorValue::OneHandedPowerMod) {
+        continue;
+      }
+      spdlog::warn("MEASURE9823 perk {:#x} entry {} point {} function {} "
+                   "rank {} priority {} av {} mult {}",
+                   perkId, i, effect.entryPoint, effect.function, effect.rank,
+                   effect.priority, effect.values[0],
+                   effect.values.size() > 1 ? effect.values[1] : 0.f);
+      for (size_t t = 0; t < effect.tabs.size(); ++t) {
+        for (const auto& c : effect.tabs[t]) {
+          const auto d = c.ctda.GetDefaultData();
+          const uint16_t fn = c.ctda.functionIndex;
+          const int runOn = static_cast<int>(c.ctda.runOnType);
+          const float compare = c.ctda.comparisonValue;
+          const uint32_t p1 = d.firstParameter, p2 = d.secondParameter;
+          spdlog::warn("MEASURE9823   tab {} function {} runOn {} param1 "
+                       "{:#x} (global {:#x}) param2 {:#x} op {} flags {} "
+                       "compare {}",
+                       t, fn, runOn, p1, perk.ToGlobalId(p1), p2,
+                       static_cast<int>(c.ctda.GetOperator()),
+                       static_cast<int>(c.ctda.GetFlags()), compare);
+        }
+      }
+    }
+  }
 }
