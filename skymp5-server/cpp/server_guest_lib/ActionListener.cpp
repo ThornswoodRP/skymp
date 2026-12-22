@@ -33,6 +33,7 @@
 #include <cmath>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <iterator>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <unordered_set>
@@ -1812,19 +1813,33 @@ namespace {
 // the race lists it. Otherwise, with a weapon whose family the race names
 // its attacks by (1HM, 2HM, GS, H2H), only those; then the attacks take
 // turns. A race with no standard attack has no swing to show: empty.
+//
+// Thornswood #8986. With a bow or a crossbow in melee the blow is a bash
+// (hit.isBashAttack), and the game swings it as the race's bash, not as a
+// standard attack: the people's attackStart with a bow in hand draws the
+// bow and plays no blow at all (Skyrim - Animations.bsa, read on the box on
+// 22 Dec 2026). So a bash is one of the race's bashes that is not a power
+// bash, taking turns the same way.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
-                                     uint32_t source, bool unarmed,
+                                     uint32_t source, bool unarmed, bool bash,
                                      uint32_t turn)
 {
   using Race = espm::RACE::Data;
   constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower |
     Race::kAttackLeft | Race::kAttackRotating;
-  std::vector<std::string> standard;
+  std::vector<std::string> standard, bashes;
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(worldState, raceId)) {
-    if (!(attack.flags & kNotStandard) && !attack.event.empty()) {
+    if (attack.event.empty()) continue;
+    if (!(attack.flags & kNotStandard)) {
       standard.push_back(attack.event);
+    } else if ((attack.flags & Race::kAttackBash) &&
+               !(attack.flags & Race::kAttackPower)) {
+      bashes.push_back(attack.event);
     }
+  }
+  if (bash) {
+    return bashes.empty() ? std::string() : bashes[turn % bashes.size()];
   }
   const auto lower = [](std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -1929,7 +1944,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
   const std::string swingEvent = PickServerNpcAttackEvent(
     partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), swingNumber);
+    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber);
   if (swingEvent.empty()) return false;
   // Thornswood #9063. The blow is struck with the attack it is played with.
   hit.attackEvent = swingEvent;
@@ -1945,27 +1960,40 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     now - aggressor->GetServerWeaponDrawnAt();
   if (!CanHit(*aggressor, hit, sinceDraw)) return false;
   // Thornswood #8986. The swing runs as long as the attack its race's
-  // behaviour graph plays for the event, and its blows land at that clip's
-  // hit frames. Until 22 Dec 2026 the next swing came as soon as the weapon
-  // speed floor allowed (CanHit, 0.77 s for a bite) and the blow landed as
-  // the swing started, so a frostbite spider, whose bites run 1.17 to 1.5 s
-  // and strike at 0.53 to 0.9 s, bit about half again as often as anybody
-  // saw, each bite before it showed.
+  // behaviour graph plays for the event with this weapon in hand, and its
+  // blows land at that clip's hit frames. Until 22 Dec 2026 the next swing
+  // came as soon as the weapon speed floor allowed (CanHit, 0.77 s for a
+  // bite) and the blow landed as the swing started, so a frostbite spider,
+  // whose bites run 1.17 to 1.5 s and strike at 0.53 to 0.9 s, bit about
+  // half again as often as anybody saw, each bite before it showed.
   const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
+  const auto animType = static_cast<size_t>(weapon->animType);
+  const char* hand = animType < std::size(AttackTimings::kHands)
+    ? AttackTimings::kHands[animType]
+    : AttackTimings::kAnyHand;
   const AttackTiming* timing =
-    partOne.worldState.attackTimings.Find(graph, swingEvent);
+    partOne.worldState.attackTimings.Find(graph, swingEvent, hand);
   if (!timing) {
     static std::unordered_set<std::string> said;
-    if (said.insert(AttackTimings::Key(graph + " " + swingEvent)).second) {
-      spdlog::error("ServerNpcAttack - no attack timing for {} in '{}' "
-                    "(attack timings: {}); {:x} does not swing",
-                    swingEvent, graph,
+    if (said.insert(AttackTimings::Key(graph + " " + swingEvent + " " + hand))
+          .second) {
+      spdlog::error("ServerNpcAttack - no attack timing for {} with {} in "
+                    "'{}' (attack timings: {}); {:x} does not swing",
+                    swingEvent, hand, graph,
                     partOne.worldState.attackTimings.Empty() ? "none set"
                                                              : "set",
                     aggressorId);
     }
     return false;
   }
+  // The people's swings play at the weapon's speed, the graph's
+  // weaponSpeedMult: the weapon's own speed (WEAP DNAM), times the actor's
+  // WeaponSpeedMult when an effect has set it (0, its default, is none).
+  const float speedMult = ActorCombatValues::Get(
+    *aggressor, espm::ActorValue::WeaponSpeedMult);
+  const float speed = timing->atWeaponSpeed
+    ? weapon->speed * (speedMult > 0.f ? speedMult : 1.f)
+    : 1.f;
   const auto swingNow = partOne.worldState.GetTimerNow();
   if (swingNow < aggressor->GetServerSwingEnd()) return false;
   UpdateAnimationMessage animation;
@@ -1981,12 +2009,12 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     return std::chrono::milliseconds(std::lround(seconds * 1000.f));
   };
   const uint64_t swing =
-    aggressor->BeginServerSwing(swingNow + toMs(timing->length));
+    aggressor->BeginServerSwing(swingNow + toMs(timing->length / speed));
   const uint64_t aggressorRuntime = aggressor->GetRuntimeIdentity();
   const uint64_t targetLife = target->GetRuntimeLifeIdentity();
   auto* listener = this;
   for (const float at : timing->hits) {
-    partOne.worldState.SetTimer(toMs(at)).Then(
+    partOne.worldState.SetTimer(toMs(at / speed)).Then(
       [listener, aggressorId, aggressorRuntime, swing, targetId, targetLife,
        hit](Viet::Void) {
         listener->LandServerNpcBlow(aggressorId, aggressorRuntime, swing,

@@ -21,10 +21,19 @@
   Animations.bsa, Thornswood's scripts/dev/List-AttackAnimations.py).
 
   The table is read out of the game's behaviour graphs and animation data by
-  Thornswood's content build, and the gamemode hands it over whole
-  (ScampServer setAttackTimings). A project is the race's behaviour graph,
-  as its record names it (RACE NAM3), with case ignored and / taken as \;
-  an event is the attack's event, case ignored.
+  Thornswood's content build (scripts/dev/Build-AttackTimings.py), and the
+  gamemode hands it over whole (ScampServer setAttackTimings). A project is
+  the race's behaviour graph, as its record names it (RACE NAM3), with case
+  ignored and / taken as \; an event is the attack's event, case ignored.
+
+  The people's graph picks a different swing for each weapon in hand (its
+  iRightHandType): a sword's attackStart runs 1.29 s with its blow at 0.37 s,
+  a greatsword's 2 s with its blow at 0.8 s, fists' 1.08 s at 0.53 s. So each
+  event has a row for each hand, named as kHands names them, or one row
+  "any" when every hand plays it alike, as a creature's do. And the people's
+  swings play at the weapon's speed (the clip's playbackSpeed is the graph's
+  weaponSpeedMult): those rows say "speed": "weapon", and their seconds are
+  at speed 1.
 */
 struct AttackTiming
 {
@@ -34,25 +43,38 @@ struct AttackTiming
   // Seconds from the swing's start to each blow, in order, each within the
   // length.
   std::vector<float> hits;
+  // Whether the clips play at the weapon's speed, so the seconds above are
+  // at speed 1 and a weapon of speed 1.3 swings them in 1/1.3 of the time.
+  bool atWeaponSpeed = false;
 };
 
 class AttackTimings
 {
 public:
-  // {"<project>": {"<event>": {"length": s, "hits": [s, ...]}}}. Throws on
-  // anything else, a length that is not above zero, or a hit outside the
+  // The hands a row is named for, by WEAP animType (0 is fists, 9 the
+  // crossbow); a row may also be "any".
+  static constexpr const char* kHands[] = { "fists",     "sword", "dagger",
+                                            "waraxe",    "mace",  "greatsword",
+                                            "battleaxe", "bow",   "staff",
+                                            "crossbow" };
+  static constexpr const char* kAnyHand = "any";
+
+  // {"<project>": {"<event>": {"<hand>": {"length": s, "hits": [s, ...],
+  // "speed": "weapon" | "clip"}}}}. Throws on anything else, a hand kHands
+  // does not name, a length that is not above zero, or a hit outside the
   // length or out of order, and then changes nothing.
   void Replace(const nlohmann::json& table);
 
-  const AttackTiming* Find(std::string_view project,
-                           std::string_view event) const;
+  // The row for the hand (a kHands name), else the event's "any" row.
+  const AttackTiming* Find(std::string_view project, std::string_view event,
+                           std::string_view hand) const;
 
   bool Empty() const noexcept { return byProject.empty(); }
 
   static std::string Key(std::string_view text);
 
 private:
-  std::unordered_map<std::string,
-                     std::unordered_map<std::string, AttackTiming>>
+  using Hands = std::unordered_map<std::string, AttackTiming>;
+  std::unordered_map<std::string, std::unordered_map<std::string, Hands>>
     byProject;
 };

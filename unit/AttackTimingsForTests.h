@@ -10,7 +10,8 @@
 // Thornswood #8986. A server NPC swings only an attack the attack timing
 // table names (ActionListener::ServerNpcAttack). This times every attack of
 // the actor's race, in the behaviour graph its race names for its sex: each
-// `length` seconds long, one blow at `hit`. It replaces the whole table.
+// `length` seconds long, one blow at `hit`, alike for every hand and at the
+// clip's own speed. It replaces the whole table.
 inline void TimeAttacksOf(MpActor& actor, float length = 1.f, float hit = 0.5f)
 {
   auto& world = *actor.GetParent();
@@ -20,8 +21,10 @@ inline void TimeAttacksOf(MpActor& actor, float length = 1.f, float hit = 0.5f)
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(world, actor.GetRaceId())) {
     if (!attack.event.empty()) {
-      events[AttackTimings::Key(attack.event)] = {
-        { "length", length }, { "hits", nlohmann::json::array({ hit }) }
+      events[AttackTimings::Key(attack.event)][AttackTimings::kAnyHand] = {
+        { "length", length },
+        { "hits", nlohmann::json::array({ hit }) },
+        { "speed", "clip" }
       };
     }
   }

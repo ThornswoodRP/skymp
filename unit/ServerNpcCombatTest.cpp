@@ -1872,29 +1872,56 @@ TEST_CASE("An attack timing table is read whole or not at all",
   AttackTimings timings;
   timings.Replace(nlohmann::json::parse(R"({
     "Actors/FrostbiteSpider/FrostbiteSpiderProject.hkx": {
-      "attackStart_Bite1": { "length": 1.1667, "hits": [0.6333] },
-      "AttackStart_ComboChop": { "length": 1.6667, "hits": [0.6, 0.9667] }
+      "attackStart_Bite1": { "any": { "length": 1.1667, "hits": [0.6333], "speed": "clip" } },
+      "AttackStart_ComboChop": { "any": { "length": 1.6667, "hits": [0.6, 0.9667], "speed": "clip" } }
+    },
+    "Actors/Character/DefaultMale.hkx": {
+      "attackStart": {
+        "fists": { "length": 1.0833, "hits": [0.533], "speed": "weapon" },
+        "sword": { "length": 1.287, "hits": [0.367], "speed": "weapon" },
+        "greatsword": { "length": 2.0, "hits": [0.8], "speed": "weapon" }
+      }
     }
   })"));
-  const auto bite = timings.Find(
-    "actors\\frostbitespider\\frostbitespiderproject.hkx", "ATTACKSTART_BITE1");
+  const auto bite =
+    timings.Find("actors\\frostbitespider\\frostbitespiderproject.hkx",
+                 "ATTACKSTART_BITE1", "dagger");
   REQUIRE(bite);
   REQUIRE(bite->length == Catch::Approx(1.1667f));
   REQUIRE(bite->hits == std::vector<float>{ 0.6333f });
+  REQUIRE_FALSE(bite->atWeaponSpeed);
   REQUIRE(timings.Find("Actors\\FrostbiteSpider\\FrostbiteSpiderProject.hkx",
-                       "attackStart_ComboChop")->hits.size() == 2);
-  REQUIRE_FALSE(timings.Find("Actors\\Troll\\TrollProject.hkx", "attackStart"));
+                       "attackStart_ComboChop", "fists")->hits.size() == 2);
+  REQUIRE_FALSE(
+    timings.Find("Actors\\Troll\\TrollProject.hkx", "attackStart", "fists"));
+  // The people's graph swings each weapon its own way, at the weapon's
+  // speed; a hand it has no row for has no swing.
+  const auto sword = timings.Find("Actors\\Character\\DefaultMale.hkx",
+                                  "attackStart", "sword");
+  REQUIRE(sword);
+  REQUIRE(sword->length == Catch::Approx(1.287f));
+  REQUIRE(sword->atWeaponSpeed);
+  REQUIRE(timings.Find("Actors\\Character\\DefaultMale.hkx", "attackStart",
+                       "greatsword")->hits == std::vector<float>{ 0.8f });
+  REQUIRE_FALSE(
+    timings.Find("Actors\\Character\\DefaultMale.hkx", "attackStart", "bow"));
   const char* bad = GENERATE(
-    R"([])", R"({"p": []})", R"({"p": {"e": {"length": 0, "hits": []}}})",
-    R"({"p": {"e": {"length": 1, "hits": [1.5]}}})",
-    R"({"p": {"e": {"length": 1, "hits": [0.6, 0.3]}}})",
-    R"({"p": {"e": {"length": 1}}})",
-    R"({"p": {"e": {"length": 1, "hits": []}, "E": {"length": 1, "hits": []}}})");
+    R"([])", R"({"p": []})", R"({"p": {"e": {}}})",
+    R"({"p": {"e": {"length": 1, "hits": [], "speed": "clip"}}})",
+    R"({"p": {"e": {"any": {"length": 0, "hits": [], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [1.5], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [0.6, 0.3], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": []}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [], "speed": "fast"}}}})",
+    R"({"p": {"e": {"claws": {"length": 1, "hits": [], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [], "speed": "clip"}},
+              "E": {"any": {"length": 1, "hits": [], "speed": "clip"}}}})");
   CAPTURE(bad);
   REQUIRE_THROWS(timings.Replace(nlohmann::json::parse(bad)));
   // The table before is kept.
   REQUIRE(timings.Find("actors\\frostbitespider\\frostbitespiderproject.hkx",
-                       "attackstart_bite1"));
+                       "attackstart_bite1", "fists"));
 }
 
 TEST_CASE("A server NPC's blow lands at its attack's hit frame and the next "
@@ -1932,7 +1959,9 @@ TEST_CASE("Every blow of a server NPC's attack lands, each at its hit frame",
   // than the weapon speed floor a client's hits are held to.
   const auto graph = ActorCombatValues::BehaviorGraph(f.Npc());
   nlohmann::json table;
-  table[graph]["attackStart"] = { { "length", 1.6667 }, { "hits", { 0.6, 0.9667 } } };
+  table[graph]["attackStart"]["any"] = { { "length", 1.6667 },
+                                         { "hits", { 0.6, 0.9667 } },
+                                         { "speed", "clip" } };
   f.p.worldState.attackTimings.Replace(table);
   auto& clock = f.Clock();
   REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
@@ -1961,6 +1990,59 @@ TEST_CASE("A server NPC's blow does not land when its swing is broken or its "
   SECTION("The target died first") { f.Human().SetIsDead(true); }
   clock.Advance(std::chrono::milliseconds(600));
   REQUIRE(f.damage->calls == 0);
+}
+
+TEST_CASE("A server NPC swings the row for the weapon in its hand, at the "
+          "weapon's speed",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  // The people's attackStart as the game plays it: a dagger's swing is the
+  // one-handed swing, 1.287 s with its blow at 0.367 s at speed 1. An iron
+  // dagger's speed is 1.3, so it swings that in 0.99 s, its blow at 0.282 s.
+  const auto graph = ActorCombatValues::BehaviorGraph(f.Npc());
+  nlohmann::json table;
+  table[graph]["attackStart"]["dagger"] = {
+    { "length", 1.287 }, { "hits", { 0.367 } }, { "speed", "weapon" }
+  };
+  table[graph]["attackStart"]["greatsword"] = {
+    { "length", 2.0 }, { "hits", { 0.8 } }, { "speed", "weapon" }
+  };
+  f.p.worldState.attackTimings.Replace(table);
+  const auto dagger = espm::GetData<espm::WEAP>(kDagger, &f.p.worldState).weapDNAM;
+  REQUIRE(dagger);
+  REQUIRE(dagger->speed == Catch::Approx(1.3f));
+  auto& clock = f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(270));
+  REQUIRE(f.damage->calls == 0);
+  clock.Advance(std::chrono::milliseconds(20));
+  REQUIRE(f.damage->calls == 1);
+  clock.Advance(std::chrono::milliseconds(680));
+  REQUIRE_FALSE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(30));
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+}
+
+TEST_CASE("A server NPC with a bow in melee bashes",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  constexpr uint32_t kHuntingBow = 0x13985;
+  f.Npc().AddItem(kHuntingBow, 1);
+  Inventory::ExtraData extra;
+  extra.worn_ = true;
+  Equipment equipment;
+  equipment.inv.entries.emplace_back(kHuntingBow, 1, extra);
+  f.Npc().SetEquipment(equipment);
+  TimeAttacksOf(f.Npc());
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  // The people's bash, not their attackStart, which with a bow in hand
+  // draws the bow and strikes nothing.
+  REQUIRE(SentSwing(f) == "bashStart");
+  f.Clock().Advance(std::chrono::milliseconds(600));
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.damage->last.isBashAttack);
 }
 
 TEST_CASE("A server NPC with no timing for its attack does not swing",
