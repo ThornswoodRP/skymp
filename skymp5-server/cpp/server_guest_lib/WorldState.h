@@ -1,5 +1,6 @@
 #pragma once
 #include "ConditionsEvaluator.h" // ConditionsEvaluatorSettings
+#include "AttackTimings.h"
 #include "EquipmentBaseOverrides.h"
 #include "RuntimeCrafting.h"
 #include "FormIndex.h"
@@ -571,6 +572,12 @@ public:
   std::unordered_map<uint32_t, float> spellDamageOverrides;
   EquipmentBaseOverrides equipmentBaseOverrides;
   RuntimeCrafting runtimeCrafting;
+
+  // THORNSWOOD (Thornswood #8986). How long each attack runs and when its
+  // blows land, by behaviour project and event; the gamemode sets it whole
+  // from the content build's table (ScampServer setAttackTimings). A server
+  // NPC swings only an attack it has (ActionListener::ServerNpcAttack).
+  AttackTimings attackTimings;
 
   // Staff-level percentages multiply the existing damage formula exactly
   // once. Native difficulty, resistances, equipment, tiers and perks remain.

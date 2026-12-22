@@ -965,6 +965,11 @@ static HRESULT _stdcall HookDirectInput8Create(HINSTANCE instance,
   return result;
 }
 
+void* DInputHook::GameWindow() noexcept
+{
+  return g_gameWindow;
+}
+
 void DInputHook::ForgetMouseMotion() noexcept
 {
   g_mouseAcquiresLeft = MouseTraceAcquires;
