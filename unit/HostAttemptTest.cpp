@@ -352,7 +352,8 @@ TEST_CASE("Damage publication cannot mutate a replacement runtime",
   CAPTURE(change, entry);
   PartOne p;
   p.AttachEspm(&GetEspmLoader());
-  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   constexpr uint32_t id = 0xff000abc;
   constexpr uint32_t aggressorId = 0xff000abd;
   bool armed = false, published = false;
@@ -542,7 +543,8 @@ TEST_CASE("Server attack animation stops after stamina publication replaces a pa
   CAPTURE(change);
   PartOne p;
   p.AttachEspm(&GetEspmLoader());
-  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   p.worldState.npcEnabled = true;
   p.worldState.npcAllowEssential = true;
   p.worldState.npcAllowCrimeFaction = true;

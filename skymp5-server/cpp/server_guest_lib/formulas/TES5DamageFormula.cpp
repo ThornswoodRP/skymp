@@ -1021,11 +1021,15 @@ float TES5SpellDamageFormulaImpl::CalculateDamage() const
 TES5DamageFormula::TES5DamageFormula(CriticalRoll criticalRoll_)
   : criticalRoll(std::move(criticalRoll_))
 {
-  if (!criticalRoll) {
-    criticalRoll = [generator = std::mt19937{ std::random_device{}() },
-                    thousand = std::uniform_int_distribution<uint32_t>(
-                      0, 999)]() mutable { return thousand(generator); };
-  }
+}
+
+TES5DamageFormula::CriticalRoll TES5DamageFormula::RandomCriticalRoll()
+{
+  return
+    [generator = std::mt19937{ std::random_device{}() },
+     thousand = std::uniform_int_distribution<uint32_t>(0, 999)]() mutable {
+      return thousand(generator);
+    };
 }
 
 float TES5DamageFormula::GetBaseSpellDamage(WorldState& worldState,

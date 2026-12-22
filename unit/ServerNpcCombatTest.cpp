@@ -58,12 +58,14 @@ public:
   {
     ++calls;
     last = hit;
-    return TES5DamageFormula().CalculateDamage(aggressor, target, hit);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           hit);
   }
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const SpellCastData& spell) const override
   {
-    return TES5DamageFormula().CalculateDamage(aggressor, target, spell);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           spell);
   }
   mutable size_t calls = 0;
   mutable HitData last;
