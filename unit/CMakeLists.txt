@@ -166,6 +166,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS speed-mult-handler-patch-test)
   add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
 
+  # A body out of sight makes no footstep (Thornswood #9533).
+  add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
+  target_include_directories(footfalls-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS footfalls-test)
+  add_test(NAME footfalls COMMAND footfalls-test)
+
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.
   add_executable(private-ledger-test "${CMAKE_SOURCE_DIR}/misc/tests/private_ledger_test.cpp")
