@@ -1,6 +1,8 @@
 #pragma once
 #include "ActorValue.h"
+#include "CTDA.h"
 #include "RecordHeader.h"
+#include <vector>
 
 #pragma pack(push, 1)
 
@@ -112,6 +114,14 @@ public:
     // Odin's Ondusi's Opening and Unhinging open a lock through the Activate
     // entry of the perk their effect gives.
     uint32_t perkToApply = 0;
+    // Thornswood #9889: what carries the effect to its target (DATA at
+    // 0x48), by the plugin's own form id, or 0.
+    uint32_t projectile = 0;
+    // THORNSWOOD (Thornswood #9889). The effect's own conditions, asked of
+    // whoever it lands on besides those its spell lists beside it. False in
+    // validConditions: one of them is too short to read.
+    std::vector<ConditionRecord> conditions;
+    bool validConditions = true;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

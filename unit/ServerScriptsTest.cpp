@@ -4,11 +4,15 @@
 
 #include "GameClock.h"
 #include "GlobalVariables.h"
+#include "HitMessage.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
+#include "PerkEntryPoints.h"
 #include "Quests.h"
+#include "SpellCastMessage.h"
 #include "database_drivers/FileDatabase.h"
+#include "formulas/TES5DamageFormula.h"
 #include "libespm/QUST.h"
 #include "save_storages/AsyncSaveStorage.h"
 #include "script_objects/MpFormGameObject.h"
@@ -1425,4 +1429,335 @@ TEST_CASE("A script the storage lacks is said once per name, not on every "
     server.World().FirstAskForMissingScript("ThornswoodNotAScript"));
   WorldState another;
   REQUIRE(another.FirstAskForMissingScript("CritterSpawn"));
+}
+
+// THORNSWOOD (Thornswood #9889). An effect whose own script places a creature
+// names none in its record: Odin's Simulacrum and Exhume Wolf, Dawnguard's
+// werewolf howl. Every client blocks script events, so nobody's game placed
+// it, and the server started an effect's scripts for food and potions only.
+namespace server_scripts_test {
+
+// A spell of Skyrim.esm cast at somebody, whose one effect is a script and
+// asks no conditions: MGAppBSpell02 (fire and forget, aimed, an hour long).
+constexpr uint32_t kScriptedSpell = 0x106b10;
+constexpr uint32_t kScriptedEffect = 0x106b11;
+constexpr const char* kScriptedEffectScript = "MGRAppBSpell2EffectScript";
+constexpr uint32_t kLeveledBandit = 0x3decb; // LvlBanditMelee1H
+
+// What Odin's ODN_IllusorySimulacrum_Script does, function by function.
+std::shared_ptr<MemoryScriptStorage> SimulacrumScripts(
+  std::vector<PexInstruction> extra = {})
+{
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  std::vector<PexInstruction> start = {
+    Report("start", Id("akTarget")),
+    CallMethod("GetBaseObject", "akTarget", "base"),
+    CallMethod("PlaceActorAtMe", "akTarget", "::ghost_var",
+               { Id("base"), Int(0), PexValue{} }),
+    CallMethod("SetGhost", "::ghost_var", "::NoneVar", { Int(1) }),
+    CallMethod("SetPlayerTeammate", "::ghost_var", "::NoneVar",
+               { Int(1), Int(0) }),
+    CallMethod("IsHostileToActor", "akTarget", "hostile", { Id("akCaster") }),
+    Report("hostile", Id("hostile")),
+    CallMethod("StartCombat", "::ghost_var", "::NoneVar", { Id("akTarget") }),
+    CallMethod("StartCombat", "akTarget", "::NoneVar", { Id("akCaster") }),
+    Report("ghost", Id("::ghost_var")),
+  };
+  start.insert(start.end(), extra.begin(), extra.end());
+  scripts->Put(
+    kScriptedEffectScript,
+    PexBuilder(kScriptedEffectScript, "ActiveMagicEffect")
+      .Variable("::ghost_var", "ObjectReference")
+      .Function({ "OnEffectStart",
+                  { { "akTarget", "Actor" }, { "akCaster", "Actor" } },
+                  { { "base", "Form" }, { "hostile", "Bool" } },
+                  start })
+      .Function(
+        { "OnEffectFinish",
+          { { "akTarget", "Actor" }, { "akCaster", "Actor" } },
+          { { "moving", "Bool" } },
+          { CallMethod("IsInKillmove", "akCaster", "moving"),
+            Report("finish", Id("moving")),
+            CallMethod("Delete", "::ghost_var", "::NoneVar") } })
+      .Build());
+  return scripts;
+}
+
+// Stands in for the gamemode, which makes the creature the server's to run.
+class PlacedActorListener : public FakeListener
+{
+public:
+  explicit PlacedActorListener(WorldState& worldState_)
+    : worldState(worldState_)
+  {
+  }
+
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    if (std::string(event.GetName()) == "onEffectPlacedActor") {
+      heard.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
+      worldState.GetFormAt<MpActor>(heard.back().at(0).get<uint32_t>())
+        .SetServerControlled(true);
+    }
+    return true;
+  }
+
+  std::vector<nlohmann::json> heard;
+
+private:
+  WorldState& worldState;
+};
+
+// A person with the scripted spell in the right hand, on user 0, and a
+// bandit the server runs beside them.
+struct SpellFight : Server
+{
+  std::shared_ptr<PlacedActorListener> listener =
+    std::make_shared<PlacedActorListener>(partOne->worldState);
+  MpActor* caster = nullptr;
+  MpActor* bandit = nullptr;
+
+  explicit SpellFight(const std::shared_ptr<MemoryScriptStorage>& scripts)
+    : Server(scripts)
+  {
+    AttachSkyrimFiles(*partOne);
+    partOne->SetDamageFormula(std::make_unique<TES5DamageFormula>());
+    partOne->AddListener(listener);
+    DoConnect(*partOne, 0);
+    partOne->CreateActor(0xff000001, { 0.f, 0.f, 0.f }, 0.f, 0x3c);
+    caster = &World().GetFormAt<MpActor>(0xff000001);
+    GiveStoredAppearance(*caster, NordAppearance());
+    partOne->SetUserActor(0, 0xff000001);
+    caster->AddSpell(kScriptedSpell);
+    Equipment eq = caster->GetEquipment();
+    eq.rightSpell = kScriptedSpell;
+    caster->SetEquipment(eq);
+    bandit = &AddBandit(0xff000002);
+  }
+
+  MpActor& AddBandit(uint32_t formId)
+  {
+    World().AddForm(std::make_unique<MpActor>(
+                      LocationalData{ { 50.f, 0.f, 0.f }, NiPoint3(),
+                                      caster->GetCellOrWorld() },
+                      FormCallbacks::DoNothing(), kLeveledBandit),
+                    formId);
+    auto& res = World().GetFormAt<MpActor>(formId);
+    res.SetServerControlled(true);
+    return res;
+  }
+
+  void Cast()
+  {
+    SpellCastMessage cast;
+    cast.data.caster = 0x14;
+    cast.data.target = 0;
+    cast.data.spell = kScriptedSpell;
+    cast.data.castingSource = 1;
+    RawMessageData raw;
+    raw.userId = 0;
+    partOne->GetActionListener().OnSpellCast(raw, cast);
+  }
+
+  void HitWithSpell(uint32_t targetId)
+  {
+    HitMessage hit;
+    hit.data.aggressor = 0x14;
+    hit.data.target = targetId;
+    hit.data.source = kScriptedSpell;
+    RawMessageData raw;
+    raw.userId = 0;
+    partOne->GetActionListener().OnHit(raw, hit);
+  }
+};
+
+}
+
+TEST_CASE("A spell that lands starts its effect's script on the server, and "
+          "the gamemode hears what it placed",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& world = fight.World();
+
+  // The caster's effect is hostile: the one it lands on is in a fight with
+  // them, as IsHostileToActor answers.
+  fight.bandit->RecordServerCombatTarget(fight.caster->GetFormId());
+  fight.Cast();
+  REQUIRE(fight.Reported("start").empty());
+  fight.HitWithSpell(fight.bandit->GetFormId());
+
+  REQUIRE(FormIdOf(fight.Reported("start").at(0)) ==
+          fight.bandit->GetFormId());
+  REQUIRE(static_cast<bool>(fight.Reported("hostile").at(0)));
+  const uint32_t ghostId = FormIdOf(fight.Reported("ghost").at(0));
+  auto& ghost = world.GetFormAt<MpActor>(ghostId);
+  REQUIRE(fight.listener->heard ==
+          std::vector<nlohmann::json>{ { ghostId, fight.caster->GetFormId(),
+                                         fight.bandit->GetFormId(),
+                                         kScriptedEffect, 3600.f } });
+
+  // The copy is of the very bandit it was cast at.
+  REQUIRE(ghost.GetBaseId() == kLeveledBandit);
+  REQUIRE_FALSE(ghost.GetTemplateChain().empty());
+  REQUIRE(ghost.GetTemplateChain() == fight.bandit->GetTemplateChain());
+  REQUIRE(ghost.GetServerCombatTarget() == fight.bandit->GetFormId());
+
+  // Nothing hurts a ghost.
+  REQUIRE(ghost.IsGhost());
+  ActorValues hurt = ghost.GetActorValues();
+  hurt.healthPercentage = 0.f;
+  ghost.NetSetPercentages(
+    hurt, fight.bandit,
+    std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  REQUIRE(ghost.GetActorValues().healthPercentage == 1.f);
+  REQUIRE_FALSE(ghost.IsDead());
+
+  // One cast lands once on an actor.
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").size() == 1);
+  // An area spell lands on each it reaches.
+  auto& second = fight.AddBandit(0xff000003);
+  fight.HitWithSpell(second.GetFormId());
+  REQUIRE(fight.Reported("start").size() == 2);
+  // And the next cast lands on the first again.
+  fight.Cast();
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").size() == 3);
+
+  // The target's death ends its effects, which takes both copies away; the
+  // other bandit's stays.
+  auto& effects = world.GetMagicEffectScripts();
+  REQUIRE(effects.EffectsOn(fight.bandit->GetFormId()).size() == 2);
+  fight.bandit->Kill(fight.caster);
+  REQUIRE(fight.Reported("finish").size() == 2);
+  REQUIRE_FALSE(static_cast<bool>(fight.Reported("finish").at(0)));
+  REQUIRE(effects.EffectsOn(fight.bandit->GetFormId()).empty());
+  REQUIRE(effects.EffectsOn(second.GetFormId()).size() == 1);
+  const auto gone = world.LookupFormById(ghostId);
+  REQUIRE((!gone || gone->AsObjectReference()->IsDeleted()));
+
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A hit with a spell nobody cast starts no script",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").empty());
+  REQUIRE(fight.listener->heard.empty());
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("An effect whose script calls what the server lacks does not start "
+          "by half when its spell lands",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts(
+    { CallMethod("ThornswoodNoSuchNative", "akTarget", "::NoneVar") }));
+  auto& effects = fight.World().GetMagicEffectScripts();
+  REQUIRE_FALSE(effects.CanRunWhole(kScriptedEffect));
+  fight.Cast();
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").empty());
+  REQUIRE(fight.listener->heard.empty());
+  DoDisconnect(*fight.partOne, 0);
+
+  // An effect without a script has nothing to run.
+  REQUIRE_FALSE(effects.CanRunWhole(0x13cab)); // FireDamageFFAimed
+  SpellFight whole(SimulacrumScripts());
+  REQUIRE(whole.World().GetMagicEffectScripts().CanRunWhole(kScriptedEffect));
+  DoDisconnect(*whole.partOne, 0);
+}
+
+TEST_CASE("PlaceActorAtMe makes no copy of a person", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& other = fight.AddPerson(*fight.caster, 0xff000004);
+  fight.Cast();
+  fight.HitWithSpell(other.GetFormId());
+  REQUIRE(fight.Reported("start").size() == 1);
+  REQUIRE(FormIdOf(fight.Reported("ghost").at(0)) == 0);
+  REQUIRE(fight.listener->heard.empty());
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A cast lands until its projectile has flown its range, or until "
+          "the spell is cast again",
+          "[SpellLanding]")
+{
+  using namespace std::chrono_literals;
+  MpActor actor(LocationalData(), FormCallbacks::DoNothing());
+  const auto start = std::chrono::system_clock::time_point{ 1000s };
+  constexpr uint32_t kSpell = 0x100, kOther = 0x101, kA = 1, kB = 2;
+
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kA, start));
+  actor.RecordSpellInFlight(kSpell, 1.f, start + 5s, start);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kOther, kA, start));
+
+  // Two in the air: each lands once on an actor, the oldest first.
+  actor.RecordSpellInFlight(kSpell, 2.f, start + 6s, start + 1s);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 2s) == 1.f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kB, start + 2s) == 1.f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 2s) == 2.f);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kA, start + 2s));
+
+  // The first has flown its range; the newest still lands, however late the
+  // hit is told.
+  REQUIRE(actor.TakeSpellLanding(kSpell, kB, start + 60s) == 2.f);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kB, start + 60s));
+}
+
+TEST_CASE("An effect lands on whoever its conditions and its level allow",
+          "[SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& world = fight.World();
+  const auto lookup =
+    world.GetEspm().GetBrowser().LookupById(kScriptedEffect);
+  auto holds = [&](std::vector<espm::ConditionRecord> conditions,
+                   std::vector<uint32_t> landed = {}) {
+    return PerkEntryPoints::LandingConditionsHold(
+      *fight.caster, *fight.bandit, lookup, kScriptedEffect, conditions,
+      landed);
+  };
+  constexpr uint32_t kActorTypeUndead = 0x13796, kMagicInfluence = 0x78098;
+
+  // Simulacrum's: not a summon, not undead, not essential, and the keyword
+  // of the effect that tried the level before it.
+  REQUIRE(holds({}));
+  REQUIRE(holds({ LogCondition(700, 0x00, 0.f, 0),
+                  LogCondition(560, 0x00, 0.f, kActorTypeUndead),
+                  LogCondition(715, 0x00, 0.f, 0),
+                  LogCondition(354, 0x00, 0.f, 0) }));
+  const auto tested = LogCondition(699, 0x00, 1.f, kMagicInfluence);
+  REQUIRE_FALSE(holds({ tested }));
+  REQUIRE(holds({ tested }, { kMagicInfluence }));
+  REQUIRE_FALSE(holds({ LogCondition(46, 0x00, 1.f, 0) })); // GetDead
+
+  // A summon is commanded.
+  fight.bandit->SetPropertyValueDump("thornswoodNpcSummon",
+                                     R"({"caster":4278190081})", false,
+                                     false);
+  REQUIRE_FALSE(holds({ LogCondition(700, 0x00, 0.f, 0) }));
+
+  // A condition the server has no answer to lands nothing.
+  REQUIRE_FALSE(holds({ LogCondition(18, 0x00, 0.f, 0) })); // GetCurrentTime
+
+  // EncWolf's record says level 2, and a person is level 1.
+  REQUIRE(PerkEntryPoints::LevelOf(*fight.caster) == 1u);
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ fight.caster->GetPos(), NiPoint3(),
+                                  fight.caster->GetCellOrWorld() },
+                  FormCallbacks::DoNothing(), 0x23abe),
+                0xff000005);
+  REQUIRE(PerkEntryPoints::LevelOf(world.GetFormAt<MpActor>(0xff000005)) ==
+          2u);
+  DoDisconnect(*fight.partOne, 0);
 }

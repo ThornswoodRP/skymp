@@ -1,7 +1,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
+class ActiveMagicEffectGameObject;
 class MpForm;
 class MpActor;
 class WorldState;
@@ -35,4 +37,12 @@ public:
                                       const VarValue* arguments,
                                       size_t argumentsCount, int32_t stackId,
                                       MpActor* eventActor) = 0;
+
+  // THORNSWOOD (Thornswood #9889). The magic effect whose script this stack
+  // runs, or none. Set as its event is sent, so it holds for the whole
+  // stack, a wait in the middle included.
+  virtual void SetRunningEffect(
+    int32_t stackId, std::weak_ptr<ActiveMagicEffectGameObject> effect) = 0;
+  virtual std::shared_ptr<ActiveMagicEffectGameObject> FindRunningEffect(
+    int32_t stackId) const = 0;
 };

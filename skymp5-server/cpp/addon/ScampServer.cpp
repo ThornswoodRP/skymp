@@ -2805,7 +2805,9 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("rot", vector(actor.GetAngle()));
     result.Set("cellOrWorld", actor.GetCellOrWorld().ToFormId(world.espmFiles));
     result.Set("isDead", actor.IsDead());
-    result.Set("isDisabled", actor.IsDisabled());
+    // Thornswood #9889: one a script deleted is out of the world too, and
+    // stays in memory until the gamemode destroys it.
+    result.Set("isDisabled", actor.IsDisabled() || actor.IsDeleted());
     result.Set("isHuman", actor.IsCreatedAsPlayer() || actor.GetProfileId() >= 0);
     result.Set("isConnected", actor.GetUserId() != Networking::InvalidUserId);
     result.Set("isServerControlled", actor.IsServerControlled());

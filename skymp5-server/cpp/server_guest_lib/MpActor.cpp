@@ -147,6 +147,17 @@ struct MpActor::Impl
   // THORNSWOOD (Thornswood #9672). See GiveSpellPerk: perk, and until when.
   std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
     spellPerks;
+  // THORNSWOOD (Thornswood #9889). See RecordSpellInFlight, oldest first.
+  struct SpellInFlight
+  {
+    uint32_t spellId = 0;
+    float durationMult = 1.f;
+    std::chrono::system_clock::time_point flightEnds{};
+    std::vector<uint32_t> landedOn;
+  };
+  std::vector<SpellInFlight> spellsInFlight;
+  // THORNSWOOD (Thornswood #9889). See SetGhost.
+  bool ghost = false;
 
   // THORNSWOOD. See NumberTeleportForOwnClient. 0: nothing outstanding.
   uint32_t newestTeleportSeq = 0;
@@ -366,6 +377,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
   pImpl->selfHealing = {};
   pImpl->boundWeapons = {};
   pImpl->spellPerks.clear();
+  pImpl->spellsInFlight.clear();
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -1457,6 +1469,48 @@ std::vector<uint32_t> MpActor::GetSpellPerks(
   return held;
 }
 
+void MpActor::RecordSpellInFlight(
+  uint32_t spellId, float durationMult,
+  std::chrono::system_clock::time_point flightEnds,
+  std::chrono::system_clock::time_point now)
+{
+  auto& casts = pImpl->spellsInFlight;
+  std::erase_if(casts, [&](const auto& cast) {
+    return cast.spellId == spellId && now >= cast.flightEnds;
+  });
+  casts.push_back({ spellId, durationMult, flightEnds, {} });
+}
+
+std::optional<float> MpActor::TakeSpellLanding(
+  uint32_t spellId, uint32_t targetId,
+  std::chrono::system_clock::time_point now)
+{
+  auto& casts = pImpl->spellsInFlight;
+  const auto newest = std::find_if(
+    casts.rbegin(), casts.rend(),
+    [&](const auto& cast) { return cast.spellId == spellId; });
+  for (auto& cast : casts) {
+    if (cast.spellId == spellId &&
+        (now < cast.flightEnds || &cast == &*newest) &&
+        std::find(cast.landedOn.begin(), cast.landedOn.end(), targetId) ==
+          cast.landedOn.end()) {
+      cast.landedOn.push_back(targetId);
+      return cast.durationMult;
+    }
+  }
+  return std::nullopt;
+}
+
+void MpActor::SetGhost(bool ghost)
+{
+  pImpl->ghost = ghost;
+}
+
+bool MpActor::IsGhost() const noexcept
+{
+  return pImpl->ghost;
+}
+
 void MpActor::SetEquipment(const Equipment& newEquipment)
 {
   if (auto* world = GetParent()) {
@@ -2019,7 +2073,7 @@ void MpActor::SetPercentage(espm::ActorValue av, float percentage)
   // Thornswood #1626. The actor's own machine reported this zero, so a death
   // the gamemode refuses is answered with the health it kept.
   bool tellKeptHealth = false;
-  if (av == espm::ActorValue::Health && IsGodMode() &&
+  if (av == espm::ActorValue::Health && (IsGodMode() || IsGhost()) &&
       percentage < ChangeForm().actorValues.healthPercentage) {
     percentage = ChangeForm().actorValues.healthPercentage;
     tellKeptHealth = true;
@@ -2074,7 +2128,7 @@ void MpActor::SetPercentages(const ActorValues& requestedActorValues,
     return;
   }
   ActorValues actorValues = requestedActorValues;
-  if (IsGodMode())
+  if (IsGodMode() || IsGhost())
     actorValues.healthPercentage = std::max(
       actorValues.healthPercentage, ChangeForm().actorValues.healthPercentage);
   if (actorValues.healthPercentage <= 0.f) {
@@ -2155,7 +2209,7 @@ void MpActor::NetSetPercentages(
   if (aggressor && keepAggressor.get() != aggressor) return;
   const auto aggressorRuntime = aggressor ? aggressor->GetRuntimeIdentity() : 0;
   ActorValues actorValues = requestedActorValues;
-  if (IsGodMode())
+  if (IsGodMode() || IsGhost())
     actorValues.healthPercentage = std::max(
       actorValues.healthPercentage, ChangeForm().actorValues.healthPercentage);
   // Thornswood #1626. A write that would kill asks the gamemode first, before
@@ -2528,6 +2582,17 @@ espm::ObjectBounds MpActor::GetBounds() const
 const std::vector<FormDesc>& MpActor::GetTemplateChain() const
 {
   return ChangeForm().templateChain;
+}
+
+void MpActor::SetTemplateChain(const std::vector<FormDesc>& templateChain)
+{
+  if (GetParent()) {
+    throw std::runtime_error(
+      "SetTemplateChain requires an actor no world has yet");
+  }
+  EditChangeForm([&](MpChangeForm& changeForm) {
+    changeForm.templateChain = templateChain;
+  });
 }
 
 bool MpActor::IsCreatedAsPlayer() const
@@ -3031,6 +3096,9 @@ void MpActor::Kill(MpActor* killer, bool shouldTeleport)
                         staminaPercentageBeforeDeath);
   deathEvent.Fire(GetParent());
 
+  if (HasRuntimeIdentity(runtimeIdentity)) {
+    GetParent()->GetMagicEffectScripts().EndOnDeath(GetFormId());
+  }
   if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
 }
 
@@ -3396,6 +3464,9 @@ void MpActor::SetIsDead(bool isDead)
                             staminaPercentageBeforeDeath);
       deathEvent.Fire(GetParent());
 
+      if (HasRuntimeIdentity(runtimeIdentity)) {
+        GetParent()->GetMagicEffectScripts().EndOnDeath(formId);
+      }
       if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
 
       spdlog::trace("MpActor::SetIsDead {:x} - actor is now dead",

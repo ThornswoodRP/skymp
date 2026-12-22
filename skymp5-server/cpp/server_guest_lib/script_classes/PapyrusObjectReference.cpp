@@ -4,10 +4,12 @@
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
 #include "LocationalData.h"
+#include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "MpObjectReference.h"
 #include "SpSnippetFunctionGen.h"
 #include "WorldState.h"
+#include "gamemode_events/EffectPlacedActorEvent.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
 #include <TimeUtils.h>
@@ -487,10 +489,17 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
 
   std::unique_ptr<MpObjectReference> newRefr;
 
-  if (akFormToPlace.rec->GetType() == "NPC_") {
+  const bool placesActor = akFormToPlace.rec->GetType() == "NPC_";
+  if (placesActor) {
     auto actor = new MpActor(locationalData, callbacks, baseId);
     newRefr.reset(actor);
     actor->SetSpawnPoint(locationalData);
+    // Thornswood #9889: a copy of a leveled NPC is the NPC it became, not a
+    // new draw from its list.
+    if (const auto selfActor = selfRefr->AsActor();
+        selfActor && selfActor->GetBaseId() == baseId) {
+      actor->SetTemplateChain(selfActor->GetTemplateChain());
+    }
   } else {
     newRefr.reset(
       new MpObjectReference(locationalData, callbacks, baseId, type));
@@ -504,12 +513,73 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   if (beforeShown) {
     beforeShown(refr);
   }
+  // Thornswood #9889: an actor an effect's script places is that effect's,
+  // and the gamemode gives it to whoever cast it before anybody sees it.
+  if (const auto effect =
+        placesActor && compatibilityPolicy && self.HasMetaStackId()
+        ? compatibilityPolicy->FindRunningEffect(self.GetMetaStackId())
+        : nullptr) {
+    EffectPlacedActorEvent(newRefrId, effect->GetCasterId(),
+                           effect->GetTargetId(), effect->GetBaseEffectId(),
+                           effect->GetDuration())
+      .Fire(worldState);
+    if (worldState->LookupFormById(newRefrId).get() != &refr) {
+      return VarValue::None(); // A listener took it out of the world.
+    }
+  }
   refr.ForceSubscriptionsUpdate();
 
   if (abInitiallyDisabled) {
     refr.Disable();
   }
   return VarValue(std::make_shared<MpFormGameObject>(&refr));
+}
+
+VarValue PapyrusObjectReference::PlaceActorAtMe(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("PlaceActorAtMe requires at least one argument");
+  }
+  // The level (arguments[1]) says how hard an NPC a leveled base may draw
+  // for its zone. The server draws a base's NPC one way for every actor
+  // (MpActor::EnsureTemplateChainEvaluated), so neither is read.
+  constexpr uint32_t kPersonBase = 0x7;
+  const auto base = GetRecordPtr(arguments[0]);
+  const uint32_t baseId = base.rec ? base.ToGlobalId(base.rec->GetId()) : 0;
+  if (!base.rec || base.rec->GetType() != "NPC_" || baseId <= kPersonBase) {
+    const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+    spdlog::warn("PapyrusObjectReference::PlaceActorAtMe - placed nothing at "
+                 "{:#x}: {:#x} is {}",
+                 selfRefr ? selfRefr->GetFormId() : 0, baseId,
+                 base.rec && baseId && baseId <= kPersonBase
+                   ? "a person, and the server makes no copy of one"
+                   : "no NPC");
+    return VarValue::None();
+  }
+  return PlaceAtMe(
+    self, { arguments[0], VarValue(1), VarValue(false), VarValue(false) });
+}
+
+VarValue PapyrusObjectReference::GetAngleX(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().x : 0.f);
+}
+
+VarValue PapyrusObjectReference::GetAngleY(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().y : 0.f);
+}
+
+VarValue PapyrusObjectReference::GetAngleZ(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().z : 0.f);
 }
 
 VarValue PapyrusObjectReference::SetAngle(
@@ -1114,6 +1184,8 @@ VarValue PapyrusObjectReference::GetTotalItemWeight(
 void PapyrusObjectReference::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
+  compatibilityPolicy = policy;
+
   AddMethod(vm, "IsHarvested", &PapyrusObjectReference::IsHarvested);
   AddMethod(vm, "IsDisabled", &PapyrusObjectReference::IsDisabled);
   AddMethod(vm, "IsEnabled", &PapyrusObjectReference::IsEnabled);
@@ -1129,6 +1201,10 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetAnimationVariableBool",
             &PapyrusObjectReference::GetAnimationVariableBool);
   AddMethod(vm, "PlaceAtMe", &PapyrusObjectReference::PlaceAtMe);
+  AddMethod(vm, "PlaceActorAtMe", &PapyrusObjectReference::PlaceActorAtMe);
+  AddMethod(vm, "GetAngleX", &PapyrusObjectReference::GetAngleX);
+  AddMethod(vm, "GetAngleY", &PapyrusObjectReference::GetAngleY);
+  AddMethod(vm, "GetAngleZ", &PapyrusObjectReference::GetAngleZ);
   AddMethod(vm, "SetAngle", &PapyrusObjectReference::SetAngle);
   AddMethod(vm, "Enable", &PapyrusObjectReference::Enable);
   AddMethod(vm, "Disable", &PapyrusObjectReference::Disable);

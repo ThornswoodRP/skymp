@@ -29,10 +29,22 @@ MGEF::Data MGEF::GetData(
         result.data.resistValue = ActorValue(
           *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
                                                                        0x10));
+        if (size >= 0x4C) {
+          std::memcpy(&result.projectile, data + 0x48,
+                      sizeof(result.projectile));
+        }
         if (size >= 0x8C) {
           std::memcpy(&result.perkToApply, data + 0x88,
                       sizeof(result.perkToApply));
         }
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        if (size < sizeof(CTDA)) {
+          result.validConditions = false;
+          return;
+        }
+        ConditionRecord condition;
+        std::memcpy(&condition.ctda, data, sizeof(CTDA));
+        result.conditions.push_back(std::move(condition));
       }
     },
     compressedFieldsCache);

@@ -19,6 +19,27 @@ void HeuristicPolicy::SetDefaultActor(int32_t stackId, MpActor* newActor)
   stackInfo[stackId].ac = newActor;
 }
 
+void HeuristicPolicy::SetRunningEffect(
+  int32_t stackId, std::weak_ptr<ActiveMagicEffectGameObject> effect)
+{
+  if (stackId < 0) {
+    throw std::runtime_error("Invalid stackId was passed to SetRunningEffect");
+  }
+  if (stackInfo.size() <= static_cast<size_t>(stackId)) {
+    stackInfo.resize(stackId + 1);
+  }
+  stackInfo[stackId].effect = std::move(effect);
+}
+
+std::shared_ptr<ActiveMagicEffectGameObject>
+HeuristicPolicy::FindRunningEffect(int32_t stackId) const
+{
+  if (stackId < 0 || static_cast<size_t>(stackId) >= stackInfo.size()) {
+    return nullptr;
+  }
+  return stackInfo[stackId].effect.lock();
+}
+
 MpActor* HeuristicPolicy::GetDefaultActor(const char* className,
                                           const char* funcName,
                                           int32_t stackId) const
@@ -88,5 +109,6 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
   if (stackInfo.size() <= stackId) {
     stackInfo.resize(stackId + 1);
   }
-  stackInfo[stackId] = { actor, eventName };
+  // A new event on this stack is no effect's until SetRunningEffect says so.
+  stackInfo[stackId] = { actor, eventName, {} };
 }

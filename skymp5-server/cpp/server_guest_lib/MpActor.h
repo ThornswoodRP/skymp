@@ -170,6 +170,10 @@ public:
   bool IsWeaponDrawn() const;
   espm::ObjectBounds GetBounds() const;
   const std::vector<FormDesc>& GetTemplateChain() const;
+  // THORNSWOOD (Thornswood #9889). The NPC of a leveled base another actor
+  // of that base became, for a copy of it. Before the actor joins a world:
+  // what it wears and its values are read through the chain as it joins.
+  void SetTemplateChain(const std::vector<FormDesc>& templateChain);
   bool IsCreatedAsPlayer() const;
   const ActorValues& GetActorValues() const;
   const ActiveMagicEffectsMap& GetActiveMagicEffects() const;
@@ -209,6 +213,28 @@ public:
                      std::chrono::system_clock::time_point until);
   [[nodiscard]] std::vector<uint32_t> GetSpellPerks(
     std::chrono::system_clock::time_point now) const;
+
+  // THORNSWOOD (Thornswood #9889). A spell this actor cast, checked by the
+  // server (ActionListener::OnSpellCast), whose effects the server starts on
+  // whoever it hits. A hit is the client's word; TakeSpellLanding holds it to
+  // a cast: each cast lands once on an actor, the oldest first, and gives how
+  // many times their usual time its effects hold. A cast lands until
+  // flightEnds, when its projectile has flown its whole range, or until the
+  // spell is cast again when that is later. Nothing: no cast of the spell is
+  // left that has not landed on that actor.
+  void RecordSpellInFlight(
+    uint32_t spellId, float durationMult,
+    std::chrono::system_clock::time_point flightEnds,
+    std::chrono::system_clock::time_point now);
+  [[nodiscard]] std::optional<float> TakeSpellLanding(
+    uint32_t spellId, uint32_t targetId,
+    std::chrono::system_clock::time_point now);
+
+  // THORNSWOOD (Thornswood #9889). Actor.SetGhost: nothing hurts a ghost,
+  // and it can hurt others. It lasts as long as this actor is in the world's
+  // memory, as the effect that makes one does.
+  void SetGhost(bool ghost);
+  [[nodiscard]] bool IsGhost() const noexcept;
 
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);

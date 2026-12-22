@@ -751,11 +751,86 @@ VarValue PapyrusActor::GetNthSpell(VarValue self,
   return VarValue(std::make_shared<EspmGameObject>(lookupRes));
 }
 
+VarValue PapyrusActor::Kill(VarValue self,
+                            const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  if (actor && !actor->IsDead()) {
+    actor->Kill(arguments.empty() ? nullptr
+                                  : GetFormPtr<MpActor>(arguments[0]));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::SetGhost(VarValue self,
+                                const std::vector<VarValue>& arguments)
+{
+  if (auto actor = GetFormPtr<MpActor>(self)) {
+    actor->SetGhost(arguments.empty() ||
+                    static_cast<bool>(arguments[0].CastToBool()));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::IsGhost(VarValue self,
+                               const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  return VarValue(actor && actor->IsGhost());
+}
+
+VarValue PapyrusActor::SetPlayerTeammate(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  // The one person of the game a teammate stands by. A server has many, so
+  // whose creature this is comes from the effect that placed it
+  // (EffectPlacedActorEvent), and there is nothing to keep here.
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::IsHostileToActor(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  // An actor the server runs is hostile to whoever it fights.
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto other =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  return VarValue(actor && other &&
+                  actor->GetServerCombatTarget() == other->GetFormId());
+}
+
+VarValue PapyrusActor::StartCombat(VarValue self,
+                                   const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto target =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  if (actor && target) {
+    actor->RecordServerCombatTarget(target->GetFormId());
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::IsInKillmove(VarValue self,
+                                    const std::vector<VarValue>& arguments)
+{
+  // A killmove on the server is one message with the blow that kills
+  // (MpActor::Kill): no actor is ever in one.
+  return VarValue(false);
+}
+
 void PapyrusActor::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
   compatibilityPolicy = policy;
 
+  AddMethod(vm, "Kill", &PapyrusActor::Kill);
+  AddMethod(vm, "SetGhost", &PapyrusActor::SetGhost);
+  AddMethod(vm, "IsGhost", &PapyrusActor::IsGhost);
+  AddMethod(vm, "SetPlayerTeammate", &PapyrusActor::SetPlayerTeammate);
+  AddMethod(vm, "IsHostileToActor", &PapyrusActor::IsHostileToActor);
+  AddMethod(vm, "StartCombat", &PapyrusActor::StartCombat);
+  AddMethod(vm, "IsInKillmove", &PapyrusActor::IsInKillmove);
   AddMethod(vm, "IsWeaponDrawn", &PapyrusActor::IsWeaponDrawn);
   AddMethod(vm, "DrawWeapon", &PapyrusActor::DrawWeapon);
   AddMethod(vm, "UnequipAll", &PapyrusActor::UnequipAll);

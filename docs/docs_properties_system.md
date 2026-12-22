@@ -24,6 +24,7 @@ These properties can be modified by a script with `mp.set`.
 
 These properties can NOT be modified by a script with `mp.set`.
 
+- isDeleted (whether a script deleted the reference; it is off the grid, and in memory until `mp.destroyActor`)
 - type (`"MpActor"/"MpObjectReference"`)
 - baseDesc (`"12eb7:Skyrim.esm"`)
 - formDesc (`"0"`, `"1"`, `"14:Skyrim.esm"`)

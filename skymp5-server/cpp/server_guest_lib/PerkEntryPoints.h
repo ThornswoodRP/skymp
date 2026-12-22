@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -110,6 +111,12 @@ struct Subject
   uint32_t weaponId = 0;
   uint32_t effectId = 0;
   const MpObjectReference* reference = nullptr;
+
+  // Thornswood #9889: for a spell's effect landing on actor. Who cast it,
+  // the "Target" its conditions can run on, and the keywords of this cast's
+  // effects that already landed on actor, which HasMagicEffectKeyword reads.
+  const MpActor* caster = nullptr;
+  const std::vector<uint32_t>* landedKeywords = nullptr;
 };
 
 // value after the effects on entryPoint of every perk owner holds. tabs are
@@ -140,5 +147,24 @@ bool ActivateEntryHolds(const MpActor& owner, uint32_t perkId,
 bool SelfEffectConditionsHold(
   const MpActor& caster, const espm::LookupResult& spell,
   const std::vector<espm::ConditionRecord>& conditions);
+
+// Thornswood #9889. Whether the conditions of a spell's effect hold as the
+// spell caster cast lands on target. conditionsOf is the record that lists
+// them: the spell, or the magic effect, which has conditions of its own.
+// landedKeywords are the keywords of this cast's effects that landed on
+// target before this one: Odin's Simulacrum first lands an effect that
+// tries the target's level, and copies the target only when that one holds.
+// A condition the server cannot answer keeps the effect from landing, and
+// the log says which effect and why, once.
+bool LandingConditionsHold(
+  const MpActor& caster, const MpActor& target,
+  const espm::LookupResult& conditionsOf, uint32_t effectId,
+  const std::vector<espm::ConditionRecord>& conditions,
+  const std::vector<uint32_t>& landedKeywords);
+
+// The actor's level: a person's is 1, an NPC's its record's, and one whose
+// record multiplies the person's level is that, inside the record's range.
+// Nothing for an actor whose record does not read.
+std::optional<uint32_t> LevelOf(const MpActor& actor);
 
 }

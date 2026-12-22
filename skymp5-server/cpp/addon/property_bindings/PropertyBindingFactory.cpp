@@ -15,6 +15,7 @@
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
+#include "IsDeletedBinding.h"
 #include "IsDisabledBinding.h"
 #include "IsGodModeBinding.h"
 #include "IsHarvestedBinding.h"
@@ -60,6 +61,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["isDead"] = std::make_shared<IsDeadBinding>();
   result["isGodMode"] = std::make_shared<IsGodModeBinding>();
   result["isDisabled"] = std::make_shared<IsDisabledBinding>();
+  result["isDeleted"] = std::make_shared<IsDeletedBinding>();
   result["isHarvested"] = std::make_shared<IsHarvestedBinding>();
   result["isOnline"] = std::make_shared<IsOnlineBinding>();
   result["isOpen"] = std::make_shared<IsOpenBinding>();

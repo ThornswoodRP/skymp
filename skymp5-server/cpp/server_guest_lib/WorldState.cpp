@@ -1811,10 +1811,17 @@ void WorldState::SendScriptObjectEvent(
   const std::shared_ptr<IGameObject>& object, const char* eventName,
   const std::vector<VarValue>& arguments, MpForm* form, MpActor* eventActor)
 {
+  const auto effect =
+    std::dynamic_pointer_cast<ActiveMagicEffectGameObject>(object);
   VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
-    pImpl->policy->BeforeSendPapyrusEvent(
-      form, eventName, arguments.data(), arguments.size(),
-      stackData.stackIdHolder.GetStackId(), eventActor);
+    const auto stackId = stackData.stackIdHolder.GetStackId();
+    pImpl->policy->BeforeSendPapyrusEvent(form, eventName, arguments.data(),
+                                          arguments.size(), stackId,
+                                          eventActor);
+    // Thornswood #9889: what the effect's script places is that effect's.
+    if (effect) {
+      pImpl->policy->SetRunningEffect(stackId, effect);
+    }
   };
   GetPapyrusVm().SendEvent(object, eventName, arguments, onEnter);
 }
@@ -1828,6 +1835,7 @@ VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
   std::shared_ptr<StackData> stackData(new StackData{ StackIdHolder{ vm } });
   pImpl->policy->SetDefaultActor(stackData->stackIdHolder.GetStackId(),
                                  actor);
+  pImpl->policy->SetRunningEffect(stackData->stackIdHolder.GetStackId(), {});
   return vm.CallMethod(object, methodName, arguments, stackData);
 }
 

@@ -45,6 +45,9 @@ struct CTDA
     kGetIsReference = 136,
     kHasSameEditorLocAsRef = 180,
     kHasSameEditorLocAsRefAlias = 181,
+    // Thornswood #9889: read out of the game's own command table.
+    kIsActor = 353,
+    kIsEssential = 354,
     kGetInCurrentLoc = 359,
     kIsChild = 365,
     kHasPerk = 448,
@@ -66,7 +69,10 @@ struct CTDA
     kWornHasKeyword = 682,
     kEPMagicSpellHasKeyword = 693,
     kEPMagicSpellHasSkill = 696,
-    kIsAttackType = 697
+    kIsAttackType = 697,
+    kHasMagicEffectKeyword = 699,
+    kIsCommandedActor = 700,
+    kIsUndead = 715
   };
 
   // Whether a value stands to the comparison value the way the operator asks.
