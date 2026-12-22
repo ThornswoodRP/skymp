@@ -18,7 +18,9 @@ int failed = 0;
 // touches alphaMult.
 float DrawnAlpha(float alphaMult, float invisibility)
 {
-  const float left = 1.f - invisibility * 0.01f;
+  // Divided, which is exact at 100. Times 0.01f is not, and a compiler that
+  // fuses it with the subtraction (Clang does) leaves 2e-8.
+  const float left = 1.f - invisibility / 100.f;
   return Footfalls::ScriptAlpha(alphaMult) *
     (left < 0.f     ? 0.f
        : left > 1.f ? 1.f
