@@ -275,12 +275,16 @@ TEST_CASE("THORNSWOOD: the tree's per-point values change a blow",
   REQUIRE(t.Blow(stab) == Catch::Approx(plainStab));
   t.attacker->SetGamemodeValueAdds({});
 
-  // Block: more of a blocked blow is taken.
+  // Block: more of a blocked blow is taken. The hidden perk counts BlockMod
+  // only while the target holds its block (IsBlocking), as a blocked blow
+  // lands in the game.
   ModsPair::Wear(*t.attacker, { ModsWorn(kModsIronSword) });
   blow.isHitBlocked = true;
+  t.target->SetIsBlockActive(true);
   const float blocked = t.Blow(blow);
   t.target->SetGamemodeValueAdds(
     ActorCombatValues::AddsFromNames({ { "BlockMod", 50 } }));
   REQUIRE(t.Blow(blow) < blocked);
   t.target->SetGamemodeValueAdds({});
+  t.target->SetIsBlockActive(false);
 }
