@@ -1,4 +1,5 @@
 #include "WorldState.h"
+#include "EnableParents.h"
 #include "EvaluateTemplate.h"
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
@@ -18,6 +19,7 @@
 #include "libespm/GroupUtils.h"
 #include "libespm/RACE.h"
 #include "libespm/ScriptData.h"
+#include "SpSnippet.h"
 #include "SpellcastingRobes.h"
 #include "WorldGround.h"
 #include "WorldWater.h"
@@ -111,6 +113,16 @@ struct WorldState::Impl
   // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
   // attached plugins, read once.
   std::optional<std::set<uint32_t>> personTriggerLayers;
+  // THORNSWOOD (Thornswood #8917).
+  EnableParents enableParents;
+  // The parents whose children are being switched right now: records that
+  // name each other as parents would otherwise switch each other for ever.
+  std::set<uint32_t> switchingEnableParents;
+  // The references LoadForm is making right now. Making one can hold its
+  // enable parent, whose switch reaches back to this one.
+  std::set<uint32_t> loadingForms;
+  // THORNSWOOD (Thornswood #9953). See DetachWhenNobodyNear.
+  std::vector<uint32_t> nobodyNear;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -283,6 +295,7 @@ void WorldState::Clear()
   forms.clear();
   pImpl->allFormsByModIndexCache.clear();
   grids.clear();
+  pImpl->nobodyNear.clear();
   formIdxManager.reset();
 }
 
@@ -902,6 +915,18 @@ void WorldState::RequestQuestSave(MpChangeForm&& snapshot)
 const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   uint32_t formId, std::stringstream* optionalOutTrace)
 {
+  return LookupOrLoadForm(formId, optionalOutTrace, FormAsk::ById);
+}
+
+const std::shared_ptr<MpForm>& WorldState::LookupFormForScript(
+  uint32_t formId, std::stringstream* optionalOutTrace)
+{
+  return LookupOrLoadForm(formId, optionalOutTrace, FormAsk::ByScript);
+}
+
+const std::shared_ptr<MpForm>& WorldState::LookupOrLoadForm(
+  uint32_t formId, std::stringstream* optionalOutTrace, FormAsk ask)
+{
   static const std::shared_ptr<MpForm> kNullForm;
 
   if (optionalOutTrace) {
@@ -911,7 +936,7 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   auto it = forms.find(formId);
   if (it == forms.end()) {
     if (formId < 0xff000000) {
-      if (LoadForm(formId, optionalOutTrace, /*askedById*/ true)) {
+      if (LoadForm(formId, optionalOutTrace, ask)) {
         it = forms.find(formId);
         if (it != forms.end()) {
           if (optionalOutTrace) {
@@ -967,7 +992,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
                                   const espm::RecordHeader* record,
                                   const espm::IdMapping& mapping,
                                   std::stringstream* optionalOutTrace,
-                                  bool askedById)
+                                  FormAsk ask)
 {
   auto& cache = GetEspmCache();
   // this place is a hotpath.
@@ -1010,8 +1035,27 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
         return name == CIString("defaultActivateToggleLinkedRefOnce");
       });
   }
-  if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree && !activationMarker) {
+  const bool serverMakes = isFurniture || isActivator ||
+    espm::utils::IsItem(t) || isDoor || isContainer || isFlor || isTree ||
+    activationMarker;
+  const uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
+
+  // THORNSWOOD (Thornswood #8917). Noted for a static too: the server does
+  // not make it, but the games near it have to hear of its parent's switch.
+  // An actor is left out: which NPCs stand in the world is the server's own
+  // decision (serverMadeNpcPlacements), not a marker's.
+  if (data.enableParentId && !isNpc &&
+      !(refr->GetFlags() & 0x20 /* deleted */)) {
+    NoteEnableParent(
+      formId, espm::utils::GetMappedId(data.enableParentId, mapping),
+      data.enableParentOpposite, serverMakes,
+      espm::utils::GetMappedId(GetWorldOrCell(br, record), mapping));
+  }
+
+  // THORNSWOOD (Thornswood #8917). A script's marker, wall, beam or sound,
+  // and one a script switched before a restart.
+  if (!isNpc && !serverMakes && ask != FormAsk::ByScript &&
+      pImpl->changeFormsForDeferredLoad.count(formId) == 0) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());
@@ -1038,8 +1082,6 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     DeletedRecord = 0x20
   };
 
-  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
-
   // THORNSWOOD (Thornswood #8886). A kept NPC's placed actor is switched off
   // in its plugin, so nobody's own game draws or runs the plugin's copy, and
   // the server makes it all the same: its copy is the only one, and each
@@ -1052,13 +1094,16 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   // oil pool's TrapOilPool enables its torch light 0xb8717 as it burns)
   // found no object and nobody saw it come on. It is made now, starting
   // disabled as its plugin places it, when something asks for it by id or
-  // it has a saved change form (one a script enabled before a restart).
+  // it has a saved change form (one a script enabled before a restart), or
+  // when the enable parent it follows was switched so that it shows.
   // Cells streaming in around a person still leave the rest out: every
   // person's own game already holds them disabled. An actor placed
   // initially disabled is still made only as a server-made placement.
   const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0;
   const bool heldDisabled = initiallyDisabled && !isNpc &&
-    (askedById || pImpl->changeFormsForDeferredLoad.count(formId) > 0);
+    (ask != FormAsk::Stream ||
+     pImpl->changeFormsForDeferredLoad.count(formId) > 0 ||
+     IsDisabledByEnableParent(formId) == false);
   if (initiallyDisabled && !serverMade && !heldDisabled) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
@@ -1325,7 +1370,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
 }
 
 bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
-                          bool askedById)
+                          FormAsk ask)
 {
   if (pImpl->npcPlacementExclusions.count(formId)) return false;
   // Chunk discovery can revisit preloaded references and plugin overrides.
@@ -1334,6 +1379,13 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
   if (forms.find(formId) != forms.end()) {
     return true;
   }
+  if (!pImpl->loadingForms.insert(formId).second) {
+    return false;
+  }
+  auto loadingForm = std::make_pair(&pImpl->loadingForms, formId);
+  Viet::ScopedTask<decltype(loadingForm)> noLongerLoading(
+    [](decltype(loadingForm)& value) { value.first->erase(value.second); },
+    loadingForm);
 
   ANTIGO_CONTEXT_INIT(ctx);
   ctx.AddUnsigned(formId);
@@ -1352,7 +1404,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
                            pImpl->changeFormsForDeferredLoad.count(formId) != 0);
 
   bool attached =
-    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace, askedById);
+    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace, ask);
   if (optionalOutTrace) {
     *optionalOutTrace << "AttachEspmRecord " << (attached ? "true" : "false")
                       << std::endl;
@@ -1364,7 +1416,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
   }
 
   if (attached) {
-    if (askedById) {
+    if (ask != FormAsk::Stream) {
       // Thornswood #8917. A reference the cells streaming in left out (one
       // placed initially disabled) is made when asked for by id, and is no
       // failure any more: GetAllForms lists it again.
@@ -1380,10 +1432,178 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
       refr.ApplyChangeForm(copy);
     }
 
+    // THORNSWOOD (Thornswood #8917). Its enable parent was switched while
+    // this one was not here. Not saved: the parent's own save says it.
+    if (!refr.AsActor()) {
+      const auto disabled = IsDisabledByEnableParent(formId);
+      if (disabled && *disabled != refr.IsDisabled()) {
+        SavingSuspension following(pImpl->formLoadingInProgress, true);
+        *disabled ? refr.Disable() : refr.Enable();
+      }
+    }
+
     refr.ForceSubscriptionsUpdate();
   }
 
   return attached;
+}
+
+void WorldState::DetachWhenNobodyNear(uint32_t formId)
+{
+  pImpl->nobodyNear.push_back(formId);
+  if (pImpl->nobodyNear.size() > 1) {
+    return;
+  }
+  SetTimer(std::chrono::seconds(0)).Then([this](Viet::Void) {
+    for (const uint32_t id : std::exchange(pImpl->nobodyNear, {})) {
+      const auto form = LookupFormByIdNoLoad(id);
+      if (const auto refr = form ? form->AsObjectReference() : nullptr) {
+        refr->DetachIfNobodyNear();
+      }
+    }
+  });
+}
+
+bool WorldState::IsPlacedDisabled(uint32_t formId) const
+{
+  constexpr uint32_t kInitiallyDisabled = 0x800;
+  if (!espm || formId >= 0xff000000) {
+    return false;
+  }
+  const auto placed = espm->GetBrowser().LookupById(formId);
+  return placed.rec && (placed.rec->GetFlags() & kInitiallyDisabled) != 0;
+}
+
+void WorldState::NoteEnableParent(uint32_t childId, uint32_t parentId,
+                                  bool opposite, bool serverMakes,
+                                  uint32_t cellOrWorld)
+{
+  // A parent a script switched before a restart is made with its first child.
+  if (forms.find(parentId) == forms.end()) {
+    const auto saved = FindDeferredChangeForm(parentId);
+    if (saved && saved->recType == MpChangeForm::REFR &&
+        saved->isDisabled != IsPlacedDisabled(parentId)) {
+      LookupFormById(parentId);
+    }
+  }
+
+  auto& enableParents = pImpl->enableParents;
+  if (enableParents.Note(parentId, { childId, opposite, serverMakes },
+                         cellOrWorld) &&
+      enableParents.WasSwitched(parentId)) {
+    // The first of its children found in this place: who is here already did
+    // not hear of the switch.
+    for (auto person : GetPeopleIn(cellOrWorld)) {
+      TellSwitchedEnableParent(*person, parentId);
+    }
+  }
+}
+
+std::optional<bool> WorldState::IsDisabledByEnableParent(uint32_t childId)
+{
+  const auto parent = pImpl->enableParents.FindParent(childId);
+  if (!parent || !pImpl->enableParents.WasSwitched(parent->formId)) {
+    return std::nullopt;
+  }
+  const auto& form = LookupFormByIdNoLoad(parent->formId);
+  const auto refr = form ? form->AsObjectReference() : nullptr;
+  if (!refr) {
+    return std::nullopt;
+  }
+  return refr->IsDisabled() != parent->opposite;
+}
+
+void WorldState::OnReferenceSwitched(MpObjectReference& refr)
+{
+  if (!espm || !refr.IsEspmForm() || refr.AsActor()) {
+    return;
+  }
+  const uint32_t formId = refr.GetFormId();
+  pImpl->enableParents.NoteSwitched(formId,
+                                    refr.GetCellOrWorld().ToFormId(espmFiles));
+
+  if (!pImpl->switchingEnableParents.insert(formId).second) {
+    return;
+  }
+  auto switching = std::make_pair(&pImpl->switchingEnableParents, formId);
+  Viet::ScopedTask<decltype(switching)> done(
+    [](decltype(switching)& value) { value.first->erase(value.second); },
+    switching);
+
+  for (const auto& child : pImpl->enableParents.GetChildren(formId)) {
+    const bool disabled = refr.IsDisabled() != child.opposite;
+    const auto form = LookupFormByIdNoLoad(child.formId);
+    if (!form) {
+      if (!disabled && child.serverMakes) {
+        // Left out while it was off. LoadForm has it follow its parent.
+        LookupFormById(child.formId);
+      }
+      continue;
+    }
+    const auto childRefr = form->AsObjectReference();
+    if (childRefr && !childRefr->AsActor()) {
+      disabled ? childRefr->Disable() : childRefr->Enable();
+    }
+  }
+}
+
+std::vector<MpActor*> WorldState::GetPeopleIn(uint32_t cellOrWorld) const
+{
+  std::vector<MpActor*> res;
+  for (const auto& [profileId, actorIds] : actorIdByProfileId) {
+    for (const uint32_t actorId : actorIds) {
+      const auto it = forms.find(actorId);
+      const auto actor = it == forms.end() ? nullptr : it->second->AsActor();
+      if (actor && actor->GetUserId() != Networking::InvalidUserId &&
+          actor->GetCellOrWorld().ToFormId(espmFiles) == cellOrWorld) {
+        res.push_back(actor);
+      }
+    }
+  }
+  return res;
+}
+
+std::vector<MpActor*> WorldState::GetPeopleToTellOfSwitch(
+  MpObjectReference& refr)
+{
+  auto res = refr.GetActorListeners();
+  auto places = pImpl->enableParents.GetPlaces(refr.GetFormId());
+  if (places.empty()) {
+    return res;
+  }
+  places.insert(refr.GetCellOrWorld().ToFormId(espmFiles));
+  for (const uint32_t place : places) {
+    for (auto person : GetPeopleIn(place)) {
+      if (std::find(res.begin(), res.end(), person) == res.end()) {
+        res.push_back(person);
+      }
+    }
+  }
+  return res;
+}
+
+void WorldState::TellSwitchedEnableParents(MpActor& person,
+                                           uint32_t cellOrWorld)
+{
+  for (const uint32_t parentId :
+       pImpl->enableParents.GetSwitched(cellOrWorld)) {
+    TellSwitchedEnableParent(person, parentId);
+  }
+}
+
+void WorldState::TellSwitchedEnableParent(MpActor& person, uint32_t parentId)
+{
+  const auto& form = LookupFormByIdNoLoad(parentId);
+  const auto refr = form ? form->AsObjectReference() : nullptr;
+  if (!refr) {
+    return;
+  }
+  // Without the fade: it happened before they came.
+  SpSnippet("ObjectReference", refr->IsDisabled() ? "Disable" : "Enable",
+            { std::variant<bool, double, std::string, SpSnippetObjectArgument>(
+              false) },
+            parentId)
+    .Execute(&person, SpSnippetMode::kNoReturnResult);
 }
 
 void WorldState::RememberInventoryReceipt(MpObjectReference& ref)

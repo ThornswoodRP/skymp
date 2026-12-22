@@ -603,6 +603,7 @@ private:
 
   std::map<uint32_t, uint32_t> EvaluateDeathItem();
   void AddDeathItem(uint64_t expectedRuntimeIdentity);
+  void SendDeathToScripts(MpForm* killer, uint64_t killerLife);
   void LoadFactions();
 
 protected:

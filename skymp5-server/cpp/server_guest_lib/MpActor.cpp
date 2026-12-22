@@ -3022,7 +3022,34 @@ void MpActor::Kill(MpActor* killer, bool shouldTeleport)
                         staminaPercentageBeforeDeath);
   deathEvent.Fire(GetParent());
 
+  if (HasRuntimeIdentity(runtimeIdentity))
+    SendDeathToScripts(keepKiller.get(), killerLife);
   if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
+}
+
+// THORNSWOOD (Thornswood #9953). The game tells an actor's scripts, its quest
+// aliases' and those of the effects on it that it is dying and then that it
+// is dead, each with who did it, None for nobody. The server told them
+// nothing, so a gate that a dungeon's enemies open as they die stayed shut.
+void MpActor::SendDeathToScripts(MpForm* killer, uint64_t killerLife)
+{
+  const auto runtimeIdentity = GetRuntimeIdentity();
+  // A script that heard the first may have raised or removed either one.
+  const auto who = [&]() -> MpActor* {
+    const auto by = killer ? killer->AsActor() : nullptr;
+    return by && by->GetRuntimeLifeIdentity() == killerLife &&
+        by->HasRuntimeIdentity(by->GetRuntimeIdentity())
+      ? by
+      : nullptr;
+  };
+  auto by = who();
+  VarValue arg = by ? by->ToVarValue() : VarValue::None();
+  SendPapyrusEvent("OnDying", &arg, 1, by);
+  if (HasRuntimeIdentity(runtimeIdentity) && IsDead()) {
+    by = who();
+    arg = by ? by->ToVarValue() : VarValue::None();
+    SendPapyrusEvent("OnDeath", &arg, 1, by);
+  }
 }
 
 void MpActor::SetPendingKillMove(uint32_t killerId, uint32_t idleId)
@@ -3387,6 +3414,8 @@ void MpActor::SetIsDead(bool isDead)
                             staminaPercentageBeforeDeath);
       deathEvent.Fire(GetParent());
 
+      if (HasRuntimeIdentity(runtimeIdentity))
+        SendDeathToScripts(nullptr, 0);
       if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
 
       spdlog::trace("MpActor::SetIsDead {:x} - actor is now dead",
