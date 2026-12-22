@@ -5,10 +5,10 @@
 // checked against the movie's own code, UpdateCompassMarkers, written out
 // below as it stands in HUDMenu.as.
 #undef NDEBUG
+#include "CompassDots.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>
-#include "CompassDots.h"
 
 namespace {
 constexpr double kZeroX = -200.75, kThreeSixtyX = -1295.9, kMask = 296.0;
@@ -111,6 +111,7 @@ int main()
   list.Set({});
   assert(list.Get().empty());
 
-  std::cout << "CompassDots ok, " << on << " on the bar as the movie has them\n";
+  std::cout << "CompassDots ok, " << on
+            << " on the bar as the movie has them\n";
   return 0;
 }

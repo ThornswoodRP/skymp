@@ -85,9 +85,9 @@ std::optional<double> CameraHeading()
 void DrawCircle(RE::GFxValue& clip, uint32_t color)
 {
   clip.Invoke("clear");
-  clip.Invoke("beginFill",
-              std::array<RE::GFxValue, 2>{ static_cast<double>(color),
-                                           100.0 });
+  clip.Invoke(
+    "beginFill",
+    std::array<RE::GFxValue, 2>{ static_cast<double>(color), 100.0 });
   clip.Invoke("moveTo", std::array<RE::GFxValue, 2>{ kDotRadius, 0.0 });
   // Eight curves make the circle. A curve's control point is where the lines
   // that touch the circle at its two ends meet.

@@ -44,7 +44,7 @@ check('the dots are in the strip\'s own marker holder', /GetMember\("MarkerHolde
 check('no dots and none drawn costs nothing', /if \(dots\.empty\(\) && g_drawn == 0\) \{\s*return;/.test(hook));
 check('the hook is installed', /CompassDotsHook::Install\(\);/.test(read(path.join(platform, 'Hooks.cpp'))));
 check('plugins have the call', /CompassDotsApi::Register\(env, e\);/.test(read(path.join(platform, 'SkyrimPlatform.cpp'))) &&
-  /exports\.Set\("setCompassDots"/.test(read(path.join(platform, 'CompassDotsApi.h'))));
+  /exports\.Set\(\s*"setCompassDots"/.test(read(path.join(platform, 'CompassDotsApi.h'))));
 for (const file of ['Definitions.txt', 'skyrimPlatform.ts']) {
   check(file + ' declares setCompassDots', /export declare function setCompassDots\(dots: \{ x: number, y: number, color: number \}\[\]\): void/.test(
     read(path.join(root, 'skyrim-platform/src/platform_se/codegen/convert-files', file))));
