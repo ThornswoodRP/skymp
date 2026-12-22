@@ -90,6 +90,20 @@ VarValue PapyrusObjectReference::DisableNoWait(
 }
 
 namespace {
+// The game refuses to switch a reference that follows an enable parent: it
+// goes on and off with the parent alone (Thornswood #9964).
+bool FollowsEnableParent(const char* funcName, MpObjectReference* refr)
+{
+  if (!refr || refr->AsActor() ||
+      !refr->GetParent()->HasEnableParent(refr->GetFormId())) {
+    return false;
+  }
+  spdlog::info("{} {:x} - it follows an enable parent, so the script's call "
+               "does nothing",
+               funcName, refr->GetFormId());
+  return true;
+}
+
 // Everybody whose game shows the reference, or something that follows it as
 // its enable parent, runs the same call (Thornswood #8917).
 void SwitchForPeople(const char* className, const char* funcName,
@@ -557,6 +571,9 @@ VarValue PapyrusObjectReference::Enable(VarValue self,
                                         const std::vector<VarValue>& arguments)
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (FollowsEnableParent("Enable", selfRefr)) {
+    return VarValue::None();
+  }
   if (selfRefr) {
     selfRefr->Enable();
   }
@@ -568,6 +585,9 @@ VarValue PapyrusObjectReference::Disable(
   VarValue self, const std::vector<VarValue>& arguments)
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (FollowsEnableParent("Disable", selfRefr)) {
+    return VarValue::None();
+  }
   if (selfRefr) {
     selfRefr->Disable();
   }

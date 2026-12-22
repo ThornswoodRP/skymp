@@ -35,6 +35,8 @@ public:
   };
 
   // Answers whether the parent had no reference in this cell or world before.
+  // A parent can follow a parent of its own: it is noted as a child of that
+  // one, in the place where what follows it stands (Thornswood #9964).
   bool Note(uint32_t parentId, const Child& child, uint32_t cellOrWorld);
 
   [[nodiscard]] std::optional<ParentOf> FindParent(uint32_t childId) const;

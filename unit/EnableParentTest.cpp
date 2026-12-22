@@ -30,6 +30,23 @@ constexpr uint32_t kMarker = 0x7ea95;
 constexpr uint32_t kDoor = 0x7ea96;
 constexpr uint32_t kOpposite = 0x9cbf8;
 
+// Whiterun's house that is for sale: the marker of its living room, placed
+// off, and a chest that follows it with no flag of its own.
+constexpr uint32_t kHouse = 0x165a8;
+constexpr uint32_t kLivingRoom = 0xc6e3b;
+constexpr uint32_t kHouseChest = 0x102a59;
+
+// Fort Snowhawk stands in two dresses, both behind one marker outdoors that
+// is placed on. One chest follows it through a marker in its own cell, the
+// other through two, the first of which is on when the one outdoors is off.
+constexpr uint32_t kFort = 0x15276;
+constexpr uint32_t kFortMarker = 0x83b34;
+constexpr uint32_t kFortShown = 0x83b2d;
+constexpr uint32_t kFortHidden = 0xd778f;
+constexpr uint32_t kFortHiddenOutdoors = 0xd77b9;
+constexpr uint32_t kShownChest = 0xd8919;
+constexpr uint32_t kHiddenChest = 0x56bb9;
+
 // A marker outdoors, placed off, and an activator placed off that follows it
 // three cells away, so nobody at the one is near the other.
 constexpr uint32_t kFarWorld = 0x3c;
@@ -109,6 +126,13 @@ MpObjectReference& ByScript(WorldState& world, uint32_t formId)
   return *form->AsObjectReference();
 }
 
+void StreamAround(WorldState& world, uint32_t cell, uint32_t formId)
+{
+  const auto at = PlacedAt(formId);
+  world.GetNeighborsByPosition(cell, static_cast<int16_t>(at.x / 4096),
+                               static_cast<int16_t>(at.y / 4096));
+}
+
 bool Off(WorldState& world, uint32_t formId)
 {
   const auto form = world.LookupFormByIdNoLoad(formId);
@@ -132,6 +156,21 @@ TEST_CASE("The records the enable parent tests read say what they assume",
   CHECK(read(kOpposite).enableParentOpposite);
   CHECK(read(kFarChild).enableParentId == kFarMarker);
   CHECK(read(kOilPool).enableParentId == 0);
+  CHECK(read(kHouseChest).enableParentId == kLivingRoom);
+  CHECK(read(kShownChest).enableParentId == kFortShown);
+  CHECK(read(kFortShown).enableParentId == kFortMarker);
+  CHECK(read(kHiddenChest).enableParentId == kFortHidden);
+  CHECK(read(kFortHidden).enableParentId == kFortHiddenOutdoors);
+  CHECK(read(kFortHiddenOutdoors).enableParentId == kFortMarker);
+  CHECK(read(kFortHiddenOutdoors).enableParentOpposite);
+
+  // None of these says by itself that it is off.
+  for (const uint32_t formId :
+       { kDoor, kHouseChest, kShownChest, kFortShown, kHiddenChest,
+         kFortHidden, kFortHiddenOutdoors, kFortMarker }) {
+    const auto rec = GetEspmLoader().GetBrowser().LookupById(formId).rec;
+    CHECK((rec->GetFlags() & 0x800) == 0);
+  }
 }
 
 TEST_CASE("A script's Enable on a reference placed off reaches who is near",
@@ -196,10 +235,7 @@ TEST_CASE("A marker is made for a script that names it, and for nobody else",
 {
   WorldState world;
   AttachPlugins(world);
-  const auto at = PlacedAt(kMarker);
-  world.GetNeighborsByPosition(kCell, static_cast<int16_t>(at.x / 4096),
-                               static_cast<int16_t>(at.y / 4096));
-  REQUIRE(world.LookupFormByIdNoLoad(kDoor));
+  StreamAround(world, kCell, kMarker);
   CHECK_FALSE(world.LookupFormByIdNoLoad(kMarker));
   CHECK_FALSE(world.LookupFormById(kMarker));
 
@@ -220,7 +256,7 @@ TEST_CASE("What follows an enable parent goes on and off with it",
 
   // As the plugins place them: nothing has been switched, so nothing is said.
   CHECK(marker.IsDisabled());
-  CHECK_FALSE(Off(world, kDoor));
+  CHECK_FALSE(world.LookupFormByIdNoLoad(kDoor));
   CHECK_FALSE(world.LookupFormByIdNoLoad(kOpposite));
   CHECK(person.Told(kMarker) == Calls{});
 
@@ -289,6 +325,130 @@ TEST_CASE("An enable parent stays as a script left it over a restart",
   CHECK_FALSE(Off(p.worldState, kFarMarker));
   CHECK_FALSE(Off(p.worldState, kFarChild));
   CHECK(person.Told(kFarMarker) == Calls{ "Enable" });
+}
+
+TEST_CASE(
+  "What follows a parent placed off is off, though its own record does "
+  "not say so",
+  "[EnableParent][Hidden][espm]")
+{
+  WorldState world;
+  AttachPlugins(world);
+  CHECK(world.IsPlacedDisabled(kLivingRoom));
+  CHECK(world.IsPlacedDisabled(kHouseChest));
+  CHECK(world.IsDisabledNow(kHouseChest));
+  CHECK_FALSE(world.IsPlacedDisabled(kShownChest));
+  CHECK(world.IsPlacedDisabled(kHiddenChest));
+
+  StreamAround(world, kHouse, kHouseChest);
+  CHECK_FALSE(world.LookupFormByIdNoLoad(kHouseChest));
+  REQUIRE(world.LookupFormById(kHouseChest));
+  CHECK(Off(world, kHouseChest));
+
+  ByScript(world, kLivingRoom).Enable();
+  CHECK_FALSE(Off(world, kHouseChest));
+  CHECK(world.IsPlacedDisabled(kHouseChest));
+}
+
+TEST_CASE("A save from before the server read enable parents does not show "
+          "what its parent hides",
+          "[EnableParent][Hidden][espm]")
+{
+  MpChangeForm saved;
+  {
+    WorldState world;
+    AttachPlugins(world);
+    ByScript(world, kLivingRoom).Enable();
+    saved = ThroughSave(
+      world.GetFormAt<MpObjectReference>(kHouseChest).GetChangeForm());
+  }
+  REQUIRE_FALSE(saved.isDisabled);
+
+  WorldState world;
+  AttachPlugins(world);
+  world.LoadChangeForm(saved, FormCallbacks::DoNothing());
+  CHECK(world.IsDisabledNow(kHouseChest));
+  StreamAround(world, kHouse, kHouseChest);
+  CHECK(Off(world, kHouseChest));
+
+  ByScript(world, kLivingRoom).Enable();
+  CHECK_FALSE(Off(world, kHouseChest));
+}
+
+TEST_CASE("A switch goes down a chain of enable parents, through those the "
+          "server does not make",
+          "[EnableParent][Hidden][Papyrus][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto& world = p.worldState;
+  Person person(p, 0, kFort, PlacedAt(kHiddenChest));
+  REQUIRE(world.LookupFormByIdNoLoad(kShownChest));
+  CHECK_FALSE(Off(world, kShownChest));
+  CHECK_FALSE(world.LookupFormByIdNoLoad(kHiddenChest));
+  CHECK_FALSE(world.LookupFormByIdNoLoad(kFortHidden));
+
+  PapyrusObjectReference papyrus;
+  const auto marker = ByScript(world, kFortMarker).ToVarValue();
+  papyrus.Disable(marker, {});
+  CHECK(Off(world, kShownChest));
+  REQUIRE(world.LookupFormByIdNoLoad(kHiddenChest));
+  CHECK_FALSE(Off(world, kHiddenChest));
+  CHECK_FALSE(world.LookupFormByIdNoLoad(kFortHidden));
+
+  papyrus.Enable(marker, {});
+  CHECK_FALSE(Off(world, kShownChest));
+  CHECK(Off(world, kHiddenChest));
+
+  // One that is made only now stands as the others do.
+  papyrus.Disable(marker, {});
+  CHECK_FALSE(ByScript(world, kFortHidden).IsDisabled());
+  CHECK(ByScript(world, kFortShown).IsDisabled());
+
+  // The one outdoors is not near, and its switch is what every game follows.
+  CHECK(person.Told(kFortMarker) == Calls{ "Disable", "Enable", "Disable" });
+  Person later(p, 1, kFort, PlacedAt(kHiddenChest));
+  CHECK(later.Told(kFortMarker) == Calls{ "Disable" });
+  for (const uint32_t formId : { kFortShown, kFortHidden, kFortHiddenOutdoors,
+                                 kShownChest, kHiddenChest }) {
+    CHECK(person.Told(formId) == Calls{});
+    CHECK(later.Told(formId) == Calls{});
+  }
+}
+
+TEST_CASE("A marker switched before a restart has what follows it down the "
+          "chain on after it",
+          "[EnableParent][Hidden][espm]")
+{
+  MpChangeForm saved;
+  {
+    WorldState world;
+    AttachPlugins(world);
+    auto& marker = ByScript(world, kFortMarker);
+    marker.Disable();
+    saved = ThroughSave(marker.GetChangeForm());
+  }
+  WorldState world;
+  AttachPlugins(world);
+  world.LoadChangeForm(saved, FormCallbacks::DoNothing());
+  CHECK(world.IsDisabledNow(kShownChest));
+  CHECK_FALSE(world.IsDisabledNow(kHiddenChest));
+  StreamAround(world, kFort, kHiddenChest);
+  CHECK(Off(world, kShownChest));
+  CHECK_FALSE(Off(world, kHiddenChest));
+}
+
+TEST_CASE("A script cannot switch what follows an enable parent by itself",
+          "[EnableParent][Hidden][Papyrus][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto& world = p.worldState;
+  Person person(p, 0, kFort, PlacedAt(kShownChest));
+  const auto chest =
+    world.GetFormAt<MpObjectReference>(kShownChest).ToVarValue();
+  PapyrusObjectReference papyrus;
+  papyrus.Disable(chest, {});
+  CHECK_FALSE(Off(world, kShownChest));
+  CHECK(person.Told(kShownChest) == Calls{});
 }
 
 TEST_CASE("GetLinkedRef gives the link of the keyword it is asked for",

@@ -2950,14 +2950,7 @@ void MpObjectReference::PutDestructionBack()
 
   // Back as its plugin places it: shown, unless the plugin places it
   // disabled. Every game near it is told, as Papyrus Enable tells them.
-  bool placedDisabled = false;
-  if (IsEspmForm()) {
-    constexpr uint32_t kInitiallyDisabled = 0x800;
-    const auto placed =
-      worldState->GetEspm().GetBrowser().LookupById(GetFormId());
-    placedDisabled =
-      placed.rec && (placed.rec->GetFlags() & kInitiallyDisabled) != 0;
-  }
+  const bool placedDisabled = worldState->IsPlacedDisabled(GetFormId());
   if (disabledByDestruction && IsDisabled() && !placedDisabled) {
     Enable();
     if (IsEspmForm() && !AsActor()) {
