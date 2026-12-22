@@ -59,6 +59,9 @@ struct DInputHook
   // (BrowserApiTilted::WatchMenus); DInputHook.cpp says why.
   static void ForgetMouseMotion() noexcept;
   static DInputHook& Get() noexcept;
+  // Thornswood: the HWND of the game's own window, the one it gave
+  // DirectInput, or null before it has.
+  static void* GameWindow() noexcept;
 
   void Update() const noexcept;
 

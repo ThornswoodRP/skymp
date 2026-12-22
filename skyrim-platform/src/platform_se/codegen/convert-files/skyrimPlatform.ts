@@ -142,6 +142,7 @@ export interface Win32 {
   loadUrl(url: string): void
   exitProcess(): void
   foregroundWindow(): ForegroundWindow | null
+  flashWindow(): boolean
 }
 export declare let win32: Win32
 
