@@ -1,5 +1,6 @@
 #include "Win32Api.h"
 #include "ForegroundWindow.h"
+#include <thread>
 
 Napi::Value Win32Api::LoadUrl(const Napi::CallbackInfo& info)
 {
@@ -95,4 +96,31 @@ Napi::Value Win32Api::ForegroundWindow(const Napi::CallbackInfo& info)
   res.Set("title", Napi::String::New(env, answer.title));
   res.Set("className", Napi::String::New(env, answer.className));
   return res;
+}
+
+// THORNSWOOD PATCH. win32.flashWindow(): the game's taskbar button flashes
+// until the game is the window in front. The character screen asks for it
+// when a seat comes free for somebody waiting in line, who has a minute to
+// press Join now and is often in another window. True when it was asked for,
+// false when the game is in front already or has no window yet.
+//
+// FLASHW_TRAY only, so the window's own caption is left alone, and on a
+// thread of its own: the window belongs to the game's main thread, which can
+// be waiting on the JS thread this runs on (Thornswood #6125 above), so
+// nothing the JS thread calls may wait on that window.
+Napi::Value Win32Api::FlashWindow(const Napi::CallbackInfo& info)
+{
+  const auto env = info.Env();
+  const auto window = static_cast<HWND>(CEFUtils::DInputHook::GameWindow());
+  if (!window || GetForegroundWindow() == window) {
+    return Napi::Boolean::New(env, false);
+  }
+  std::thread([window] {
+    FLASHWINFO flash = {};
+    flash.cbSize = sizeof(flash);
+    flash.hwnd = window;
+    flash.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+    FlashWindowEx(&flash);
+  }).detach();
+  return Napi::Boolean::New(env, true);
 }

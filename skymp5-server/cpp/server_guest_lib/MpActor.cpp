@@ -1590,7 +1590,7 @@ void MpActor::VisitProperties(CreateActorMessage& message,
                                          ChangeForm().templateChain);
   }
 
-  baseActorValues.health *= GetNpcHealthMultiplier();
+  baseActorValues.health = GetNpcHealthFrom(baseActorValues.health);
   MpChangeForm changeForm = GetChangeForm();
 
   MpObjectReference::VisitProperties(message, mode);
@@ -3443,7 +3443,7 @@ BaseActorValues MpActor::GetBaseValues()
 {
   auto values = GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
                                    ChangeForm().templateChain);
-  values.health *= GetNpcHealthMultiplier();
+  values.health = GetNpcHealthFrom(values.health);
   return values;
 }
 
@@ -3467,12 +3467,16 @@ void MpActor::SetNpcDifficultyTier(int tier)
   SetPropertyValueDump("_skympNpcDifficultyTier", std::to_string(tier), false, false);
 }
 
-float MpActor::GetNpcHealthMultiplier() const
+float MpActor::GetNpcHealthFrom(float recordHealth) const
 {
+  if (const auto own = GetNpcOwnHealth()) {
+    return *own;
+  }
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f
   };
-  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().first;
+  return recordHealth * values[GetNpcDifficultyTier()] *
+    GetNpcCombatStats().first;
 }
 
 float MpActor::GetNpcDamageMultiplier() const
@@ -3504,6 +3508,23 @@ float NpcCombatMultiplierOf(const nlohmann::json& stats, const char* key)
   }
   return number;
 }
+
+std::optional<float> NpcOwnHealthOf(const nlohmann::json& stats)
+{
+  if (!stats.contains("health")) {
+    return std::nullopt;
+  }
+  const auto& value = stats.at("health");
+  if (!value.is_number()) {
+    throw std::invalid_argument("health must be a number");
+  }
+  const float number = value.get<float>();
+  if (!std::isfinite(number) || number < MpActor::kMinNpcOwnHealth ||
+      number > MpActor::kMaxNpcOwnHealth) {
+    throw std::invalid_argument("health must be from 1 to 100000");
+  }
+  return number;
+}
 }
 
 void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
@@ -3520,14 +3541,22 @@ void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
     throw std::invalid_argument("Combat stats must be an object or null");
   }
   for (const auto& [key, value] : stats.items()) {
-    if (key != "healthMultiplier" && key != "damageMultiplier") {
+    if (key != "healthMultiplier" && key != "damageMultiplier" &&
+        key != "health") {
       throw std::invalid_argument("Unknown combat stat " + key);
     }
   }
-  const nlohmann::json saved = {
+  if (stats.contains("health") && stats.contains("healthMultiplier")) {
+    throw std::invalid_argument(
+      "Combat stats take health or healthMultiplier, not both");
+  }
+  nlohmann::json saved = {
     { "healthMultiplier", NpcCombatMultiplierOf(stats, "healthMultiplier") },
     { "damageMultiplier", NpcCombatMultiplierOf(stats, "damageMultiplier") }
   };
+  if (const auto own = NpcOwnHealthOf(stats)) {
+    saved["health"] = *own;
+  }
   SetPropertyValueDump(kNpcCombatStatsProperty, saved.dump(), false, false);
 }
 
@@ -3539,6 +3568,15 @@ std::pair<float, float> MpActor::GetNpcCombatStats() const
   if (!saved.is_object()) return { 1.f, 1.f };
   return { NpcCombatMultiplierOf(saved, "healthMultiplier"),
            NpcCombatMultiplierOf(saved, "damageMultiplier") };
+}
+
+std::optional<float> MpActor::GetNpcOwnHealth() const
+{
+  if (!IsServerControlled()) return std::nullopt;
+  const auto saved = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump(kNpcCombatStatsProperty), nullptr, false);
+  if (!saved.is_object()) return std::nullopt;
+  return NpcOwnHealthOf(saved);
 }
 
 BaseActorValues MpActor::GetMaximumValues()

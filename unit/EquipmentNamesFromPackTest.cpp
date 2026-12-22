@@ -170,7 +170,7 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   hitData.target = 0x14;
   hitData.aggressor = 0x14;
   hitData.source = kTypedNameDagger;
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
 
   auto reportWorn = [&](const std::string& name,
                         std::optional<uint32_t> enchantmentId) {
