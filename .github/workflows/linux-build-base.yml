@@ -34,6 +34,15 @@ on:
         description: Days to keep the job's artifacts; empty keeps the repository's default
         required: false
         default: ''
+      # THORNSWOOD (Thornswood #9951): keep what a build compiled for the next
+      # one. Off by default, so upstream's callers are unchanged. The header of
+      # thornswood-pr-linux.yml, WHAT IS KEPT BETWEEN BUILDS, says what is kept
+      # and who may save it.
+      keep_compiled:
+        type: boolean
+        description: Keep the compiled files and vcpkg's libraries in the Actions cache; only a push saves them
+        required: false
+        default: false
     secrets:
       combined_server_token:
         description: Token to check out and gather PRs required for building the server and gaamemode
@@ -101,6 +110,52 @@ jobs:
 
               docker commit prepare_deps_container localhost/buildimage
               docker rm prepare_deps_container
+
+              # THORNSWOOD (Thornswood #9951): what the image is, for ccache.
+              echo "BASE_IMAGE_DIGEST=`docker image inspect --format '{{index .RepoDigests 0}}' "$base_image"`" >> "$GITHUB_ENV"
+
+          # THORNSWOOD (Thornswood #9951): from ccache's own release, held to
+          # the sha256 here; the static build, which needs nothing of the
+          # image's. To move it, take the new file from
+          # https://github.com/ccache/ccache/releases and its sha256.
+          - name: Get ccache
+            if: ${{ inputs.keep_compiled }}
+            env:
+              CCACHE_VERSION: '4.14.2'
+              CCACHE_SHA256: 'b20ff6415151226ac5a10dfd6839700c694bd67d1871c8fddb266d366ff25bfb'
+            run: |
+              set -euo pipefail
+              name="ccache-$CCACHE_VERSION-linux-x86_64-musl-static"
+              curl -fsSL -o "$RUNNER_TEMP/$name.tar.xz" "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$name.tar.xz"
+              echo "$CCACHE_SHA256  $RUNNER_TEMP/$name.tar.xz" | sha256sum -c -
+              tar -xJf "$RUNNER_TEMP/$name.tar.xz" -C "$RUNNER_TEMP"
+              mkdir -p "$RUNNER_TEMP/ccache"
+              # An object is reused only from the same build image, compiler
+              # and all: COMPILERCHECK is the image's digest.
+              {
+                echo "CCACHE_RUN_ARGS=-v $RUNNER_TEMP/$name:/ccache-bin:ro -v $RUNNER_TEMP/ccache:/ccache -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=200M -e CCACHE_COMPILERCHECK=string:$BASE_IMAGE_DIGEST"
+                echo "CCACHE_CMAKE_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=/ccache-bin/ccache -DCMAKE_CXX_COMPILER_LAUNCHER=/ccache-bin/ccache"
+              } >> "$GITHUB_ENV"
+
+          - name: Restore the compiled objects
+            if: ${{ inputs.keep_compiled }}
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ${{ runner.temp }}/ccache
+              key: ccache-linux-${{ inputs.base_system }}-${{ github.sha }}
+              restore-keys: ccache-linux-${{ inputs.base_system }}-
+
+          # The key names no Abis, so it is never an exact hit and the newest
+          # saved folder is taken. vcpkg keeps each library in it whose Abi is
+          # still the one its plan asks for and builds only the others.
+          - name: Restore the installed libraries
+            id: vcpkg_installed
+            if: ${{ inputs.keep_compiled }}
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ${{ github.workspace }}/build/vcpkg_installed
+              key: vcpkg-installed-linux-${{ inputs.base_system }}-abis-none
+              restore-keys: vcpkg-installed-linux-${{ inputs.base_system }}-abis-
 
           - name: Debug - check build tools
             run:
@@ -189,8 +244,8 @@ jobs:
           - name: CMake Configure
             id: cmake_configure
             run: |
-              docker run --rm -v "${{ github.workspace }}:/src" -w /src -u skymp localhost/buildimage \
-                ./build.sh --configure \
+              docker run --rm $CCACHE_RUN_ARGS -v "${{ github.workspace }}:/src" -w /src -u skymp localhost/buildimage \
+                ./build.sh --configure $CCACHE_CMAKE_ARGS \
                 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
                 -DUNIT_DATA_DIR="/src/skyrim_data_files"
 
@@ -220,8 +275,17 @@ jobs:
 
           - name: Build
             run: |
-              docker run --rm -v "${{ github.workspace }}:/src" -w /src -u skymp localhost/buildimage \
+              if [ -n "$CCACHE_RUN_ARGS" ]; then
+                docker run --rm $CCACHE_RUN_ARGS -u skymp localhost/buildimage /ccache-bin/ccache --zero-stats
+              fi
+              docker run --rm $CCACHE_RUN_ARGS -v "${{ github.workspace }}:/src" -w /src -u skymp localhost/buildimage \
                 ./build.sh --build ${{ inputs.extra_build_args }}
+
+          - name: What the compiler cache did
+            if: ${{ always() && inputs.keep_compiled }}
+            run: |
+              docker run --rm $CCACHE_RUN_ARGS -u skymp localhost/buildimage /ccache-bin/ccache --show-stats --verbose
+              du -sh "$RUNNER_TEMP/ccache" "${{ github.workspace }}/build/vcpkg_installed"
 
           - name: Prepare dist.tar.gz
             run: |
@@ -269,3 +333,38 @@ jobs:
               docker run --rm --network host -e SKYMP_TEST_MONGO_URI=mongodb://127.0.0.1:27017 \
                 -v "${{ github.workspace }}:/src" -w /src/build -u skymp localhost/buildimage \
                 ctest -C ${{env.BUILD_TYPE}} --verbose --output-on-failure
+
+          # THORNSWOOD (Thornswood #9951). Only a push saves, and only a build
+          # whose tests passed: thornswood-pr-linux.yml's header says why.
+          - name: Keep the compiled objects
+            if: ${{ inputs.keep_compiled && github.event_name == 'push' }}
+            uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ${{ runner.temp }}/ccache
+              key: ccache-linux-${{ inputs.base_system }}-${{ github.sha }}
+          # The key is the sha256 of the Abi lines of vcpkg's status file,
+          # sorted, which name every library by all it was built from.
+          - name: Name the installed libraries
+            id: vcpkg_abis
+            if: ${{ inputs.keep_compiled && github.event_name == 'push' }}
+            env:
+              RESTORED_KEY: ${{ steps.vcpkg_installed.outputs.cache-matched-key }}
+              KEY_START: vcpkg-installed-linux-${{ inputs.base_system }}-abis-
+            run: |
+              set -euo pipefail
+              abis="$(grep -E '^Abi: [0-9a-f]{64}$' '${{ github.workspace }}/build/vcpkg_installed/vcpkg/status' | sort -u)"
+              key="$KEY_START$(echo "$abis" | sha256sum | cut -d' ' -f1)"
+              echo "$(echo "$abis" | wc -l) libraries installed, key $key"
+              echo "key=$key" >> "$GITHUB_OUTPUT"
+              if [ "$RESTORED_KEY" = "$key" ]; then
+                echo 'the cache holds this set already (it is the one restored), so nothing is saved'
+                echo 'save=false' >> "$GITHUB_OUTPUT"
+              else
+                echo 'save=true' >> "$GITHUB_OUTPUT"
+              fi
+          - name: Keep the installed libraries
+            if: ${{ inputs.keep_compiled && github.event_name == 'push' && steps.vcpkg_abis.outputs.save == 'true' }}
+            uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ${{ github.workspace }}/build/vcpkg_installed
+              key: ${{ steps.vcpkg_abis.outputs.key }}
