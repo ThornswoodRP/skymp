@@ -194,7 +194,7 @@ VarValue PapyrusGame::GetFormInternal(VarValue self,
   }
 
   const std::shared_ptr<MpForm>& pForm =
-    compatibilityPolicy->GetWorldState()->LookupFormById(formId);
+    compatibilityPolicy->GetWorldState()->LookupFormForScript(formId);
   espm::LookupResult res =
     compatibilityPolicy->GetWorldState()->GetEspm().GetBrowser().LookupById(
       formId);

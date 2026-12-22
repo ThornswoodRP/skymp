@@ -2,6 +2,7 @@
 
 #include "ActorCombatValues.h"
 #include "HitData.h"
+#include "HitMods.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
 #include "SpellCastData.h"
@@ -9,9 +10,12 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fmt/format.h>
 #include <optional>
+#include <random>
+#include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -63,14 +67,21 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
   WorldState& world, const espm::LookupResult& spell)
 {
   std::vector<SpellDamageEffect> res;
-  const auto* spellRecord = espm::Convert<espm::SPEL>(spell.rec);
-  if (!spellRecord) {
+  auto& cache = world.GetEspmCache();
+  bool concentration = false;
+  if (const auto* spellRecord = espm::Convert<espm::SPEL>(spell.rec)) {
+    const auto spellData = spellRecord->GetData(cache);
+    concentration = spellData.spellItem &&
+      spellData.spellItem->castType == espm::SPEL::CastType::Concentration;
+  } else if (const auto* staffRecord = espm::Convert<espm::ENCH>(spell.rec)) {
+    // THORNSWOOD PATCH (Thornswood #9591): a staff casts its enchantment.
+    const auto staffData = staffRecord->GetData(cache);
+    concentration = staffData.enchantmentItem &&
+      staffData.enchantmentItem->castType ==
+        espm::SPEL::CastType::Concentration;
+  } else {
     return res;
   }
-  auto& cache = world.GetEspmCache();
-  const auto spellData = spellRecord->GetData(cache);
-  const bool concentration = spellData.spellItem &&
-    spellData.spellItem->castType == espm::SPEL::CastType::Concentration;
   for (const auto& effect : spell.GetGlobalEffects(cache)) {
     if (effect.effectId == 0) {
       continue;
@@ -394,6 +405,35 @@ float ResistMult(const MpActor& target, espm::ActorValue av)
     DisableDifficultySelectionService): 1.5 and 0.75 in the game, the load
     order's when a plugin sets them. A spell's damage to health is
     multiplied by the same (TES5SpellDamageFormulaImpl).
+
+  THORNSWOOD PATCH (Thornswood #9089). The rest of the game's blow:
+
+  - A critical hit, after the sneak attack and before AttackDamageMult. Its
+    chance in percent is the attacker's CritChance (0 for everybody until
+    something adds to it) times the weapon's own share (WEAP CRDT: an iron
+    dagger 1, an iron sword 0), and for a weapon, not for fists, times
+    0.2: the game's (1 + 1) x fWeaponConditionCriticalChanceMult 0.1. Then
+    the attacker's perks on Calculate My Critical Hit Chance (Bladesman sets
+    10, 15 or 20 for a sword, so it needs no CritChance) and the target's on
+    Mod Enemy Critical Hit Chance. It lands when a roll of 0 to 999 is under
+    ten times that, and adds the weapon's critical damage (CRDT: an iron
+    sword 3), for fists fCombatUnarmedCritDamageMult 1 times the blow so far,
+    after the attacker's perks on Calculate My Critical Hit Damage. A bash
+    has no weapon in the game's hit, and no critical.
+  - A weapon's resistance (WEAP DNAM), between the armour and the block: the
+    value it names, up to 100 percent. None of the 3262 weapons in the five
+    masters names one; a plugin's may.
+
+  And the two parts left out on purpose:
+
+  - The killmove: the game deals ten times the damage
+    (fCombatKillMoveDamageMult) to somebody already in a killmove, so that it
+    kills. On the server nobody is ever hit in one: a killmove is played by
+    the blow that has already killed (KillMoves, MpActor::Kill).
+  - Bleeding out: the game takes a blow on the player who is bleeding out
+    times fCombatPlayerBleedoutHealthDamageMult, which Skyrim.esm sets to 0.
+    The server has no bleedout state. Somebody down is Thornswood's own
+    state, and the gamemode already lets no blow on them kill or wound.
 */
 constexpr const char* kThornswoodDifficultyToPerson = "fDiffMultHPToPCH";
 constexpr const char* kThornswoodDifficultyByPerson = "fDiffMultHPByPCH";
@@ -431,7 +471,8 @@ class TES5DamageFormulaImpl
 
 public:
   TES5DamageFormulaImpl(const MpActor& aggressor_, const MpActor& target_,
-                        const HitData& hitData_);
+                        const HitData& hitData_,
+                        const TES5DamageFormula::CriticalRoll& criticalRoll_);
 
   [[nodiscard]] float CalculateDamage() const;
 
@@ -439,6 +480,7 @@ private:
   const MpActor& aggressor;
   const MpActor& target;
   const HitData& hitData;
+  const TES5DamageFormula::CriticalRoll& criticalRoll;
   WorldState* espmProvider;
   std::optional<espm::RACE::Data::Attack> attack;
 
@@ -451,20 +493,28 @@ private:
   [[nodiscard]] float CalcBashDamage() const;
   [[nodiscard]] float DetermineDamageFromSource(uint32_t source) const;
   [[nodiscard]] float CalcAttackerMult() const;
+  [[nodiscard]] PerkEntryPoints::Subject Striker() const;
   [[nodiscard]] std::vector<PerkEntryPoints::Subject> BlowTabs() const;
   [[nodiscard]] float CalcUnarmedDamage() const;
   [[nodiscard]] float CalcSneakMult() const;
+  [[nodiscard]] float CalcCriticalChance() const;
+  [[nodiscard]] float CalcCriticalDamage(float blow) const;
+  [[nodiscard]] float CalcWeaponResistMult() const;
   [[nodiscard]] float CalcArmorDamagePenalty() const;
   [[nodiscard]] float CalcPercentBlocked() const;
   [[nodiscard]] float CalcDifficultyMult() const;
+  // THORNSWOOD PATCH (Thornswood #9823). See HitMods.h.
+  [[nodiscard]] float CalcAfterBlockMult() const;
+  [[nodiscard]] float CalcHeavySetIncomingMult() const;
 };
 
-TES5DamageFormulaImpl::TES5DamageFormulaImpl(const MpActor& aggressor_,
-                                             const MpActor& target_,
-                                             const HitData& hitData_)
+TES5DamageFormulaImpl::TES5DamageFormulaImpl(
+  const MpActor& aggressor_, const MpActor& target_, const HitData& hitData_,
+  const TES5DamageFormula::CriticalRoll& criticalRoll_)
   : aggressor(aggressor_)
   , target(target_)
   , hitData(hitData_)
+  , criticalRoll(criticalRoll_)
   , espmProvider(aggressor.GetParent())
   , attack(ActorCombatValues::AttackOf(aggressor_, hitData_))
 {
@@ -605,12 +655,18 @@ float TES5DamageFormulaImpl::CalcAttackerMult() const
     ActorCombatValues::Get(aggressor, espm::ActorValue::AttackDamageMult));
 }
 
+// Thornswood #9089: the attacker, with the type of the attack it struck with.
+PerkEntryPoints::Subject TES5DamageFormulaImpl::Striker() const
+{
+  return PerkEntryPoints::Subject::Striker(aggressor,
+                                           attack ? attack->attackType : 0);
+}
+
 // THORNSWOOD PATCH (Thornswood #8432). The tabs of the blow's entry points
 // that run from the attacker: the attacker, the weapon, the target.
 std::vector<PerkEntryPoints::Subject> TES5DamageFormulaImpl::BlowTabs() const
 {
-  return { PerkEntryPoints::Subject::Actor(aggressor),
-           PerkEntryPoints::Subject::Weapon(hitData.source),
+  return { Striker(), PerkEntryPoints::Subject::Weapon(hitData.source),
            PerkEntryPoints::Subject::Actor(target) };
 }
 
@@ -641,6 +697,8 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
         break;
       case AnimType::OneHandDagger:
         mult = Setting("fCombatSneak1HDaggerMult", 3.f);
+        // THORNSWOOD PATCH (Thornswood #9823): Assassin. See HitMods.h.
+        mult *= HitMods::Of(aggressor, HitMods::kDaggerSneakAttackMult, 1.f);
         break;
       case AnimType::OneHandAxe:
         mult = Setting("fCombatSneak1HAxeMult", 3.f);
@@ -665,9 +723,79 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
         break;
     }
   }
+  // THORNSWOOD PATCH (Thornswood #9823): Backstab's points. See HitMods.h.
+  mult *= HitMods::Of(aggressor, HitMods::kSneakAttackMult, 1.f);
   return PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModSneakAttackMult, aggressor, BlowTabs(),
     mult) * (espmProvider->GetCombatRuleOverrides().sneakAttack / 100.f);
+}
+
+// Thornswood #9089. The blow's chance of a critical hit, in percent. See the
+// note above WornShieldOf.
+float TES5DamageFormulaImpl::CalcCriticalChance() const
+{
+  using PerkEntryPoints::EntryPoint;
+  const auto weapon = espm::GetData<espm::WEAP>(hitData.source, espmProvider);
+  float chance =
+    ActorCombatValues::Get(aggressor, espm::ActorValue::CritChance);
+  if (weapon.weapDNAM &&
+      weapon.weapDNAM->animType != espm::WEAP::AnimType::Other) {
+    chance *= 2.f * Setting("fWeaponConditionCriticalChanceMult", 0.1f);
+  }
+  if (weapon.criticalChanceMult >= 0.f) {
+    chance *= weapon.criticalChanceMult;
+  }
+  chance = PerkEntryPoints::Apply(EntryPoint::kCalculateMyCriticalHitChance,
+                                  aggressor, BlowTabs(), chance);
+  return PerkEntryPoints::Apply(
+    EntryPoint::kModEnemyCriticalHitChance, target,
+    { PerkEntryPoints::Subject::Actor(target),
+      PerkEntryPoints::Subject::Weapon(hitData.source), Striker() },
+    chance);
+}
+
+// Thornswood #9089. What a critical hit adds to the blow, 0 when this one is
+// not critical. See the note above WornShieldOf.
+float TES5DamageFormulaImpl::CalcCriticalDamage(float blow) const
+{
+  if (hitData.isBashAttack) {
+    return 0.f;
+  }
+  const float chance = CalcCriticalChance();
+  if (!(chance > 0.f) ||
+      static_cast<float>(criticalRoll()) >= std::floor(chance * 10.f)) {
+    return 0.f;
+  }
+  const float own = IsUnarmedAttack(hitData.source)
+    ? blow * Setting("fCombatUnarmedCritDamageMult", 1.f)
+    : static_cast<float>(
+        espm::GetData<espm::WEAP>(hitData.source, espmProvider)
+          .criticalDamage);
+  const float added =
+    std::max(0.f,
+             PerkEntryPoints::Apply(
+               PerkEntryPoints::EntryPoint::kCalculateMyCriticalHitDamage,
+               aggressor, BlowTabs(), own));
+  spdlog::info("critical hit: {:x} on {:x} with {:x} at {:.1f}%: {:.2f} added",
+               aggressor.GetFormId(), target.GetFormId(), hitData.source,
+               chance, added);
+  return added;
+}
+
+// Thornswood #9089. What of the blow gets past the value that resists its
+// weapon. See the note above WornShieldOf.
+float TES5DamageFormulaImpl::CalcWeaponResistMult() const
+{
+  if (hitData.isBashAttack) {
+    return 1.f;
+  }
+  const auto av =
+    espm::GetData<espm::WEAP>(hitData.source, espmProvider).resist;
+  if (av == espm::ActorValue::None) {
+    return 1.f;
+  }
+  const float resist = ActorCombatValues::Get(target, av);
+  return 1.f - std::clamp(resist, 0.f, 100.f) * 0.01f;
 }
 
 // What of the blow gets through the target's armour (upstream skymp #458).
@@ -740,6 +868,12 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
 // the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcPercentBlocked() const
 {
+  // THORNSWOOD PATCH (Thornswood #9823): Shield Wall. A blocked arrow or bolt
+  // lands nothing, with a shield or without. See HitMods.h.
+  if (HitMods::Of(target, HitMods::kBlockStopsShots, 0.f) > 0.f &&
+      ActorCombatValues::IsBowOrCrossbowShot(*espmProvider, hitData)) {
+    return 1.f;
+  }
   const float block = ActorCombatValues::Get(target, espm::ActorValue::Block);
   const float least = Setting("fArmorRatingBase", 1.f);
   const float k =
@@ -778,6 +912,60 @@ float TES5DamageFormulaImpl::CalcPercentBlocked() const
   return std::min(blocked, Setting("fPlayerMaxResistance", 85.f) * 0.01f);
 }
 
+// THORNSWOOD PATCH (Thornswood #9823): Riposte. The attacker's first blow
+// within afterBlockSeconds of a hit it blocked (ActionListener::OnHit keeps
+// when, and lets it go at the attacker's next blow). See HitMods.h.
+float TES5DamageFormulaImpl::CalcAfterBlockMult() const
+{
+  const float mult = HitMods::Of(aggressor, HitMods::kAfterBlockMult, 1.f);
+  const float seconds =
+    HitMods::Of(aggressor, HitMods::kAfterBlockSeconds, 0.f);
+  const auto at = aggressor.GetLastBlockedHitAt();
+  if (mult == 1.f || !(seconds > 0.f) || !at || !espmProvider) {
+    return 1.f;
+  }
+  const auto since = espmProvider->GetTimerNow() - *at;
+  return since >= std::chrono::system_clock::duration::zero() &&
+      since <= std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                 std::chrono::duration<float>(seconds))
+    ? mult
+    : 1.f;
+}
+
+// THORNSWOOD PATCH (Thornswood #9823): Juggernaut. The target wears a
+// cuirass (BOD2 body, 0x4) and every armour piece it wears is heavy; clothing
+// is not armour and does not count either way. See HitMods.h.
+float TES5DamageFormulaImpl::CalcHeavySetIncomingMult() const
+{
+  const float mult = HitMods::Of(target, HitMods::kHeavySetIncomingMult, 1.f);
+  if (mult == 1.f || !espmProvider) {
+    return 1.f;
+  }
+  constexpr uint32_t kBodyFlag = 0x4;
+  bool cuirass = false;
+  for (const auto& entry : target.GetEquipment().inv.entries) {
+    if (entry.GetWorn() == Inventory::Worn::None ||
+        espm::GetRecordType(entry.baseId, espmProvider) !=
+          espm::ARMO::kType) {
+      continue;
+    }
+    const auto armorData =
+      espm::GetData<espm::ARMO>(entry.baseId, espmProvider);
+    if (ThornswoodIsClothing(armorData)) {
+      continue;
+    }
+    const auto& body = armorData.bod2.present ? armorData.bod2 : armorData.bodt;
+    if (body.skill == 2) {
+      continue;
+    }
+    if (body.skill != 1) {
+      return 1.f;
+    }
+    cuirass = cuirass || (body.bodyPartFlags & kBodyFlag) != 0;
+  }
+  return cuirass ? mult : 1.f;
+}
+
 // Thornswood #9063 (upstream skymp #461). See the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcDifficultyMult() const
 {
@@ -806,15 +994,19 @@ float TES5DamageFormulaImpl::CalculateDamage() const
                                   BlowTabs(), damage);
   damage = PerkEntryPoints::Apply(
     EntryPoint::kModIncomingDamage, target,
-    { PerkEntryPoints::Subject::Actor(target),
-      PerkEntryPoints::Subject::Actor(aggressor),
+    { PerkEntryPoints::Subject::Actor(target), Striker(),
       PerkEntryPoints::Subject::Weapon(hitData.source) },
     damage);
   damage *= CalcSneakMult();
+  damage += CalcCriticalDamage(damage);
   damage *= CalcAttackerMult();
+  // THORNSWOOD PATCH (Thornswood #9823): Riposte and Juggernaut.
+  damage *= CalcAfterBlockMult();
+  damage *= CalcHeavySetIncomingMult();
 
   // What lands: through the armour and the block, at the difficulty.
   damage *= CalcArmorDamagePenalty();
+  damage *= CalcWeaponResistMult();
   if (hitData.isHitBlocked) {
     damage *= 1.f - CalcPercentBlocked();
   }
@@ -859,9 +1051,11 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
   // damage effect was looked up as another record or none.
   const auto spell =
     espmProvider->GetEspm().GetBrowser().LookupById(spellCastData.spell);
-  if (!spell.rec || spell.rec->GetType() != "SPEL") {
-    throw std::runtime_error(
-      fmt::format("Expected record {:#x} to be SPEL", spellCastData.spell));
+  if (!spell.rec ||
+      (spell.rec->GetType() != espm::SPEL::kType &&
+       spell.rec->GetType() != espm::ENCH::kType)) {
+    throw std::runtime_error(fmt::format(
+      "Expected record {:#x} to be SPEL or ENCH", spellCastData.spell));
   }
 
   // THORNSWOOD (the package's spell damage panel): the effects and their
@@ -905,6 +1099,20 @@ float TES5SpellDamageFormulaImpl::CalculateDamage() const
 
 }
 
+TES5DamageFormula::TES5DamageFormula(CriticalRoll criticalRoll_)
+  : criticalRoll(std::move(criticalRoll_))
+{
+}
+
+TES5DamageFormula::CriticalRoll TES5DamageFormula::RandomCriticalRoll()
+{
+  return
+    [generator = std::mt19937{ std::random_device{}() },
+     thousand = std::uniform_int_distribution<uint32_t>(0, 999)]() mutable {
+      return thousand(generator);
+    };
+}
+
 float TES5DamageFormula::GetBaseSpellDamage(WorldState& worldState,
                                             const espm::LookupResult& spell)
 {
@@ -916,7 +1124,8 @@ float TES5DamageFormula::CalculateDamage(const MpActor& aggressor,
                                          const MpActor& target,
                                          const HitData& hitData) const
 {
-  return internal::TES5DamageFormulaImpl(aggressor, target, hitData)
+  return internal::TES5DamageFormulaImpl(aggressor, target, hitData,
+                                         criticalRoll)
     .CalculateDamage();
 }
 

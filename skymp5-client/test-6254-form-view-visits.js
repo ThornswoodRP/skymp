@@ -253,6 +253,9 @@ function rig() {
     '../services/services/worldCleanerService': { WorldCleanerService: WorldCleanerService },
     '../services/services/gamemodeUpdateService': { GamemodeUpdateService: GamemodeUpdateService },
   });
+  // The real name over a head (Thornswood #9832), over the same game.
+  stubs['./screenResolution'] = load(path.join(ROOT, 'src', 'view', 'screenResolution.ts'), stubs);
+  stubs['./nameTag'] = load(path.join(ROOT, 'src', 'view', 'nameTag.ts'), stubs);
   const FormView = load(FORMVIEW, stubs).FormView;
   // Count every update of every view.
   const realUpdate = FormView.prototype.update;

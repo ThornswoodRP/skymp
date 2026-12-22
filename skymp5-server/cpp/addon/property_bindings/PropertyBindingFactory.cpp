@@ -12,6 +12,7 @@
 #include "DyingHealthBinding.h"
 #include "EatItemScaleBinding.h"
 #include "EquipmentBinding.h"
+#include "HitModsBinding.h"
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
@@ -28,9 +29,11 @@
 #include "OnlinePlayersBinding.h"
 #include "OwnerBinding.h"
 #include "PercentagesBinding.h"
+#include "PickupNameBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
 #include "RespawnPercentagesBinding.h"
+#include "RelootTimeBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
@@ -69,6 +72,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
   result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();
+  // Thornswood #9215. See PickupNameBinding.cpp.
+  result["pickupName"] = std::make_shared<PickupNameBinding>();
   result["pos"] = std::make_shared<PosBinding>();
   result["profileId"] = std::make_shared<ProfileIdBinding>();
   result["spawnPoint"] = std::make_shared<SpawnPointBinding>();
@@ -79,11 +84,13 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["idx"] = std::make_shared<IdxBinding>();
   result["consoleCommandsAllowed"] =
     std::make_shared<ConsoleCommandsAllowedBinding>();
+  result["relootTime"] = std::make_shared<RelootTimeBinding>();
   result["spawnDelay"] = std::make_shared<SpawnDelayBinding>();
   result["templateChain"] = std::make_shared<TemplateChainBinding>();
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();
   result["respawnPercentages"] = std::make_shared<RespawnPercentagesBinding>();
   result["valueAdds"] = std::make_shared<ValueAddsBinding>();
+  result["hitMods"] = std::make_shared<HitModsBinding>();
   return result;
 }
 

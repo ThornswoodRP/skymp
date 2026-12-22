@@ -22,6 +22,7 @@ import { PlayerBowShotMessage } from "./playerBowShotMessage";
 import { ArrowLandedMessage } from "./arrowLandedMessage";
 import { OpenLockMessage } from "./openLockMessage";
 import { BreakLockpickMessage } from "./breakLockpickMessage";
+import { TrapHitMessage } from "./trapHitMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
 import { KillMoveMessage } from "./killMoveMessage";
@@ -76,3 +77,4 @@ export type AnyMessage = ActivateMessage
     | ArrowLandedMessage
     | OpenLockMessage
     | BreakLockpickMessage
+    | TrapHitMessage

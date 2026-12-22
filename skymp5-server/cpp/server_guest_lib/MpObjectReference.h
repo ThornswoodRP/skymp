@@ -121,6 +121,8 @@ public:
 
   const NiPoint3& GetPos() const;
   const NiPoint3& GetAngle() const;
+  // GetAngle() in radians, as a trigger volume is built from them.
+  NiPoint3 GetAngleRadians() const;
   const FormDesc& GetCellOrWorld() const;
   const uint32_t& GetBaseId() const;
   const std::string& GetBaseType() const;
@@ -133,8 +135,16 @@ public:
   float GetTotalItemWeight() const;
   std::chrono::system_clock::duration GetRelootTime() const;
   bool GetAnimationVariableBool(const char* name) const;
+  // The same without looking the name up (Thornswood #9058: read once for
+  // every person a move is relayed to).
+  bool GetAnimationVariableBool(AnimationVariableBool variable) const;
   bool IsPointInsidePrimitive(const NiPoint3& point) const;
   bool HasPrimitive() const;
+  // THORNSWOOD (Thornswood #8991). Whether the primitive is a trigger inside
+  // the model the reference is drawn with (a pressure plate), not an XPRM
+  // box of its own. Such a reference is something people see, so it is
+  // sent to them like any other.
+  bool IsPrimitiveInModel() const;
   // THORNSWOOD (Thornswood #9022). How many references stand inside this
   // reference's trigger volume now: the game's
   // ObjectReference.GetTriggerObjectCount, which a pressure plate's script
@@ -150,6 +160,11 @@ public:
   // saved change form, no edit since. Every client's own plugins place it
   // just so, so a client is told nothing of it (PartOne's onSubscribe).
   bool IsAsThePluginsPlaceIt() const;
+
+  // THORNSWOOD (Thornswood #9953). Tells the scripts that their cell is
+  // detached (OnCellDetach) when the last person near has gone. Called by
+  // WorldState::DetachWhenNobodyNear.
+  void DetachIfNobodyNear();
 
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
@@ -200,6 +215,11 @@ public:
   void SetActivationBlocked(bool blocked);
   void ForceSubscriptionsUpdate();
   void SetPrimitive(const NiPoint3& boundsDiv2, Primitive::Shape shape);
+  // THORNSWOOD (Thornswood #8991). Makes the triggers of the model the
+  // reference is drawn with its primitive, scaled already: a point is
+  // inside when it is inside any of them, as the game fires the reference's
+  // OnTriggerEnter from each of its model's phantoms.
+  void SetModelTriggers(const std::vector<Primitive::ModelTrigger>& triggers);
   void UpdateHoster(uint32_t newHosterId);
   // THORNSWOOD (Thornswood #6247). Tells one listener whether somebody
   // else hosts this, as UpdateHoster tells all of them.
@@ -352,6 +372,13 @@ public:
                           MpObjectReference* listener);
 
   void SetLastAnimation(const std::string& lastAnimation);
+  // THORNSWOOD PATCH (Thornswood #9536). The animation PlayAnimation or
+  // PlayAnimationAndWait last played on this reference, as each client that
+  // streams it in is shown it; empty if none has since it was loaded.
+  const std::optional<std::string>& GetLastAnimation() const noexcept
+  {
+    return ChangeForm().lastAnimation;
+  }
   void SetNodeTextureSet(const std::string& node,
                          const espm::LookupResult& textureSet,
                          bool firstPerson);
@@ -371,6 +398,12 @@ public:
   float GetDestructionDamage() const;
   bool DamageObject(float damage, Destruction::DamageKind kind);
   void ClearDestruction();
+  // THORNSWOOD (Thornswood #8918). A reference the gamemode gave a reloot
+  // time (the "relootTime" property) comes back when it has passed since
+  // destruction first took it to a stage, as Skyrim brings it back when its
+  // cell resets: DoReloot mends it, shows it again where a stage disabled it,
+  // and sends it OnReset. One with no reloot time of its own stays as
+  // destruction left it.
   // The actor a script names as the cause of what this reference does
   // (SetActorCause): its explosions are that actor's. 0 for none.
   void SetActorCause(uint32_t actorId);
@@ -422,6 +455,14 @@ public:
   // never shuts them in. Kept on this half, not on the pair, and saved.
   // HasLockLatch is false for a door that does not teleport, which is one
   // door from both sides.
+  //
+  // The plugins latch a half too (Thornswood #9550): a lock a plugin places
+  // on one half of a load door (REFR XLOC, never on both halves) is that
+  // side's, so the half with no lock of its own is latched while the pair's
+  // lock is still as the plugin placed it. A barred door lets people out
+  // from inside and stays barred outside, and a locked house lets out
+  // whoever is in it. Once the server turns the lock (a pick, a key, a
+  // script, the gamemode's claimed building) only SetLockLatch latches.
   void SetLockLatch(bool latch);
   bool HasLockLatch() const;
 
@@ -531,6 +572,18 @@ public:
                         size_t argumentsCount = 0,
                         MpActor* eventActor = nullptr) override;
 
+  // THORNSWOOD (Thornswood #8402). Saves the variables and states of the
+  // reference's scripts with it (MpChangeForm::scripts) when they changed
+  // since it last did. The world calls it after each event and call it gives
+  // the scripts, and before it stops.
+  void SaveScriptsIfChanged();
+
+  // Form.RegisterForSingleUpdate: OnUpdate in that many seconds, the one
+  // waiting before it put off. Saved with the reference, so it still comes
+  // after a restart (at once when its time passed while the server was
+  // down).
+  void RegisterForSingleUpdate(double seconds);
+
 protected:
   void Init(WorldState* parent, uint32_t formId, bool hasChangeForm) override;
 
@@ -539,6 +592,13 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void SendOnLoadIfShown(MpActor* arrived = nullptr);
+  static bool IsPersonHere(const MpActor* actor);
+  bool IsAnybodyNear() const;
+  // Thornswood #8402. Sets the timer of the single update due at dueMs
+  // (milliseconds since the Unix epoch), in place of any set before.
+  void ArmSingleUpdate(int64_t dueMs);
+
   void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData,
                                 bool craftedPotion);
@@ -552,7 +612,7 @@ private:
   static bool IsListenerOf(const MpObjectReference* emitter,
                            const MpObjectReference* listener);
   static bool MayPair(const MpObjectReference* a, const MpObjectReference* b);
-  void SendOpenContainer(uint32_t refId);
+  void SendOpenContainer(uint32_t refId, bool plainPack = false);
   void CheckInteractionAbility(MpObjectReference& ac);
   bool IsLocationSavingNeeded() const;
   bool LockLetsPress(MpObjectReference& activationSource);
@@ -610,10 +670,15 @@ private:
   bool activationBlocked = false;
 
   void ArmDeleteTimer(uint64_t deleteDatetimeMs);
+  // Thornswood #9567: this character's id off WorldState's profile index.
+  void ForgetProfileIndex();
   // Thornswood #8582: the current stage's own damage, once a second while
   // the stage has any (Destruction.h).
   void ArmDestructionSelfDamage();
+  float DestructionSelfDamagePerSecond() const;
   void SendDestructionProperty();
+  // Thornswood #8918: what a reloot does to a reference destruction used.
+  void PutDestructionBack();
 
   // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
   struct LockState
@@ -623,13 +688,18 @@ private:
     int32_t level = 0;
     uint32_t key = 0;
     uint32_t holderId = 0;
+    // The server turned it (MpChangeFormREFR::isLocked is set): it is no
+    // longer only the lock the plugin placed.
+    bool turned = false;
   };
   LockState OwnLock() const;
   LockState PartnerLock() const;
   LockState ReadLock() const;
   MpObjectReference& LockHolder();
   MpObjectReference* LoadedLockPartner() const;
+  bool HasPluginLatch() const;
   void SendLockProperty();
+  void SendLockLatchProperty();
   void SendLockPropertyTo(MpActor& actor);
   std::string LockPropertyDump() const;
 

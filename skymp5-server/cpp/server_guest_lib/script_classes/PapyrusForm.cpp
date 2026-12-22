@@ -20,6 +20,12 @@ VarValue PapyrusForm::RegisterForSingleUpdate(
   VarValue self, const std::vector<VarValue>& arguments)
 {
   if (arguments.size() >= 1) {
+    // THORNSWOOD (Thornswood #8402). A reference's is saved with it, so it
+    // still comes after a restart.
+    if (auto refr = GetFormPtr<MpObjectReference>(self)) {
+      refr->RegisterForSingleUpdate(static_cast<double>(arguments[0]));
+      return VarValue::None();
+    }
     if (auto form = GetFormPtr<MpForm>(self)) {
       auto worldState = form->GetParent();
 

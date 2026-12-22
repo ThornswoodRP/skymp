@@ -115,3 +115,67 @@ jobs:
           if ($author) { $with += @('--author', $author) }
           dotnet (Join-Path $env:RUNNER_TEMP 'notes/thornswood-notes.dll') @with
           exit $LASTEXITCODE
+
+  # The test task and known issue blocks (Thornswood #9018). A fix here
+  # reaches Thornswood only through the engine pin, which copies each "Test
+  # task for Thornswood #N:" block into its own body, and there Thornswood's
+  # "Test tasks in the pull request" check holds it to the bot's post rules.
+  # Until this job, that pin was the first place a block was checked, so one
+  # block with no Test filters line held every fix the pin carried (pin pull
+  # request 9018 went red on four). This runs the same rules here, from
+  # Thornswood main's bot/pr_tasks.py --fork, as the job above runs the
+  # release note rules: built from Thornswood as it is now, never from the
+  # pull request; the body reaches it through the environment and a file.
+  # Thornswood's issues are public, so the run's read-only token reads them.
+  test-tasks:
+    name: Test tasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/Thornswood
+          ref: main
+          persist-credentials: false
+          sparse-checkout: bot
+      - uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c # v4.9.1
+        with:
+          python-version: '3.12'
+      - name: Install the bot's libraries
+        shell: bash
+        run: |
+          # By hash, wheels only, as Thornswood's test-tasks.yml installs them.
+          python -m venv "$RUNNER_TEMP/bot-venv"
+          "$RUNNER_TEMP/bot-venv/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r bot/requirements.txt
+      - name: Check the test tasks in the body
+        shell: pwsh
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.ref_name }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          DISCORD_TOKEN: not-a-real-token
+          THORNSWOOD_BOT_DATA: ${{ runner.temp }}/bot-data
+        run: |
+          $f = Join-Path $env:RUNNER_TEMP 'pr-body.md'
+          $body = [string]$env:PR_BODY
+          if ($env:GITHUB_EVENT_NAME -eq 'merge_group') {
+            if ($env:QUEUE_REF -notmatch '^(refs/heads/)?gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]{40}$') { Write-Host "STOP  the merge queue's branch names no pull request: $env:QUEUE_REF"; exit 1 }
+            $pr = gh api "repos/$env:GITHUB_REPOSITORY/pulls/$($Matches[2])" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { Write-Host "STOP  pull request #$($Matches[2]) could not be read"; exit 1 }
+            $body = [string]$pr.body
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $owner = $env:GITHUB_REPOSITORY.Split('/')[0]
+            $q = [uri]::EscapeDataString("${owner}:$env:HEAD_REF")
+            $prs = @(gh api "repos/$env:GITHUB_REPOSITORY/pulls?state=open&head=$q" | ConvertFrom-Json)
+            if ($LASTEXITCODE -ne 0) { Write-Host "STOP  the open pull request of $env:HEAD_REF could not be read"; exit 1 }
+            if ($prs.Count -ne 1) { Write-Host "STOP  $env:HEAD_REF heads $($prs.Count) open pull requests, not one, so there is no one body to check"; exit 1 }
+            $body = [string]$prs[0].body
+          }
+          [IO.File]::WriteAllText($f, $body)
+          New-Item -ItemType Directory -Force -Path $env:THORNSWOOD_BOT_DATA | Out-Null
+          # Thornswood's issues: the blocks name them.
+          $env:GITHUB_REPOSITORY = "$($env:GITHUB_REPOSITORY.Split('/')[0])/Thornswood"
+          & (Join-Path $env:RUNNER_TEMP 'bot-venv/bin/python') bot/pr_tasks.py --file $f --fork
+          exit $LASTEXITCODE

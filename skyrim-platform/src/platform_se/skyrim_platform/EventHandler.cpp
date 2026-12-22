@@ -1431,14 +1431,14 @@ EventResult EventHandler::ProcessEvent(
   // (CastDurationsGame.h). The cast message carries it to the server.
   const float durationMult = CastDurationsGame::OnOwnCast(
     event->object ? event->object->As<RE::Actor>() : nullptr,
-    RE::TESForm::LookupByID<RE::SpellItem>(spellId));
+    RE::TESForm::LookupByID<RE::MagicItem>(spellId));
 
   SkyrimPlatform::GetSingleton()->AddUpdateTask(
     [casterId, spellId, durationMult](Napi::Env env) {
     auto obj = Napi::Object::New(env);
 
     auto* caster = RE::TESForm::LookupByID<RE::Actor>(casterId);
-    auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(spellId);
+    auto* spell = RE::TESForm::LookupByID<RE::MagicItem>(spellId);
 
     if (!caster && casterId != 0) {
       return;
@@ -1454,6 +1454,29 @@ EventResult EventHandler::ProcessEvent(
       spdlog::error(
         "ProcessEvent TESSpellCastEvent error! caster == nullptr)");
       return;
+    }
+
+    // THORNSWOOD PATCH (Thornswood #9538). A staff casts its enchantment,
+    // not a spell, and this looked the cast up as a spell only, so every
+    // staff cast stopped here: the server never heard of one, and nothing
+    // it does for a cast (a summon among them) followed. A staff's cast is
+    // the enchantment of the staff held in a hand; any other enchantment
+    // (a weapon's on a hit, a worn piece's) is still not a cast.
+    std::optional<RE::MagicSystem::CastingSource> staffSource;
+    if (!spell->As<RE::SpellItem>()) {
+      for (const bool leftHand : { true, false }) {
+        auto* held = caster->GetEquippedObject(leftHand);
+        auto* staff = held ? held->As<RE::TESObjectWEAP>() : nullptr;
+        if (staff && staff->IsStaff() && staff->formEnchanting &&
+            staff->formEnchanting == spell) {
+          staffSource = leftHand ? RE::MagicSystem::CastingSource::kLeftHand
+                                 : RE::MagicSystem::CastingSource::kRightHand;
+          break;
+        }
+      }
+      if (!staffSource) {
+        return;
+      }
     }
 
     const bool isLeftHand =
@@ -1497,13 +1520,15 @@ EventResult EventHandler::ProcessEvent(
         }
       }
     }
-    if (!isCastValid && !boundSource) {
+    if (!isCastValid && !boundSource && !staffSource) {
       return;
     }
 
     auto castingSource = RE::MagicSystem::CastingSource::kLeftHand;
 
-    if (boundSource) {
+    if (staffSource) {
+      castingSource = *staffSource;
+    } else if (boundSource) {
       castingSource = *boundSource;
     } else if (isRightHand) {
       castingSource = RE::MagicSystem::CastingSource::kRightHand;
@@ -1525,7 +1550,8 @@ EventResult EventHandler::ProcessEvent(
 
     AddObjProperty(&obj, "caster", caster, "Actor");
     AddObjProperty(&obj, "target", handleTarget, "ObjectReference");
-    AddObjProperty(&obj, "spell", spell, "Spell");
+    AddObjProperty(&obj, "spell", spell,
+                   staffSource ? "Enchantment" : "Spell");
     AddObjProperty(&obj, "isDualCasting", isDualCasting);
     AddObjProperty(&obj, "isConcentration", spell->GetCastingType() ==
         RE::MagicSystem::CastingType::kConcentration);
@@ -1587,6 +1613,37 @@ EventResult EventHandler::ProcessEvent(
 
       SendEvent("trackedStats", obj);
     });
+  return EventResult::kContinue;
+}
+// Thornswood #8991. A trap's moving part touched somebody. The server has
+// no physics, so the game that saw the touch tells it (TrapHitService).
+// kind is the event's flag: 2 when the touch starts, 0 while it goes on, 1
+// when it ends.
+EventResult EventHandler::ProcessEvent(
+  const RE::TESTrapHitEvent* event, RE::BSTEventSource<RE::TESTrapHitEvent>*)
+{
+  if (!event) {
+    return EventResult::kContinue;
+  }
+
+  auto trapId = event->trap.get() ? event->trap.get()->GetFormID() : 0;
+  auto targetId = event->target.get() ? event->target.get()->GetFormID() : 0;
+  auto kind = event->flag;
+
+  SkyrimPlatform::GetSingleton()->AddUpdateTask(
+    [trapId, targetId, kind](Napi::Env env) {
+      auto obj = Napi::Object::New(env);
+
+      auto trap = RE::TESForm::LookupByID<RE::TESObjectREFR>(trapId);
+      auto target = RE::TESForm::LookupByID<RE::TESObjectREFR>(targetId);
+
+      AddObjProperty(&obj, "trap", trap, "ObjectReference");
+      AddObjProperty(&obj, "target", target, "ObjectReference");
+      AddObjProperty(&obj, "kind", kind);
+
+      SendEvent("trapHit", obj);
+    });
+
   return EventResult::kContinue;
 }
 EventResult EventHandler::ProcessEvent(

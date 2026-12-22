@@ -383,4 +383,191 @@ TEST_CASE("Click volumes and furniture primitives are not triggers",
   CHECK(p.worldState.GetFormAt<MpObjectReference>(0x6f84f).HasPrimitive());
   CHECK(p.worldState.GetFormAt<MpObjectReference>(0x71658).HasPrimitive());
 }
+
+// THORNSWOOD (Thornswood #8991). A pressure plate's trigger is a phantom in
+// its model, not an XPRM: Bleak Falls Barrow's 0x567f2
+// (TrapStonePressurePlate02) has no XPRM, and its model's phantom is a box
+// 40 by 40 by 7 half sizes, 7 up, on L_TRIGGER. Before this the server made
+// no trigger for it, so nobody ever stepped on it. The plate is drawn, so
+// it is sent to people like any other reference.
+TEST_CASE("A pressure plate's trigger comes from its model",
+          "[primitive][espm][8991]")
+{
+  const auto stones = Primitive::ModelTriggersOf(
+    "Traps\\PressurePlate\\TrapStonePressurePlate02.nif");
+  REQUIRE(stones.size() == 1);
+  const auto& stone = stones[0];
+  CHECK(stone.layer == 12);
+  CHECK(stone.shape == Primitive::Shape::Box);
+  CHECK(stone.center.z == Catch::Approx(7));
+  CHECK(stone.halfSizes.x == Catch::Approx(40));
+  CHECK(stone.halfSizes.y == Catch::Approx(40));
+  CHECK(stone.halfSizes.z == Catch::Approx(7));
+  // Case and the slash do not matter, as in the game's file lookup.
+  CHECK(Primitive::ModelTriggersOf(
+          "traps/pressureplate/trapstonepressureplate02.NIF")
+          .size() == 1);
+  CHECK(
+    Primitive::ModelTriggersOf("Traps\\SwingingBlade\\TrapBladeSwinging01.nif")
+      .empty());
+  CHECK(Primitive::ModelTriggersOf("").empty());
+
+  auto& br = GetEspmLoader().GetBrowser();
+  const uint32_t plateId = 0x567f2;
+  auto refr = espm::Convert<espm::REFR>(br.LookupById(plateId).rec);
+  REQUIRE(refr);
+  espm::CompressedFieldsCache cache;
+  const auto data = refr->GetData(cache);
+  REQUIRE(data.loc);
+  CHECK_FALSE(data.boundsDiv2);
+  auto base = espm::Convert<espm::ACTI>(br.LookupById(data.baseId).rec);
+  REQUIRE(base);
+  CHECK(base->GetData(cache).model ==
+        "Traps\\PressurePlate\\TrapStonePressurePlate02.nif");
+
+  auto& p = GetPartOne();
+  auto& plate = p.worldState.GetFormAt<MpObjectReference>(plateId);
+  REQUIRE(plate.HasPrimitive());
+  CHECK(plate.IsPrimitiveInModel());
+
+  const NiPoint3 rotRad = { data.loc->rotRadians[0], data.loc->rotRadians[1],
+                            data.loc->rotRadians[2] };
+  const Axes axes = AxesOf(Primitive::RotationOf(rotRad));
+  const NiPoint3 pos = plate.GetPos();
+  const float s = data.scale;
+  // Standing on it: feet at the plate's top, anywhere across it.
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, 7 * s)));
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, 36 * s, -36 * s, 2 * s)));
+  CHECK(plate.IsPointInsidePrimitive(At(pos, axes, -36 * s, 36 * s, 12 * s)));
+  // Beside it, or a step above it.
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 45 * s, 0, 7 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, -45 * s, 7 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, 16 * s)));
+  CHECK_FALSE(plate.IsPointInsidePrimitive(At(pos, axes, 0, 0, -2 * s)));
+}
+
+// A trigger centred away from the reference's origin moves with its turn.
+TEST_CASE("A trigger's centre turns with its reference", "[primitive][8991]")
+{
+  const auto volume =
+    Primitive::CreateVolume({ 100, 200, 300 }, { 0, 0, kBoxPi / 2 },
+                            { 5, 5, 5 }, Primitive::Shape::Box, { 0, 50, 0 });
+  // Turned a quarter around Z, ahead (local +y) is world +x.
+  CHECK(volume.center.x == Catch::Approx(150).margin(0.01));
+  CHECK(volume.center.y == Catch::Approx(200).margin(0.01));
+  CHECK(volume.center.z == Catch::Approx(300).margin(0.01));
+  CHECK(Primitive::IsInside({ 150, 200, 300 }, volume));
+  CHECK_FALSE(Primitive::IsInside({ 100, 250, 300 }, volume));
+}
+// THORNSWOOD (Thornswood #8991). The rest of the traps that fire from their
+// model: the bear trap's box, the explosive gas sphere and the wooden wall
+// trap's convex hull, as List-ModelTriggers.py read them on 21 Dec 2026.
+TEST_CASE("Trap models carry boxes, spheres and convex triggers",
+          "[primitive][8991]")
+{
+  const auto bear =
+    Primitive::ModelTriggersOf("Traps\\BearTrap\\BearTrap01.nif");
+  REQUIRE(bear.size() == 1);
+  CHECK(bear[0].shape == Primitive::Shape::Box);
+  CHECK(bear[0].halfSizes.x == Catch::Approx(24));
+  CHECK(bear[0].center.z == Catch::Approx(13.5));
+
+  const auto gas = Primitive::ModelTriggersOf("Effects\\FXGasTrap01.nif");
+  REQUIRE(gas.size() == 1);
+  CHECK(gas[0].shape == Primitive::Shape::Sphere);
+  CHECK(gas[0].layer == 24);
+  const auto gasVolume = Primitive::CreateVolume(
+    { 0, 0, 0 }, { 0, 0, 0 }, gas[0].halfSizes, gas[0].shape, gas[0].center);
+  CHECK(Primitive::IsInside({ 90, 90, 0 }, gasVolume));
+  CHECK_FALSE(Primitive::IsInside({ 100, 100, 0 }, gasVolume));
+
+  // A wall of spikes that swings out of the wall: a wedge 276 long and 256
+  // high, about 10 deep at its hinge (x 0) and 104 at its far end, its
+  // corners cut.
+  const auto wall = Primitive::ModelTriggersOf(
+    "Traps\\WallTrap\\WallTrapCW\\WallTrapWooden.nif");
+  REQUIRE(wall.size() == 1);
+  CHECK(wall[0].shape == Primitive::Shape::Convex);
+  CHECK(wall[0].planes.size() == 7);
+  const auto at = [&](const Primitive::ModelTrigger& t, const NiPoint3& pos,
+                      float turnZ) {
+    return Primitive::CreateVolume(pos, { 0, 0, turnZ }, t.halfSizes, t.shape,
+                                   t.center, t.planes);
+  };
+  const auto wallVolume = at(wall[0], { 0, 0, 0 }, 0);
+  CHECK(Primitive::IsInside({ -150, 30, 0 }, wallVolume));
+  CHECK(Primitive::IsInside({ -250, 90, 0 }, wallVolume));
+  // Inside the box around it, outside the wedge: past the sloped face by
+  // the hinge.
+  CHECK_FALSE(Primitive::IsInside({ -20, 20, 0 }, wallVolume));
+  CHECK_FALSE(Primitive::IsInside({ 10, 5, 0 }, wallVolume));
+  CHECK_FALSE(Primitive::IsInside({ -150, -10, 0 }, wallVolume));
+  CHECK_FALSE(Primitive::IsInside({ -150, 30, 130 }, wallVolume));
+
+  // Drawn at twice the size and turned a quarter around Z: local (x, y)
+  // lies at world (y, -x), twice as far.
+  const auto big = at(wall[0].Scaled(2), { 1000, 0, 0 }, kBoxPi / 2);
+  CHECK(Primitive::IsInside({ 1000 + 60, 300, 0 }, big));
+  CHECK(Primitive::IsInside({ 1000 + 60, 300, 240 }, big));
+  CHECK_FALSE(Primitive::IsInside({ 1000 + 60, 300, 270 }, big));
+  CHECK_FALSE(Primitive::IsInside({ 1000 + 40, 40, 0 }, big));
+  CHECK_FALSE(Primitive::IsInside({ 1000 - 60, 300, 0 }, big));
+}
+
+// THORNSWOOD (Thornswood #9933). A trigger's own place is its node's written
+// again, and it is not added twice. Each of these was off by that until the
+// models were read again on 22 Dec 2026.
+TEST_CASE("A trap's trigger is where its model is", "[primitive][9933]")
+{
+  const auto volume = [](std::string_view model) {
+    const auto t = Primitive::ModelTriggersOf(model);
+    REQUIRE(t.size() == 1);
+    return Primitive::CreateVolume({ 0, 0, 0 }, { 0, 0, 0 }, t[0].halfSizes,
+                                   t[0].shape, t[0].center, t[0].planes);
+  };
+
+  // The rieklings' wall trap stands on its floor, 256 high.
+  const auto wall = volume("DLC02\\Traps\\RieklingwallTrap.nif");
+  CHECK(Primitive::IsInside({ -100, 25, 10 }, wall));
+  CHECK(Primitive::IsInside({ -100, 25, 250 }, wall));
+  CHECK_FALSE(Primitive::IsInside({ -100, 25, 300 }, wall));
+
+  // The poison cloud's box is turned a quarter about x: 120 each way in y
+  // and 94 in z.
+  const auto gas = volume("Effects\\FXPoisonGaswithONOFF.nif");
+  CHECK(Primitive::IsInside({ 0, -125, -69 }, gas));
+  CHECK_FALSE(Primitive::IsInside({ 0, 125, -69 }, gas));
+  CHECK(Primitive::IsInside({ 0, 0, 20 }, gas));
+  CHECK_FALSE(Primitive::IsInside({ 0, 0, 40 }, gas));
+
+  // A door's barrier covers the doorway up to 218.
+  const auto door = volume("Effects\\FXDA16BarrierDoor.nif");
+  CHECK(Primitive::IsInside({ 0, 0, 200 }, door));
+}
+
+// A model with a phantom on each of two layers (the oil pool's L_TRIGGER
+// box and L_GASTRAP box) gives both, and a reference made from it is
+// entered by stepping into either.
+TEST_CASE("A model's two triggers both count", "[primitive][8991]")
+{
+  const auto oil =
+    Primitive::ModelTriggersOf("Traps\\OilTrapPuddle01\\OilTrapPuddle01.nif");
+  REQUIRE(oil.size() == 2);
+  CHECK(oil[0].layer == 12);
+  CHECK(oil[1].layer == 24);
+
+  MpObjectReference pool(
+    LocationalData{ { 0, 0, 0 }, {}, FormDesc::Tamriel() },
+    FormCallbacks::DoNothing(), 0, "ACTI");
+  pool.SetModelTriggers(oil);
+  CHECK(pool.HasPrimitive());
+  CHECK(pool.IsPrimitiveInModel());
+  CHECK(pool.IsPointInsidePrimitive({ 0, 0, 2 }));
+  // Past the L_TRIGGER box's 64, inside the L_GASTRAP box's 77.
+  CHECK(pool.IsPointInsidePrimitive({ 70, 0, 2 }));
+  // Above the L_GASTRAP box's 8, inside the L_TRIGGER box's 14.
+  CHECK(pool.IsPointInsidePrimitive({ 0, 0, 12 }));
+  CHECK_FALSE(pool.IsPointInsidePrimitive({ 70, 0, 12 }));
+  CHECK_FALSE(pool.IsPointInsidePrimitive({ 90, 0, 2 }));
+}
 }

@@ -462,6 +462,54 @@ TEST_CASE("Both halves of a load door share the lock on one of them",
   CHECK_FALSE(basement.IsLocked());
 }
 
+TEST_CASE("The half a plugin did not lock lets people through",
+          "[Lock][espm]")
+{
+  // Thornswood #9550: a barred door, or a locked house, from inside. The
+  // plugin puts the lock on the house's half only. The basement's half
+  // answers with it (the game keeps one lock for both halves), and is
+  // latched by the plugin: the stair goes up and the house stays locked.
+  auto& p = GetPartOne();
+  auto& basement =
+    p.worldState.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  auto& house = p.worldState.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
+  REQUIRE(house.IsLocked());
+  REQUIRE_FALSE(house.GetChangeForm().isLocked.has_value());
+  CHECK(basement.IsLocked());
+  CHECK(basement.HasLockLatch());
+  CHECK_FALSE(basement.GetChangeForm().lockLatch);
+  // The locked half is not latched: the street side stays shut.
+  CHECK_FALSE(house.HasLockLatch());
+
+  const FormDesc cellDesc = basement.GetCellOrWorld();
+  const uint32_t cell = cellDesc.ToFormId(p.worldState.espmFiles);
+  auto& person = PersonAt(p, 0, 0xff000000, basement, cell, 60);
+  p.Messages().clear();
+  Press(p, 0, kNiranyeBasementDoor);
+  CHECK_FALSE(person.GetCellOrWorld() == cellDesc);
+  CHECK(house.IsLocked());
+  CHECK_FALSE(house.GetChangeForm().isLocked.has_value());
+  Leave(p, 0, 0xff000000);
+
+  // Once the server turns the lock it is the pair's: the plugin's latch
+  // ends, and games near the basement's half are told.
+  {
+    WorldState world;
+    world.AttachEspm(&GetEspmLoader(),
+                     [] { return FormCallbacks::DoNothing(); });
+    auto& b = world.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+    auto& h = world.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
+    REQUIRE(b.HasLockLatch());
+    h.SetLocked(true);
+    CHECK(h.GetChangeForm().isLocked == std::optional<bool>(true));
+    CHECK_FALSE(b.HasLockLatch());
+    CHECK(b.IsLocked());
+    // A latch the gamemode puts on it still holds.
+    b.SetLockLatch(true);
+    CHECK(b.HasLockLatch());
+  }
+}
+
 TEST_CASE("A latched way out lets people out and leaves the lock shut",
           "[Lock][espm]")
 {

@@ -48,6 +48,11 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
                      userId, static_cast<int64_t>(result->msgType));
       });
     }
+    // Moves queued in this pump go out before whatever the sender did next
+    // (Thornswood #9058, MoveRelayBatch.h).
+    if (result->msgType != MsgType::UpdateMovement) {
+      actionListener.FlushMoveRelays();
+    }
     switch (result->msgType) {
       case MsgType::Invalid: {
         return;
@@ -189,6 +194,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         auto message =
           reinterpret_cast<BreakLockpickMessage*>(result->message.get());
         actionListener.OnBreakLockpick(rawMsgData, *message);
+        return;
+      }
+      case MsgType::TrapHit: {
+        auto message =
+          reinterpret_cast<TrapHitMessage*>(result->message.get());
+        actionListener.OnTrapHit(rawMsgData, *message);
         return;
       }
       default: {

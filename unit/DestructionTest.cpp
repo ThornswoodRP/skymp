@@ -7,6 +7,8 @@
 #include "Explosions.h"
 #include "HitMessage.h"
 #include "MpObjectReference.h"
+#include "PartOneListener.h"
+#include "gamemode_events/GameModeEvent.h"
 #include "libespm/Destruction.h"
 #include "libespm/REFR.h"
 #include "script_classes/PapyrusFormList.h"
@@ -50,6 +52,8 @@ constexpr uint32_t kTrapGasOnHit = 0x82e17; // FLST TrapGasOnHit
 // nearest under it, 285 units apart middle to middle.
 constexpr uint32_t kBleakFallsLamp = 0x9b0ec;
 constexpr uint32_t kBleakFallsPool = 0x9b0ed;
+// Another of its pools, the one linked to the torch light (Thornswood #8917).
+constexpr uint32_t kBleakFallsLinkedPool = 0x9b0e0;
 
 // Bleak Falls Barrow (BleakFallsBarrow01): a web across the way in,
 // FXspiderWebKitDestructible, health 10, a first stage at 99% that caps
@@ -352,6 +356,213 @@ TEST_CASE("What the oil traps' scripts call works on the server",
   // exception.
   auto& pool = FromMasters(p, kBleakFallsPool);
   CHECK_NOTHROW(papyrus.GetLinkedRef(pool.ToVarValue(), {}));
+}
+
+// THORNSWOOD (Thornswood #8918). Plays the gamemode's part: the first stage a
+// reference reaches is answered with its reloot time, as the dungeon loot
+// block answers it from the place's rest, and every OnReset is counted.
+class ComeBackListener : public PartOneListener
+{
+public:
+  ComeBackListener(WorldState& worldState_, uint32_t refrId_,
+                   std::optional<std::chrono::system_clock::duration> time_)
+    : worldState(worldState_)
+    , refrId(refrId_)
+    , time(time_)
+  {
+  }
+  void OnConnect(Networking::UserId) override {}
+  void OnDisconnect(Networking::UserId) override {}
+  void OnCustomPacket(Networking::UserId,
+                      const simdjson::dom::element&) override
+  {
+  }
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    const std::string name = event.GetName();
+    const auto args = nlohmann::json::parse(event.GetArgumentsJsonArray());
+    if (args.empty() || args[0].get<uint32_t>() != refrId) {
+      return true;
+    }
+    if (name == "onPapyrusEvent:OnDestructionStageChanged") {
+      ++stagesSeen;
+      if (stagesSeen == 1 && time) {
+        worldState.GetFormAt<MpObjectReference>(refrId).SetRelootTime(*time);
+      }
+    } else if (name == "onPapyrusEvent:OnReset") {
+      ++resets;
+    }
+    return true;
+  }
+
+  WorldState& worldState;
+  const uint32_t refrId;
+  const std::optional<std::chrono::system_clock::duration> time;
+  int stagesSeen = 0;
+  int resets = 0;
+};
+
+struct ComeBackSetup
+{
+  // A pool's reloot time stays on it, so the cases without one use the
+  // other pool.
+  ComeBackSetup(uint32_t poolId,
+                std::optional<std::chrono::system_clock::duration> time)
+    : p(GetPartOne())
+    , now(std::chrono::system_clock::now())
+    , pool(FromMasters(p, poolId))
+  {
+    p.worldState.SetTimerClock([this] { return now; });
+    pool.ClearDestruction();
+    pool.Enable();
+    listener = std::make_shared<ComeBackListener>(p.worldState, poolId, time);
+    p.AddListener(listener);
+    // Somebody stands beside the pool, so its stages and its coming back
+    // are sent to a game.
+    DoConnect(p, 0);
+    p.CreateActor(0xff000000, pool.GetPos() + NiPoint3{ 0, 120, 0 }, 0,
+                  pool.GetCellOrWorld().ToFormId(p.worldState.espmFiles));
+    p.SetUserActor(0, 0xff000000);
+    pool.ForceSubscriptionsUpdate();
+    p.Messages().clear();
+  }
+
+  ~ComeBackSetup()
+  {
+    auto& ls = p.worldState.listeners;
+    ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
+    pool.ClearDestruction();
+    pool.Enable();
+    p.DestroyActor(0xff000000);
+    DoDisconnect(p, 0);
+    p.worldState.SetTimerClock({});
+  }
+
+  // TrapExplosiveGas.GasExplode lights it; it burns out by its own stages.
+  void LightAndBurnOut()
+  {
+    PapyrusObjectReference papyrus;
+    papyrus.DamageObject(pool.ToVarValue(), { VarValue(5.f) });
+    const auto stages = BurnDown(p, pool, now, 40);
+    REQUIRE(stages == std::vector<int>{ 1, 2, 3, 4 });
+    REQUIRE(pool.IsDisabled());
+  }
+
+  int EnableSnippets() const
+  {
+    int n = 0;
+    for (const auto& m : p.Messages()) {
+      if (m.userId == 0 && m.j["t"] == MsgType::SpSnippet &&
+          m.j["function"] == "Enable" && m.j["selfId"] == pool.GetFormId()) {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  PartOne& p;
+  std::chrono::system_clock::time_point now;
+  MpObjectReference& pool;
+  std::shared_ptr<ComeBackListener> listener;
+};
+
+TEST_CASE("A used oil pool comes back when its reloot time has passed",
+          "[Destruction][Reloot][espm]")
+{
+  ComeBackSetup s(kBleakFallsPool, std::chrono::minutes(30));
+  const auto litAt = std::chrono::system_clock::now();
+  s.LightAndBurnOut();
+
+  // Asked once, at its first stage, for the time the gamemode gave.
+  CHECK(s.listener->stagesSeen == 4);
+  auto moment = s.pool.GetNextRelootMoment();
+  REQUIRE(moment);
+  CHECK(*moment - litAt >= std::chrono::minutes(30) - 5s);
+  CHECK(*moment - litAt <= std::chrono::minutes(30) + 60s);
+  CHECK(ThroughJson(s.pool.GetChangeForm()).nextRelootDatetime != 0);
+
+  // A minute short of the time it is still used up.
+  s.now += std::chrono::minutes(28);
+  s.p.Tick();
+  CHECK(s.pool.IsDisabled());
+  CHECK(s.pool.GetDestructionStage() == 4);
+  CHECK(s.listener->resets == 0);
+
+  // Then it is mended and shown again, in the game beside it as well, and
+  // its script gets OnReset, as on a cell reset.
+  s.p.Messages().clear();
+  s.now += std::chrono::minutes(2);
+  s.p.Tick();
+  CHECK(!s.pool.IsDisabled());
+  CHECK(s.pool.GetDestructionDamage() == 0.f);
+  CHECK(s.pool.GetDestructionStage() == 0);
+  CHECK(s.pool.GetActorCause() == 0);
+  CHECK(s.listener->resets == 1);
+  CHECK(!s.pool.GetNextRelootMoment());
+  const auto updates = DestructionUpdates(s.p, kBleakFallsPool);
+  REQUIRE(!updates.empty());
+  CHECK(updates.back()["stage"] == 0);
+  // The Enable goes out with the next tick's deferred messages.
+  s.p.Tick();
+  CHECK(s.EnableSnippets() == 1);
+
+  // Lit again, it burns out and comes back again.
+  s.LightAndBurnOut();
+  REQUIRE(s.pool.GetNextRelootMoment());
+  s.now += std::chrono::minutes(30);
+  s.p.Tick();
+  CHECK(!s.pool.IsDisabled());
+  CHECK(s.listener->resets == 2);
+}
+
+TEST_CASE("A used oil pool with no reloot time stays as it burned",
+          "[Destruction][Reloot][espm]")
+{
+  ComeBackSetup s(kBleakFallsLinkedPool, std::nullopt);
+  s.LightAndBurnOut();
+  CHECK(!s.pool.GetNextRelootMoment());
+  s.now += std::chrono::hours(24);
+  s.p.Tick();
+  CHECK(s.pool.IsDisabled());
+  CHECK(s.pool.GetDestructionStage() == 4);
+  CHECK(s.listener->resets == 0);
+}
+
+TEST_CASE("A burning reference mended in the meantime takes no more of its "
+          "own damage",
+          "[Destruction][Reloot][espm]")
+{
+  ComeBackSetup s(kBleakFallsLinkedPool, std::nullopt);
+  PapyrusObjectReference papyrus;
+  papyrus.DamageObject(s.pool.ToVarValue(), { VarValue(5.f) });
+  REQUIRE(s.pool.GetDestructionStage() == 1);
+  // Its second of burning is already on the clock when its script mends it
+  // (TrapOilPool's OnReset calls clearDestruction).
+  papyrus.ClearDestruction(s.pool.ToVarValue(), {});
+  for (int i = 0; i < 5; ++i) {
+    s.now += 1s;
+    s.p.Tick();
+  }
+  CHECK(s.pool.GetDestructionDamage() == 0.f);
+  CHECK(!s.pool.IsDisabled());
+}
+
+TEST_CASE("A reloot is saved for the time it was asked for",
+          "[Destruction][Reloot][espm]")
+{
+  PartOne& p = GetPartOne();
+  auto& lamp = FromMasters(p, kBleakFallsLamp);
+  REQUIRE(!lamp.GetNextRelootMoment());
+  const auto before = std::chrono::system_clock::now();
+  // An activator's own reloot time is none; one asked for with ten minutes
+  // is saved for ten minutes on, so a restart puts it back for then.
+  lamp.RequestReloot(std::chrono::minutes(10));
+  const auto moment = lamp.GetNextRelootMoment();
+  REQUIRE(moment);
+  CHECK(*moment - before >= std::chrono::minutes(10) - 5s);
+  CHECK(*moment - before <= std::chrono::minutes(10) + 60s);
+  lamp.DoReloot();
+  CHECK(!lamp.GetNextRelootMoment());
 }
 
 TEST_CASE("A weapon hit damages a destructible object",

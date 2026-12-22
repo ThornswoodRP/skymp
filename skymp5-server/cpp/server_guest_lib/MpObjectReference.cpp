@@ -16,6 +16,7 @@
 #include "MsgType.h"
 #include "Primitive.h"
 #include "ScriptVariablesHolder.h"
+#include "SpSnippet.h"
 #include "UpdatePropertyMessage.h"
 #include "WorldState.h"
 #include "gamemode_events/ActivateEvent.h"
@@ -186,10 +187,16 @@ struct MpObjectReference::Impl
 {
 public:
   bool onInitEventSent = false;
+  bool onLoadEventSent = false;
+  // Somebody is near, and the scripts were told so (OnCellAttach).
+  bool cellAttached = false;
   bool scriptsInited = false;
   std::unique_ptr<ScriptState> scriptState;
   AnimGraphHolder animGraphHolder;
-  std::optional<Primitive::Volume> primitive;
+  // Empty for a reference with no trigger; more than one only for a model
+  // with more than one trigger (Thornswood #8991).
+  std::vector<Primitive::Volume> primitive;
+  bool primitiveInModel = false;
   bool teleportFlag = false;
   bool setPropertyCalled = false;
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
@@ -250,8 +257,9 @@ MpObjectReference::MpObjectReference(
   pImpl.reset(new Impl);
   asObjectReference = this;
 
-  if (primitiveBoundsDiv2)
+  if (primitiveBoundsDiv2) {
     SetPrimitive(*primitiveBoundsDiv2, primitiveShape);
+  }
 }
 
 void MpObjectReference::PrepareFurniturePlacement(const std::string& marker)
@@ -429,17 +437,35 @@ bool MpObjectReference::GetAnimationVariableBool(const char* name) const
   return pImpl->animGraphHolder.boolVariables[static_cast<size_t>(variable)];
 }
 
+bool MpObjectReference::GetAnimationVariableBool(
+  AnimationVariableBool variable) const
+{
+  if (variable == AnimationVariableBool::kInvalidVariable ||
+      variable >= AnimationVariableBool::kNumVariables) {
+    return false;
+  }
+  return pImpl->animGraphHolder.boolVariables[static_cast<size_t>(variable)];
+}
+
 bool MpObjectReference::IsPointInsidePrimitive(const NiPoint3& point) const
 {
-  if (pImpl->primitive && !IsDisabled()) {
-    return Primitive::IsInside(point, *pImpl->primitive);
+  if (IsDisabled()) {
+    return false;
   }
-  return false;
+  return std::any_of(pImpl->primitive.begin(), pImpl->primitive.end(),
+                     [&](const Primitive::Volume& volume) {
+                       return Primitive::IsInside(point, volume);
+                     });
 }
 
 bool MpObjectReference::HasPrimitive() const
 {
-  return pImpl->primitive.has_value();
+  return !pImpl->primitive.empty();
+}
+
+bool MpObjectReference::IsPrimitiveInModel() const
+{
+  return HasPrimitive() && pImpl->primitiveInModel;
 }
 
 int MpObjectReference::GetTriggerObjectCount() const
@@ -735,6 +761,19 @@ void MpObjectReference::Disable()
   if (!IsEspmForm() || AsActor()) {
     RemoveFromGridAndUnsubscribeAll();
   }
+
+  // THORNSWOOD (Thornswood #9953). Somebody logged out: see IsPersonHere.
+  if (GetParent() && GetChangeForm().profileId != -1) {
+    for (auto emitter : GetEmitters()) {
+      if (emitter->pImpl->cellAttached && !emitter->IsAnybodyNear()) {
+        GetParent()->DetachWhenNobodyNear(emitter->GetFormId());
+      }
+    }
+  }
+
+  if (auto worldState = GetParent()) {
+    worldState->OnReferenceSwitched(*this);
+  }
 }
 
 void MpObjectReference::Enable()
@@ -748,6 +787,51 @@ void MpObjectReference::Enable()
 
   if (!IsEspmForm() || AsActor()) {
     ForceSubscriptionsUpdate();
+  }
+
+  if (auto worldState = GetParent()) {
+    worldState->OnReferenceSwitched(*this);
+  }
+  SendOnLoadIfShown();
+}
+
+// THORNSWOOD (Thornswood #8917). OnLoad is for a reference that is there to
+// see: one that was off when somebody came near gets it as it goes on.
+void MpObjectReference::SendOnLoadIfShown(MpActor* arrived)
+{
+  if (!pImpl->onInitEventSent || pImpl->onLoadEventSent || IsDisabled()) {
+    return;
+  }
+  if (!arrived) {
+    const auto person = std::find_if(actorListenerArray.begin(),
+                                     actorListenerArray.end(), IsPersonHere);
+    if (person == actorListenerArray.end()) {
+      return;
+    }
+    arrived = *person;
+  }
+  pImpl->onLoadEventSent = true;
+  SendPapyrusEvent("OnLoad", nullptr, 0, arrived);
+}
+
+// Somebody who logged out is switched off and stays paired with what was
+// near, so being paired alone does not say that they are here.
+bool MpObjectReference::IsPersonHere(const MpActor* actor)
+{
+  return actor->GetChangeForm().profileId != -1 && !actor->IsDisabled();
+}
+
+bool MpObjectReference::IsAnybodyNear() const
+{
+  return std::any_of(actorListenerArray.begin(), actorListenerArray.end(),
+                     IsPersonHere);
+}
+
+void MpObjectReference::DetachIfNobodyNear()
+{
+  if (pImpl->cellAttached && !IsAnybodyNear()) {
+    pImpl->cellAttached = false;
+    SendPapyrusEvent("OnCellDetach");
   }
 }
 
@@ -915,11 +999,12 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
   }
 
   // THORNSWOOD (#6622). A pickpocket takes only what the mark carries and
-  // does not wear, and only while still able to pickpocket them.
+  // does not wear, and only while still able to pickpocket them, or while
+  // the mark is still down (Thornswood #9546).
   if (auto mark = AsActor()) {
-    if (!MpActor::MayPickpocket(ac, *mark)) {
+    if (!MpActor::MayOpenPack(ac, *mark)) {
       throw std::runtime_error(
-        fmt::format("Actor {:#x} can no longer pickpocket {:#x}",
+        fmt::format("Actor {:#x} can no longer open the pack of {:#x}",
                     ac.GetFormId(), GetFormId()));
     }
     if (mark->GetUnwornCount(e.baseId) < e.count) {
@@ -1083,7 +1168,12 @@ void MpObjectReference::SetActivationBlocked(bool blocked)
 void MpObjectReference::ForceSubscriptionsUpdate()
 {
   auto worldState = GetParent();
-  if (!worldState || IsDisabled()) {
+  // THORNSWOOD (Thornswood #8917). A plugin's reference stays on the grid
+  // while it is off, as Disable leaves it: everybody's own game holds one, so
+  // who is near has to be told that it is off, and that it goes on. One that
+  // was off when it was made (placed so, or saved so) never got onto the
+  // grid, so nobody near heard a script switch it on.
+  if (!worldState || (IsDisabled() && (!IsEspmForm() || AsActor()))) {
     return;
   }
 
@@ -1109,6 +1199,7 @@ void MpObjectReference::ForceSubscriptionsUpdate()
   const bool stays = onGrid && gridSpot &&
     gridSpot->worldOrCell == worldOrCell && gridSpot->x == pos.first &&
     gridSpot->y == pos.second;
+  const bool enters = !stays && !movesCell;
   const std::vector<MpObjectReference*> was =
     stays ? std::vector<MpObjectReference*>{} : NeighboursOfGridSpot();
 
@@ -1120,6 +1211,13 @@ void MpObjectReference::ForceSubscriptionsUpdate()
   // with what is loaded already.
   const auto actor = AsActor();
   const bool serverNpc = actor && actor->IsServerControlled();
+  // THORNSWOOD (Thornswood #8917). A person's game starts from the plugins:
+  // it is told what was switched in this cell or world before they came.
+  // What the cells loaded below bring to light, WorldState tells them itself
+  // (NoteEnableParent).
+  if (enters && actor && actor->GetUserId() != Networking::InvalidUserId) {
+    worldState->TellSwitchedEnableParents(*actor, worldOrCell);
+  }
   const auto& around = serverNpc
     ? worldState->GetLoadedNeighborsByPosition(worldOrCell, pos.first,
                                                pos.second)
@@ -1211,16 +1309,32 @@ bool MpObjectReference::MayPair(const MpObjectReference* a,
 void MpObjectReference::SetPrimitive(const NiPoint3& boundsDiv2,
                                      Primitive::Shape shape)
 {
+  pImpl->primitive = { Primitive::CreateVolume(GetPos(), GetAngleRadians(),
+                                               boundsDiv2, shape) };
+  pImpl->primitiveInModel = false;
+}
+
+void MpObjectReference::SetModelTriggers(
+  const std::vector<Primitive::ModelTrigger>& triggers)
+{
+  pImpl->primitive.clear();
+  for (const auto& trigger : triggers) {
+    pImpl->primitive.push_back(
+      Primitive::CreateVolume(GetPos(), GetAngleRadians(), trigger.halfSizes,
+                              trigger.shape, trigger.center, trigger.planes));
+  }
+  pImpl->primitiveInModel = !triggers.empty();
+}
+
+NiPoint3 MpObjectReference::GetAngleRadians() const
+{
   // THORNSWOOD (Thornswood #9070). GetAngle() is in degrees and the volume
   // is built from radians; passing degrees turned every trigger box by a
   // different wrong amount (about 67 degrees on the one upstream measured).
   static const float kDegreesToRadians = std::acos(-1.f) / 180.f;
   const NiPoint3& angle = GetAngle();
-  pImpl->primitive = Primitive::CreateVolume(GetPos(),
-                                             { angle.x * kDegreesToRadians,
-                                               angle.y * kDegreesToRadians,
-                                               angle.z * kDegreesToRadians },
-                                             boundsDiv2, shape);
+  return { angle.x * kDegreesToRadians, angle.y * kDegreesToRadians,
+           angle.z * kDegreesToRadians };
 }
 
 void MpObjectReference::UpdateHoster(uint32_t newHosterId)
@@ -1341,9 +1455,50 @@ void MpObjectReference::Delete()
     return;
   }
 
-  EditChangeForm(
-    [&](MpChangeFormREFR& changeForm) { changeForm.isDeleted = true; });
+  // THORNSWOOD (Thornswood #9567). A character deleted in the running world
+  // (its owner deleting it at the character choice, or staff deleting the
+  // person) keeps nothing in its saved record but its own form id and the
+  // mark that it is deleted. Until this the record kept the whole character
+  // (its face, name, inventory, account's profile id and every property the
+  // gamemode set on it) until a new character happened to be given its id,
+  // because the save storages can only write a record, never take one out;
+  // so the box's start script deleted the record files before the engine
+  // ran, and a delete waited for a restart. PartOne skips a deleted record
+  // as it loads the world, so nothing reads what was taken out. A character
+  // is a reference with a profile id; any other reference keeps its record.
+  if (ChangeForm().profileId >= 0) {
+    ForgetProfileIndex();
+    EditChangeForm([&](MpChangeFormREFR& changeForm) {
+      MpChangeFormREFR kept;
+      kept.recType = changeForm.recType;
+      kept.formDesc = changeForm.formDesc;
+      kept.baseDesc = changeForm.baseDesc;
+      kept.isDeleted = true;
+      changeForm = std::move(kept);
+    });
+  } else {
+    EditChangeForm(
+      [&](MpChangeFormREFR& changeForm) { changeForm.isDeleted = true; });
+  }
   RemoveFromGridAndUnsubscribeAll();
+}
+
+// THORNSWOOD (Thornswood #9567). WorldState::GetActorsByProfileId answers
+// from actorIdByProfileId, which only RegisterProfileId wrote: a character
+// destroyed in the running world stayed in it, so the gamemode was handed
+// an id that no longer exists (mp.get on it throws) until the next start
+// built the index again from the records it loaded.
+void MpObjectReference::ForgetProfileIndex()
+{
+  auto worldState = GetParent();
+  auto profileId = ChangeForm().profileId;
+  if (!worldState || profileId <= 0) {
+    return;
+  }
+  auto it = worldState->actorIdByProfileId.find(profileId);
+  if (it != worldState->actorIdByProfileId.end()) {
+    it->second.erase(GetFormId());
+  }
 }
 
 void MpObjectReference::SetCount(uint32_t newCount)
@@ -1998,16 +2153,32 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
     return;
   }
 
-  if (!emitter->pImpl->onInitEventSent &&
-      listener->GetChangeForm().profileId != -1) {
+  const bool person = listener->GetChangeForm().profileId != -1;
+  const bool firstPerson = person && !emitter->pImpl->onInitEventSent;
+  if (firstPerson) {
     emitter->pImpl->onInitEventSent = true;
     // THORNSWOOD (Thornswood #8192). These three happen because this
     // person came near, so they are the person each is sent for: a
     // CritterSpawn's OnLoad asks Game.GetPlayer() how far away they are.
-    auto arrived = listener->AsActor();
-    emitter->SendPapyrusEvent("OnInit", nullptr, 0, arrived);
-    emitter->SendPapyrusEvent("OnCellLoad", nullptr, 0, arrived);
-    emitter->SendPapyrusEvent("OnLoad", nullptr, 0, arrived);
+    // THORNSWOOD (Thornswood #8402). Scripts saved before a restart had
+    // their OnInit then, and keep what it set.
+    const auto& savedScripts = emitter->ChangeForm().scripts;
+    if (!savedScripts || savedScripts->scripts.empty()) {
+      emitter->SendPapyrusEvent("OnInit", nullptr, 0, actorListener);
+    }
+  }
+  // THORNSWOOD (Thornswood #9953). The game attaches a cell each time
+  // somebody comes near it, and detaches it as the last one goes. A stone
+  // turning door takes its first pose as its cell attaches, and a dart trap
+  // shoots only while its cell is attached. Sent before the listener is
+  // told of the reference, so a pose taken here is in what it is told.
+  if (person && !emitter->pImpl->cellAttached) {
+    emitter->pImpl->cellAttached = true;
+    emitter->SendPapyrusEvent("OnCellAttach", nullptr, 0, actorListener);
+  }
+  if (firstPerson) {
+    emitter->SendPapyrusEvent("OnCellLoad", nullptr, 0, actorListener);
+    emitter->SendOnLoadIfShown(actorListener);
   }
 
   const bool hasPrimitive = emitter->HasPrimitive();
@@ -2025,7 +2196,9 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
 
   emitter->actorListenerArray.push_back(actorListener);
 
-  if (!hasPrimitive) {
+  // THORNSWOOD (Thornswood #8991). A trigger in the model is part of a
+  // thing people see (a plate that goes down), so its reference is sent.
+  if (!hasPrimitive || emitter->IsPrimitiveInModel()) {
     emitter->callbacks->subscribe(emitter, listener);
   }
 
@@ -2056,7 +2229,7 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
 
   const bool hasPrimitive = emitter->HasPrimitive();
 
-  if (!hasPrimitive) {
+  if (!hasPrimitive || emitter->IsPrimitiveInModel()) {
     emitter->callbacks->unsubscribe(emitter, listener);
   }
 
@@ -2064,6 +2237,13 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
     std::remove(emitter->actorListenerArray.begin(),
                 emitter->actorListenerArray.end(), actorListener),
     emitter->actorListenerArray.end());
+
+  if (listener->GetChangeForm().profileId != -1 &&
+      emitter->pImpl->cellAttached && !emitter->IsAnybodyNear()) {
+    if (auto world = emitter->GetParent()) {
+      world->DetachWhenNobodyNear(emitter->GetFormId());
+    }
+  }
 
   if (listener->emittersWithPrimitives && hasPrimitive) {
     listener->emittersWithPrimitives->erase(emitter);
@@ -2287,6 +2467,7 @@ MpObjectReference::LockState MpObjectReference::OwnLock() const
   res.level = changeForm.lockLevel.value_or(plugin.level);
   res.key = plugin.key;
   res.holderId = GetFormId();
+  res.turned = changeForm.isLocked.has_value();
   return res;
 }
 
@@ -2322,6 +2503,7 @@ MpObjectReference::LockState MpObjectReference::PartnerLock() const
   res.level = savedLevel.value_or(plugin.level);
   res.key = plugin.key;
   res.holderId = destination;
+  res.turned = savedLocked.has_value();
   return res;
 }
 
@@ -2388,8 +2570,11 @@ void MpObjectReference::SetLocked(bool locked)
     return;
   }
   const auto lock = ReadLock();
-  if (lock.has ? lock.locked == locked : !locked) {
-    return; // already so, or no lock to open
+  // Already so, or no lock to open. A plugin's lock that is asked to lock
+  // is kept as turned all the same: a lock the server locks is the pair's,
+  // and the far half's plugin latch (HasPluginLatch) ends with it.
+  if (lock.has ? lock.locked == locked && lock.turned : !locked) {
+    return;
   }
   auto& holder = LockHolder();
   holder.EditChangeForm(
@@ -2398,6 +2583,7 @@ void MpObjectReference::SetLocked(bool locked)
   if (auto* partner = holder.LoadedLockPartner();
       partner && partner != &holder) {
     partner->SendLockProperty();
+    partner->SendLockLatchProperty();
   }
 }
 
@@ -2423,14 +2609,38 @@ void MpObjectReference::SetLockLatch(bool latch)
   }
   EditChangeForm(
     [&](MpChangeFormREFR& changeForm) { changeForm.lockLatch = latch; });
-  SendMessageToActorListeners(
-    CreatePropertyMessage_(this, "lockLatch", HasLockLatch() ? "true" : "false"),
-    true);
+  SendLockLatchProperty();
 }
 
 bool MpObjectReference::HasLockLatch() const
 {
-  return ChangeForm().lockLatch && ReadTeleportDestination(*this) != 0;
+  if (ReadTeleportDestination(*this) == 0) {
+    return false;
+  }
+  return ChangeForm().lockLatch || HasPluginLatch();
+}
+
+/*
+  Thornswood #9550. This half of a load door has no lock of its own, and the
+  far half holds the lock its plugin placed, untouched by the server. The
+  game reads that lock for both halves (one lock for both, measured on
+  Thornswood #7029), so without this a barred door (Requires Key, on its
+  outside half only) was shut from inside as well, for good.
+*/
+bool MpObjectReference::HasPluginLatch() const
+{
+  if (!MayHaveLock(*this) || OwnLock().has) {
+    return false;
+  }
+  const auto partner = PartnerLock();
+  return partner.has && !partner.turned;
+}
+
+void MpObjectReference::SendLockLatchProperty()
+{
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "lockLatch", HasLockLatch() ? "true" : "false"),
+    true);
 }
 
 bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
@@ -2630,6 +2840,14 @@ bool MpObjectReference::DamageObject(float damage,
 
   if (worldState->LookupFormById(GetFormId()).get() == this) {
     ArmDestructionSelfDamage();
+    // THORNSWOOD (Thornswood #8918). The gamemode answers the first
+    // OnDestructionStageChanged with this reference's reloot time; from now
+    // the reference comes back when it has passed (DoReloot). RequestReloot
+    // asks once: a reloot already on its way is left as it is.
+    if (relootTimeOverride &&
+        *relootTimeOverride > std::chrono::system_clock::duration::zero()) {
+      RequestReloot(*relootTimeOverride);
+    }
   }
   return true;
 }
@@ -2657,27 +2875,98 @@ void MpObjectReference::ArmDestructionSelfDamage()
   if (!rules) {
     return;
   }
-  const auto* entry = Destruction::StageData(
-    rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
-  if (!entry || entry->selfDamagePerSecond <= 0) {
+  if (DestructionSelfDamagePerSecond() <= 0.f) {
     return;
   }
   pImpl->destructionSelfDamageArmed = true;
-  const float perSecond = static_cast<float>(entry->selfDamagePerSecond);
   worldState->SetTimer(std::chrono::seconds(1))
-    .Then([worldState, formId = GetFormId(), self = this,
-           perSecond](Viet::Void) {
+    .Then([worldState, formId = GetFormId(), self = this](Viet::Void) {
       // The same reference, not one made again with its id since.
       auto form = worldState->LookupFormById(formId);
       if (form.get() != self) {
         return;
       }
       self->pImpl->destructionSelfDamageArmed = false;
-      self->DamageObject(perSecond, Destruction::DamageKind::Self);
+      // The rate of the stage it is in now (Thornswood #8918): a reference
+      // mended in the second since (ClearDestruction, a reloot) is undamaged
+      // and takes none.
+      const float perSecond = self->DestructionSelfDamagePerSecond();
+      if (perSecond > 0.f) {
+        self->DamageObject(perSecond, Destruction::DamageKind::Self);
+      }
       if (worldState->LookupFormById(formId).get() == self) {
         self->ArmDestructionSelfDamage();
       }
     });
+}
+
+float MpObjectReference::DestructionSelfDamagePerSecond() const
+{
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm() ||
+      !(GetDestructionDamage() > 0.f)) {
+    return 0.f;
+  }
+  const auto rules = Destruction::RulesFor(worldState->GetEspm(), GetBaseId());
+  if (!rules) {
+    return 0.f;
+  }
+  const auto* entry = Destruction::StageData(
+    rules->data, Destruction::StageFor(rules->data, GetDestructionDamage()));
+  return entry && entry->selfDamagePerSecond > 0
+    ? static_cast<float>(entry->selfDamagePerSecond)
+    : 0.f;
+}
+
+void MpObjectReference::PutDestructionBack()
+{
+  if (!(GetDestructionDamage() > 0.f)) {
+    return;
+  }
+  auto worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return;
+  }
+
+  // Whether a stage it reached disabled it, read before it is mended.
+  bool disabledByDestruction = false;
+  if (const auto rules =
+        Destruction::RulesFor(worldState->GetEspm(), GetBaseId())) {
+    const int reached = GetDestructionStage();
+    for (int stage = 1; stage <= reached; ++stage) {
+      const auto* entry = Destruction::StageData(rules->data, stage);
+      if (entry && (entry->flags & espm::DestructionStage::Disable)) {
+        disabledByDestruction = true;
+      }
+    }
+  }
+
+  spdlog::info("MpObjectReference::PutDestructionBack {:x} - stage {} "
+               "mended{}",
+               GetFormId(), GetDestructionStage(),
+               disabledByDestruction ? ", shown again" : "");
+  pImpl->actorCause = 0;
+  ClearDestruction();
+
+  // Back as its plugin places it: shown, unless the plugin places it
+  // disabled. Every game near it is told, as Papyrus Enable tells them.
+  const bool placedDisabled = worldState->IsPlacedDisabled(GetFormId());
+  if (disabledByDestruction && IsDisabled() && !placedDisabled) {
+    Enable();
+    if (IsEspmForm() && !AsActor()) {
+      const std::vector<std::optional<
+        std::variant<bool, double, std::string, SpSnippetObjectArgument>>>
+        noArguments;
+      for (auto listener : GetActorListeners()) {
+        SpSnippet("ObjectReference", "Enable", noArguments, GetFormId())
+          .Execute(listener, SpSnippetMode::kNoReturnResult);
+      }
+    }
+  }
+
+  if (worldState->LookupFormById(GetFormId()).get() == this) {
+    SendPapyrusEvent("OnReset");
+  }
 }
 
 std::set<MpObjectReference*> MpObjectReference::GetListeners() const
@@ -2734,8 +3023,12 @@ void MpObjectReference::RequestReloot(
 
   if (!ChangeForm().nextRelootDatetime) {
     EditChangeForm([&](MpChangeFormREFR& changeForm) {
+      // The time asked for (Thornswood #8918). This wrote the type's
+      // default instead, so a reloot asked for with its own time (one put
+      // back after a restart, one the gamemode timed) was saved for another
+      // moment than the one it was armed for.
       changeForm.nextRelootDatetime = std::chrono::system_clock::to_time_t(
-        std::chrono::system_clock::now() + GetRelootTime());
+        std::chrono::system_clock::now() + *time);
     });
 
     GetParent()->RequestReloot(*this, *time);
@@ -2751,6 +3044,7 @@ void MpObjectReference::DoReloot()
     SetOpen(false);
     SetHarvested(false);
     RelootContainer();
+    PutDestructionBack();
   }
 }
 
@@ -2851,12 +3145,25 @@ void MpObjectReference::ApplyChangeForm(const MpChangeForm& changeForm)
     ArmDeleteTimer(changeForm.deleteDatetime);
   }
 
+  // THORNSWOOD (Thornswood #8402). The single update its scripts waited on
+  // before the restart.
+  if (changeForm.scripts && changeForm.scripts->updateDue) {
+    ArmSingleUpdate(changeForm.scripts->updateDue);
+  }
+
   // Perform all required grid operations
   // Mirrors MpActor impl
   if (!AsActor()) {
     changeForm.isDisabled ? Disable() : Enable();
     SetCellOrWorldObsolete(changeForm.worldOrCellDesc);
     SetPos(changeForm.position);
+
+    // THORNSWOOD (Thornswood #8917). The form above already took isDisabled,
+    // so Disable and Enable had nothing left to change and told nobody.
+    if (IsEspmForm() &&
+        changeForm.isDisabled != GetParent()->IsPlacedDisabled(GetFormId())) {
+      GetParent()->OnReferenceSwitched(*this);
+    }
   }
 }
 
@@ -3261,6 +3568,88 @@ void MpObjectReference::ArmDeleteTimer(uint64_t deleteDatetimeMs)
     });
 }
 
+// THORNSWOOD (Thornswood #8402).
+namespace {
+int64_t SavedScriptsTimerNowMs(WorldState& worldState)
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+           worldState.GetTimerNow().time_since_epoch())
+    .count();
+}
+}
+
+void MpObjectReference::SaveScriptsIfChanged()
+{
+  // None of its scripts ran since the server started: what was saved still
+  // stands.
+  if (!pImpl->scriptsInited) {
+    return;
+  }
+  const auto& earlier = ChangeForm().scripts;
+  auto now = GetSavedScripts(ListActivePexInstances(), earlier,
+                             earlier ? earlier->updateDue : 0);
+  std::optional<SavedScripts> next;
+  if (!now.IsEmpty()) {
+    next = std::move(now);
+  }
+  if (next == earlier) {
+    return;
+  }
+  EditChangeForm([&](MpChangeForm& f) { f.scripts = std::move(next); });
+}
+
+void MpObjectReference::RegisterForSingleUpdate(double seconds)
+{
+  auto worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const int64_t due = SavedScriptsTimerNowMs(*worldState) +
+    static_cast<int64_t>(std::llround(seconds * 1000.0));
+  ArmSingleUpdate(due);
+  EditChangeForm([&](MpChangeForm& f) {
+    if (!f.scripts) {
+      f.scripts.emplace();
+    }
+    f.scripts->updateDue = due;
+  });
+}
+
+void MpObjectReference::ArmSingleUpdate(int64_t dueMs)
+{
+  auto worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  if (auto existing = GetSingleUpdateTimerId()) {
+    worldState->RemoveTimer(*existing);
+  }
+  const auto wait = std::chrono::milliseconds(
+    std::max<int64_t>(0, dueMs - SavedScriptsTimerNowMs(*worldState)));
+  uint32_t timerId = 0;
+  auto promise = worldState->SetTimer(wait, &timerId);
+  SetSingleUpdateTimerId(timerId);
+  promise.Then(
+    [worldState, formId = GetFormId(), self = this, dueMs](const Viet::Void&) {
+      if (self != worldState->LookupFormById(formId).get()) {
+        spdlog::error("form mismatch on timer resolve: formId={:x}", formId);
+        return;
+      }
+      self->SetSingleUpdateTimerId(std::nullopt);
+      // It came, so nothing waits now, unless its OnUpdate registers again.
+      const auto& scripts = self->ChangeForm().scripts;
+      if (scripts && scripts->updateDue == dueMs) {
+        self->EditChangeForm([](MpChangeForm& f) {
+          f.scripts->updateDue = 0;
+          if (f.scripts->IsEmpty()) {
+            f.scripts.reset();
+          }
+        });
+      }
+      self->Update();
+    });
+}
+
 void MpObjectReference::ProcessActivateNormal(
   MpObjectReference& activationSource)
 {
@@ -3373,9 +3762,11 @@ void MpObjectReference::ProcessActivateNormal(
     // The client draws the window and rolls the steal; a take comes back as
     // a TakeItem from this actor, which TakeItem holds to what it does not
     // wear. A press on an NPC, or by somebody not sneaking, does nothing
-    // here, as before.
+    // here, as before. A person who is down has their pack opened to
+    // anybody who presses them, sneaking or not (Thornswood #9546); the
+    // client opens it as a plain pack, with no steal roll.
     auto& mark = *AsActor();
-    if (!MpActor::MayPickpocket(*actorActivator, mark)) {
+    if (!MpActor::MayOpenPack(*actorActivator, mark)) {
       return;
     }
     if (CheckIfObjectCanStartOccupyThis(activationSource,
@@ -3389,7 +3780,8 @@ void MpObjectReference::ProcessActivateNormal(
           this, "inventory",
           GetInventory().WithoutReferences().ToJson().dump()),
         true);
-      activationSource.SendOpenContainer(GetFormId());
+      // A downed mark is not robbed: their pack opens plain (Thornswood #9546).
+      activationSource.SendOpenContainer(GetFormId(), mark.IsHeldDown());
 
       this->occupant = actorActivator;
 
@@ -3720,6 +4112,12 @@ void MpObjectReference::InitScripts()
     }
 
     GetParent()->GetPapyrusVm().AddObject(ToGameObject(), scriptInfo);
+
+    // THORNSWOOD (Thornswood #8402). What its scripts held before a restart,
+    // taken back before any of them runs.
+    if (ChangeForm().scripts) {
+      SetSavedScripts(ListActivePexInstances(), *ChangeForm().scripts);
+    }
   }
 }
 
@@ -3776,7 +4174,7 @@ void MpObjectReference::SetBenchStockReader(uint32_t actorId, bool reading)
   }
 }
 
-void MpObjectReference::SendOpenContainer(uint32_t targetId)
+void MpObjectReference::SendOpenContainer(uint32_t targetId, bool plainPack)
 {
   auto actor = AsActor();
   // OpenContainer has no caster: the client activates its own character.
@@ -3786,6 +4184,9 @@ void MpObjectReference::SendOpenContainer(uint32_t targetId)
   if (actor && actor->GetUserId() != Networking::InvalidUserId) {
     OpenContainerMessage msg;
     msg.target = targetId;
+    if (plainPack) {
+      msg.plainPack = true;
+    }
     actor->SendToUser(msg, true);
   }
 }
@@ -4032,6 +4433,10 @@ void MpObjectReference::BeforeDestroy()
   if (this->occupant && this->occupantDestroySink) {
     this->occupant->RemoveEventSink(this->occupantDestroySink);
   }
+
+  // THORNSWOOD (Thornswood #9567). A destroyed character leaves the profile
+  // index with the world (ForgetProfileIndex).
+  ForgetProfileIndex();
 
   // Move far far away calling OnTriggerExit, unsubscribing, etc
   SetPos({ -1'000'000'000, 0, 0 });

@@ -38,6 +38,8 @@ public:
     // What the game falls back to for a reference in the cell with no owner
     // of its own, so taking it there is stealing from them.
     uint32_t ownerId = 0;
+    // THORNSWOOD (Thornswood #8493). XEZN, the cell's encounter zone, or 0.
+    uint32_t encounterZoneId = 0;
   };
 
   Data GetData(CompressedFieldsCache& cache) const noexcept;

@@ -7,6 +7,7 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 #include <set>
 #include <spdlog/spdlog.h>
@@ -51,6 +52,56 @@ using enum CTDA::Function;
 bool Contains(const std::vector<uint32_t>& ids, uint32_t id)
 {
   return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+// THORNSWOOD PATCH (Thornswood #9823, Patrick's answer A on 22 Dec 2026:
+// daggers count like every one-handed weapon). The two hidden perks every
+// person holds, PerkSkillBoosts (OneHandedMod, an enchantment or the skill
+// tree) and AlchemySkillBoosts (OneHandedPowerMod, a potion), multiply a
+// One-Handed blow only when its weapon has WeapTypeSword, WeapTypeWarAxe or
+// WeapTypeMace, ORed on the weapon tab (measured on the Skyrim.esm the unit
+// tests load, 22 Dec: entry 11 of each). The record names no dagger, so a
+// dagger gained nothing from One-Handed points or potions. Here those two
+// perks' weapon tabs take WeapTypeDagger as well, a fourth ORed condition of
+// the same shape, the way the Unofficial Skyrim Patch fixed the record.
+constexpr uint32_t kPerkSkillBoosts = 0xcf788;
+constexpr uint32_t kAlchemySkillBoosts = 0xa725c;
+constexpr uint32_t kWeapTypeSword = 0x1e711;
+constexpr uint32_t kWeapTypeDagger = 0x1e713;
+
+std::optional<std::vector<ConditionRecord>> WithDagger(
+  uint32_t perkId, const espm::LookupResult& perk,
+  const std::vector<ConditionRecord>& tab)
+{
+  if (perkId != kPerkSkillBoosts && perkId != kAlchemySkillBoosts) {
+    return std::nullopt;
+  }
+  const ConditionRecord* sword = nullptr;
+  for (const auto& condition : tab) {
+    if (condition.ctda.functionIndex != kHasKeyword) {
+      continue;
+    }
+    const uint32_t keyword =
+      perk.ToGlobalId(condition.ctda.GetDefaultData().firstParameter);
+    if (keyword == kWeapTypeDagger) {
+      return std::nullopt; // the record already names it
+    }
+    if (keyword == kWeapTypeSword) {
+      sword = &condition;
+    }
+  }
+  if (!sword) {
+    return std::nullopt;
+  }
+  ConditionRecord dagger = *sword;
+  auto data = dagger.ctda.GetDefaultData();
+  // The same file as the sword's keyword: Skyrim.esm's.
+  data.firstParameter = (data.firstParameter & 0xff000000) | kWeapTypeDagger;
+  std::memcpy(dagger.ctda.functionData, &data, sizeof(data));
+  dagger.ctda.operatorFlag |= static_cast<uint8_t>(CTDA::Flags::OR);
+  std::vector<ConditionRecord> result = tab;
+  result.push_back(std::move(dagger));
+  return result;
 }
 
 // An actor's keywords: its race's and its base record's (through its
@@ -272,9 +323,34 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
       }
       break;
     case kIsAttackType:
+      // Thornswood #9089: the type of the attack the hit names.
+      if (subject.attackType) {
+        return { *subject.attackType && *subject.attackType == formParam()
+                   ? 1.f
+                   : 0.f };
+      }
       return { std::nullopt,
-               "IsAttackType: a hit says whether it was a power attack, not "
-               "which attack" };
+               "IsAttackType on a tab that is not the striker's" };
+    case kGetPlayerTeammate:
+      // Thornswood #9089: nobody on the server is a person's follower the
+      // game's way.
+      if (actor) {
+        return { 0.f };
+      }
+      break;
+    case kIsSprinting:
+      if (actor) {
+        return { actor->GetAnimationVariableBool("IsSprinting") ? 1.f : 0.f };
+      }
+      break;
+    case kIsBlocking:
+      // The block the server stops a blow by. The hidden perk every person
+      // holds asks it before BlockMod counts (a Fortify Block, the skill
+      // tree's Block).
+      if (actor) {
+        return { actor->IsBlockActive() ? 1.f : 0.f };
+      }
+      break;
     default:
       break;
   }
@@ -486,7 +562,10 @@ float Apply(EntryPoint entryPoint, const MpActor& owner,
                      "a condition tab the hit has no subject for" };
           break;
         }
-        const Answer tab = All(worldState, effect.tabs[t], perk, tabs[t]);
+        const auto withDagger = WithDagger(perkId, perk, effect.tabs[t]);
+        const Answer tab =
+          All(worldState, withDagger ? *withDagger : effect.tabs[t], perk,
+              tabs[t]);
         if (tab.holds == Holds::kNo) {
           answer = tab;
           break;

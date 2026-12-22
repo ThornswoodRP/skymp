@@ -390,7 +390,20 @@ export class RemoteServer extends ClientListener {
         ModelApplyUtils.applyModelInventory(npcMark, markModel.inventory);
       }
 
-      refr.activate(Game.getPlayer(), true);
+      /*
+        THORNSWOOD (Thornswood #9546). The server also opens a downed
+        person's pack to anybody who pressed them, sneaking or not, and says
+        so with plainPack. A downed person is not robbed, and a press that is
+        not a sneak would start a conversation rather than open a pack, so
+        the pack opens the way a companion's does, with no steal roll. A take
+        still comes back as a TakeItem from that person, which the server
+        holds to the same rules (MpActor::MayOpenPack).
+      */
+      if (npcMark && event.message.plainPack === true) {
+        npcMark.openInventory(true);
+      } else {
+        refr.activate(Game.getPlayer(), true);
+      }
 
       const baseObject = refr.getBaseObject();
       const baseType = baseObject?.getType();
@@ -1079,7 +1092,14 @@ export class RemoteServer extends ClientListener {
                   ownerArrived = false;
                   ownerArrivalCell = 0;
                 }
-                if (ownerIsLoaded()) { await settleOwner(); return; }
+                if (ownerIsLoaded()) {
+                  // THORNSWOOD PATCH (Thornswood #9522). No save was loaded, so
+                  // nothing else tells the game's menus that a live world began:
+                  // after a return to the main menu every menu paused the game.
+                  this.sp.mpClientPlugin.worldEntered();
+                  await settleOwner();
+                  return;
+                }
               }
             } catch (e) { logError(this, 'Owner movement failed', e); }
             if (ownerIsCurrent()) {
@@ -1899,7 +1919,8 @@ export class RemoteServer extends ClientListener {
         return;
       }
       const form = Game.getFormEx(spellId);
-      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form);
+      // THORNSWOOD PATCH (Thornswood #9590): a staff casts its enchantment.
+      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form) || this.sp.Enchantment.from(form);
       if (spell) {
         // THORNSWOOD PATCH (Thornswood #2848): the server's answer for how
         // long this cast's effects hold, on the actors this machine runs. Its

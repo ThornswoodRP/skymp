@@ -118,6 +118,29 @@ at 40447+0x625 and its call to 17965 are checked before the 10 bytes at
 +0x63B are replaced. The fixture runs the emitted stub for all 16 states, live
 and offline.
 
+## A menu keeps its keys from the character (Thornswood #9545)
+
+Read from the 1.6.1170 in-memory image. ControlMap (ID 68542) names a press
+from the topmost menu's list of keys and, when that list has no line for the
+key, from each list under it, down to the world's. So a mouse wheel turned in
+the inventory arrives as the world's "Zoom In" or "Zoom Out". PlayerControls
+(ID 42338) hands it to the character's handlers, and the third person camera
+(IDs 50905 and 50906) moves. The game stops this in one place: PlayerControls
+leaves at +0x6C while UI's count of pausing menus is not zero. In a live world
+no menu pauses, so the count stays zero and the camera, jump, sneak and every
+other handler act on any key the open menu has no line for.
+
+The policy already knows which menus it took the pause from. While one of them
+is on the stack, PlayerControls passes its handlers over the way it passes over
+one whose input is switched off (+0x207, 10 bytes). A button being let go still
+reaches them, so a key held down as the menu opens is not held for good. The
+rest of the function runs, so Auto-Move goes on. Menus that never paused the
+game (dialogue, the HUD, the page's focus) and the face menu, which keeps its
+pause, are left as the game has them. The 25-byte window at 42338+0x204 is
+checked before anything is written, in a commit of its own after the menu set.
+The fixture runs the emitted stub for every kind of event, with and without a
+menu.
+
 ## UI scheduling
 
 [Skyrim Souls RE's 1.6.1170 implementation](https://github.com/Vermunds/SkyrimSoulsRE/blob/714c44301d9e278b3d0a609fb291de50cd17cf45/src/MenuProcessing.cpp)

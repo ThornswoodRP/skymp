@@ -24,6 +24,8 @@
 #include "gamemode_events/DeathEvent.h"
 #include "libespm/IterateFields.h"
 #include "libespm/GroupUtils.h"
+#include "libespm/ObjectBounds.h"
+#include "libespm/REFR.h"
 #include "libespm/Utils.h"
 #include "papyrus-vm/Utils.h"
 #include "property_bindings/PropertyBindingFactory.h"
@@ -49,6 +51,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 enum class CallType
 {
@@ -184,6 +187,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("updateNpcMovement", &ScampServer::UpdateNpcMovement),
       InstanceMethod("stopNpcMovement", &ScampServer::StopNpcMovement),
       InstanceMethod("getNavmeshRecords", &ScampServer::GetNavmeshRecords),
+      InstanceMethod("getNavmeshObstacles", &ScampServer::GetNavmeshObstacles),
       InstanceMethod("getNpcAIState", &ScampServer::GetNpcAIState),
       InstanceMethod("getActorRuntimeIdentity", &ScampServer::GetActorRuntimeIdentity),
       InstanceMethod("beginObservation", &ScampServer::BeginObservation),
@@ -196,6 +200,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
+      InstanceMethod("setAttackTimings", &ScampServer::SetAttackTimings),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
@@ -548,6 +553,18 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
 
     partOne->SetSendTarget(server.get());
 
+    // THORNSWOOD (Thornswood #9058): moves relayed per network pump, spread
+    // over the cores once a batch is big enough to pay for it. On unless
+    // server-settings.json's "moveRelays" says otherwise.
+    partOne->GetMoveRelays().Configure(
+      MoveRelayConfig::FromServerSettings(serverSettings));
+    logger->info("Move relays: {}, {} worker threads, at least {} relays a "
+                 "batch before a worker is woken",
+                 partOne->GetMoveRelays().GetConfig().enabled ? "batched"
+                                                              : "at once",
+                 partOne->GetMoveRelays().GetWorkerCount(),
+                 partOne->GetMoveRelays().GetConfig().minRelaysToOffload);
+
     const auto conditionFunctionMap =
       ConditionFunctionFactory::CreateConditionFunctions();
     partOne->worldState.conditionFunctionMap = conditionFunctionMap;
@@ -568,7 +585,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       serverSettings["conditionsEvaluatorSettings"];
 
     std::unique_ptr<IDamageFormula> formula;
-    formula = std::make_unique<TES5DamageFormula>();
+    formula = std::make_unique<TES5DamageFormula>(
+      TES5DamageFormula::RandomCriticalRoll());
     formula = std::make_unique<DamageMultFormula>(std::move(formula),
                                                   damageMultFormulaSettings);
     formula = std::make_unique<SweetPieDamageFormula>(
@@ -1233,6 +1251,10 @@ Napi::Value ScampServer::Tick(const Napi::CallbackInfo& info)
     partOne->worldState.EnsureTickAllowed();
     tickEnv = info.Env();
 
+    // The moves of one pump are relayed together (MoveRelayBatch.h,
+    // Thornswood #9058); End sends what is left once the pump is empty.
+    auto& moveRelays = partOne->GetMoveRelays();
+    moveRelays.Begin();
     bool tickFinished = false;
     while (!tickFinished) {
       try {
@@ -1245,6 +1267,11 @@ Napi::Value ScampServer::Tick(const Napi::CallbackInfo& info)
           logger->error(w.ToString());
         }
       }
+    }
+    try {
+      moveRelays.End();
+    } catch (const std::exception& e) {
+      logger->error("{}", e.what());
     }
 
     partOne->Tick();
@@ -2531,6 +2558,115 @@ Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)
   }
 }
 
+/*
+  THORNSWOOD (Thornswood #9536). In the game a placed activator whose base
+  carries the Obstacle flag (record flag 0x02000000) cuts the navmesh under
+  it while it stands shut: the game's gates, poles and portcullises, whose
+  navmesh is one piece linked straight under them. The server walked its
+  NPCs over that navmesh as if no gate stood there, so a warlock behind
+  Harmugstahl's shut poles walked through them. This hands the gamemode
+  every such placement, by place like getNavmeshRecords (a world's within
+  one 4096-unit square of pos, a cell's all), with its base, position,
+  rotation in radians, scale and its base's object bounds. Whether it
+  stands open or shut is the gamemode's to read: this is the plugin's
+  placement only. Read once over every REFR, each base's decision kept.
+*/
+void ScampServer::EnsureObstacleIndex()
+{
+  if (obstacleParents) return;
+  obstacleParents.emplace();
+  auto& cache = partOne->worldState.GetEspmCache();
+  const auto& browser = partOne->GetEspm().GetBrowser();
+  std::unordered_map<uint32_t, std::optional<espm::ObjectBounds>> bases;
+  for (const auto& lookup : browser.GetDistinctRecordsByType("REFR")) {
+    if (lookup.rec->GetType() != espm::REFR::kType || lookup.rec->GetFlags() & 0x20) continue;
+    const auto ref = espm::Convert<espm::REFR>(lookup.rec);
+    const auto data = ref->GetData(cache);
+    if (!data.loc || !data.baseId) continue;
+    const auto baseId = lookup.ToGlobalId(data.baseId);
+    auto found = bases.find(baseId);
+    if (found == bases.end()) {
+      std::optional<espm::ObjectBounds> bounds;
+      const auto base = browser.LookupById(baseId);
+      if (base.rec && base.rec->GetType() == "ACTI" && !(base.rec->GetFlags() & 0x20) &&
+          (base.rec->GetFlags() & 0x02000000)) {
+        bounds = espm::GetObjectBounds(base.rec, cache);
+      }
+      found = bases.emplace(baseId, bounds).first;
+    }
+    if (!found->second) continue;
+    const auto place = lookup.ToGlobalId(espm::GetWorldOrCell(browser, lookup.rec));
+    if (!place) continue;
+    NavmeshObstacle obstacle;
+    obstacle.id = lookup.ToGlobalId(ref->GetId());
+    obstacle.base = baseId;
+    for (int i = 0; i < 3; ++i) {
+      obstacle.pos[i] = data.loc->pos[i];
+      obstacle.rot[i] = data.loc->rotRadians[i];
+      obstacle.bounds[i] = found->second->pos1[i];
+      obstacle.bounds[i + 3] = found->second->pos2[i];
+    }
+    obstacle.scale = data.scale;
+    const auto parent = browser.LookupById(place);
+    if (parent.rec && parent.rec->GetType() == "WRLD") {
+      if (!std::isfinite(obstacle.pos[0]) || !std::isfinite(obstacle.pos[1]) ||
+          std::abs(obstacle.pos[0]) > 100'000'000.f || std::abs(obstacle.pos[1]) > 100'000'000.f) continue;
+      obstacleRegions[{ place, int16_t(std::floor(obstacle.pos[0] / 4096)),
+                        int16_t(std::floor(obstacle.pos[1] / 4096)) }].push_back(obstacle);
+    } else {
+      (*obstacleParents)[place].push_back(obstacle);
+    }
+  }
+}
+
+Napi::Value ScampServer::GetNavmeshObstacles(const Napi::CallbackInfo& info)
+{
+  try {
+    auto id = NapiHelper::ExtractUInt32(info[0], "cellOrWorldId");
+    auto env = info.Env();
+    auto result = Napi::Array::New(env);
+    EnsureObstacleIndex();
+    size_t count = 0;
+    const auto add = [&](const NavmeshObstacle& o) {
+      auto item = Napi::Object::New(env);
+      item.Set("id", Napi::Number::New(env, o.id));
+      item.Set("base", Napi::Number::New(env, o.base));
+      auto pos = Napi::Array::New(env, 3), rot = Napi::Array::New(env, 3), bounds = Napi::Array::New(env, 6);
+      for (uint32_t i = 0; i < 3; ++i) {
+        pos.Set(i, Napi::Number::New(env, o.pos[i]));
+        rot.Set(i, Napi::Number::New(env, o.rot[i]));
+      }
+      for (uint32_t i = 0; i < 6; ++i) bounds.Set(i, Napi::Number::New(env, o.bounds[i]));
+      item.Set("pos", pos);
+      item.Set("rot", rot);
+      item.Set("scale", Napi::Number::New(env, o.scale));
+      item.Set("bounds", bounds);
+      result.Set(count++, item);
+    };
+    const auto lookup = partOne->GetEspm().GetBrowser().LookupById(id);
+    if (info.Length() > 1 && lookup.rec && lookup.rec->GetType() == "WRLD") {
+      const auto pos = NapiHelper::ExtractNiPoint3(info[1], "pos");
+      if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
+        throw std::invalid_argument("Navigation position must be finite");
+      }
+      const auto x = std::floor(pos.x / 4096), y = std::floor(pos.y / 4096);
+      if (x < -32766 || x > 32765 || y < -32766 || y > 32765) {
+        throw std::invalid_argument("Navigation position is outside supported cells");
+      }
+      for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) {
+        auto found = obstacleRegions.find({ id, int16_t(x + dx), int16_t(y + dy) });
+        if (found != obstacleRegions.end()) for (const auto& o : found->second) add(o);
+      }
+      return result;
+    }
+    auto found = obstacleParents->find(id);
+    if (found != obstacleParents->end()) for (const auto& o : found->second) add(o);
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
 Napi::Value ScampServer::IsObservationActive(const Napi::CallbackInfo& info)
 {
   const auto actor=info[0].As<Napi::Number>().Uint32Value();
@@ -2806,6 +2942,20 @@ Napi::Value ScampServer::StaggerNpc(const Napi::CallbackInfo& info)
     auto form = partOne->worldState.LookupFormByIdNoLoad(id);
     auto actor = form ? form->AsActor() : nullptr;
     return Napi::Boolean::New(info.Env(), actor && actor->StaggerServerNpc());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #8986. The content build's attack timing table, as JSON text,
+// set whole (AttackTimings::Replace): a table it cannot read throws and
+// leaves the one before in place.
+Napi::Value ScampServer::SetAttackTimings(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto text = NapiHelper::ExtractString(info[0], "timingsJson");
+    partOne->worldState.attackTimings.Replace(nlohmann::json::parse(text));
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

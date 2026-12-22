@@ -12,6 +12,7 @@
 #include "FridaHooks.h"
 #include "GameAudioRoute.h"
 #include "GameplayMenuUnpaused.h"
+#include "GreetingOnce.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
 #include "DoorFade.h"
@@ -21,6 +22,7 @@
 #include "PersonBases.h"
 #include "PersonCombat.h"
 #include "PickpocketPrompt.h"
+#include "ProcessEndHook.h"
 #include "SpeedMultHandler.h"
 #include "Hooks.h"
 #include "IPC.h"
@@ -90,6 +92,7 @@ void OnUpdate(IVM* vm, StackID stackId)
 {
   UpdateDumpFunctions();
   MagicApi::CapturePlayerConcentration();
+  GreetingOnce::Update();
 
   g_nativeCallRequirements.stackId = stackId;
   g_nativeCallRequirements.vm = vm;
@@ -244,6 +247,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any actor's AI runs, so a person's character never starts
   // Skyrim's combat (Thornswood #8574).
   PersonCombat::Install();
+  // Before any actor's AI runs, so an NPC says each hello once while somebody
+  // stands near them (Thornswood #9537).
+  GreetingOnce::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).
@@ -640,8 +646,37 @@ public:
     return true;
   }
 
+  // Thornswood #7686, #8957: the game's process is ending, however it was
+  // quit, and RakNet's threads still run, so the server is told now rather
+  // than left to time the game out. Runs inside ExitProcess or
+  // TerminateProcess, so nothing may throw out of it.
+  static void SayGoodbyeAtProcessEnd(const char* how) noexcept
+  {
+    try {
+      MpClientPluginApi::CloseAtGameEnd(how);
+    } catch (const std::exception& e) {
+      spdlog::error("game end ({}): could not close the connection to the "
+                    "game server: {}",
+                    how, e.what());
+    } catch (...) {
+      spdlog::error("game end ({}): could not close the connection to the "
+                    "game server",
+                    how);
+    }
+  }
+
   bool BeginMain() override
   {
+    if (ProcessEndHook::Install(&SayGoodbyeAtProcessEnd)) {
+      spdlog::info("game end: the goodbye to the game server is said when "
+                   "the process ends (ExitProcess, TerminateProcess)");
+    } else {
+      spdlog::error("game end: could not hook ExitProcess and "
+                    "TerminateProcess ({}), so quitting from Skyrim leaves "
+                    "the server to time the game out",
+                    ProcessEndHook::Why());
+    }
+
     inputConverter = std::make_shared<InputConverter>();
     myInputListener = std::make_shared<MyInputListener>();
 
@@ -761,20 +796,10 @@ public:
 
   bool EndMain() override
   {
-    // Thornswood #7686: the game's main has ended, however it was quit, and
-    // RakNet's threads still run, so the server is told now rather than left
-    // to time the game out. EndMain runs in a destructor (Entry.cpp's
-    // ScopedCaller), so nothing may throw out of it.
-    try {
-      MpClientPluginApi::CloseAtGameEnd();
-    } catch (const std::exception& e) {
-      spdlog::error("game end: could not close the connection to the game "
-                    "server: {}",
-                    e.what());
-    } catch (...) {
-      spdlog::error("game end: could not close the connection to the game "
-                    "server");
-    }
+    // The goodbye to the game server is not said here: the game ends its
+    // process without its WinMain returning, so this is never reached on a
+    // quit (Thornswood #8957). ProcessEndHook, installed in BeginMain, says
+    // it.
     renderSystem.reset();
     overlayService.reset();
     return true;

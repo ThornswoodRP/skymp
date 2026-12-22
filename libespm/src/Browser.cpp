@@ -12,6 +12,7 @@
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
 #include "libespm/KYWD.h"
+#include "libespm/LCRT.h"
 #include "libespm/LCTN.h"
 #include "libespm/NAVM.h"
 #include "libespm/NavMeshKey.h"
@@ -56,6 +57,7 @@ struct Browser::Impl
   std::vector<const RecordHeader*> keywords;
   // THORNSWOOD (Thornswood #9077).
   std::vector<const RecordHeader*> collisionLayers;
+  std::vector<const RecordHeader*> locationRefTypes;
   std::vector<const RecordHeader*> locations;
   std::vector<const RecordHeader*> factions;
   std::vector<const RecordHeader*> quests;
@@ -152,6 +154,9 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, espm::KYWD::kType)) {
     return pImpl->keywords;
   }
+  if (!std::strcmp(type, espm::LCRT::kType)) {
+    return pImpl->locationRefTypes;
+  }
   if (!std::strcmp(type, espm::LCTN::kType)) {
     return pImpl->locations;
   }
@@ -181,7 +186,7 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
-    "COBJ, IDLE, COLL, KYWD, LCTN, FACT, QUST, WRLD, CELL, "
+    "COBJ, IDLE, COLL, KYWD, LCRT, LCTN, FACT, QUST, WRLD, CELL, "
     "NAVM, LAND, GMST and RACE records");
 }
 
@@ -314,6 +319,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
 
     if (utils::Is<espm::COLL>(t)) {
       pImpl->collisionLayers.push_back(recHeader);
+    }
+
+    if (utils::Is<espm::LCRT>(t)) {
+      pImpl->locationRefTypes.push_back(recHeader);
     }
 
     if (utils::Is<espm::LCTN>(t)) {

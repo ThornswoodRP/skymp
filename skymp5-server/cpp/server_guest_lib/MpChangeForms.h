@@ -10,6 +10,7 @@
 #include "LocationalData.h"
 #include "NiPoint3.h"
 #include "Quest.h"
+#include "SavedScripts.h"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -138,6 +139,11 @@ public:
   // only (Quest.h).
   std::optional<QuestState> quest;
 
+  // THORNSWOOD (Thornswood #8402). The variables, the states and the single
+  // update of the reference's scripts (SavedScripts.h), once a script on it
+  // has run. A reference loaded with them gets no OnInit.
+  std::optional<SavedScripts> scripts;
+
   // THORNSWOOD PATCH (Thornswood #3498). A reference an actor dropped: the
   // extra of the entry it was dropped as (MpObjectReference::SetPickupExtra,
   // #1719), and the moment it is deleted, in milliseconds since the epoch, or
@@ -204,12 +210,16 @@ public:
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
       droppedBy, quest, destructionDamage, owner, isLocked, lockLevel,
-      lockLatch);
+      lockLatch, scripts);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);
   static MpChangeFormREFR JsonToChangeForm(simdjson::dom::element& element);
 };
+
+// THORNSWOOD (Thornswood #8402). SavedScripts.h, as a change form writes it.
+nlohmann::json SavedScriptsToJson(const SavedScripts& saved);
+SavedScripts SavedScriptsFromJson(const simdjson::dom::element& element);
 
 #define MpChangeForm MpChangeFormREFR
 

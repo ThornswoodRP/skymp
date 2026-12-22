@@ -217,6 +217,10 @@ export interface ScampServer {
     source: number; target: number; reaction: number;
   }[];
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #8986. How long each attack runs and when its blows land,
+   *  by behaviour project and event, as JSON text: the content build's
+   *  table, set whole. A server NPC swings only an attack it names. */
+  setAttackTimings(timingsJson: string): void;
   /** Interrupt a living server NPC and replicate the stagger to observers. */
   staggerNpc(formId: number): boolean;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */

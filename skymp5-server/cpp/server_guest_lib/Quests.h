@@ -123,9 +123,11 @@ public:
 
   // Starts the scripts of a quest whose saved state says it was running
   // when the server last stopped, with its aliases as they were saved. Its
-  // scripts and its aliases' are new objects, so they get OnInit; its start-
-  // up stage and the fragments of its done stages do not run again, as they
-  // ran before the restart. Does nothing for any other quest.
+  // scripts and its aliases' take back the variables, states and single
+  // updates they had (Thornswood #8402) and get no OnInit; one with none
+  // saved is new and gets OnInit. Its start-up stage and the fragments of
+  // its done stages do not run again, as they ran before the restart. Does
+  // nothing for any other quest.
   void Resume();
 
   // The quest's state as it is saved (Quest.h).
@@ -220,6 +222,15 @@ private:
   std::weak_ptr<QuestGameObject> self;
   std::string stringId;
 
+  // THORNSWOOD (Thornswood #8402). The quest's own scripts and its aliases'
+  // as saved before a restart (QuestState::scripts, aliasScripts), given to
+  // them when they are attached. An alias's are its run's: a new start
+  // drops them.
+  std::optional<SavedScripts> savedScripts;
+  std::map<int32_t, SavedScripts> savedAliasScripts;
+  // The state last saved, so a save is made only when it changed.
+  mutable std::optional<QuestState> lastSaved;
+
   friend class Quests;
   friend class AliasGameObject;
 };
@@ -281,14 +292,31 @@ public:
 
   // RegisterForSingleUpdate and UnregisterForUpdate of a quest or an
   // alias: OnUpdate is sent to its scripts once the seconds have passed.
+  // Saved with the quest (Thornswood #8402), so it still comes after a
+  // restart.
   void RegisterForSingleUpdate(const std::shared_ptr<IGameObject>& object,
                                double seconds);
   void UnregisterForUpdate(IGameObject* object);
+
+  // THORNSWOOD (Thornswood #8402). Saves the quest of this quest or alias
+  // when its scripts' variables, states or updates changed since it was last
+  // saved; nothing for any other object. The world calls it after each
+  // event and call it gives a script object, and SaveAllScriptsIfChanged for
+  // every quest before it stops.
+  void SaveScriptsIfChanged(IGameObject* object);
+  void SaveAllScriptsIfChanged();
 
 private:
   friend class AliasGameObject;
   friend class QuestGameObject;
   void OnFilled(AliasGameObject* alias, uint32_t oldId, uint32_t newId);
+
+  // Thornswood #8402. The quest a quest or alias is of, or null.
+  static QuestGameObject* OwnerQuest(IGameObject* object);
+  // When the object's single update is due (SavedScripts::updateDue), or 0.
+  int64_t GetUpdateDue(const IGameObject* object) const;
+  void RegisterForSingleUpdateAt(const std::shared_ptr<IGameObject>& object,
+                                 int64_t dueMs);
 
   void Reserve(AliasGameObject* alias, uint32_t id);
   void ReleaseReservations(QuestGameObject* quest);
@@ -300,7 +328,13 @@ private:
   std::unordered_map<uint32_t, std::shared_ptr<QuestGameObject>> quests;
   std::unordered_map<uint32_t, std::vector<AliasGameObject*>> holders;
   std::optional<std::unordered_map<uint32_t, uint32_t>> uniqueActorRefs;
-  std::unordered_map<IGameObject*, uint32_t> updateTimers;
+  struct UpdateTimer
+  {
+    uint32_t timerId = 0;
+    // Thornswood #8402: SavedScripts::updateDue.
+    int64_t dueMs = 0;
+  };
+  std::unordered_map<IGameObject*, UpdateTimer> updateTimers;
   std::map<uint32_t, QuestState> savedStates;
   bool questsStarted = false;
 };

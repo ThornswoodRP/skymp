@@ -14,6 +14,7 @@
 #include "libespm/Convert.h"
 #include "papyrus-vm/Utils.h"
 #include <algorithm>
+#include <cmath>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <spdlog/spdlog.h>
@@ -568,7 +569,8 @@ bool QuestGameObject::MayTake(AliasGameObject& alias, uint32_t id)
   }
   constexpr uint32_t kInitiallyDisabled = 0x800;
   constexpr uint32_t kStartsDead = 0x200;
-  if ((lookup.rec->GetFlags() & kInitiallyDisabled) &&
+  if (((lookup.rec->GetFlags() & kInitiallyDisabled) ||
+       worldState.IsDisabledNow(id)) &&
       !alias.HasFlag(Flags::AllowDisabled)) {
     return false;
   }
@@ -631,6 +633,13 @@ void QuestGameObject::AttachQuestScripts()
           &worldState.GetEspm().GetBrowser(), &cache, &worldState) });
   }
   vm.AddObject(self.lock(), infos);
+  // THORNSWOOD (Thornswood #8402). What they held before a restart.
+  if (savedScripts) {
+    SetSavedScripts(scripts, *savedScripts);
+    if (savedScripts->updateDue) {
+      quests.RegisterForSingleUpdateAt(self.lock(), savedScripts->updateDue);
+    }
+  }
 }
 
 void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
@@ -660,6 +669,15 @@ void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
                           &cache, &worldState) });
     }
     vm.AddObject(GetAlias(alias.GetId()), infos);
+  }
+  // THORNSWOOD (Thornswood #8402). What they held before a restart.
+  auto saved = savedAliasScripts.find(alias.GetId());
+  if (saved != savedAliasScripts.end()) {
+    SetSavedScripts(alias.scripts, saved->second);
+    if (saved->second.updateDue) {
+      quests.RegisterForSingleUpdateAt(GetAlias(alias.GetId()),
+                                       saved->second.updateDue);
+    }
   }
 }
 
@@ -726,6 +744,12 @@ bool QuestGameObject::Start(MpActor* startedBy)
   Save();
 
   const bool firstStart = !scriptsAttached;
+  // THORNSWOOD (Thornswood #8402). Its own scripts ran before a restart:
+  // they take back what they held and had their OnInit then. Its aliases'
+  // are this start's, new.
+  const bool scriptsRestored =
+    firstStart && savedScripts && !savedScripts->scripts.empty();
+  savedAliasScripts.clear();
   if (firstStart) {
     AttachQuestScripts();
     scriptsAttached = true;
@@ -749,7 +773,7 @@ bool QuestGameObject::Start(MpActor* startedBy)
   }
 
   auto selfPtr = self.lock();
-  if (firstStart) {
+  if (firstStart && !scriptsRestored) {
     quests.SendEvent(selfPtr, "OnInit", {}, startedBy);
   }
   for (auto& alias : aliases) {
@@ -777,6 +801,20 @@ void QuestGameObject::Resume()
   }
   resumePending = false;
 
+  // THORNSWOOD (Thornswood #8402). Scripts saved before the restart take
+  // back what they held and had their OnInit then.
+  auto restored = [](const SavedScripts* saved) {
+    return saved && !saved->scripts.empty();
+  };
+  const bool questRestored =
+    !scriptsAttached && restored(savedScripts ? &*savedScripts : nullptr);
+  std::set<int32_t> aliasesRestored;
+  for (auto& [aliasId, saved] : savedAliasScripts) {
+    if (restored(&saved)) {
+      aliasesRestored.insert(aliasId);
+    }
+  }
+
   if (!scriptsAttached) {
     AttachQuestScripts();
     scriptsAttached = true;
@@ -801,9 +839,11 @@ void QuestGameObject::Resume()
   }
 
   auto selfPtr = self.lock();
-  quests.SendEvent(selfPtr, "OnInit", {}, nullptr);
+  if (!questRestored) {
+    quests.SendEvent(selfPtr, "OnInit", {}, nullptr);
+  }
   for (auto& alias : aliases) {
-    if (!alias->scripts.empty()) {
+    if (!alias->scripts.empty() && !aliasesRestored.count(alias->GetId())) {
       quests.SendEvent(alias, "OnInit", {}, nullptr);
     }
   }
@@ -825,6 +865,36 @@ QuestState QuestGameObject::GetState() const
   }
   std::sort(state.aliasFills.begin(), state.aliasFills.end(),
             [](auto& a, auto& b) { return a.first < b.first; });
+
+  // THORNSWOOD (Thornswood #8402). Its scripts' variables, states and
+  // single updates: the quest's own once they ran, and its aliases' while
+  // it runs. Scripts not attached since the restart keep what was saved.
+  if (scriptsAttached) {
+    auto own =
+      GetSavedScripts(scripts, savedScripts, quests.GetUpdateDue(this));
+    if (!own.IsEmpty()) {
+      state.scripts = std::move(own);
+    }
+  } else {
+    state.scripts = savedScripts;
+  }
+  if (running) {
+    for (auto& alias : aliases) {
+      auto saved = savedAliasScripts.find(alias->GetId());
+      std::optional<SavedScripts> earlier;
+      if (saved != savedAliasScripts.end()) {
+        earlier = saved->second;
+      }
+      auto aliasScripts = GetSavedScripts(alias->scripts, earlier,
+                                          quests.GetUpdateDue(alias.get()));
+      if (!aliasScripts.IsEmpty()) {
+        state.aliasScripts.emplace_back(alias->GetId(),
+                                        std::move(aliasScripts));
+      }
+    }
+    std::sort(state.aliasScripts.begin(), state.aliasScripts.end(),
+              [](auto& a, auto& b) { return a.first < b.first; });
+  }
   return state;
 }
 
@@ -837,6 +907,14 @@ void QuestGameObject::ApplySaved(const QuestState& state)
   stagesDone =
     std::set<int32_t>(state.stagesDone.begin(), state.stagesDone.end());
   resumePending = running;
+  // THORNSWOOD (Thornswood #8402). Given to the scripts when they are
+  // attached.
+  savedScripts = state.scripts;
+  savedAliasScripts.clear();
+  for (auto& [aliasId, saved] : state.aliasScripts) {
+    savedAliasScripts[aliasId] = saved;
+  }
+  lastSaved = state;
   for (auto& [aliasId, filledBy] : state.aliasFills) {
     auto alias = GetAlias(aliasId);
     if (!alias) {
@@ -898,6 +976,10 @@ void QuestGameObject::Reset()
   completed = false;
   scripts.clear();
   scriptsAttached = false;
+  // THORNSWOOD (Thornswood #8402). Reset starts its scripts anew: nothing
+  // they held is kept.
+  savedScripts.reset();
+  quests.UnregisterForUpdate(this);
   Save();
   if (wasRunning) {
     Start(nullptr);
@@ -1123,7 +1205,46 @@ void Quests::Save(const QuestGameObject& quest)
     FormDesc::FromFormId(quest.GetFormId(), worldState.espmFiles);
   changeForm.baseDesc = changeForm.formDesc;
   changeForm.quest = quest.GetState();
+  quest.lastSaved = changeForm.quest;
   worldState.RequestQuestSave(std::move(changeForm));
+}
+
+void Quests::SaveScriptsIfChanged(IGameObject* object)
+{
+  auto quest = OwnerQuest(object);
+  if (!quest) {
+    return;
+  }
+  // One never saved is as its record makes it, so it is saved only once it
+  // differs from that. StartQuests makes an object for every quest in the
+  // plugins, and saving those that never ran would write them all at every
+  // stop, and keep a quest that starts with the game but could not start
+  // from being tried again after the restart.
+  const auto now = quest->GetState();
+  if (quest->lastSaved ? *quest->lastSaved != now : now != QuestState()) {
+    Save(*quest);
+  }
+}
+
+void Quests::SaveAllScriptsIfChanged()
+{
+  for (auto& [id, quest] : quests) {
+    SaveScriptsIfChanged(quest.get());
+  }
+}
+
+QuestGameObject* Quests::OwnerQuest(IGameObject* object)
+{
+  if (auto alias = dynamic_cast<AliasGameObject*>(object)) {
+    return alias->GetQuest();
+  }
+  return dynamic_cast<QuestGameObject*>(object);
+}
+
+int64_t Quests::GetUpdateDue(const IGameObject* object) const
+{
+  auto it = updateTimers.find(const_cast<IGameObject*>(object));
+  return it == updateTimers.end() ? 0 : it->second.dueMs;
 }
 
 void Quests::StartQuests()
@@ -1250,12 +1371,28 @@ void Quests::SendEvent(const std::shared_ptr<IGameObject>& object,
 void Quests::RegisterForSingleUpdate(
   const std::shared_ptr<IGameObject>& object, double seconds)
 {
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        worldState.GetTimerNow().time_since_epoch())
+                        .count();
+  RegisterForSingleUpdateAt(
+    object, now + static_cast<int64_t>(std::llround(seconds * 1000.0)));
+  // Saved now, so a restart before it comes still sends it.
+  if (auto quest = OwnerQuest(object.get())) {
+    Save(*quest);
+  }
+}
+
+void Quests::RegisterForSingleUpdateAt(
+  const std::shared_ptr<IGameObject>& object, int64_t dueMs)
+{
   UnregisterForUpdate(object.get());
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        worldState.GetTimerNow().time_since_epoch())
+                        .count();
   uint32_t timerId = 0;
   auto promise = worldState.SetTimer(
-    std::chrono::milliseconds(static_cast<int64_t>(seconds * 1000.0)),
-    &timerId);
-  updateTimers[object.get()] = timerId;
+    std::chrono::milliseconds(std::max<int64_t>(0, dueMs - now)), &timerId);
+  updateTimers[object.get()] = { timerId, dueMs };
   std::weak_ptr<IGameObject> weak = object;
   promise.Then([this, weak, timerId](const Viet::Void&) {
     auto object = weak.lock();
@@ -1263,7 +1400,7 @@ void Quests::RegisterForSingleUpdate(
       return;
     }
     auto it = updateTimers.find(object.get());
-    if (it == updateTimers.end() || it->second != timerId) {
+    if (it == updateTimers.end() || it->second.timerId != timerId) {
       return;
     }
     updateTimers.erase(it);
@@ -1275,7 +1412,7 @@ void Quests::UnregisterForUpdate(IGameObject* object)
 {
   auto it = updateTimers.find(object);
   if (it != updateTimers.end()) {
-    worldState.RemoveTimer(it->second);
+    worldState.RemoveTimer(it->second.timerId);
     updateTimers.erase(it);
   }
 }
