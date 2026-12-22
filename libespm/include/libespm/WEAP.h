@@ -1,4 +1,5 @@
 #pragma once
+#include "ActorValue.h"
 #include "RecordHeader.h"
 
 #pragma pack(push, 1)
@@ -53,6 +54,13 @@ public:
     // carries (EITM), as ARMO::Data has it: a form id in this file's
     // numbering, 0 for none.
     uint32_t enchantmentFormId = 0;
+    // THORNSWOOD (Thornswood #9089). The value that resists the weapon's
+    // damage (DNAM at 0x58), None for a weapon nothing resists.
+    ActorValue resist = ActorValue::None;
+    // THORNSWOOD (Thornswood #9089). A critical hit with it (CRDT): the
+    // damage it adds, and what the striker's chance is multiplied by.
+    uint16_t criticalDamage = 0;
+    float criticalChanceMult = 1.f;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

@@ -66,6 +66,9 @@ RACE::Data RACE::GetData(
         Data::Attack attack;
         std::memcpy(&attack.damageMult, data, 4);
         std::memcpy(&attack.flags, data + 12, 4);
+        if (size >= 32) {
+          std::memcpy(&attack.attackType, data + 28, 4);
+        }
         result.attacks.push_back(attack);
       } else if (!std::memcmp(type, "ATKE", 4) && !result.attacks.empty() &&
                  result.attacks.back().event.empty()) {
