@@ -8,6 +8,11 @@ bool EnableParents::Note(uint32_t parentId, const Child& child,
   if (parentByChild.emplace(child.formId, ParentOf{ parentId, child.opposite })
         .second) {
     parent.children.push_back(child);
+  } else if (child.serverMakes) {
+    // Known before only as the parent of another one.
+    for (auto& known : parent.children) {
+      known.serverMakes = known.serverMakes || known.formId == child.formId;
+    }
   }
   return parent.places.insert(cellOrWorld).second;
 }

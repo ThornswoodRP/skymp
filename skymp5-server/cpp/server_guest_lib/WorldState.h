@@ -1,12 +1,13 @@
 #pragma once
 #include "ConditionsEvaluator.h" // ConditionsEvaluatorSettings
 #include "AttackTimings.h"
+#include "EnableParents.h"
 #include "EquipmentBaseOverrides.h"
-#include "RuntimeCrafting.h"
 #include "FormIndex.h"
-#include "Grid.h"
 #include "GameClock.h"
+#include "Grid.h"
 #include "GridElement.h"
+#include "RuntimeCrafting.h"
 class MerchantTransferController;
 #include "MpChangeForms.h"
 #include "MpForm.h"
@@ -205,8 +206,18 @@ public:
   // who changes character or comes straight back has not left.
   void DetachWhenNobodyNear(uint32_t formId);
 
-  // Whether the reference's plugin places it switched off.
+  // Whether the plugins place the reference switched off: by its own flag, or
+  // behind an enable parent that is (Thornswood #9964).
   bool IsPlacedDisabled(uint32_t formId) const;
+
+  // Whether a plugin's reference is off now, made by the server or not: as it
+  // stands, else as its enable parent has it, else as it was saved, else as
+  // the plugins place it (Thornswood #9964).
+  bool IsDisabledNow(uint32_t formId) const;
+
+  // Whether it follows an enable parent. The game never switches one of
+  // those by itself (Thornswood #9964).
+  bool HasEnableParent(uint32_t formId) const;
 
   // No loading
   MpForm* LookupFormByIdx(int idx);
@@ -641,11 +652,22 @@ private:
   };
   const std::shared_ptr<MpForm>& LookupOrLoadForm(
     uint32_t formId, std::stringstream* optionalOutTrace, FormAsk ask);
-  void NoteEnableParent(uint32_t childId, uint32_t parentId, bool opposite,
-                        bool serverMakes, uint32_t cellOrWorld);
-  // Whether the reference's enable parent, once switched, has it off. Nothing
-  // when it has none, or one that still stands as its plugin places it.
-  std::optional<bool> IsDisabledByEnableParent(uint32_t childId);
+  struct EnableState
+  {
+    // Off as the plugins place it, and off now.
+    bool placed = false;
+    bool now = false;
+    // What its enable parent says of it. Nothing when it has none, or one
+    // that was never switched and lets it show: then its own record or save
+    // says it.
+    std::optional<bool> byParent;
+  };
+  EnableState ReadEnableState(uint32_t formId) const;
+  std::vector<EnableParents::ParentOf> ReadEnableParents(
+    uint32_t formId) const;
+  void NoteEnableParent(uint32_t childId, bool serverMakes,
+                        uint32_t cellOrWorld);
+  void SwitchEnableChildren(uint32_t parentId, bool parentDisabled);
   std::vector<MpActor*> GetPeopleIn(uint32_t cellOrWorld) const;
   void TellSwitchedEnableParent(MpActor& person, uint32_t parentId);
   bool AttachEspmRecord(const espm::CombineBrowser& br,

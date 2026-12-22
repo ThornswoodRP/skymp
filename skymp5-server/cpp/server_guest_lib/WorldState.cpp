@@ -1,5 +1,4 @@
 #include "WorldState.h"
-#include "EnableParents.h"
 #include "EvaluateTemplate.h"
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
@@ -1047,8 +1046,7 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   if (data.enableParentId && !isNpc &&
       !(refr->GetFlags() & 0x20 /* deleted */)) {
     NoteEnableParent(
-      formId, espm::utils::GetMappedId(data.enableParentId, mapping),
-      data.enableParentOpposite, serverMakes,
+      formId, serverMakes,
       espm::utils::GetMappedId(GetWorldOrCell(br, record), mapping));
   }
 
@@ -1099,11 +1097,15 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   // Cells streaming in around a person still leave the rest out: every
   // person's own game already holds them disabled. An actor placed
   // initially disabled is still made only as a server-made placement.
-  const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0;
+  // THORNSWOOD (Thornswood #9964). One that follows an enable parent placed
+  // off is off just the same, though its own record does not say so: an
+  // unbought house's furniture is placed like that.
+  const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0 ||
+    (data.enableParentId && !isNpc && IsPlacedDisabled(formId));
   const bool heldDisabled = initiallyDisabled && !isNpc &&
     (ask != FormAsk::Stream ||
      pImpl->changeFormsForDeferredLoad.count(formId) > 0 ||
-     IsDisabledByEnableParent(formId) == false);
+     !IsDisabledNow(formId));
   if (initiallyDisabled && !serverMade && !heldDisabled) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
@@ -1427,19 +1429,24 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
     }
     auto& refr = GetFormAt<MpObjectReference>(formId);
     auto it = pImpl->changeFormsForDeferredLoad.find(formId);
+    const auto disabledByParent =
+      refr.AsActor() || !pImpl->enableParents.FindParent(formId)
+      ? std::nullopt
+      : ReadEnableState(formId).byParent;
     if (it != pImpl->changeFormsForDeferredLoad.end()) {
       auto copy = it->second; // crashes without copying
+      // THORNSWOOD (Thornswood #9964). Its parent says whether it is on, not
+      // a save from before the parent was switched.
+      copy.isDisabled = disabledByParent.value_or(copy.isDisabled);
       refr.ApplyChangeForm(copy);
     }
 
     // THORNSWOOD (Thornswood #8917). Its enable parent was switched while
-    // this one was not here. Not saved: the parent's own save says it.
-    if (!refr.AsActor()) {
-      const auto disabled = IsDisabledByEnableParent(formId);
-      if (disabled && *disabled != refr.IsDisabled()) {
-        SavingSuspension following(pImpl->formLoadingInProgress, true);
-        *disabled ? refr.Disable() : refr.Enable();
-      }
+    // this one was not here, or there is no save to say so. Not saved: the
+    // parent's own save says it.
+    if (disabledByParent && *disabledByParent != refr.IsDisabled()) {
+      SavingSuspension following(pImpl->formLoadingInProgress, true);
+      *disabledByParent ? refr.Disable() : refr.Enable();
     }
 
     refr.ForceSubscriptionsUpdate();
@@ -1464,53 +1471,143 @@ void WorldState::DetachWhenNobodyNear(uint32_t formId)
   });
 }
 
-bool WorldState::IsPlacedDisabled(uint32_t formId) const
+// The parents of the reference, nearest first, each with whether the one
+// before it follows it the other way round. Records that name each other in a
+// ring end it.
+std::vector<EnableParents::ParentOf> WorldState::ReadEnableParents(
+  uint32_t formId) const
 {
-  constexpr uint32_t kInitiallyDisabled = 0x800;
-  if (!espm || formId >= 0xff000000) {
-    return false;
+  constexpr uint32_t kDeleted = 0x20;
+  std::vector<EnableParents::ParentOf> res;
+  std::set<uint32_t> walked = { formId };
+  auto& br = espm->GetBrowser();
+  auto& cache = *espmCache;
+  while (true) {
+    const auto placed = br.LookupById(formId);
+    // An actor's placed record (ACHR) follows a parent the same way.
+    if (!placed.rec ||
+        (placed.rec->GetType() != espm::REFR::kType &&
+         placed.rec->GetType() != espm::ACHR::kType)) {
+      return res;
+    }
+    const auto data =
+      reinterpret_cast<const espm::REFR*>(placed.rec)->GetData(cache);
+    if (!data.enableParentId) {
+      return res;
+    }
+    const uint32_t parentId = placed.ToGlobalId(data.enableParentId);
+    const auto parent = br.LookupById(parentId);
+    if (!parent.rec || (parent.rec->GetFlags() & kDeleted) ||
+        !walked.insert(parentId).second) {
+      return res;
+    }
+    res.push_back({ parentId, data.enableParentOpposite });
+    formId = parentId;
   }
-  const auto placed = espm->GetBrowser().LookupById(formId);
-  return placed.rec && (placed.rec->GetFlags() & kInitiallyDisabled) != 0;
 }
 
-void WorldState::NoteEnableParent(uint32_t childId, uint32_t parentId,
-                                  bool opposite, bool serverMakes,
+// THORNSWOOD (Thornswood #9964). Whether a reference is on is read from the
+// top of its chain of enable parents down: one that follows a hidden parent
+// is hidden, whatever its own record says. Bethesda leaves the flag off most
+// of them, the furniture of a house nobody bought among them.
+WorldState::EnableState WorldState::ReadEnableState(uint32_t formId) const
+{
+  constexpr uint32_t kInitiallyDisabled = 0x800;
+  EnableState state;
+  if (!espm || formId >= 0xff000000) {
+    return state;
+  }
+  const auto parents = ReadEnableParents(formId);
+  for (size_t i = parents.size() + 1; i-- > 0;) {
+    const uint32_t id = i ? parents[i - 1].formId : formId;
+    const auto placed = espm->GetBrowser().LookupById(id);
+    const bool isActor =
+      placed.rec && placed.rec->GetType() == espm::ACHR::kType;
+    // Off in its plugin only so that nobody's game runs the plugin's copy:
+    // each game switches it on for the server's (Thornswood #8886).
+    const bool flagged = placed.rec &&
+      (placed.rec->GetFlags() & kInitiallyDisabled) &&
+      !(isActor && pImpl->serverMadeNpcPlacements.count(id));
+
+    if (i == parents.size()) {
+      state = { flagged, flagged, std::nullopt };
+    } else {
+      const auto& parent = parents[i];
+      const bool placedOff = state.placed != parent.opposite;
+      const bool off = state.now != parent.opposite;
+      state.byParent = std::nullopt;
+      if (off) {
+        state.byParent = true;
+      } else if (placedOff ||
+                 pImpl->enableParents.WasSwitched(parent.formId)) {
+        state.byParent = false;
+      }
+      state.placed = flagged || placedOff;
+      state.now = state.byParent.value_or(state.placed);
+    }
+    if (isActor) {
+      state.now = state.placed;
+      continue;
+    }
+    const auto form = forms.find(id);
+    const auto refr =
+      form == forms.end() ? nullptr : form->second->AsObjectReference();
+    if (refr) {
+      state.now = refr->IsDisabled();
+    } else if (const auto saved = FindDeferredChangeForm(id);
+               saved && !state.byParent) {
+      state.now = saved->isDisabled;
+    }
+  }
+  return state;
+}
+
+bool WorldState::IsPlacedDisabled(uint32_t formId) const
+{
+  return ReadEnableState(formId).placed;
+}
+
+bool WorldState::HasEnableParent(uint32_t formId) const
+{
+  return espm && formId < 0xff000000 && !ReadEnableParents(formId).empty();
+}
+
+bool WorldState::IsDisabledNow(uint32_t formId) const
+{
+  return ReadEnableState(formId).now;
+}
+
+void WorldState::NoteEnableParent(uint32_t childId, bool serverMakes,
                                   uint32_t cellOrWorld)
 {
-  // A parent a script switched before a restart is made with its first child.
-  if (forms.find(parentId) == forms.end()) {
-    const auto saved = FindDeferredChangeForm(parentId);
-    if (saved && saved->recType == MpChangeForm::REFR &&
-        saved->isDisabled != IsPlacedDisabled(parentId)) {
-      LookupFormById(parentId);
+  const auto parents = ReadEnableParents(childId);
+  // A parent a script switched before a restart is made with the first that
+  // follows it, the topmost first: what is below it goes by it.
+  for (auto parent = parents.rbegin(); parent != parents.rend(); ++parent) {
+    if (forms.find(parent->formId) == forms.end() &&
+        FindDeferredChangeForm(parent->formId)) {
+      const auto state = ReadEnableState(parent->formId);
+      if (state.now != state.placed) {
+        LookupFormById(parent->formId);
+      }
     }
   }
 
   auto& enableParents = pImpl->enableParents;
-  if (enableParents.Note(parentId, { childId, opposite, serverMakes },
-                         cellOrWorld) &&
-      enableParents.WasSwitched(parentId)) {
-    // The first of its children found in this place: who is here already did
-    // not hear of the switch.
-    for (auto person : GetPeopleIn(cellOrWorld)) {
-      TellSwitchedEnableParent(*person, parentId);
+  for (size_t i = 0; i < parents.size(); ++i) {
+    const auto& parent = parents[i];
+    const EnableParents::Child child = { i ? parents[i - 1].formId : childId,
+                                         parent.opposite,
+                                         i == 0 && serverMakes };
+    if (enableParents.Note(parent.formId, child, cellOrWorld) &&
+        enableParents.WasSwitched(parent.formId)) {
+      // The first of its children found in this place: who is here already
+      // did not hear of the switch.
+      for (auto person : GetPeopleIn(cellOrWorld)) {
+        TellSwitchedEnableParent(*person, parent.formId);
+      }
     }
   }
-}
-
-std::optional<bool> WorldState::IsDisabledByEnableParent(uint32_t childId)
-{
-  const auto parent = pImpl->enableParents.FindParent(childId);
-  if (!parent || !pImpl->enableParents.WasSwitched(parent->formId)) {
-    return std::nullopt;
-  }
-  const auto& form = LookupFormByIdNoLoad(parent->formId);
-  const auto refr = form ? form->AsObjectReference() : nullptr;
-  if (!refr) {
-    return std::nullopt;
-  }
-  return refr->IsDisabled() != parent->opposite;
 }
 
 void WorldState::OnReferenceSwitched(MpObjectReference& refr)
@@ -1518,29 +1615,36 @@ void WorldState::OnReferenceSwitched(MpObjectReference& refr)
   if (!espm || !refr.IsEspmForm() || refr.AsActor()) {
     return;
   }
-  const uint32_t formId = refr.GetFormId();
-  pImpl->enableParents.NoteSwitched(formId,
+  pImpl->enableParents.NoteSwitched(refr.GetFormId(),
                                     refr.GetCellOrWorld().ToFormId(espmFiles));
+  SwitchEnableChildren(refr.GetFormId(), refr.IsDisabled());
+}
 
-  if (!pImpl->switchingEnableParents.insert(formId).second) {
+void WorldState::SwitchEnableChildren(uint32_t parentId, bool parentDisabled)
+{
+  if (!pImpl->switchingEnableParents.insert(parentId).second) {
     return;
   }
-  auto switching = std::make_pair(&pImpl->switchingEnableParents, formId);
+  auto switching = std::make_pair(&pImpl->switchingEnableParents, parentId);
   Viet::ScopedTask<decltype(switching)> done(
     [](decltype(switching)& value) { value.first->erase(value.second); },
     switching);
 
-  for (const auto& child : pImpl->enableParents.GetChildren(formId)) {
-    const bool disabled = refr.IsDisabled() != child.opposite;
-    const auto form = LookupFormByIdNoLoad(child.formId);
-    if (!form) {
+  for (const auto& child : pImpl->enableParents.GetChildren(parentId)) {
+    const bool disabled = parentDisabled != child.opposite;
+    if (forms.find(child.formId) == forms.end()) {
       if (!disabled && child.serverMakes) {
         // Left out while it was off. LoadForm has it follow its parent.
         LookupFormById(child.formId);
       }
+      // Not made, as most markers are not, but others may follow it in turn
+      // (Thornswood #9964).
+      if (forms.find(child.formId) == forms.end()) {
+        SwitchEnableChildren(child.formId, disabled);
+      }
       continue;
     }
-    const auto childRefr = form->AsObjectReference();
+    const auto childRefr = forms.at(child.formId)->AsObjectReference();
     if (childRefr && !childRefr->AsActor()) {
       disabled ? childRefr->Disable() : childRefr->Enable();
     }
@@ -1595,7 +1699,9 @@ void WorldState::TellSwitchedEnableParent(MpActor& person, uint32_t parentId)
 {
   const auto& form = LookupFormByIdNoLoad(parentId);
   const auto refr = form ? form->AsObjectReference() : nullptr;
-  if (!refr) {
+  // One that follows a parent itself goes with it in every game, which
+  // refuses to switch it alone.
+  if (!refr || HasEnableParent(parentId)) {
     return;
   }
   // Without the fade: it happened before they came.
