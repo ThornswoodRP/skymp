@@ -104,10 +104,12 @@
 # store. A pull request restores the newest one a push saved and saves
 # nothing; GitHub also keeps a pull request's own caches out of reach of the
 # branch's builds, so unreviewed code can never put an object into the
-# build Thornswood ships. ccache reuses an object only for the same
-# compiler bytes, flags and preprocessed source, so a hit is the compile it
-# replaces. The store's numbers are printed after every build ("What the
-# compiler cache did").
+# build Thornswood ships. When the push takes the merge queue's build (A
+# COMMIT IS BUILT ONCE, below) the store it saves is the one that build left,
+# which started from the store the last push saved. ccache reuses an object
+# only for the same compiler bytes, flags and preprocessed source, so a hit
+# is the compile it replaces. The store's numbers are printed after every
+# build ("What the compiler cache did").
 #
 # THE INSTALLED LIBRARIES (the plan's part 7, builds). Restoring vcpkg's 60
 # libraries from GitHub Packages took 57 s of the 122 s configure on 1 Nov
@@ -175,18 +177,32 @@
 # it as a merge_group event, and moves the branch to exactly that commit once
 # the ruleset's checks pass on it. So build-pr and save-directory-linux run
 # there too: build-pr with the pull request's read-only token and vcpkg
-# source, since the queue's commit is not on the branch yet. It keeps no
-# artifact there: the push build after the queue lands is the build
-# Thornswood records, the pull request's own run kept the pull request's,
-# and an artifact of the same name from a merge_group run would only be one
-# more file nobody reads. client-view-tests is no check the ruleset requires,
-# so it runs on the pull request and the push and not in the queue.
+# source, since the queue's commit is not on the branch yet.
+# client-view-tests is no check the ruleset requires, so it runs on the pull
+# request and the push and not in the queue.
 # The queue lets a group go when an entry ahead of it fails or its time runs
 # out, and GitHub deletes the group's branch but does not stop its run; a
 # merge_group event names no pull request a concurrency group could be keyed
 # on (Thornswood #8906). So build-pr's first step on a merge_group event asks
 # whether the group's branch is still there and stops when it is gone, before
 # anything is checked out or built.
+#
+# A COMMIT IS BUILT ONCE (Thornswood #9948). The branch moves to exactly the
+# commit the queue built, and until 22 Dec 2026 the push built it again: 51 of
+# 60 push builds, on a fork whose workflows GitHub paused on 21 Dec for the
+# scale of their use (Thornswood #9822). Now build-pr hands its build over
+# from the queue as two artifacts kept a day, under names of their own that
+# Thornswood never reads: the gathered build, and the compiler cache's store as
+# one tar. On the push, queue-build looks for them, and keep-queue-build holds
+# the build to its fork-build.json and does what only a push may: saves the
+# store for the next build, keeps the build as thornswood-engine-<commit> and
+# as the package, and signs it. So Thornswood finds the same artifact, package
+# and signature, of a push, that it always did, and fork-build.json's builtBy
+# names the queue's run. build, the full push build, runs when the queue has
+# nothing to hand over: a push that did not come through the queue, or a build
+# whose libraries the cache does not hold yet, which only the push may write.
+# misc\thornswood\queue-build.js says why the queue's build may be the
+# recorded one when a pull request's may not, and what it is held to.
 
 name: Thornswood PR Windows
 
@@ -258,6 +274,8 @@ jobs:
         run: node misc/thornswood/test-checkout-credentials.js
       - name: The required checks run in the merge queue (Thornswood 8224)
         run: node misc/thornswood/test-merge-queue-runs.js
+      - name: A push takes the build the merge queue made (Thornswood 9948)
+        run: node misc/thornswood/test-queue-build.js
       - name: Install the client's and the server's packages
         run: |
           yarn --cwd skymp5-client install --frozen-lockfile --ignore-scripts
@@ -357,8 +375,9 @@ jobs:
             "$RUNNER_TEMP/save-writer-error-fixtures"
   # THE LIBRARY CACHE (Thornswood #2760). vcpkg keeps the libraries it
   # built in GitHub Packages, so the next build does not build them all
-  # again, and the push build below, the one Thornswood records and ships,
-  # restores them from there. Only that push build may write the cache. A
+  # again, and the builds Thornswood records and ships, the merge queue's
+  # here and the push's below, restore them from there. Only the push build
+  # may write the cache. A
   # pull request builds the same steps with a read-only token and a read-only
   # vcpkg source, so unreviewed code on a branch can never put a library in
   # the cache the shipped engine is built from. Pull requests from outside
@@ -518,12 +537,13 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ccache-windows-2022-${{ github.sha }}
 
-      # The header, THE INSTALLED LIBRARIES. A push's build only, and only
-      # when this build's libraries are a set the cache does not hold: the
-      # key is the sha256 of the status file's Abi lines, sorted.
+      # The header, THE INSTALLED LIBRARIES. Saved by a push's build only, and
+      # only when this build's libraries are a set the cache does not hold:
+      # the key is the sha256 of the status file's Abi lines, sorted. The
+      # queue's build asks as well, and hands nothing over when they are.
       - name: Name the installed libraries
         id: vcpkg-abis
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'merge_group'
         shell: pwsh
         env:
           RESTORED_KEY: ${{ steps.vcpkg-installed.outputs.cache-matched-key }}
@@ -629,7 +649,34 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('forkbuild=sha256:' + $fbSum)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('days=' + $(if ($env:EVENT -eq 'push') { '90' } else { '14' }))
 
-      # Not from the merge queue: the header, THE MERGE QUEUE.
+      # The header, A COMMIT IS BUILT ONCE. The store goes as one tar, since
+      # it is many thousand small files, compressed already.
+      - name: Pack the compiled objects for the push
+        if: github.event_name == 'merge_group' && steps.vcpkg-abis.outputs.save == 'false'
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\tar.exe" -cf (Join-Path $env:RUNNER_TEMP 'ccache.tar') -C $env:RUNNER_TEMP ccache
+          exit $LASTEXITCODE
+      - name: Hand the compiled objects to the push
+        if: github.event_name == 'merge_group' && steps.vcpkg-abis.outputs.save == 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: thornswood-ccache-queue-${{ github.sha }}
+          path: ${{ runner.temp }}/ccache.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Hand the build to the push
+        if: github.event_name == 'merge_group' && steps.vcpkg-abis.outputs.save == 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: thornswood-engine-queue-${{ github.sha }}
+          path: ${{ steps.gather.outputs.dir }}
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+      # Not from the merge queue: the header, A COMMIT IS BUILT ONCE.
       - name: Keep the build Thornswood records
         if: github.event_name != 'merge_group'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -664,8 +711,112 @@ jobs:
           subject-name: thornswood-engine-${{ github.sha }}/fork-build.json
           subject-digest: ${{ steps.gather.outputs.forkbuild }}
 
-  build:
+  # The header, A COMMIT IS BUILT ONCE. Names the queue's run whose build this
+  # push takes, or none, and then build builds the commit.
+  queue-build:
     if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Look for the merge queue's build of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node misc/thornswood/queue-build.js find
+
+  # On windows-2022, because a cache is only given back to the system that
+  # saved it, at the path it was saved from, and the next build is there.
+  keep-queue-build:
+    needs: queue-build
+    if: github.event_name == 'push' && needs.queue-build.outputs.run != ''
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      # The header, THE BUILD, SIGNED, as in build.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out as committed, LF
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Get the queue's build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: thornswood-engine-queue-${{ github.sha }}
+          path: ${{ runner.temp }}/queue-build
+          run-id: ${{ needs.queue-build.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Hold it to its fork-build.json and make it this push's
+        id: take
+        shell: pwsh
+        env:
+          QUEUE_RUN: ${{ needs.queue-build.outputs.run }}
+        run: |
+          node misc/thornswood/queue-build.js take (Join-Path $env:RUNNER_TEMP 'queue-build') (Join-Path $env:RUNNER_TEMP 'thornswood-engine')
+          exit $LASTEXITCODE
+      - name: Get the compiled objects
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: thornswood-ccache-queue-${{ github.sha }}
+          path: ${{ runner.temp }}
+          run-id: ${{ needs.queue-build.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Unpack them where the build had them
+        shell: pwsh
+        run: |
+          $tar = Join-Path $env:RUNNER_TEMP 'ccache.tar'
+          & "$env:SystemRoot\System32\tar.exe" -xf $tar -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # About 4 GB, and the cache's save below packs the store again.
+          Remove-Item -LiteralPath $tar
+      # The same path and key as build's step of this name.
+      - name: Keep the compiled objects
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-windows-2022-${{ github.sha }}
+      - name: Keep the build Thornswood records
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: thornswood-engine-${{ github.sha }}
+          path: ${{ steps.take.outputs.dir }}
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 90
+      - name: Keep the build as a package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_DIR: ${{ steps.take.outputs.dir }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          & .\misc\thornswood\Push-EnginePackage.ps1 -Folder $env:BUILD_DIR -Commit $env:COMMIT
+          exit $LASTEXITCODE
+      - name: Sign what the build is
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: thornswood-engine-${{ github.sha }}/fork-build.json
+          subject-digest: ${{ steps.take.outputs.forkbuild }}
+
+  build:
+    needs: queue-build
+    if: github.event_name == 'push' && needs.queue-build.outputs.run == ''
     runs-on: windows-2022
     timeout-minutes: 135
     # The one job that writes the library cache: the header above build-pr,

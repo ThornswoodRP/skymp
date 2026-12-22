@@ -202,6 +202,69 @@ inline Bytes GetUpOnMove(std::uint64_t enabled, std::uint64_t resume)
   return out;
 }
 
+/*
+  THORNSWOOD (Thornswood #9545). A MENU THAT TAKES THE KEYS KEEPS THEM FROM THE
+  CHARACTER.
+
+  Read from SkyrimSE.exe 1.6.1170 (the in-memory image, as above). ControlMap
+  (id 68542) names each press from the topmost menu's own list of keys and,
+  when that list has no line for the key, from the list under it, down to the
+  world's. The inventory has no line for the mouse wheel, so the wheel arrives
+  as the world's "Zoom In" and "Zoom Out". PlayerControls (id 42338) hands
+  every press to the character's handlers: the camera (id 50905 and 50906),
+  jump, sneak, shout and the rest. What kept them from acting on a menu's keys
+  was one line at its top, "leave when UI's count of pausing menus is not
+  zero". In a live world no menu pauses, so that count stays zero and the
+  handlers act on every key the menu has no line for.
+
+  So while a menu stands open that would have paused the game, a handler is
+  passed over the way the game passes over one whose input is switched off,
+  the test this replaces. A key being let go still reaches it: somebody who
+  opens a menu while holding a key must not find it held for good afterwards.
+  The rest of the function runs, so a character who was walking by himself
+  (Auto-Move) keeps walking, as the world does.
+
+  The window is the game's bytes from 42338+0x204, checked whole before
+  anything is written:
+    mov rsi,[rbx]                                  the handler
+    cmp byte [rsi+8],0; je +0xB4                   <- the 10 bytes replaced
+    mov rax,[rsi]; mov rdx,r14; mov rcx,rsi; call [rax+8]   CanProcess
+  R14 is the input event: its kind is at +0xC (0 is a button, the wheel
+  included) and a button's value at +0x28 (0 is a key let go).
+*/
+constexpr std::size_t kControlsOffset = 0x204;
+constexpr std::uint8_t kControlsWindow[] = {
+  0x48, 0x8b, 0x33,
+  0x80, 0x7e, 0x08, 0x00, 0x0f, 0x84, 0xb4, 0x00, 0x00, 0x00,
+  0x48, 0x8b, 0x06, 0x49, 0x8b, 0xd6, 0x48, 0x8b, 0xce, 0xff, 0x50, 0x08
+};
+constexpr std::size_t kControlsSite = 0x03;      // cmp byte [rsi+8],0
+constexpr std::size_t kControlsSiteSize = 10;    // through the je
+constexpr std::size_t kControlsAsk = 0x0d;       // ask the handler
+constexpr std::size_t kControlsPassOver = 0xc1;  // the je's target
+
+inline bool ControlsWindowMatches(const std::uint8_t* window)
+{
+  return std::memcmp(window, kControlsWindow, sizeof(kControlsWindow)) == 0;
+}
+
+inline Bytes ControlsUnderMenu(std::uint64_t menuTakesKeys, std::uint64_t ask,
+                               std::uint64_t passOver)
+{
+  // Entered by JMP in place of CMP BYTE [RSI+8],0 / JE, with RSI the handler
+  // and R14 the event. Neither target reads the flags. R11 is kept as the
+  // other stubs keep it. No CALL, allocation, or C++ object access occurs here.
+  Bytes out{ 0x80, 0x7e, 0x08, 0x00, 0x74, 48 };      // switched off: pass over
+  out.insert(out.end(), { 0x41, 0x53, 0x49, 0xbb }); // push r11; mov r11,menuTakesKeys
+  Address(out, menuTakesKeys);
+  out.insert(out.end(), { 0x41, 0x83, 0x3b, 0, 0x41, 0x5b, 0x74, 14 }); // no menu: ask
+  out.insert(out.end(), { 0x41, 0x83, 0x7e, 0x0c, 0x00, 0x75, 21 }); // not a button: pass over
+  out.insert(out.end(), { 0x41, 0x83, 0x7e, 0x28, 0x00, 0x75, 14 }); // not let go: pass over
+  Jump(out, ask);
+  Jump(out, passOver);
+  return out;
+}
+
 inline Bytes StatsInput(std::uint64_t enabled, std::uint64_t resume,
                         std::uint64_t blocked)
 {

@@ -85,7 +85,7 @@ std::map<espm::ActorValue, float> AddsFromNames(
 */
 
 // The race's attacks, or when it lists none, those of the race its ATKR
-// names (empty when neither has any).
+// names (empty when neither has any). Their attack types are global ids.
 std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
                                                   uint32_t raceId);
 
