@@ -96,7 +96,8 @@ struct CreateActorMessageAdditionalProps
       .Serialize("destructionStage", destructionStage)
       .Serialize("destructionDamage", destructionDamage)
       .Serialize("isLocked", isLocked)
-      .Serialize("lockLatch", lockLatch);
+      .Serialize("lockLatch", lockLatch)
+      .Serialize("lockLevel", lockLevel);
   }
 
   std::optional<bool> isOpen;
@@ -153,6 +154,11 @@ struct CreateActorMessageAdditionalProps
   // HasLockLatch), so the client sends that press to the server rather than
   // running the lockpicking game. Absent otherwise.
   std::optional<bool> lockLatch;
+
+  // THORNSWOOD (Thornswood #9672). The lock's level when a script on the
+  // server set it (MpObjectReference::SetLockLevel), which the client gives
+  // its own copy of the lock. Absent while the lock keeps the plugin's.
+  std::optional<int32_t> lockLevel;
 };
 
 struct CreateActorMessageMainProps

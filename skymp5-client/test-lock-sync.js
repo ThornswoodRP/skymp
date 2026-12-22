@@ -509,6 +509,25 @@ function loadCell(refs) {
   w.menu(PICKING, false);
 }
 
+// Thornswood #9672. A lock's level a script on the server set (Odin's Latch
+// Crack lowers the locks around its caster) is given to this game's copy of
+// the lock, so its lockpicking is as hard as the server's lock.
+{
+  const c = ref(CHEST + 11, FormType.Container, true);
+  c.level = 75;
+  c.levelCalls = [];
+  c.getLockLevel = function () { return c.level; };
+  c.setLockLevel = function (v) { c.levelCalls.push(v); c.level = v; };
+  ModelApplyUtils.applyModelLockLevel(c, undefined);
+  yes('R1 a lock that keeps its plugin\'s level is left as this game loaded it', c.levelCalls.length === 0 && c.level === 75);
+  ModelApplyUtils.applyModelLockLevel(c, 50);
+  yes('R2 a level the server set is given to the lock here', c.levelCalls.length === 1 && c.level === 50);
+  ModelApplyUtils.applyModelLockLevel(c, 50);
+  yes('R3 said again while it is already that level here, nothing is done', c.levelCalls.length === 1);
+  ModelApplyUtils.applyModelLockLevel(c, 2.5);
+  yes('R4 a level that is not a whole number is not set', c.levelCalls.length === 1 && c.level === 50);
+}
+
 console.log('');
 console.log(pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

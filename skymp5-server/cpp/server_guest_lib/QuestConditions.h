@@ -82,7 +82,8 @@ private:
                      const espm::ConditionRecord& condition, Subject subject,
                      MpActor* person);
   Value CallFunction(QuestGameObject& quest,
-                     const espm::ConditionRecord& condition, Subject runsOn);
+                     const espm::ConditionRecord& condition, Subject runsOn,
+                     MpActor* person);
 
   Quests& quests;
 };

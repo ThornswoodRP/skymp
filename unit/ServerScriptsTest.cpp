@@ -1273,7 +1273,8 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
   REQUIRE(answer({ dead, stage40Done }).kind == Kind::kFails);
   REQUIRE(answer({ dead, running }).kind == Kind::kUnknown);
   // A function the server does not answer.
-  REQUIRE(answer({ LogCondition(1, 0x00, 0.f, 0) }).kind == Kind::kUnknown);
+  // GetCurrentTime (18).
+  REQUIRE(answer({ LogCondition(18, 0x00, 0.f, 0) }).kind == Kind::kUnknown);
 
   // Compared with a global (the Use Global flag): running == TRUEGlobal.
   auto runningIsTrue = LogCondition(56, 0x04, 0.f, kMq205);
@@ -1324,6 +1325,56 @@ TEST_CASE("Quest conditions: OR binds closer than AND, what the server "
                    { LogCondition(136, 0x00, 1.f, kMarker) }) == Kind::kHolds);
   REQUIRE(answerOn(0x13163, true, { LogCondition(136, 0x00, 1.f, kMarker) }) ==
           Kind::kFails);
+}
+
+// Thornswood #9672. Odin's Latch Crack finds the locks it lowers with an
+// alias's Match Conditions: locked, level 100 or lower, not broken, and
+// nearer than 640 to its alias for the player. The server answers them from
+// the lock it keeps. TreasBanditChest 0x5844f in FortNeugrad02 is locked at
+// level 50 (LockTest.cpp).
+TEST_CASE("Quest conditions: a lock's state and the distance to another "
+          "reference are answered",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kMq205 = 0x2d516;
+  constexpr uint32_t kBanditChest = 0x5844f;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto quest = server.World().GetQuests().Get(kMq205);
+  REQUIRE(quest);
+  auto& chest = server.World().GetFormAt<MpObjectReference>(kBanditChest);
+  REQUIRE(chest.IsLocked());
+
+  using Kind = QuestConditions::Answer::Kind;
+  auto& conditions = server.World().GetQuests().GetConditions();
+  const auto answerOn = [&](uint32_t id,
+                            std::vector<espm::ConditionRecord> list) {
+    return conditions.Evaluate(*quest, list, { id, false }, nullptr).kind;
+  };
+  // GetLocked == 1, GetLockLevel <= 100 (0xa0: the <= comparison),
+  // GetLockIsBroken == 0.
+  const auto locked = LogCondition(5, 0x00, 1.f, 0);
+  const auto upTo100 = LogCondition(65, 0xa0, 100.f, 0);
+  const auto upTo25 = LogCondition(65, 0xa0, 25.f, 0);
+  const auto notBroken = LogCondition(519, 0x00, 0.f, 0);
+  REQUIRE(answerOn(kBanditChest, { locked, upTo100, notBroken }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kBanditChest, { upTo25 }) == Kind::kFails);
+  chest.SetLocked(false);
+  REQUIRE(answerOn(kBanditChest, { locked }) == Kind::kFails);
+  chest.SetLocked(true);
+
+  // GetDistance to a reference (0x80: the < comparison): the chest from
+  // itself is 0, and nearer than 640.
+  REQUIRE(answerOn(kBanditChest,
+                   { LogCondition(1, 0x80, 640.f, kBanditChest) }) ==
+          Kind::kHolds);
+  REQUIRE(answerOn(kBanditChest,
+                   { LogCondition(1, 0x80, 0.f, kBanditChest) }) ==
+          Kind::kFails);
+  // The player's own reference with nobody the quest starts for is unknown.
+  REQUIRE(answerOn(kBanditChest, { LogCondition(1, 0x80, 640.f, 0x14) }) ==
+          Kind::kUnknown);
 }
 
 TEST_CASE("A script the storage lacks is said once per name, not on every "

@@ -613,6 +613,51 @@ TEST_CASE("A door that does not teleport takes no latch", "[Lock][espm]")
   CHECK_FALSE(chest.GetChangeForm().lockLatch);
 }
 
+// Thornswood #9672. A level a script on the server set (Odin's Latch Crack
+// lowers the locks around its caster) is kept and told to every game: to one
+// near the lock when it changes, and to one that comes near it later.
+TEST_CASE("A lock's level a script set is told to every game near it",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  p.Messages().clear();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  REQUIRE(chest.GetLockLevel() == 75);
+  PersonAt(p, 0, 0xff000000, chest, kKorirHouse, 60);
+  auto first = FindRefrMessage<CreateActorMessage>(p, kKorirChest);
+  REQUIRE(first.filteredMessages.size() == 1);
+  // The plugin's level is the one the game loaded it with: not sent.
+  CHECK_FALSE(first.filteredMessages[0].props.lockLevel.has_value());
+
+  p.Messages().clear();
+  chest.SetLockLevel(50);
+  CHECK(chest.GetLockLevel() == 50);
+  std::vector<std::string> told;
+  for (auto& m : p.Messages()) {
+    if (m.userId == 0 &&
+        m.j.value("t", -1) == static_cast<int>(MsgType::UpdateProperty) &&
+        m.j.value("propName", "") == "lockLevel" &&
+        m.j.value("refrId", 0u) == kKorirChest) {
+      told.push_back(m.j.at("dataDump").get<std::string>());
+    }
+  }
+  REQUIRE(told == std::vector<std::string>{ "50" });
+
+  p.Messages().clear();
+  PersonAt(p, 1, 0xff000001, chest, kKorirHouse, -60);
+  auto later = FindRefrMessage<CreateActorMessage>(p, kKorirChest);
+  REQUIRE(!later.filteredMessages.empty());
+  REQUIRE(later.filteredMessages.back().props.lockLevel.has_value());
+  CHECK(*later.filteredMessages.back().props.lockLevel == 50);
+  // Kept with the lock across a restart.
+  CHECK(ThroughJson(chest.GetChangeForm()).lockLevel ==
+        std::optional<int32_t>(50));
+
+  Leave(p, 1, 0xff000001);
+  Leave(p, 0, 0xff000000);
+  chest.SetLockLevel(75);
+}
+
 TEST_CASE("The Papyrus lock natives work on the server's lock", "[Lock][espm]")
 {
   auto& p = GetPartOne();

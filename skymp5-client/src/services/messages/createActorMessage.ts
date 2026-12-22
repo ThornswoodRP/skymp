@@ -48,6 +48,9 @@ export interface CreateActorMessageAdditionalProps {
     // Thornswood #9062: this half of a load door opens from its side while
     // the lock is shut (a latch), so its press goes to the server.
     lockLatch?: boolean;
+    // Thornswood #9672: the lock's level when a script on the server set it
+    // (a spell that lowers the locks around its caster), for everybody.
+    lockLevel?: number;
     isHarvested?: boolean;
     // Thornswood #8582: a damaged destructible reference's stage and damage.
     destructionStage?: number;

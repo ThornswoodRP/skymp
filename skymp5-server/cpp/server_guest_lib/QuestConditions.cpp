@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fmt/format.h>
+#include <limits>
 #include <map>
 
 namespace {
@@ -46,6 +47,10 @@ bool AsksAboutSubject(uint16_t function)
     case kGetIsAliasRef:
     case kGetIsEditorLocAlias:
     case kIsLinkedTo:
+    case kGetDistance:
+    case kGetLocked:
+    case kGetLockLevel:
+    case kGetLockIsBroken:
       return true;
     default:
       return false;
@@ -54,6 +59,7 @@ bool AsksAboutSubject(uint16_t function)
 
 // The CTDA type byte: the comparison in its top three bits, then the flags.
 constexpr uint8_t kFlagOr = 0x01;
+constexpr uint8_t kFlagUseAliases = 0x02;
 constexpr uint8_t kFlagUseGlobal = 0x04;
 constexpr uint8_t kFlagSwapSubjectAndTarget = 0x10;
 
@@ -120,6 +126,10 @@ bool QuestConditions::IsKnownFunction(uint16_t functionIndex)
     case kLocAliasHasKeyword:
     case kGetVMQuestVariable:
     case kIsLinkedTo:
+    case kGetDistance:
+    case kGetLocked:
+    case kGetLockLevel:
+    case kGetLockIsBroken:
       return true;
     default:
       return false;
@@ -131,7 +141,8 @@ std::string QuestConditions::FunctionName(uint16_t functionIndex)
   // The functions the server answers, and the others the alias conditions
   // of the five masters use most (measured 7 Dec 2026), named for the log.
   static const std::map<uint16_t, const char*> kNames = {
-    { 1, "GetDistance" },
+    { kGetDistance, "GetDistance" },
+    { kGetLocked, "GetLocked" },
     { 14, "GetActorValue" },
     { 18, "GetCurrentTime" },
     { kGetDisabled, "GetDisabled" },
@@ -140,6 +151,7 @@ std::string QuestConditions::FunctionName(uint16_t functionIndex)
     { kGetQuestRunning, "GetQuestRunning" },
     { kGetStage, "GetStage" },
     { kGetStageDone, "GetStageDone" },
+    { kGetLockLevel, "GetLockLevel" },
     { kGetInCell, "GetInCell" },
     { 69, "GetIsRace" },
     { 70, "GetIsSex" },
@@ -163,6 +175,7 @@ std::string QuestConditions::FunctionName(uint16_t functionIndex)
     { 426, "GetIsVoiceType" },
     { 444, "GetInCurrentLocFormList" },
     { 503, "GetAllowWorldInteractions" },
+    { kGetLockIsBroken, "GetLockIsBroken" },
     { kGetQuestCompleted, "GetQuestCompleted" },
     { kHasKeyword, "HasKeyword" },
     { kHasRefType, "HasRefType" },
@@ -297,7 +310,7 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
     }
   }
 
-  auto value = CallFunction(quest, condition, runsOn);
+  auto value = CallFunction(quest, condition, runsOn, person);
   if (!value.value) {
     return { Answer::Kind::kUnknown,
              fmt::format("{} {}", Describe(ctda), value.why) };
@@ -325,7 +338,7 @@ QuestConditions::Answer QuestConditions::EvaluateOne(
 
 QuestConditions::Value QuestConditions::CallFunction(
   QuestGameObject& quest, const espm::ConditionRecord& condition,
-  Subject runsOn)
+  Subject runsOn, MpActor* person)
 {
   const auto& ctda = condition.ctda;
   const auto params = ctda.GetDefaultData();
@@ -569,6 +582,58 @@ QuestConditions::Value QuestConditions::CallFunction(
         espm::Convert<espm::RACE>(br.LookupById(actor->GetRaceId()).rec);
       return yes(race &&
                  (race->GetData(cache).flags & espm::RACE::Flags::kChild));
+    }
+    // THORNSWOOD (Thornswood #9672). A lock as the server keeps it, and how
+    // far the reference stands from another: Odin's Latch Crack finds the
+    // locks it lowers with these (locked, level 100 or lower, not broken,
+    // nearer than 640 to its caster). The server breaks no lock (the game
+    // breaks one only when a script asks it to), so none is broken.
+    case kGetLocked:
+      return yes(refr->IsLocked());
+    case kGetLockLevel:
+      return { static_cast<float>(refr->HasLock() ? refr->GetLockLevel() : 0),
+               "" };
+    case kGetLockIsBroken:
+      return yes(false);
+    case kGetDistance: {
+      // The other reference is the first parameter: an alias of the quest
+      // when the condition says it names aliases, else a reference, the
+      // player's own being the person the quest starts for.
+      uint32_t otherId = 0;
+      if (ctda.operatorFlag & kFlagUseAliases) {
+        auto alias = aliasParam(false);
+        if (!alias) {
+          return notAlias(false);
+        }
+        otherId = alias->GetFilledId();
+        if (!otherId) {
+          return { std::nullopt,
+                   fmt::format("names alias {}, which is empty",
+                               params.firstParameter) };
+        }
+      } else {
+        otherId = formParam(params.firstParameter);
+        if (otherId == kPlayerRefId) {
+          if (!person) {
+            return { std::nullopt,
+                     "names the player, and the quest starts for nobody" };
+          }
+          otherId = person->GetFormId();
+        }
+      }
+      auto other = dynamic_cast<MpObjectReference*>(
+        worldState.LookupFormById(otherId).get());
+      if (!other) {
+        return { std::nullopt,
+                 fmt::format("names {:x}, which is not a reference on the "
+                             "server",
+                             otherId) };
+      }
+      // Apart in different cells or worlds, as the game has them.
+      if (other->GetCellOrWorld() != refr->GetCellOrWorld()) {
+        return { std::numeric_limits<float>::max(), "" };
+      }
+      return { (other->GetPos() - refr->GetPos()).Length(), "" };
     }
     default:
       return { std::nullopt, "is not one the server answers" };

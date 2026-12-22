@@ -519,6 +519,10 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   // THORNSWOOD (Thornswood #9062). See HasLock.
   if (const auto lock = ReadLock(); lock.has) {
     message.props.isLocked = lock.locked;
+    // THORNSWOOD (Thornswood #9672). A level a script on the server set.
+    if (lock.leveled) {
+      message.props.lockLevel = lock.level;
+    }
   }
   if (HasLockLatch()) {
     message.props.lockLatch = true;
@@ -2373,6 +2377,7 @@ MpObjectReference::LockState MpObjectReference::OwnLock() const
   res.key = plugin.key;
   res.holderId = GetFormId();
   res.turned = changeForm.isLocked.has_value();
+  res.leveled = changeForm.lockLevel.has_value();
   return res;
 }
 
@@ -2409,6 +2414,7 @@ MpObjectReference::LockState MpObjectReference::PartnerLock() const
   res.key = plugin.key;
   res.holderId = destination;
   res.turned = savedLocked.has_value();
+  res.leveled = savedLevel.has_value();
   return res;
 }
 
@@ -2503,6 +2509,15 @@ void MpObjectReference::SetLockLevel(int32_t level)
   }
   holder.EditChangeForm(
     [&](MpChangeFormREFR& changeForm) { changeForm.lockLevel = level; });
+  // THORNSWOOD (Thornswood #9672). Every game near it is told the level,
+  // so a lock a spell lowered on the server is lowered for everybody
+  // (Patrick's answer B on q-9672-lowered-lock-shared), and stays so with
+  // the lock (MpChangeFormREFR::lockLevel).
+  holder.SendLockLevelProperty();
+  if (auto* partner = holder.LoadedLockPartner();
+      partner && partner != &holder) {
+    partner->SendLockLevelProperty();
+  }
 }
 
 void MpObjectReference::SetLockLatch(bool latch)
@@ -2539,6 +2554,14 @@ bool MpObjectReference::HasPluginLatch() const
   }
   const auto partner = PartnerLock();
   return partner.has && !partner.turned;
+}
+
+void MpObjectReference::SendLockLevelProperty()
+{
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "lockLevel",
+                           std::to_string(ReadLock().level)),
+    true);
 }
 
 void MpObjectReference::SendLockLatchProperty()

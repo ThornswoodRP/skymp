@@ -26,6 +26,7 @@ struct CTDA
   // `using enum espm::CTDA::Function;`.
   enum Function : uint16_t
   {
+    kGetDistance = 1,
     kGetLocked = 5,
     kGetActorValue = 14,
     kGetDisabled = 35,
@@ -47,6 +48,7 @@ struct CTDA
     kGetInCurrentLoc = 359,
     kIsChild = 365,
     kHasPerk = 448,
+    kGetLockIsBroken = 519,
     kGetQuestCompleted = 543,
     kHasKeyword = 560,
     kHasRefType = 561,

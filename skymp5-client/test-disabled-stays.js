@@ -218,7 +218,9 @@ yes('7a. a stream applies the two flags as one decision, and no longer one after
   /applyModelIsHarvestedAndDisabled\(refr, flags\.harvested, flags\.disabled\)/.test(create) &&
   !/applyModelIsHarvested\(\s*refr,\s*!!msg\.props\['isHarvested'\]/.test(create) &&
   !/applyModelIsDisabled\(refr, !!\(msg\.props\['isDisabled'\]/.test(create));
-const update = remote.slice(remote.indexOf('private onUpdatePropertyMessage('), remote.indexOf('private onUpdatePropertyMessage(') + 2500);
+// The whole of onUpdatePropertyMessage, up to the method after it.
+const updateAt = remote.indexOf('private onUpdatePropertyMessage(');
+const update = remote.slice(updateAt, remote.indexOf('\n  private ', updateAt + 1));
 yes('7b. an update to either flag applies both, with the other as the server last sent it',
   /masterRefFlags\.get\(refrId\)/.test(update) && /applyModelIsHarvestedAndDisabled\(refr, flags\.harvested, flags\.disabled\)/.test(update));
 
