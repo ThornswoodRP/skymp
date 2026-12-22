@@ -1685,6 +1685,17 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
       pImpl->chunkLoadingInProgress || pImpl->saveStorageFailed) {
     throw std::runtime_error("World is not ready for terminal save completion");
   }
+  // THORNSWOOD (Thornswood #8402). Script changes made since their object's
+  // last event or call (a latent function that went on after it) are saved
+  // with the rest.
+  for (auto& [formId, form] : forms) {
+    if (auto refr = form->AsObjectReference()) {
+      refr->SaveScriptsIfChanged();
+    }
+  }
+  if (pImpl->quests) {
+    pImpl->quests->SaveAllScriptsIfChanged();
+  }
   auto storage = pImpl->saveStorage;
   const bool durable = storage->SupportsDurableUpsert();
   pImpl->completionDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -2005,6 +2016,11 @@ void WorldState::SendPapyrusEvent(MpForm* form, const char* eventName,
   };
   auto& vm = GetPapyrusVm();
   vm.SendEvent(form->ToGameObject(), eventName, args, onEnter);
+  // THORNSWOOD (Thornswood #8402). What the event changed in the
+  // reference's scripts is saved with it.
+  if (auto refr = form->AsObjectReference()) {
+    refr->SaveScriptsIfChanged();
+  }
 
   // THORNSWOOD (Thornswood #8191). In the game a reference's events reach
   // the scripts of every quest alias that holds it, and an actor's the
@@ -2037,6 +2053,11 @@ void WorldState::SendScriptObjectEvent(
       stackData.stackIdHolder.GetStackId(), eventActor);
   };
   GetPapyrusVm().SendEvent(object, eventName, arguments, onEnter);
+  // THORNSWOOD (Thornswood #8402). What the event changed in a quest's or
+  // an alias's scripts is saved with the quest.
+  if (pImpl->quests) {
+    pImpl->quests->SaveScriptsIfChanged(object.get());
+  }
 }
 
 VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
@@ -2048,7 +2069,16 @@ VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
   std::shared_ptr<StackData> stackData(new StackData{ StackIdHolder{ vm } });
   pImpl->policy->SetDefaultActor(stackData->stackIdHolder.GetStackId(),
                                  actor);
-  return vm.CallMethod(object, methodName, arguments, stackData);
+  auto res = vm.CallMethod(object, methodName, arguments, stackData);
+  // THORNSWOOD (Thornswood #8402). What the call changed is saved, as after
+  // an event.
+  if (auto refr = GetFormPtr<MpObjectReference>(VarValue(object))) {
+    refr->SaveScriptsIfChanged();
+  }
+  if (pImpl->quests) {
+    pImpl->quests->SaveScriptsIfChanged(object);
+  }
+  return res;
 }
 
 Quests& WorldState::GetQuests()
