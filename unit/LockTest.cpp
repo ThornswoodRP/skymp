@@ -624,10 +624,13 @@ TEST_CASE("A lock's level a script set is told to every game near it",
   auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
   REQUIRE(chest.GetLockLevel() == 75);
   PersonAt(p, 0, 0xff000000, chest, kKorirHouse, 60);
+  // A chest as the plugins place it is not sent at all (PartOne,
+  // IsAsThePluginsPlaceIt), and one an earlier case changed is sent without
+  // a level: the plugin's level is the one the game loaded it with.
   auto first = FindRefrMessage<CreateActorMessage>(p, kKorirChest);
-  REQUIRE(first.filteredMessages.size() == 1);
-  // The plugin's level is the one the game loaded it with: not sent.
-  CHECK_FALSE(first.filteredMessages[0].props.lockLevel.has_value());
+  for (auto& m : first.filteredMessages) {
+    CHECK_FALSE(m.props.lockLevel.has_value());
+  }
 
   p.Messages().clear();
   chest.SetLockLevel(50);
