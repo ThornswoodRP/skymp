@@ -603,6 +603,55 @@ float ReferenceScale(const MpActor& actor)
   return placed ? placed->GetData(worldState->GetEspmCache()).scale : 1.f;
 }
 
+namespace {
+struct Body
+{
+  bool isFemale = false;
+  float height = 1.f;
+};
+
+std::optional<Body> BaseBody(WorldState* worldState, const MpActor& actor)
+{
+  return EvaluateTemplateNoThrow<espm::NPC_::UseTraits>(
+    worldState, actor.GetBaseId(), actor.GetTemplateChain(),
+    [](const auto&, const auto& npcData) {
+      return Body{ npcData.isFemale, npcData.height };
+    },
+    nullptr);
+}
+}
+
+bool IsFemale(const MpActor& actor)
+{
+  if (const auto appearance = actor.GetAppearance()) {
+    return appearance->isFemale;
+  }
+  WorldState* worldState = actor.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return false;
+  }
+  const auto body = BaseBody(worldState, actor);
+  return body ? body->isFemale : false;
+}
+
+std::string BehaviorGraph(const MpActor& actor)
+{
+  WorldState* worldState = actor.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return {};
+  }
+  const auto race = espm::Convert<espm::RACE>(
+    worldState->GetEspm().GetBrowser().LookupById(actor.GetRaceId()).rec);
+  if (!race) {
+    return {};
+  }
+  const auto data = race->GetData(worldState->GetEspmCache());
+  if (IsFemale(actor) && !data.femaleBehaviorGraph.empty()) {
+    return data.femaleBehaviorGraph;
+  }
+  return data.maleBehaviorGraph;
+}
+
 float Scale(const MpActor& actor)
 {
   WorldState* worldState = actor.GetParent();
@@ -612,22 +661,9 @@ float Scale(const MpActor& actor)
   auto& browser = worldState->GetEspm().GetBrowser();
   auto& cache = worldState->GetEspmCache();
 
-  struct Body
-  {
-    bool isFemale = false;
-    float height = 1.f;
-  };
-  const auto body = EvaluateTemplateNoThrow<espm::NPC_::UseTraits>(
-    worldState, actor.GetBaseId(), actor.GetTemplateChain(),
-    [](const auto&, const auto& npcData) {
-      return Body{ npcData.isFemale, npcData.height };
-    },
-    nullptr);
-  bool isFemale = body ? body->isFemale : false;
+  const auto body = BaseBody(worldState, actor);
+  const bool isFemale = IsFemale(actor);
   const float height = body ? body->height : 1.f;
-  if (const auto appearance = actor.GetAppearance()) {
-    isFemale = appearance->isFemale;
-  }
 
   float raceHeight = 1.f;
   if (const auto race = espm::Convert<espm::RACE>(
