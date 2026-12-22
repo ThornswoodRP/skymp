@@ -13,6 +13,10 @@
 // added when it is to be there at once. Actor::UpdateAlpha (id 38721) takes
 // the 2 off again from anything above 1.5. It is 1 where no script set one.
 //
+// A potion or a spell of invisibility is not this. It raises the Invisibility
+// actor value, which UpdateAlpha multiplies in on its own, and those people
+// are heard walking as they always were.
+//
 // No game types here, so misc/tests/footfalls_test.cpp runs it without the
 // game.
 namespace Footfalls {

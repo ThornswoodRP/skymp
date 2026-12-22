@@ -12,6 +12,19 @@ int failed = 0;
     }                                                                         \
   } while (0)
 
+// What Actor::UpdateAlpha (id 38721) draws a body at: the script's alpha times
+// what the Invisibility actor value (54) leaves, a hundredth off for each
+// point. A potion or a spell of invisibility raises that value and never
+// touches alphaMult.
+float DrawnAlpha(float alphaMult, float invisibility)
+{
+  const float left = 1.f - invisibility * 0.01f;
+  return Footfalls::ScriptAlpha(alphaMult) *
+    (left < 0.f     ? 0.f
+       : left > 1.f ? 1.f
+                    : left);
+}
+
 int main()
 {
   using Footfalls::AreSilent;
@@ -20,7 +33,13 @@ int main()
   CHECK(!AreSilent(1.f, false));
   CHECK(!AreSilent(3.f, false));
 
-  // Out of sight: at once, setAlpha(0, false), and by a fade.
+  // Somebody invisible by a potion or a spell is not drawn either, and is
+  // still heard walking, as Skyrim has it: hearing them is part of sneaking.
+  constexpr float kNoScript = 1.f;
+  CHECK(DrawnAlpha(kNoScript, 100.f) == 0.f);
+  CHECK(!AreSilent(kNoScript, false));
+
+  // Out of sight by a script: at once, setAlpha(0, false), and by a fade.
   CHECK(AreSilent(2.f, false));
   CHECK(AreSilent(0.f, false));
 
