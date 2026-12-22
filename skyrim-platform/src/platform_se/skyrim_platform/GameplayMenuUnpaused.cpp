@@ -6,6 +6,7 @@
 #include "InventoryShortcut.h"
 #include "PageFocusMenu.h"
 #include "SleepWaitChoice.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <map>
@@ -31,6 +32,10 @@ std::atomic<std::uint32_t> g_inventoryReady{ 0 };
 std::atomic<std::uint32_t> g_inventoryRequest{ 0 };
 static_assert(decltype(g_enabled)::is_always_lock_free && sizeof(g_enabled) == 4);
 GameplayMenuPolicy::World g_world;
+// Thornswood #9545: the first is the main UI owner's alone, the second is what
+// the character's controls read on the next input pass.
+GameplayMenuPolicy::MenusTakingKeys g_menusTakingKeys;
+std::atomic<std::uint32_t> g_menuTakesKeys{ 0 };
 thread_local bool g_insideOwner = false;
 std::array<std::atomic<std::uint32_t>, 3> g_passes{};
 std::atomic<std::uint32_t> g_outside{ 0 };
@@ -247,7 +252,10 @@ RE::UI_MESSAGE_RESULTS Show(RE::IMenu* menu, RE::UIMessage* message)
       return result;
     },
     [&] { return menu->menuFlags.underlying(); },
-    [&](std::uint32_t flags) { menu->menuFlags = static_cast<RE::IMenu::Flag>(flags); });
+    [&](std::uint32_t flags) {
+      g_menusTakingKeys.Shown(menu, menu->menuFlags.underlying(), flags);
+      menu->menuFlags = static_cast<RE::IMenu::Flag>(flags);
+    });
 }
 
 void Owner(void* heap)
@@ -262,6 +270,10 @@ void Owner(void* heap)
       ExplainRealTime();
     });
   g_messages(ui);
+  g_menuTakesKeys.store(g_menusTakingKeys.Update([&](const void* menu) {
+    return std::any_of(ui->menuStack.begin(), ui->menuStack.end(),
+      [&](const auto& open) { return open.get() == menu; });
+  }), std::memory_order_release);
   const bool handoffBlocked = !g_sleepHandoff.AllowMovies(ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME));
   static std::uint64_t refusedMovies = 0;
   if (!handoffBlocked) {
@@ -415,6 +427,31 @@ void InstallGetUpOnMove(std::uintptr_t enabled)
     return;
   }
   logger::info("get up on move: in a live world a movement key gets the character out of a bed");
+}
+
+// Thornswood #9545: the mouse wheel scrolled the inventory and zoomed the
+// camera. The menus' pause was what shut the character's controls, and a live
+// world has no pause. Why, and the bytes: platform_lib/GameplayMenuPatches.h,
+// kControlsWindow. Its own checked write, so a site that differs leaves the
+// menus installed and the controls as the game has them.
+void InstallControlsUnderMenu()
+{
+  const auto window = REL::ID(42338).address() + P::kControlsOffset;
+  if (!P::ControlsWindowMatches(reinterpret_cast<const std::uint8_t*>(window))) {
+    logger::error("controls under a menu: native bytes differ at {:X}; keys a menu does not use still reach the character",
+                  window - REL::Module::get().base());
+    return;
+  }
+  const auto site = window + P::kControlsSite;
+  const P::Bytes before(P::kControlsWindow + P::kControlsSite,
+                        P::kControlsWindow + P::kControlsSite + P::kControlsSiteSize);
+  const auto stub = Store(P::ControlsUnderMenu(reinterpret_cast<std::uintptr_t>(&g_menuTakesKeys),
+                                               window + P::kControlsAsk, window + P::kControlsPassOver));
+  if (!Commit({ { site, before, P::Branch(0xe9, site, stub, P::kControlsSiteSize) } })) {
+    logger::error("controls under a menu: not installed; keys a menu does not use still reach the character");
+    return;
+  }
+  logger::info("controls under a menu: a menu that takes the keys keeps them from the character");
 }
 
 using CloudUpdate = void (*)(RE::NiAVObject*, RE::NiUpdateData*);
@@ -573,6 +610,7 @@ bool GameplayMenuUnpaused::Install()
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
   InstallBedPress(enabled);
   InstallGetUpOnMove(enabled);
+  InstallControlsUnderMenu();
   InstallMapCloudUpdate();
   return true;
 }

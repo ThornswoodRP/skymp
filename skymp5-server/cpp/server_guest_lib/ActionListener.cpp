@@ -33,6 +33,7 @@
 #include <cmath>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <iterator>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <unordered_set>
@@ -1812,19 +1813,33 @@ namespace {
 // the race lists it. Otherwise, with a weapon whose family the race names
 // its attacks by (1HM, 2HM, GS, H2H), only those; then the attacks take
 // turns. A race with no standard attack has no swing to show: empty.
+//
+// Thornswood #8986. With a bow or a crossbow in melee the blow is a bash
+// (hit.isBashAttack), and the game swings it as the race's bash, not as a
+// standard attack: the people's attackStart with a bow in hand draws the
+// bow and plays no blow at all (Skyrim - Animations.bsa, read on the box on
+// 22 Dec 2026). So a bash is one of the race's bashes that is not a power
+// bash, taking turns the same way.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
-                                     uint32_t source, bool unarmed,
+                                     uint32_t source, bool unarmed, bool bash,
                                      uint32_t turn)
 {
   using Race = espm::RACE::Data;
   constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower |
     Race::kAttackLeft | Race::kAttackRotating;
-  std::vector<std::string> standard;
+  std::vector<std::string> standard, bashes;
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(worldState, raceId)) {
-    if (!(attack.flags & kNotStandard) && !attack.event.empty()) {
+    if (attack.event.empty()) continue;
+    if (!(attack.flags & kNotStandard)) {
       standard.push_back(attack.event);
+    } else if ((attack.flags & Race::kAttackBash) &&
+               !(attack.flags & Race::kAttackPower)) {
+      bashes.push_back(attack.event);
     }
+  }
+  if (bash) {
+    return bashes.empty() ? std::string() : bashes[turn % bashes.size()];
   }
   const auto lower = [](std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -1870,6 +1885,23 @@ std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
 }
 }
 
+namespace {
+// Whether target is within the aggressor's reach for hit: the weapon's or
+// the race's reach, and a little of the target's own size, up to 300 units.
+bool InServerNpcReach(const MpActor& aggressor, const MpActor& target,
+                      const HitData& hit)
+{
+  const auto reach = GetReach(aggressor, hit);
+  const auto distance = (target.GetPos() - aggressor.GetPos()).Length();
+  // Keep creature bounds finite, instead of the old unlimited PvE reach.
+  const auto bounds = target.GetBounds();
+  const auto allowance = std::min(96.f, std::max(16.f,
+    std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1]))));
+  return std::isfinite(reach) && reach > 0 && std::isfinite(distance) &&
+    distance <= std::min(300.f, reach + allowance);
+}
+}
+
 bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
 {
   auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
@@ -1907,19 +1939,12 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   }
   const auto weapon = espm::GetData<espm::WEAP>(hit.source, &partOne.worldState).weapDNAM;
   if (!weapon || !std::isfinite(weapon->speed) || weapon->speed <= 0) return false;
-  const auto reach = GetReach(*aggressor, hit);
-  const auto distance = (target->GetPos() - aggressor->GetPos()).Length();
-  // Keep creature bounds finite, instead of the old unlimited PvE reach.
-  const auto bounds = target->GetBounds();
-  const auto allowance = std::min(96.f, std::max(16.f,
-    std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1]))));
-  if (!std::isfinite(reach) || reach <= 0 || !std::isfinite(distance) ||
-      distance > std::min(300.f, reach + allowance)) return false;
+  if (!InServerNpcReach(*aggressor, *target, hit)) return false;
   const auto lastAnimation = aggressor->GetLastAnimEvent();
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
   const std::string swingEvent = PickServerNpcAttackEvent(
     partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), swingNumber);
+    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber);
   if (swingEvent.empty()) return false;
   // Thornswood #9063. The blow is struck with the attack it is played with.
   hit.attackEvent = swingEvent;
@@ -1934,23 +1959,125 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const std::chrono::duration<float> sinceDraw =
     now - aggressor->GetServerWeaponDrawnAt();
   if (!CanHit(*aggressor, hit, sinceDraw)) return false;
-  const std::chrono::duration<float> elapsed =
-    now - aggressor->GetLastHitTime(std::nullopt);
-  if (!CanHit(*aggressor, hit, elapsed)) return false;
-  const auto previous = aggressor->GetLastHitTime(targetId);
-  const HitActorLease lease(*aggressor, *target);
-  OnWeaponHit(aggressor, target, hit, IsUnarmedAttack(hit.source));
-  if (!lease.Current()) return false;
-  if (aggressor->GetLastHitTime(targetId) == previous) return false;
+  // Thornswood #8986. The swing runs as long as the attack its race's
+  // behaviour graph plays for the event with this weapon in hand, and its
+  // blows land at that clip's hit frames. Until 22 Dec 2026 the next swing
+  // came as soon as the weapon speed floor allowed (CanHit, 0.77 s for a
+  // bite) and the blow landed as the swing started, so a frostbite spider,
+  // whose bites run 1.17 to 1.5 s and strike at 0.53 to 0.9 s, bit about
+  // half again as often as anybody saw, each bite before it showed.
+  const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
+  const auto animType = static_cast<size_t>(weapon->animType);
+  const char* hand = animType < std::size(AttackTimings::kHands)
+    ? AttackTimings::kHands[animType]
+    : AttackTimings::kAnyHand;
+  const AttackTiming* timing =
+    partOne.worldState.attackTimings.Find(graph, swingEvent, hand);
+  if (!timing) {
+    static std::unordered_set<std::string> said;
+    if (said.insert(AttackTimings::Key(graph + " " + swingEvent + " " + hand))
+          .second) {
+      spdlog::error("ServerNpcAttack - no attack timing for {} with {} in "
+                    "'{}' (attack timings: {}); {:x} does not swing",
+                    swingEvent, hand, graph,
+                    partOne.worldState.attackTimings.Empty() ? "none set"
+                                                             : "set",
+                    aggressorId);
+    }
+    return false;
+  }
+  // The people's swings play at the weapon's speed, the graph's
+  // weaponSpeedMult: the weapon's own speed (WEAP DNAM), times the actor's
+  // WeaponSpeedMult when an effect has set it (0, its default, is none).
+  const float speedMult = ActorCombatValues::Get(
+    *aggressor, espm::ActorValue::WeaponSpeedMult);
+  const float speed = timing->atWeaponSpeed
+    ? weapon->speed * (speedMult > 0.f ? speedMult : 1.f)
+    : 1.f;
+  const auto swingNow = partOne.worldState.GetTimerNow();
+  if (swingNow < aggressor->GetServerSwingEnd()) return false;
   UpdateAnimationMessage animation;
   animation.idx = aggressor->GetIdx();
   animation.data.animEventName = swingEvent;
   const auto last = aggressor->GetLastAnimEvent();
   animation.data.numChanges = last ? last->numChanges + 1 : 1;
+  const HitActorLease lease(*aggressor, *target);
   partOne.animationSystem.Process(aggressor, animation.data);
   if (!lease.Current()) return false;
   aggressor->PublishServerAttackAnimation(animation.data);
+  const auto toMs = [](float seconds) {
+    return std::chrono::milliseconds(std::lround(seconds * 1000.f));
+  };
+  const uint64_t swing =
+    aggressor->BeginServerSwing(swingNow + toMs(timing->length / speed));
+  const uint64_t aggressorRuntime = aggressor->GetRuntimeIdentity();
+  const uint64_t targetLife = target->GetRuntimeLifeIdentity();
+  auto* listener = this;
+  for (const float at : timing->hits) {
+    partOne.worldState.SetTimer(toMs(at / speed)).Then(
+      [listener, aggressorId, aggressorRuntime, swing, targetId, targetLife,
+       hit](Viet::Void) {
+        listener->LandServerNpcBlow(aggressorId, aggressorRuntime, swing,
+                                    targetId, targetLife, hit);
+      });
+  }
   return true;
+}
+
+// Thornswood #8986. The blow of a server NPC's swing, at its hit frame: only
+// while that swing is still the NPC's (no later swing, no stagger, not dead),
+// the target is the same life and still within reach in the same cell.
+void ActionListener::LandServerNpcBlow(uint32_t aggressorId,
+                                       uint64_t aggressorRuntime,
+                                       uint64_t swing, uint32_t targetId,
+                                       uint64_t targetLife, const HitData& hit)
+{
+  auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
+  auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
+  auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!aggressor || !target || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      !aggressor->IsServerSwingCurrent(swing) || !targetLife ||
+      target->GetRuntimeLifeIdentity() != targetLife || target->IsDead() ||
+      target->IsDisabled() ||
+      aggressor->GetCellOrWorld() != target->GetCellOrWorld() ||
+      !InServerNpcReach(*aggressor, *target, hit)) {
+    return;
+  }
+  OnWeaponHit(aggressor, target, hit, IsUnarmedAttack(hit.source), true);
+}
+
+namespace {
+// THORNSWOOD PATCH (Thornswood #9538, #9591). Whether `lookup` is what the
+// staff held in `hand` (0 left, 1 right) casts: the enchantment the staff's
+// own record carries (EITM). Only a staff casts its enchantment; a sword's
+// is cast by its hits.
+bool IsHeldStaffEnchantment(MpActor& caster, size_t hand,
+                            const espm::LookupResult& lookup)
+{
+  if (!lookup.rec || lookup.rec->GetType() != espm::ENCH::kType) {
+    return false;
+  }
+  auto& world = *caster.GetParent();
+  const auto held = caster.GetEquippedWeapon()[hand];
+  if (!held) {
+    return false;
+  }
+  const auto weapon =
+    world.GetEspm().GetBrowser().LookupById(held->baseId);
+  const auto* record = espm::Convert<espm::WEAP>(weapon.rec);
+  if (!record) {
+    return false;
+  }
+  const auto data = record->GetData(world.GetEspmCache());
+  if (!data.weapDNAM ||
+      data.weapDNAM->animType != espm::WEAP::AnimType::Staff ||
+      !data.enchantmentFormId) {
+    return false;
+  }
+  return weapon.ToGlobalId(data.enchantmentFormId) ==
+    lookup.ToGlobalId(lookup.rec->GetId());
+}
 }
 
 void ActionListener::OnHit(const RawMessageData& rawMsgData,
@@ -2070,6 +2197,18 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
           equipment.leftSpell == hitData.source || equipment.rightSpell == hitData.source)) {
       return;
     }
+    OnSpellHit(aggressor, targetRef, hitData);
+    return;
+  }
+
+  // THORNSWOOD PATCH (Thornswood #9591). A staff's bolt names the staff's
+  // enchantment, which is what the game casts from it, never the staff. It
+  // is a spell hit, checked against the staffs in the aggressor's hands as
+  // OnSpellCast checks the cast, and not against the spell list, the spell
+  // slots or the robe. Before this it fell through to the weapons below,
+  // was in no equipment record, and did no damage.
+  if (IsHeldStaffEnchantment(*aggressor, 0, sourceInEspm) ||
+      IsHeldStaffEnchantment(*aggressor, 1, sourceInEspm)) {
     OnSpellHit(aggressor, targetRef, hitData);
     return;
   }
@@ -2208,41 +2347,6 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
     std::max(0.f, 1.f - ActorCombatValues::Get(caster, fortify) * 0.01f);
   return { std::isfinite(rate) ? rate : 0.f,
            spellData.spellItem->spellCost * skillCost * fortifyCost };
-}
-
-namespace {
-// THORNSWOOD PATCH (Thornswood #9538). Whether a cast is the staff in the
-// casting hand: the enchantment the staff's own record carries (EITM).
-// Only a staff casts its enchantment; a sword's is cast by its hits.
-bool IsStaffCast(MpActor& caster, int32_t castingSource,
-                 const espm::LookupResult& lookup)
-{
-  if ((castingSource != SpellType::Left &&
-       castingSource != SpellType::Right) ||
-      !lookup.rec || lookup.rec->GetType() != espm::ENCH::kType) {
-    return false;
-  }
-  auto& world = *caster.GetParent();
-  const auto& browser = world.GetEspm().GetBrowser();
-  const auto held =
-    caster.GetEquippedWeapon()[castingSource == SpellType::Left ? 0 : 1];
-  if (!held) {
-    return false;
-  }
-  const auto weapon = browser.LookupById(held->baseId);
-  const auto* record = espm::Convert<espm::WEAP>(weapon.rec);
-  if (!record) {
-    return false;
-  }
-  const auto data = record->GetData(world.GetEspmCache());
-  if (!data.weapDNAM ||
-      data.weapDNAM->animType != espm::WEAP::AnimType::Staff ||
-      !data.enchantmentFormId) {
-    return false;
-  }
-  return weapon.ToGlobalId(data.enchantmentFormId) ==
-    lookup.ToGlobalId(lookup.rec->GetId());
-}
 }
 
 void StartBoundWeapon(MpActor& caster, size_t hand,
@@ -2448,8 +2552,9 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // slots or the robe. Before this no staff cast reached the server at all
   // (the platform dropped it), so nothing a cast does, a summon among them,
   // followed one.
-  const bool staffCast =
-    ownHand && IsStaffCast(*caster, spellCastData.castingSource, spell);
+  const bool staffCast = ownHand &&
+    IsHeldStaffEnchantment(
+      *caster, spellCastData.castingSource == SpellType::Left ? 0 : 1, spell);
 
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
@@ -2599,7 +2704,8 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,
                                  MpObjectReference* targetRef, HitData hitData,
-                                 [[maybe_unused]] bool isUnarmed)
+                                 [[maybe_unused]] bool isUnarmed,
+                                 bool pacedByServer)
 {
   const auto currentHitTime = std::chrono::steady_clock::now();
   auto* targetActorPtr = targetRef ? targetRef->AsActor() : nullptr;
@@ -2651,7 +2757,11 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   // issues
   const bool isSplash = timePassedAnyTarget.count() < kSplashTimeWindow;
 
-  if (isSplash) {
+  // Thornswood #8986. A server NPC's blow is timed by the server from the
+  // attack its race plays: no client claims it, and a combo's second blow
+  // (a frostbite spider's Attack_ComboChop strikes at 0.6 s and 0.97 s) is
+  // closer to the first than a client's swing may be.
+  if (!pacedByServer && isSplash) {
     spdlog::info("Splash attack detected from aggressor {:x} to target {:x}",
                  aggressor->GetFormId(), targetActor.GetFormId());
 
@@ -2677,7 +2787,8 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
                    aggressor->GetFormId(), targetActor.GetFormId());
       return;
     }
-  } else if (!CanHit(*aggressor, hitData, timePassedAnyTarget)) {
+  } else if (!pacedByServer &&
+             !CanHit(*aggressor, hitData, timePassedAnyTarget)) {
     WorldState* espmProvider = targetActor.GetParent();
     auto weapDNAM =
       espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;

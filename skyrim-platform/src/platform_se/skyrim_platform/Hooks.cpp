@@ -1,5 +1,6 @@
 #include "Hooks.h"
 #include "ArrowLandedHook.h"
+#include "CompassDotsHook.h"
 #include "EventHandler.h"
 #include "FootfallHook.h"
 #include "ItemNameStackHook.h"
@@ -142,6 +143,8 @@ void Hooks::Install()
   ArrowLandedHook::Install();
   // THORNSWOOD PATCH (Thornswood #9533)
   FootfallHook::Install();
+  // THORNSWOOD PATCH (Thornswood #9816)
+  CompassDotsHook::Install();
 
   logger::info("CommonLib hooks installed.");
 }

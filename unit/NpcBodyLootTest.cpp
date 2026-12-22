@@ -1,3 +1,4 @@
+#include "AttackTimingsForTests.h"
 #include <chrono>
 #include "TestUtils.hpp"
 #include "ActionListener.h"
@@ -252,7 +253,12 @@ TEST_CASE("An NPC can fight with inherited gear after an attempted loot transfer
   REQUIRE(f.Human().GetInventory().IsEmpty());
   REQUIRE(f.Npc().GetEquipment() == gear);
   f.Npc().DrawServerWeapon(std::chrono::steady_clock::now() - std::chrono::seconds(10));
+  // Thornswood #8986: the blow lands at its attack's hit frame.
+  TestTimerClock clock(f.p.worldState);
+  TimeAttacksOf(f.Npc());
   REQUIRE(f.p.GetActionListener().ServerNpcAttack(kLootNpc, kLooter));
+  clock.Advance(std::chrono::milliseconds(600));
+  f.p.worldState.attackTimings.Replace(nlohmann::json::object());
   REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
 }
 

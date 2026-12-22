@@ -113,6 +113,9 @@ struct MpActor::Impl
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
   std::chrono::steady_clock::time_point serverStaggerUntil{};
+  // Thornswood #8986. See MpActor::BeginServerSwing.
+  uint64_t serverSwing = 0;
+  std::chrono::system_clock::time_point serverSwingEnd{};
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -933,6 +936,10 @@ bool MpActor::StaggerServerNpc()
   if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
       IsDead() || IsDisabled()) return false;
   pImpl->serverStaggerUntil = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  // A stagger breaks the swing: its blow does not land, and the next
+  // swing waits for the stagger, not for the broken one's end.
+  ++pImpl->serverSwing;
+  pImpl->serverSwingEnd = {};
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -946,6 +953,23 @@ bool MpActor::StaggerServerNpc()
   message.data = animation;
   SendServerStateToObservers(message, true);
   return true;
+}
+
+uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
+{
+  pImpl->serverSwingEnd = end;
+  return ++pImpl->serverSwing;
+}
+
+bool MpActor::IsServerSwingCurrent(uint64_t swing) const
+{
+  return swing == pImpl->serverSwing && IsServerControlled() && !IsDead() &&
+    !IsDisabled() && !IsServerNpcStaggered();
+}
+
+std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
+{
+  return pImpl->serverSwingEnd;
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)

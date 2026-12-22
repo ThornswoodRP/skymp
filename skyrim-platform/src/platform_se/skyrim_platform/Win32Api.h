@@ -10,6 +10,9 @@ Napi::Value ExitProcess(const Napi::CallbackInfo& info);
 // Thornswood #4523. The window that has the keyboard (ForegroundWindow.h).
 Napi::Value ForegroundWindow(const Napi::CallbackInfo& info);
 
+// Thornswood. Flashes the game's taskbar button until somebody comes back.
+Napi::Value FlashWindow(const Napi::CallbackInfo& info);
+
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
   auto win32 = Napi::Object::New(env);
@@ -35,6 +38,14 @@ inline void Register(Napi::Env env, Napi::Object& exports)
                         NapiHelper::WrapCppExceptions(
                           [=](const Napi::CallbackInfo& info) -> Napi::Value {
                             return ForegroundWindow(info);
+                          })));
+
+  win32.Set(
+    "flashWindow",
+    Napi::Function::New(env,
+                        NapiHelper::WrapCppExceptions(
+                          [=](const Napi::CallbackInfo& info) -> Napi::Value {
+                            return FlashWindow(info);
                           })));
 
   exports.Set("win32", win32);

@@ -46,9 +46,21 @@ for (const field of ['isGame', 'ourProcess', 'exe', 'title', 'className']) {
   yes('the answer sets ' + field + ', which the client reads', body.indexOf('res.Set("' + field + '"') >= 0);
 }
 
+// The taskbar button flashes on a seat in line. The same rule holds: the JS
+// thread never waits on the game's window.
+yes('win32 registers flashWindow',
+    /win32\.Set\(\s*"flashWindow",[\s\S]*?return FlashWindow\(info\);/.test(header));
+const flash = (source.match(/Napi::Value Win32Api::FlashWindow\(const Napi::CallbackInfo& info\)\n\{([\s\S]*?)\n\}\n/) || [])[1] || '';
+yes('it leaves a game that is in front alone', /!window \|\| GetForegroundWindow\(\) == window/.test(flash));
+yes('it flashes the taskbar button only, until the game is in front',
+    /dwFlags = FLASHW_TRAY \| FLASHW_TIMERNOFG;/.test(flash) && !/FLASHW_ALL|FLASHW_CAPTION/.test(flash));
+yes('and off the JS thread', /std::thread\(\[window\] \{[\s\S]*FlashWindowEx\(&flash\);\s*\}\)\.detach\(\);/.test(flash));
+
 for (const file of ['skyrim-platform/src/platform_se/codegen/convert-files/Definitions.txt',
                     'skyrim-platform/src/platform_se/codegen/convert-files/skyrimPlatform.ts']) {
   const text = read(file);
+  yes(file + ' declares win32.flashWindow',
+      /export interface Win32 \{[^}]*flashWindow\(\): boolean[^}]*\}/.test(text));
   yes(file + ' declares win32.foregroundWindow',
       /export interface Win32 \{[^}]*foregroundWindow\(\): ForegroundWindow \| null[^}]*\}/.test(text) &&
       /export interface ForegroundWindow \{[^}]*isGame: boolean[^}]*\}/.test(text));
