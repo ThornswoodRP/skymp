@@ -1844,7 +1844,8 @@ struct SpellFight : Server
     , spell(spell_)
   {
     AttachSkyrimFiles(*partOne);
-    partOne->SetDamageFormula(std::make_unique<TES5DamageFormula>());
+    partOne->SetDamageFormula(
+      std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
     partOne->AddListener(listener);
     DoConnect(*partOne, 0);
     partOne->CreateActor(0xff000001, { 0.f, 0.f, 0.f }, 0.f, 0x3c);

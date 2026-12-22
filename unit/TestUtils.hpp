@@ -3,12 +3,22 @@
 #include "MpActor.h"
 #include "MsgType.h"
 #include "PartOne.h"
+#include "formulas/TES5DamageFormula.h"
 #include "script_compatibility_policies/IPapyrusCompatibilityPolicy.h"
 #include <catch2/catch_all.hpp>
 #include <nlohmann/json.hpp>
 #include <thread>
 
 // Utilities for testing
+
+// Thornswood #9089: the server's damage formula with a critical roll no chance
+// reaches, so a test's blow is the same number every time.
+constexpr uint32_t kNoCriticalRoll = 1000000;
+
+inline TES5DamageFormula DamageFormulaWithoutCriticals()
+{
+  return TES5DamageFormula([] { return kNoCriticalRoll; });
+}
 
 enum class Constants : uint32_t
 {

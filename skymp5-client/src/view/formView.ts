@@ -1,4 +1,4 @@
-import { Actor, ActorBase, Cell, WorldSpace, createText, destroyText, Form, FormType, Game, Keyword, NetImmerse, ObjectReference, once, printConsole, setTextPos, setTextSize, setTextString, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
+import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
 import { setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
 import { isBadMenuShown, applyEquipment, wornList, Equipment } from "../sync/equipment";
@@ -15,27 +15,12 @@ import { PlayerCharacterDataHolder } from "./playerCharacterDataHolder";
 import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
+import { NameTag } from "./nameTag";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
-
-export interface ScreenResolution {
-  width: number;
-  height: number;
-}
-
-let _screenResolution: ScreenResolution | undefined;
-export const getScreenResolution = (): ScreenResolution => {
-  if (!_screenResolution) {
-    _screenResolution = {
-      width: Utility.getINIInt("iSize W:Display"),
-      height: Utility.getINIInt("iSize H:Display"),
-    }
-  }
-  return _screenResolution;
-}
 
 /*
   THORNSWOOD (Thornswood #8486). WHAT THE GAME CHANGED THAT THE SERVER OWNS.
@@ -229,9 +214,7 @@ export class FormView {
             // written with the old name when it was made. The server sends
             // a name alone when this game may now see a different one (a
             // stranger became a friend), so the tag says it where they stand.
-            if (this.textNameId) {
-              setTextString(this.textNameId, model.appearance.name);
-            }
+            this.nameTag?.setName(model.appearance.name);
             //printConsole("Appearance updated, changing name inplace");
           } else {
             // Force re-apply appearance on the next getAppearanceBasedBase call
@@ -576,7 +559,7 @@ export class FormView {
     this.localImmortal = false;
     this.appliedServerNpcHealth = undefined;
     this.npcLocalHealRate = undefined;
-    this.removeNickname();
+    this.nameTag?.remove();
   }
 
   // THORNSWOOD PATCH (Thornswood #2483). The placed reference a kept NPC
@@ -932,56 +915,26 @@ export class FormView {
     }
 
     if (FormView.isDisplayingNicknames && this.refrId && model.appearance?.name) {
-      const headPart = "NPC Head [Head]";
-      const fullSizeDistance = 200;
-      const maxNicknameDrawDistance = 1000;
       const playerActor = Game.getPlayer()!;
       const distance = playerActor.getDistance(refr);
       const isVisibleByPlayer = !model.movement?.isSneaking
-        && distance <= maxNicknameDrawDistance
+        && distance <= NameTag.maxDrawDistance
         && playerActor.hasLOS(refr)
-        && !this.isSweetHidePerson(refr);
+        && !NameTag.isHiddenByOutfit(refr);
       if (isVisibleByPlayer) {
-        const headScreenPos = worldPointToScreenPoint([
-          NetImmerse.getNodeWorldPositionX(refr, headPart, false),
-          NetImmerse.getNodeWorldPositionY(refr, headPart, false),
-          NetImmerse.getNodeWorldPositionZ(refr, headPart, false) + 32
-        ])[0];
-        const resolution = getScreenResolution();
-        const textXPos = Math.round(headScreenPos[0] * resolution.width);
-        const textYPos = Math.round((1 - headScreenPos[1]) * resolution.height);
-        // Screen text has no perspective of its own. Keep it readable at
-        // the edge of the visible range and avoid a resize for tiny movements.
-        const progress = Math.max(0, distance - fullSizeDistance) /
-          (maxNicknameDrawDistance - fullSizeDistance);
-        const size = (50 - Math.round(15 * progress)) / 100;
-
-        if (!this.textNameId && headScreenPos[2] > 0) {
-          this.textNameId = createText(textXPos, textYPos, refr.getDisplayName(), [1, 1, 1, 0.8]);
-          setTextSize(this.textNameId, size);
-          this.textNameSize = size;
-          SpApiInteractor.getControllerInstance().emitter.emit("nicknameCreate", {
-            remoteRefrId: this.getRemoteRefrId(),
-            textId: this.textNameId
-          });
-        } else {
-          const deleteNickname = headScreenPos[2] < 0;
-          if (deleteNickname) {
-            this.removeNickname();
-          }
-          if (this.textNameId) {
-            setTextPos(this.textNameId, textXPos, textYPos);
-            if (this.textNameSize !== size) {
-              setTextSize(this.textNameId, size);
-              this.textNameSize = size;
-            }
-          }
+        if (!this.nameTag) {
+          const emitter = SpApiInteractor.getControllerInstance().emitter;
+          this.nameTag = new NameTag(
+            (textId) => emitter.emit("nicknameCreate", { remoteRefrId: this.getRemoteRefrId(), textId }),
+            (textId) => emitter.emit("nicknameDestroy", { remoteRefrId: this.getRemoteRefrId(), textId })
+          );
         }
+        this.nameTag.draw(refr, distance, () => refr.getDisplayName());
       } else {
-        this.removeNickname();
+        this.nameTag?.remove();
       }
     } else {
-      this.removeNickname();
+      this.nameTag?.remove();
     }
   }
 
@@ -1060,26 +1013,6 @@ export class FormView {
     }
     const remoteId = localIdToRemoteId(this.refrId);
     return hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000);
-  }
-
-  private isSweetHidePerson(refr: ObjectReference): boolean {
-    const actor = Actor.from(refr)
-    if (!actor) {
-      return false;
-    }
-    const keyword = Keyword.getKeyword('SweetHidePerson');
-    return actor.wornHasKeyword(keyword);
-  }
-
-  private removeNickname() {
-    if (this.textNameId) {
-      SpApiInteractor.getControllerInstance().emitter.emit("nicknameDestroy", {
-        remoteRefrId: this.getRemoteRefrId(),
-        textId: this.textNameId
-      });
-      destroyText(this.textNameId);
-      this.textNameId = undefined;
-    }
   }
 
   private getAppearanceBasedBase(): number {
@@ -1239,8 +1172,8 @@ export class FormView {
   private criticalStage = 0;
   private criticalStageOn = 0;
   private npcLocalHealRate?: number;
-  private textNameId: number | undefined = undefined;
-  private textNameSize = 0;
+  // Made the first time their name is drawn: most forms never have one.
+  private nameTag: NameTag | undefined = undefined;
   // THORNSWOOD (Thornswood #6254). See wants().
   private settled = false;
   private seenChanges = -1;
