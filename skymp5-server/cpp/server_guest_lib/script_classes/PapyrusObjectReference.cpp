@@ -90,6 +90,23 @@ VarValue PapyrusObjectReference::DisableNoWait(
 }
 
 namespace {
+// Everybody whose game shows the reference, or something that follows it as
+// its enable parent, runs the same call (Thornswood #8917).
+void SwitchForPeople(const char* className, const char* funcName,
+                     MpObjectReference* refr,
+                     const std::vector<VarValue>& arguments)
+{
+  if (!refr || !refr->IsEspmForm() || refr->AsActor()) {
+    return;
+  }
+  auto serializedArgs =
+    SpSnippetFunctionGen::SerializeArguments(arguments, refr->GetParent());
+  for (auto person : refr->GetParent()->GetPeopleToTellOfSwitch(*refr)) {
+    SpSnippet(className, funcName, serializedArgs, refr->GetFormId())
+      .Execute(person, SpSnippetMode::kNoReturnResult);
+  }
+}
+
 bool GetIsItemWithLightCarryableFlagChecked(
   WorldState* worldState, const espm::LookupResult& lookupRes)
 {
@@ -534,25 +551,6 @@ VarValue PapyrusObjectReference::SetAngle(
     }
   }
   return VarValue::None();
-}
-
-namespace {
-// Everybody whose game shows the reference, or something that follows it as
-// its enable parent, runs the same call (Thornswood #8917).
-void SwitchForPeople(const char* className, const char* funcName,
-                     MpObjectReference* refr,
-                     const std::vector<VarValue>& arguments)
-{
-  if (!refr || !refr->IsEspmForm() || refr->AsActor()) {
-    return;
-  }
-  auto serializedArgs =
-    SpSnippetFunctionGen::SerializeArguments(arguments, refr->GetParent());
-  for (auto person : refr->GetParent()->GetPeopleToTellOfSwitch(*refr)) {
-    SpSnippet(className, funcName, serializedArgs, refr->GetFormId())
-      .Execute(person, SpSnippetMode::kNoReturnResult);
-  }
-}
 }
 
 VarValue PapyrusObjectReference::Enable(VarValue self,
