@@ -1,6 +1,8 @@
 #pragma once
 #include "FormDesc.h"
+#include "SavedScripts.h"
 #include <cstdint>
+#include <optional>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -21,10 +23,11 @@
 // an optional that holds nothing yet constructs its value, which for MSVC's
 // std::set and std::map allocates a sentinel and so may throw.
 //
-// Not kept: the variables of the quest's and its aliases' scripts and their
-// update registrations, which the server keeps for no script object, a
-// reference's included. A quest's scripts start fresh after a restart and
-// get OnInit, as a reference's do.
+// THORNSWOOD (Thornswood #8402). Kept with it: the variables, states and
+// single update of the quest's own scripts and of each alias's
+// (SavedScripts.h). A quest or alias whose scripts were saved takes them back
+// when its scripts are attached again and gets no OnInit, as a reference
+// whose scripts were saved does.
 struct QuestState
 {
   bool running = false;
@@ -35,10 +38,16 @@ struct QuestState
   // Alias id and what fills it, by ascending alias id. An empty alias is not
   // listed.
   std::vector<std::pair<int32_t, FormDesc>> aliasFills;
+  // The quest's own scripts (Thornswood #8402), once they have run.
+  std::optional<SavedScripts> scripts;
+  // Each alias's scripts, by ascending alias id, while the quest runs. An
+  // alias whose scripts never ran is not listed.
+  std::vector<std::pair<int32_t, SavedScripts>> aliasScripts;
 
   auto ToTuple() const
   {
-    return std::tie(running, completed, currentStage, stagesDone, aliasFills);
+    return std::tie(running, completed, currentStage, stagesDone, aliasFills,
+                    scripts, aliasScripts);
   }
 
   friend bool operator==(const QuestState& l, const QuestState& r)
