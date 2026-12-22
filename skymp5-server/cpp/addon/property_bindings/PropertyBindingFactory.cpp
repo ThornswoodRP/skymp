@@ -12,6 +12,7 @@
 #include "DyingHealthBinding.h"
 #include "EatItemScaleBinding.h"
 #include "EquipmentBinding.h"
+#include "HitModsBinding.h"
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
@@ -89,6 +90,7 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();
   result["respawnPercentages"] = std::make_shared<RespawnPercentagesBinding>();
   result["valueAdds"] = std::make_shared<ValueAddsBinding>();
+  result["hitMods"] = std::make_shared<HitModsBinding>();
   return result;
 }
 
