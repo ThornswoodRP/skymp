@@ -182,10 +182,10 @@ TEST_CASE("A cast and its stop reach the neighbours reliably",
 {
   // Thornswood #8550. Each is sent once: a dropped stop left Flames running
   // on the neighbour's screen after the caster let go.
-  auto cast = Cast(0.f, 1.f);
+  auto cast = CastAskingDuration(0.f, 1.f);
   REQUIRE(cast.neighbourMult == 1.f);
   REQUIRE(cast.neighbourReliable);
-  auto stop = Cast(0.f, 1.f, true);
+  auto stop = CastAskingDuration(0.f, 1.f, true);
   REQUIRE(stop.neighbourMult == 0.f);
   REQUIRE(stop.neighbourReliable);
 }
