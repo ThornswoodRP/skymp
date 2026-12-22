@@ -20,12 +20,14 @@ const scheduled = [];
 const spellId = 0x01012567;
 const scrollId = 0xfe012345;
 const abilityId = 0x000aa934;
+const staffEnchantmentId = 0x000be11f;
 const wrongTypeId = 0x0005ad9d;
 const forms = new Map([
   [101, { type: 'actor', getFormID: () => 101, getEquippedSpell: () => ({ getFormID: () => 0x12fcc }) }],
   [spellId, { type: 'spell', getFormID: () => spellId }],
   [scrollId, { type: 'scroll', getFormID: () => scrollId }],
   [abilityId, { type: 'spell', getFormID: () => abilityId }],
+  [staffEnchantmentId, { type: 'enchantment', getFormID: () => staffEnchantmentId }],
   [wrongTypeId, { type: 'object', getFormID: () => wrongTypeId }]
 ]);
 
@@ -39,7 +41,8 @@ const receiver = createReceiver(
   (...args) => interrupted.push(args)
 ).bind({ sp: {
   Spell: { from: form => form?.type === 'spell' ? form : null },
-  Scroll: { from: form => form?.type === 'scroll' ? form : null }
+  Scroll: { from: form => form?.type === 'scroll' ? form : null },
+  Enchantment: { from: form => form?.type === 'enchantment' ? form : null }
 } });
 
 const animation = { booleans: [1, 0], floats: [2], integers: [3] };
@@ -70,6 +73,9 @@ assert.deepEqual(cast.shift(), [101, 0, scrollId, 102, 1.25, 2.5, nativeAnimatio
 play({ spell: abilityId, castingSource: 3 });
 assert.deepEqual(cast.shift(), [101, 3, abilityId, 102, 1.25, 2.5, nativeAnimation, 1],
   'spell records still support instant casts');
+play({ spell: staffEnchantmentId });
+assert.deepEqual(cast.shift(), [101, 1, staffEnchantmentId, 102, 1.25, 2.5, nativeAnimation, 1],
+  "a staff's cast plays, by the staff's enchantment (Thornswood #9590)");
 for (const spell of [0, -1, 0xff000001, 0x100000000, NaN, 1.5, '123', wrongTypeId, 0x01dead00]) {
   play({ spell });
 }
