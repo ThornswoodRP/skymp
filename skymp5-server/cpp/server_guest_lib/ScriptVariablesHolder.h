@@ -1,9 +1,11 @@
 #pragma once
+#include "SavedScripts.h"
 #include "libespm/Loader.h"
 #include "papyrus-vm/CIString.h"
 #include "papyrus-vm/VirtualMachine.h"
 #include <functional>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 class EspmGameObject;
@@ -30,7 +32,22 @@ public:
 
   VarValue* GetVariableByName(const char* name, const PexScript& pex) override;
 
+  // THORNSWOOD (Thornswood #8402). The script's saved state from before a
+  // restart (SavedScripts.h), given before the script runs: its variables
+  // and its state take the saved values when they are first read, in place
+  // of the script's and its record's.
+  void SetSaved(const SavedScript& saved);
+
+  // The script's state to save: its state and every variable it holds, or
+  // what it was given by SetSaved while it has not run since, or nullopt
+  // when it never ran.
+  std::optional<SavedScript> GetSaved() const;
+
+  // The script's name, as its object's record names it.
+  const std::string& GetScriptName() const noexcept { return myScriptName; }
+
 private:
+  void ApplySavedVariables();
   void FillProperties();
   void FillNormalVariables(const PexScript& pex);
   void FillState(const PexScript& pex);
@@ -74,4 +91,24 @@ private:
   std::unique_ptr<ScriptsCache> scriptsCache;
   espm::CompressedFieldsCache* const compressedFieldsCache;
   WorldState* const worldState;
+  // Thornswood #8402.
+  std::optional<SavedScript> saved;
+  // The objects saved variables name that nothing else owns (a record's).
+  std::vector<std::shared_ptr<IGameObject>> restoredObjects;
+  // Variables already said to be not kept, so it is said once.
+  mutable std::set<std::string> toldNotKept;
 };
+
+// THORNSWOOD (Thornswood #8402). The saved state of a script object's
+// scripts: each script's that ran (ScriptVariablesHolder::GetSaved), and a
+// script that is in earlier but is not attached now (its script is missing
+// from the script storage) kept as it was, so nothing saved is lost while it
+// is away. updateDue is the object's single update.
+SavedScripts GetSavedScripts(
+  const std::vector<std::shared_ptr<ActivePexInstance>>& instances,
+  const std::optional<SavedScripts>& earlier, int64_t updateDue);
+
+// Gives each script its saved state, before any of them runs.
+void SetSavedScripts(
+  const std::vector<std::shared_ptr<ActivePexInstance>>& instances,
+  const SavedScripts& saved);

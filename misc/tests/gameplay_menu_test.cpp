@@ -2,6 +2,7 @@
 #include "GameplayMenuPatches.h"
 #include "SleepWaitChoice.h"
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <cstdio>
 #include <string_view>
@@ -247,6 +248,64 @@ void Thunks()
     copy[A::kGetUpSite + 3] ^= 1;
     CHECK(!A::GetUpWindowMatches(copy.data()));
   }
+  // Thornswood #9545: one key handed to one of the character's handlers. With
+  // no menu taking the keys the game's own test decides alone. Under a menu a
+  // handler hears only of a button let go: no press, no held key, no wheel (a
+  // button with a value), no mouse move and no thumbstick.
+  struct Handler { std::uint64_t table = 0; std::uint8_t on = 0, pad[7]{}; };
+  struct Event { std::uint8_t start[0xc]{}; std::uint32_t kind = 0; std::uint8_t mid[0x18]{}; float value = 0, held = 0; };
+  static_assert(offsetof(Handler, on) == 8 && offsetof(Event, kind) == 0xc);
+  static_assert(offsetof(Event, value) == 0x28 && offsetof(Event, held) == 0x2c);
+  for (std::uint32_t menuUp : { 0u, 1u }) for (std::uint8_t on : { 0, 1 })
+    for (std::uint32_t kind : { 0u, 1u, 2u, 3u }) for (float value : { 0.f, 0.5f, 1.f })
+    for (float held : { 0.f, 0.75f }) {
+    Code code;
+    Output out;
+    Handler handler;
+    handler.on = on;
+    Event event;
+    event.kind = kind;
+    event.value = value;
+    event.held = held;
+    constexpr std::uint64_t savedR11 = 0x0f1e2d3c4b5a6978;
+    A::Bytes entry{ 0x56, 0x41, 0x56, 0x48, 0xbe }; // push rsi; push r14; mov rsi, the handler
+    A::Address(entry, reinterpret_cast<std::uintptr_t>(&handler));
+    entry.insert(entry.end(), { 0x49, 0xbe });
+    A::Address(entry, reinterpret_cast<std::uintptr_t>(&event));
+    entry.insert(entry.end(), { 0x49, 0xbb });
+    A::Address(entry, savedR11);
+    A::Jump(entry, code.At(0x100));
+    code.Put(0, entry);
+    code.Put(0x100, A::ControlsUnderMenu(reinterpret_cast<std::uintptr_t>(&menuUp),
+                                         code.At(0x200), code.At(0x300)));
+    for (std::uint32_t passedOver : { 0u, 1u }) {
+      A::Bytes finish{ 0x49, 0xba };
+      A::Address(finish, reinterpret_cast<std::uintptr_t>(&out));
+      finish.insert(finish.end(), { 0x41, 0xc7, 0x02, std::uint8_t(passedOver + 1), 0, 0, 0,
+                                    0x4d, 0x89, 0x5a, 8, 0x41, 0x5e, 0x5e, 0xc3 });
+      code.Put(passedOver ? 0x300 : 0x200, finish);
+    }
+    code.Run();
+    const bool asked = on && (!menuUp || (kind == 0 && value == 0.f));
+    CHECK(out.result == (asked ? 1u : 2u));
+    CHECK(out.r11 == savedR11);
+  }
+  // The window is the game's: the replaced bytes are the CMP and the JE, the
+  // handler is asked right after them, and the JE's target passes it over.
+  {
+    const auto window = std::uintptr_t(0x14079ab74);
+    std::array<std::uint8_t, sizeof(A::kControlsWindow)> copy{};
+    std::memcpy(copy.data(), A::kControlsWindow, copy.size());
+    CHECK(A::ControlsWindowMatches(copy.data()));
+    std::int32_t rel;
+    std::memcpy(&rel, A::kControlsWindow + A::kControlsSite + 6, sizeof(rel));
+    CHECK(copy[A::kControlsSite] == 0x80 && copy[A::kControlsSite + 4] == 0x0f && copy[A::kControlsSite + 5] == 0x84);
+    CHECK(A::kControlsSite + A::kControlsSiteSize == A::kControlsAsk);
+    CHECK(A::kControlsAsk + std::size_t(rel) == A::kControlsPassOver);
+    CHECK(window + A::kControlsAsk == 0x14079ab81 && window + A::kControlsPassOver == 0x14079ac35);
+    copy[A::kControlsSite + 2] ^= 1;
+    CHECK(!A::ControlsWindowMatches(copy.data()));
+  }
   auto branch = A::Branch(0xe9, 0x1000, 0x2000, 6);
   std::int32_t relative;
   std::memcpy(&relative, branch.data() + 1, sizeof(relative));
@@ -330,6 +389,44 @@ void SleepChoices()
     CHECK(hideRequests == 1); // no repeated hide/counter decrement
     CHECK(handoff.AllowMovies(open));
   }
+}
+
+// Thornswood #9545: which open menus take the keys from the character.
+void KeysUnderMenus()
+{
+  P::MenusTakingKeys keys;
+  std::array<int, 3> menus{};
+  const void *inventory = &menus[0], *box = &menus[1], *hud = &menus[2];
+  std::array<bool, 3> open{};
+  auto up = [&] {
+    return keys.Update([&](const void* menu) { return open[std::size_t(static_cast<const int*>(menu) - menus.data())]; });
+  };
+  constexpr std::uint32_t other = 4;
+  CHECK(!up());
+  open[2] = true; // the HUD never paused the game
+  keys.Shown(hud, other, P::Flags(other, true));
+  CHECK(!up());
+  open[0] = true;
+  keys.Shown(inventory, other | P::Pauses, P::Flags(other | P::Pauses, true));
+  CHECK(up());
+  CHECK(up()); // for as long as it stands open
+  open[1] = true; // a message box over it
+  keys.Shown(box, P::Pauses, P::Flags(P::Pauses, true));
+  open[0] = false;
+  CHECK(up()); // the box alone still takes them
+  open[1] = false;
+  CHECK(!up());
+  open[0] = true;
+  CHECK(!up()); // a closed menu is not remembered: it comes back by a Show
+  open[0] = false;
+  keys.Shown(inventory, P::Pauses, P::Flags(P::Pauses, true));
+  CHECK(!up()); // a Show the menu refused never stood open
+  open[0] = true; // offline, or the face menu: the game's own pause does it
+  keys.Shown(inventory, P::Pauses, P::Flags(P::Pauses, false));
+  CHECK(!up());
+  keys.Shown(inventory, P::Pauses, P::Flags(P::Pauses, true));
+  keys.Shown(inventory, other, P::Flags(other, true)); // the address used again by a menu that never paused
+  CHECK(!up());
 }
 
 int main()
@@ -462,6 +559,7 @@ int main()
   moved.Loaded(true); // a second arrival on the same connection changes nothing
   CHECK(moved.Eligible(true, false));
   Thunks();
+  KeysUnderMenus();
   CHECK(!P::PostLoadSucceeded(nullptr));
   std::printf("checking SKSE PostLoad success encoded as pointer value 1\n");
   std::fflush(stdout);

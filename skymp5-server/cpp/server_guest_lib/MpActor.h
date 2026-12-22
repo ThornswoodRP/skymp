@@ -113,6 +113,13 @@ public:
   void PublishServerAttackAnimation(const AnimationData& animation);
   bool StaggerServerNpc();
   bool IsServerNpcStaggered() const;
+  // Thornswood #8986. A server NPC's swing: begun now and over at end, on
+  // the world's timer clock, its blows landing at their hit frames on
+  // timers. A later swing or a stagger ends it, and so does death or being
+  // disabled, so a blow still waiting for its hit frame does not land.
+  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
+  bool IsServerSwingCurrent(uint64_t swing) const;
+  std::chrono::system_clock::time_point GetServerSwingEnd() const;
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a

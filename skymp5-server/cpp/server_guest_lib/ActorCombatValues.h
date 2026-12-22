@@ -85,7 +85,7 @@ std::map<espm::ActorValue, float> AddsFromNames(
 */
 
 // The race's attacks, or when it lists none, those of the race its ATKR
-// names (empty when neither has any).
+// names (empty when neither has any). Their attack types are global ids.
 std::vector<espm::RACE::Data::Attack> RaceAttacks(WorldState& worldState,
                                                   uint32_t raceId);
 
@@ -118,5 +118,14 @@ float ReferenceScale(const MpActor& actor);
 // The game's GetScale: the reference's scale times its race's height for its
 // sex times its base record's height. The game multiplies reach by it.
 float Scale(const MpActor& actor);
+
+// Whether the actor is female: its appearance's, when it has one (a person),
+// otherwise its base record's (ACBS), through its templates.
+bool IsFemale(const MpActor& actor);
+
+// THORNSWOOD (Thornswood #8986). The behaviour graph its race names for its
+// sex (RACE NAM3), the male one when the race names no female one; empty
+// when the race names none.
+std::string BehaviorGraph(const MpActor& actor);
 
 }

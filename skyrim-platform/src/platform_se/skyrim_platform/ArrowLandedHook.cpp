@@ -58,14 +58,19 @@ void AddImpact(RE::ArrowProjectile* self, RE::TESObjectREFR* ref,
                ref ? ref->GetFormID() : 0, inBody ? " (a body)" : "",
                targetLoc.x, targetLoc.y, targetLoc.z,
                static_cast<int>(result));
-  if (result != RE::ImpactResult::kStick || inBody || !runtime.ammoSource) {
+  if (result != RE::ImpactResult::kStick || inBody) {
     return;
   }
 
+  // THORNSWOOD PATCH (Thornswood #8569). A spell can fire an arrow-type
+  // projectile too: it sticks like an arrow, with no ammo behind it. Such a
+  // landing is told with no ammo, so the scripts can take it away like any
+  // other, rather than dropped here, which left every one of them stuck on
+  // every screen that drew it.
   Landing landing;
   landing.projectileId = self->GetFormID();
   landing.shooter = runtime.shooter;
-  landing.ammoId = runtime.ammoSource->GetFormID();
+  landing.ammoId = runtime.ammoSource ? runtime.ammoSource->GetFormID() : 0;
   landing.stuckInId = ref ? ref->GetFormID() : 0;
   landing.pos = targetLoc;
   landing.angle = self->GetAngle();
@@ -97,8 +102,12 @@ void ArrowLandedHook::SendLandings(Napi::Env env)
     landings.swap(g_landings);
   }
   for (const auto& landing : landings) {
-    auto ammo = RE::TESForm::LookupByID<RE::TESAmmo>(landing.ammoId);
-    if (!ammo) {
+    // No ammo for a spell's arrow (ammoId 0): told with ammo undefined. An
+    // ammo id that no longer names an ammo is not a landing anybody can use.
+    auto ammo = landing.ammoId
+      ? RE::TESForm::LookupByID<RE::TESAmmo>(landing.ammoId)
+      : nullptr;
+    if (landing.ammoId && !ammo) {
       continue;
     }
     auto projectile =

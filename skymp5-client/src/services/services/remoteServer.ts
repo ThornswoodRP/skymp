@@ -1919,7 +1919,8 @@ export class RemoteServer extends ClientListener {
         return;
       }
       const form = Game.getFormEx(spellId);
-      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form);
+      // THORNSWOOD PATCH (Thornswood #9590): a staff casts its enchantment.
+      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form) || this.sp.Enchantment.from(form);
       if (spell) {
         // THORNSWOOD PATCH (Thornswood #2848): the server's answer for how
         // long this cast's effects hold, on the actors this machine runs. Its
