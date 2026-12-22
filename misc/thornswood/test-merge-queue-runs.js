@@ -2,7 +2,8 @@
 // misc/thornswood/test-merge-queue-runs.js
 //
 // The checks thornswood/engine-changes' ruleset requires run in its merge
-// queue, and what runs there neither writes nor keeps anything.
+// queue, and what runs there writes nothing the shipped engine is built from.
+// What build-pr hands the push from there is test-queue-build.js's.
 //
 // WHY. Thornswood #8224. Fork pull requests 263 and 264 sat green with
 // auto-merge on from 11:49 PM UTC on 6 Dec 2026 until they were merged by
@@ -94,7 +95,7 @@ yes('  build-pr\'s first step asks whether the queue still holds the group (Thor
 yes('    and stops only on git\'s "no such ref" (2), not on a failed read',
   /\$code -eq 2\)[^\n]*exit 1/.test(String(first.run || '')) && /so the build goes on"\s*\n\s*exit 0/.test(String(first.run || '')));
 const keep = steps.find(s => isObj(s) && s.name === 'Keep the build Thornswood records');
-yes('  build-pr keeps no artifact from the queue', !!keep && offQueue(keep.if));
+yes('  build-pr keeps no thornswood-engine-<commit> from the queue, only what it hands to the push (test-queue-build.js)', !!keep && offQueue(keep.if));
 yes('  build-pr may run no longer than 135 minutes, which the queue waits beyond (Thornswood\'s record, 150)',
   isObj(jobs['build-pr']) && Number(jobs['build-pr']['timeout-minutes']) > 0 && Number(jobs['build-pr']['timeout-minutes']) <= 135);
 const perms = (isObj(jobs['build-pr']) && jobs['build-pr'].permissions) || {};
