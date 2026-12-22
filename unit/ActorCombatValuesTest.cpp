@@ -238,11 +238,11 @@ TEST_CASE("A drunk Resist or Fortify potion holds for its duration",
   REQUIRE(t.attacker->GetHeldValueDelta(espm::ActorValue::OneHandedPowerMod) ==
           20.f);
   // The hidden AlchemySkillBoosts perk: 1 + 20 / 100, on a mace, a sword or
-  // a war axe. Skyrim.esm's entry names no dagger, so in the game a dagger
-  // gains nothing from the potion, and here neither.
+  // a war axe, and on a dagger too: Skyrim.esm's entry names no dagger, and
+  // the server adds it (Thornswood #9823, PerkEntryPoints WithDagger).
   REQUIRE(t.Blow(kIronSword) ==
           Catch::Approx(7.f * kNordOneHandedMult * 1.2f));
-  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult));
+  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult * 1.2f));
 
   t.Drink(*t.target, kAlchResistFire, 40.f, 60);
   REQUIRE(t.Flames() == Catch::Approx(8.f * 0.6f));
