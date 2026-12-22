@@ -514,6 +514,37 @@ TEST_CASE("Trap models carry boxes, spheres and convex triggers",
   CHECK_FALSE(Primitive::IsInside({ 1000 - 60, 300, 0 }, big));
 }
 
+// THORNSWOOD (Thornswood #9933). A trigger's own place is its node's written
+// again, and it is not added twice. Each of these was off by that until the
+// models were read again on 22 Dec 2026.
+TEST_CASE("A trap's trigger is where its model is", "[primitive][9933]")
+{
+  const auto volume = [](std::string_view model) {
+    const auto t = Primitive::ModelTriggersOf(model);
+    REQUIRE(t.size() == 1);
+    return Primitive::CreateVolume({ 0, 0, 0 }, { 0, 0, 0 }, t[0].halfSizes,
+                                   t[0].shape, t[0].center, t[0].planes);
+  };
+
+  // The rieklings' wall trap stands on its floor, 256 high.
+  const auto wall = volume("DLC02\\Traps\\RieklingwallTrap.nif");
+  CHECK(Primitive::IsInside({ -100, 25, 10 }, wall));
+  CHECK(Primitive::IsInside({ -100, 25, 250 }, wall));
+  CHECK_FALSE(Primitive::IsInside({ -100, 25, 300 }, wall));
+
+  // The poison cloud's box is turned a quarter about x: 120 each way in y
+  // and 94 in z.
+  const auto gas = volume("Effects\\FXPoisonGaswithONOFF.nif");
+  CHECK(Primitive::IsInside({ 0, -125, -69 }, gas));
+  CHECK_FALSE(Primitive::IsInside({ 0, 125, -69 }, gas));
+  CHECK(Primitive::IsInside({ 0, 0, 20 }, gas));
+  CHECK_FALSE(Primitive::IsInside({ 0, 0, 40 }, gas));
+
+  // A door's barrier covers the doorway up to 218.
+  const auto door = volume("Effects\\FXDA16BarrierDoor.nif");
+  CHECK(Primitive::IsInside({ 0, 0, 200 }, door));
+}
+
 // A model with a phantom on each of two layers (the oil pool's L_TRIGGER
 // box and L_GASTRAP box) gives both, and a reference made from it is
 // entered by stepping into either.

@@ -6,13 +6,15 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
   std::string_view model)
 {
   // THORNSWOOD (Thornswood #8991). Read from the game's own models with
-  // Thornswood's List-ModelTriggers.py on the box on 21 Dec 2026, for every
+  // Thornswood's List-ModelTriggers.py on the box on 22 Dec 2026, for every
   // activator in the load order with no XPRM: 2937 activators, 926 models.
-  // Each row is a bhkSimpleShapePhantom's layer and its shape, carried
-  // through the transforms above it into the model's own axes, in Skyrim's
-  // units. Two phantoms are turned, and both are boxes the turn leaves the
-  // same (the TGTQ04 banner's half turn about x, and a cube on the poison
-  // plant). A convex hull's planes are given from its center.
+  // Each row is a trigger body's layer and its shape, carried through the
+  // transforms above it into the model's own axes, in Skyrim's units. All are
+  // bhkSimpleShapePhantoms but the TGTQ04 banner's, a bhkRigidBodyT. Four
+  // boxes are turned, each by quarter turns, so a box square to the axes still
+  // holds them: the banner's and the poison plant's, and both poison gas
+  // clouds', whose half sizes in y and z are swapped here (Thornswood #9933).
+  // A convex hull's planes are given from its center.
   //
   // Not here, because the reader does not take their shapes apart yet: the
   // bhkListShape triggers of the giant barrel cacti and both bat groups,
@@ -27,17 +29,17 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
   };
   static const Entry kTable[] = {
     { "_resourcepack\\landscape\\plants\\cactusball01.nif",
-      { { 0, 0, 77.38f }, { 32, 32, 32 }, Shape::Sphere, 22 } },
+      { { 0, 0, 38.7f }, { 32, 32, 32 }, Shape::Sphere, 22 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspiderfiredead.nif",
-      { { 7.38f, -0.16f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
+      { { 3.7f, -0.1f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspiderfrostdead.nif",
-      { { 7.38f, -0.16f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
+      { { 3.7f, -0.1f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspideroilgastrap.nif",
       { { 0, 0, 7 }, { 64, 64, 7 }, Shape::Box, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspideroilgastrap.nif",
       { { 0, 0, 4 }, { 77.4f, 79, 4 }, Shape::Box, 24 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspiderpoisondead.nif",
-      { { 7.38f, -0.16f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
+      { { 3.7f, -0.1f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspidersackfire.nif",
       { { 0, 0, 81.39f }, { 300, 300, 129.1f }, Shape::Box, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspidersackfrost.nif",
@@ -47,19 +49,19 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
     { "actors\\dlc02\\spider_poison\\characterassets\\expspidersackshock.nif",
       { { 0, 0, 81.39f }, { 300, 300, 129.1f }, Shape::Box, 12 } },
     { "actors\\dlc02\\spider_poison\\characterassets\\expspidershockdead.nif",
-      { { 7.38f, -0.16f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
+      { { 3.7f, -0.1f, 0 }, { 125, 125, 125 }, Shape::Sphere, 12 } },
     { "architecture\\winterhold\\winterholdsymbol02.nif",
-      { { 0, 0, -87.84f }, { 100, 100, 100 }, Shape::Sphere, 22 } },
+      { { 0, 0, -43.9f }, { 100, 100, 100 }, Shape::Sphere, 22 } },
     { "clutter\\banners\\tgtq04bannerburnfx.nif",
-      { { 1.3f, -0.4f, 0 }, { 2.5f, 29.5f, 116.2f }, Shape::Box, 12 } },
+      { { 1.3f, -0.4f, -118.66f }, { 2.5f, 29.5f, 116.2f }, Shape::Box, 12 } },
     { "clutter\\beehive\\beehive01.nif",
-      { { 0, 0, 192 }, { 115, 115, 115 }, Shape::Sphere, 22 } },
+      { { 0, 0, 96 }, { 115, 115, 115 }, Shape::Sphere, 22 } },
     { "clutter\\blacksmith\\blacksmithforge01\\blacksmithforge01.nif",
-      { { 0, 0, 32 }, { 60, 60, 60 }, Shape::Sphere, 12 } },
+      { { 0, 0, 16 }, { 60, 60, 60 }, Shape::Sphere, 12 } },
     { "clutter\\magicanomalyspawner\\magicanomalyspawner.nif",
       { { 0, 0, 250 }, { 1500, 1500, 250 }, Shape::Box, 12 } },
     { "clutter\\quest\\da13vinepustule01.nif",
-      { { 0, 0, 41.36f }, { 13, 13, 13 }, Shape::Sphere, 12 } },
+      { { 0, 0, 20.7f }, { 13, 13, 13 }, Shape::Sphere, 12 } },
     { "clutter\\weaponrack\\wrdaggercase01.nif",
       { { -0.005f, -0.395f, 6.92f },
         { 28.595f, 6.865f, 3.88f },
@@ -133,7 +135,7 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
         Shape::Box,
         12 } },
     { "dlc01\\plants\\caveworm\\cavewormlarge.nif",
-      { { 3.22f, 1.77f, -0.79f },
+      { { 1.6f, 0.9f, -0.4f },
         { 256, 256, 256 },
         Shape::Convex,
         22,
@@ -210,7 +212,7 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
           { 0.1889f, 0.1889f, -0.9636f, -246.6861f },
           { 0.1889f, -0.1889f, -0.9636f, -246.6949f } } } },
     { "dlc01\\plants\\cavewormgroup\\caveworm3group.nif",
-      { { 2.12f, 1.07f, -1.09f },
+      { { 1.58f, 0.89f, -0.43f },
         { 256, 256, 256 },
         Shape::Convex,
         22,
@@ -366,7 +368,7 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
     { "dlc01\\traps\\hangingspiketrap\\hangingspiketrap01.nif",
       { { 0, 0, -103.78f }, { 16, 8, 104 }, Shape::Box, 12 } },
     { "dlc01\\traps\\planttrap\\poisonplant01.nif",
-      { { -0.21f, -71.92f, 0.59f }, { 128, 128, 128 }, Shape::Box, 12 } },
+      { { -0.21f, -97.06f, 0.59f }, { 128, 128, 128 }, Shape::Box, 12 } },
     { "dlc02\\traps\\apotentacletrap\\apotentacletrap01.nif",
       { { 0, -160, 128 },
         { 128, 224, 128 },
@@ -379,7 +381,7 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
           { 0, 1, 0, -224 },
           { 0, -1, 0, -224 } } } },
     { "dlc02\\traps\\rieklingwalltrap.nif",
-      { { -94.345f, 17.465f, 260 },
+      { { -94.345f, 17.465f, 128.03f },
         { 94.345f, 27.965f, 128 },
         Shape::Convex,
         12,
@@ -396,17 +398,14 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
         Shape::Box,
         12 } },
     { "effects\\fxcobwebroundwall01.nif",
-      { { 0, 0, 211.41f }, { 105.4f, 15.3f, 109.7f }, Shape::Box, 12 } },
+      { { 0, 0, 105.7f }, { 105.4f, 15.3f, 109.7f }, Shape::Box, 12 } },
     { "effects\\fxda16barrier.nif",
-      { { 0.42f, -6.18f, 22.91f },
+      { { 0.2f, -3.1f, 70.45f },
         { 130.3f, 140.6f, 117.9f },
         Shape::Box,
         12 } },
     { "effects\\fxda16barrierdoor.nif",
-      { { 9.23f, 15.37f, -45.87f },
-        { 139.9f, 12.8f, 160.9f },
-        Shape::Box,
-        12 } },
+      { { 4.6f, 7.7f, 57.51f }, { 139.9f, 12.8f, 160.9f }, Shape::Box, 12 } },
     { "effects\\fxdustdrop02.nif",
       { { -1.75f, 10.8f, -326.38f },
         { 241.5f, 566, 324.8f },
@@ -415,20 +414,14 @@ std::vector<Primitive::ModelTrigger> Primitive::ModelTriggersOf(
     { "effects\\fxgastrap01.nif",
       { { 0, 0, 0 }, { 128, 128, 128 }, Shape::Sphere, 24 } },
     { "effects\\fxlabyrinthianbarrier.nif",
-      { { 0.42f, -6.18f, 22.91f },
+      { { 0.2f, -3.1f, 70.45f },
         { 130.3f, 140.6f, 117.9f },
         Shape::Box,
         12 } },
     { "effects\\fxpoisongaswithonoff.nif",
-      { { -13.6f, 41.69f, -59.22f },
-        { 121, 94.5f, 120.3f },
-        Shape::Box,
-        12 } },
+      { { -6.8f, -9.71f, -68.9f }, { 121, 120.3f, 94.5f }, Shape::Box, 12 } },
     { "effects\\fxpoisongaswithonoffdark.nif",
-      { { -13.6f, 48.69f, -66.21f },
-        { 121, 94.5f, 120.3f },
-        Shape::Box,
-        12 } },
+      { { -6.8f, -2.71f, -68.9f }, { 121, 120.3f, 94.5f }, Shape::Box, 12 } },
     { "magic\\clearskyfogfx512.nif",
       { { 0, 0, 0 }, { 285, 285, 285 }, Shape::Sphere, 12 } },
     { "magic\\clearskysovnfogfx512.nif",
