@@ -15,6 +15,12 @@ WEAP::Data WEAP::GetData(
         result.weapData = reinterpret_cast<const WeapData*>(data);
       } else if (!std::memcmp(type, "DNAM", 4)) {
         result.weapDNAM = reinterpret_cast<const DNAM*>(data);
+        if (dataSize >= 0x5c) {
+          std::memcpy(&result.resist, data + 0x58, 4);
+        }
+      } else if (!std::memcmp(type, "CRDT", 4) && dataSize >= 8) {
+        std::memcpy(&result.criticalDamage, data, 2);
+        std::memcpy(&result.criticalChanceMult, data + 4, 4);
       } else if (!std::memcmp(type, "EITM", 4) && dataSize >= 4) {
         std::memcpy(&result.enchantmentFormId, data, 4);
       }

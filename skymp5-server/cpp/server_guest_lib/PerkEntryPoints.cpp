@@ -273,9 +273,34 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
       }
       break;
     case kIsAttackType:
+      // Thornswood #9089: the type of the attack the hit names.
+      if (subject.attackType) {
+        return { *subject.attackType && *subject.attackType == formParam()
+                   ? 1.f
+                   : 0.f };
+      }
       return { std::nullopt,
-               "IsAttackType: a hit says whether it was a power attack, not "
-               "which attack" };
+               "IsAttackType on a tab that is not the striker's" };
+    case kGetPlayerTeammate:
+      // Thornswood #9089: nobody on the server is a person's follower the
+      // game's way.
+      if (actor) {
+        return { 0.f };
+      }
+      break;
+    case kIsSprinting:
+      if (actor) {
+        return { actor->GetAnimationVariableBool("IsSprinting") ? 1.f : 0.f };
+      }
+      break;
+    case kIsBlocking:
+      // The block the server stops a blow by. The hidden perk every person
+      // holds asks it before BlockMod counts (a Fortify Block, the skill
+      // tree's Block).
+      if (actor) {
+        return { actor->IsBlockActive() ? 1.f : 0.f };
+      }
+      break;
     default:
       break;
   }
