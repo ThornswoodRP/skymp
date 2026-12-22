@@ -8,10 +8,13 @@
 #include "MpObjectReference.h"
 #include "SpSnippetFunctionGen.h"
 #include "WorldState.h"
+#include "libespm/ECZN.h"
+#include "libespm/GroupUtils.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
 #include <TimeUtils.h>
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -73,13 +76,17 @@ VarValue PapyrusObjectReference::SetScale(
 VarValue PapyrusObjectReference::EnableNoWait(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue::None();
+  // THORNSWOOD (Thornswood #8917). This did nothing. In the game it is Enable
+  // that does not wait for the fade, and no script waits for a fade here.
+  return Enable(self, arguments);
 }
 
 VarValue PapyrusObjectReference::DisableNoWait(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue::None();
+  // THORNSWOOD (Thornswood #8917). This did nothing. In the game it is Disable
+  // that does not wait for the fade, and no script waits for a fade here.
+  return Disable(self, arguments);
 }
 
 namespace {
@@ -529,6 +536,25 @@ VarValue PapyrusObjectReference::SetAngle(
   return VarValue::None();
 }
 
+namespace {
+// Everybody whose game shows the reference, or something that follows it as
+// its enable parent, runs the same call (Thornswood #8917).
+void SwitchForPeople(const char* className, const char* funcName,
+                     MpObjectReference* refr,
+                     const std::vector<VarValue>& arguments)
+{
+  if (!refr || !refr->IsEspmForm() || refr->AsActor()) {
+    return;
+  }
+  auto serializedArgs =
+    SpSnippetFunctionGen::SerializeArguments(arguments, refr->GetParent());
+  for (auto person : refr->GetParent()->GetPeopleToTellOfSwitch(*refr)) {
+    SpSnippet(className, funcName, serializedArgs, refr->GetFormId())
+      .Execute(person, SpSnippetMode::kNoReturnResult);
+  }
+}
+}
+
 VarValue PapyrusObjectReference::Enable(VarValue self,
                                         const std::vector<VarValue>& arguments)
 {
@@ -536,17 +562,7 @@ VarValue PapyrusObjectReference::Enable(VarValue self,
   if (selfRefr) {
     selfRefr->Enable();
   }
-
-  if (selfRefr && selfRefr->IsEspmForm() && !selfRefr->AsActor()) {
-    auto funcName = "Enable";
-    auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(
-      arguments, selfRefr->GetParent());
-    for (auto listener : selfRefr->GetActorListeners()) {
-      SpSnippet(GetName(), funcName, serializedArgs, selfRefr->GetFormId())
-        .Execute(listener, SpSnippetMode::kNoReturnResult);
-    }
-  }
-
+  SwitchForPeople(GetName(), "Enable", selfRefr, arguments);
   return VarValue::None();
 }
 
@@ -557,17 +573,7 @@ VarValue PapyrusObjectReference::Disable(
   if (selfRefr) {
     selfRefr->Disable();
   }
-
-  if (selfRefr && selfRefr->IsEspmForm() && !selfRefr->AsActor()) {
-    auto funcName = "Disable";
-    auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(
-      arguments, selfRefr->GetParent());
-    for (auto listener : selfRefr->GetActorListeners()) {
-      SpSnippet(GetName(), funcName, serializedArgs, selfRefr->GetFormId())
-        .Execute(listener, SpSnippetMode::kNoReturnResult);
-    }
-  }
-
+  SwitchForPeople(GetName(), "Disable", selfRefr, arguments);
   return VarValue::None();
 }
 
@@ -858,27 +864,59 @@ VarValue PapyrusObjectReference::Is3DLoaded(VarValue,
 }
 
 namespace LinkedRefUtils {
-static VarValue GetLinkedRef(VarValue self)
+// The reference this one links to under the keyword (none: the link with no
+// keyword). A linked reference the server cannot hold is no object to the
+// script, as GetLinkedRef gives for one that is not there, instead of an
+// exception that stops the script half way (Thornswood #8582). One placed
+// initially disabled, or a marker or a wall, is held now: a script asked for
+// it, so the server makes it (Thornswood #8917).
+static MpObjectReference* Find(MpObjectReference& refr,
+                               const VarValue& keyword)
 {
-  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
-    auto lookupRes = selfRefr->GetParent()->GetEspm().GetBrowser().LookupById(
-      selfRefr->GetFormId());
-    auto data =
-      espm::GetData<espm::REFR>(selfRefr->GetFormId(), selfRefr->GetParent());
-    if (data.linkedRefId) {
-      // THORNSWOOD (Thornswood #8582). A linked reference the server does
-      // not hold is no object to the script, as GetLinkedRef gives for one
-      // that is not there, instead of an exception that stops the script
-      // half way. One placed initially disabled is held now: asked for by
-      // id, the server makes it, disabled (Thornswood #8917).
-      const auto linked = selfRefr->GetParent()->LookupFormById(
-        lookupRes.ToGlobalId(data.linkedRefId));
-      if (auto linkedRef = linked ? linked->AsObjectReference() : nullptr) {
-        return VarValue(std::make_shared<MpFormGameObject>(linkedRef));
-      }
+  auto worldState = refr.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return nullptr;
+  }
+  uint32_t keywordId = 0;
+  if (keyword != VarValue::None()) {
+    const auto& keywordRec = GetRecordPtr(keyword);
+    if (!keywordRec.rec) {
+      return nullptr;
+    }
+    keywordId = keywordRec.ToGlobalId(keywordRec.rec->GetId());
+  }
+  const auto record =
+    worldState->GetEspm().GetBrowser().LookupById(refr.GetFormId());
+  // An actor's placed record is an ACHR, and links the same way: a dungeon's
+  // enemy names the counter its death adds to in its links (Thornswood #9953).
+  const bool isPlaced = record.rec &&
+    (record.rec->GetType() == espm::REFR::kType ||
+     record.rec->GetType() == espm::ACHR::kType);
+  if (!isPlaced) {
+    return nullptr;
+  }
+  const auto placed = reinterpret_cast<const espm::REFR*>(record.rec);
+  for (const auto& [linkKeyword, linkedRef] :
+       placed->GetData(worldState->GetEspmCache()).linkedRefs) {
+    const uint32_t globalKeyword =
+      linkKeyword ? record.ToGlobalId(linkKeyword) : 0;
+    if (globalKeyword == keywordId && linkedRef) {
+      const auto form =
+        worldState->LookupFormForScript(record.ToGlobalId(linkedRef));
+      return form ? form->AsObjectReference() : nullptr;
     }
   }
+  return nullptr;
+}
 
+static VarValue GetLinkedRef(VarValue self,
+                             const VarValue& keyword = VarValue::None())
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    if (auto linkedRef = Find(*selfRefr, keyword)) {
+      return VarValue(std::make_shared<MpFormGameObject>(linkedRef));
+    }
+  }
   return VarValue::None();
 }
 }
@@ -886,14 +924,9 @@ static VarValue GetLinkedRef(VarValue self)
 VarValue PapyrusObjectReference::GetLinkedRef(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  // TODO: implement keyword argument
   // https://ck.uesp.net/wiki/GetLinkedRef_-_ObjectReference
-  if (arguments.size() > 0 && arguments[0] != VarValue::None()) {
-    spdlog::warn(
-      "GetLinkedRef doesn't support Keyword argument at this moment");
-  }
-
-  return LinkedRefUtils::GetLinkedRef(self);
+  return LinkedRefUtils::GetLinkedRef(
+    self, arguments.empty() ? VarValue::None() : arguments[0]);
 }
 
 VarValue PapyrusObjectReference::GetNthLinkedRef(
@@ -1006,6 +1039,86 @@ VarValue PapyrusObjectReference::GetTriggerObjectCount(
     return VarValue(selfRefr->GetTriggerObjectCount());
   }
   return VarValue(0);
+}
+
+namespace {
+// The encounter zone a placed reference is in: its own, its cell's or its
+// worldspace's. 0 for none.
+uint32_t EncounterZoneOf(MpObjectReference& refr)
+{
+  auto worldState = refr.GetParent();
+  auto& browser = worldState->GetEspm().GetBrowser();
+  auto& cache = worldState->GetEspmCache();
+  const auto placed = browser.LookupById(refr.GetFormId());
+  if (const auto record = espm::Convert<espm::REFR>(placed.rec)) {
+    if (const auto zone = record->GetData(cache).encounterZoneId) {
+      return placed.ToGlobalId(zone);
+    }
+    const auto cellGroup = espm::GetCellGroup(browser, placed.rec);
+    uint32_t cellId = 0;
+    if (cellGroup && cellGroup->GetParentCELL(cellId)) {
+      const auto cell = browser.LookupById(placed.ToGlobalId(cellId));
+      if (const auto cellRecord = espm::Convert<espm::CELL>(cell.rec)) {
+        if (const auto zone = cellRecord->GetData(cache).encounterZoneId) {
+          return cell.ToGlobalId(zone);
+        }
+      }
+    }
+  }
+  const auto place =
+    browser.LookupById(refr.GetCellOrWorld().ToFormId(worldState->espmFiles));
+  uint32_t zone = 0;
+  if (const auto cell = espm::Convert<espm::CELL>(place.rec)) {
+    zone = cell->GetData(cache).encounterZoneId;
+  } else if (const auto world = espm::Convert<espm::WRLD>(place.rec)) {
+    zone = world->GetData(cache).encounterZoneId;
+  }
+  return zone ? place.ToGlobalId(zone) : 0;
+}
+}
+
+// THORNSWOOD (Thornswood #8493). CalculateEncounterLevel(aiDifficulty = 4):
+// the level a trap here is of. The game takes the person's level, holds it
+// to the encounter zone's lowest and highest, and multiplies it by the
+// difficulty's setting (0 easy, 1 medium, 2 hard, 3 very hard, 4 none). A
+// person stays at level 1 here (PerkEntryPoints.cpp, GetLevel).
+VarValue PapyrusObjectReference::CalculateEncounterLevel(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  constexpr int kPersonLevel = 1;
+  int level = kPersonLevel;
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || !selfRefr->GetParent()->HasEspm()) {
+    return VarValue(level);
+  }
+  const auto worldState = selfRefr->GetParent();
+  const auto zone =
+    espm::Convert<espm::ECZN>(worldState->GetEspm()
+                                .GetBrowser()
+                                .LookupById(EncounterZoneOf(*selfRefr))
+                                .rec);
+  if (zone) {
+    const auto data = zone->GetData(worldState->GetEspmCache());
+    level = std::max<int>(level, data.minLevel);
+    if (data.maxLevel > 0) {
+      level = std::min<int>(level, data.maxLevel);
+    }
+  }
+
+  constexpr std::array<std::pair<const char*, float>, 4> kMultipliers = {
+    { { "fLeveledActorMultEasy", 0.33f },
+      { "fLeveledActorMultMedium", 0.67f },
+      { "fLeveledActorMultHard", 1.f },
+      { "fLeveledActorMultVeryHard", 1.25f } }
+  };
+  const int difficulty =
+    arguments.empty() ? 4 : static_cast<int>(arguments[0]);
+  float multiplier = 1.f;
+  if (difficulty >= 0 && difficulty < static_cast<int>(kMultipliers.size())) {
+    const auto& [name, gameDefault] = kMultipliers[difficulty];
+    multiplier = worldState->GetGameSetting(name, gameDefault);
+  }
+  return VarValue(std::max(1, static_cast<int>(level * multiplier)));
 }
 
 // THORNSWOOD (Thornswood #8991). A trap's TrapHitBase answers
@@ -1159,6 +1272,8 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetLockLevel", &PapyrusObjectReference::GetLockLevel);
   AddMethod(vm, "SetLockLevel", &PapyrusObjectReference::SetLockLevel);
   AddMethod(vm, "ProcessTrapHit", &PapyrusObjectReference::ProcessTrapHit);
+  AddMethod(vm, "CalculateEncounterLevel",
+            &PapyrusObjectReference::CalculateEncounterLevel);
   AddMethod(vm, "GetTriggerObjectCount",
             &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);
@@ -1243,45 +1358,11 @@ static std::vector<MpObjectReference*> Chain(MpObjectReference& start,
                                              const VarValue& keyword)
 {
   std::vector<MpObjectReference*> res;
-  auto worldState = start.GetParent();
-  if (!worldState || !worldState->HasEspm()) {
-    return res;
-  }
-  auto& browser = worldState->GetEspm().GetBrowser();
-  uint32_t keywordId = 0;
-  if (keyword != VarValue::None()) {
-    const auto& keywordRec = GetRecordPtr(keyword);
-    if (!keywordRec.rec) {
-      return res;
-    }
-    keywordId = keywordRec.ToGlobalId(keywordRec.rec->GetId());
-  }
   std::set<uint32_t> walked = { start.GetFormId() };
-  MpObjectReference* cursor = &start;
-  while (cursor) {
-    const auto record = browser.LookupById(cursor->GetFormId());
-    const auto refr = espm::Convert<espm::REFR>(record.rec);
-    if (!refr) {
-      break;
-    }
-    uint32_t next = 0;
-    for (const auto& [linkKeyword, linkedRef] :
-         refr->GetData(worldState->GetEspmCache()).linkedRefs) {
-      const uint32_t globalKeyword =
-        linkKeyword ? record.ToGlobalId(linkKeyword) : 0;
-      if (globalKeyword == keywordId && linkedRef) {
-        next = record.ToGlobalId(linkedRef);
-        break;
-      }
-    }
-    if (!next || !walked.insert(next).second) {
-      break;
-    }
-    const auto form = worldState->LookupFormById(next);
-    cursor = form ? form->AsObjectReference() : nullptr;
-    if (cursor) {
-      res.push_back(cursor);
-    }
+  for (auto cursor = LinkedRefUtils::Find(start, keyword);
+       cursor && walked.insert(cursor->GetFormId()).second;
+       cursor = LinkedRefUtils::Find(*cursor, keyword)) {
+    res.push_back(cursor);
   }
   return res;
 }

@@ -120,6 +120,13 @@ public:
     uint32_t count = 0;
     uint8_t isParentActivationOnly = 0;
     std::vector<ActivationParentInfo> activationParents;
+    // THORNSWOOD (Thornswood #8917). XESP: the reference this one is switched
+    // on and off with, or 0. Opposite: on when that one is off.
+    uint32_t enableParentId = 0;
+    bool enableParentOpposite = false;
+    // THORNSWOOD (Thornswood #8493). XEZN, the reference's own encounter
+    // zone, or 0: its cell's.
+    uint32_t encounterZoneId = 0;
     uint32_t linkedRefKeywordId = 0;
     uint32_t linkedRefId = 0;
     uint32_t ownerFaction = 0;

@@ -161,6 +161,11 @@ public:
   // just so, so a client is told nothing of it (PartOne's onSubscribe).
   bool IsAsThePluginsPlaceIt() const;
 
+  // THORNSWOOD (Thornswood #9953). Tells the scripts that their cell is
+  // detached (OnCellDetach) when the last person near has gone. Called by
+  // WorldState::DetachWhenNobodyNear.
+  void DetachIfNobodyNear();
+
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
   // anything else at once (SetPosMode says why).
@@ -575,6 +580,9 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void SendOnLoadIfShown(MpActor* arrived = nullptr);
+  static bool IsPersonHere(const MpActor* actor);
+  bool IsAnybodyNear() const;
   void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData,
                                 bool craftedPotion);

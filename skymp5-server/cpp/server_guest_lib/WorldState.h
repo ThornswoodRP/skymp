@@ -175,6 +175,38 @@ public:
   const std::shared_ptr<MpForm>& LookupFormById(
     uint32_t formId, std::stringstream* optionalOutTrace = nullptr);
 
+  // THORNSWOOD (Thornswood #8917). LookupFormById for a script that names the
+  // reference: a property, a link, an alias, Game.GetForm. Scripts name
+  // markers, walls, beams and sounds, whose base types the server leaves out
+  // of a cell, and for those this makes the one that was asked for. Only for
+  // ids that come from the plugins or from a script: an id a person's game
+  // sent goes through LookupFormById, so nobody can fill the world with
+  // statics.
+  const std::shared_ptr<MpForm>& LookupFormForScript(
+    uint32_t formId, std::stringstream* optionalOutTrace = nullptr);
+
+  // THORNSWOOD (Thornswood #8917). A plugin's reference went on or off: what
+  // follows it as its enable parent goes with it.
+  void OnReferenceSwitched(MpObjectReference& refr);
+
+  // Everybody whose game must be told that this reference went on or off:
+  // who is near it and, when others follow it as their enable parent, who is
+  // in a cell or world where it or one of them stands.
+  std::vector<MpActor*> GetPeopleToTellOfSwitch(MpObjectReference& refr);
+
+  // A person arrived in this cell or world: their game, which starts from the
+  // plugins, is told how the enable parents switched since then stand.
+  void TellSwitchedEnableParents(MpActor& person, uint32_t cellOrWorld);
+
+  // THORNSWOOD (Thornswood #9953). The last person near this reference has
+  // gone. Its scripts hear OnCellDetach at the next tick, not here: a script
+  // may move references while the grid is being gone through, and somebody
+  // who changes character or comes straight back has not left.
+  void DetachWhenNobodyNear(uint32_t formId);
+
+  // Whether the reference's plugin places it switched off.
+  bool IsPlacedDisabled(uint32_t formId) const;
+
   // No loading
   MpForm* LookupFormByIdx(int idx);
 
@@ -587,18 +619,36 @@ private:
   // (forms, the deferred ChangeForms, the attach failures) calls it
   // (Thornswood #8316).
   void ForgetAllFormsOf(uint32_t formId);
-  // askedById: something asked for this one reference by its id
-  // (LookupFormById), not the cell streaming in around a person. Only then,
-  // or when it has a saved change form, is a reference placed initially
-  // disabled made, and it starts disabled (Thornswood #8917).
+  // Who wants a reference made. Stream: its cell streams in around a person.
+  // ById: something asked for this one by its id (LookupFormById). ByScript:
+  // a script named it (LookupFormForScript). A reference placed initially
+  // disabled is made, disabled, when it is asked for, when it has a saved
+  // change form or when its enable parent shows it; one of a base type the
+  // server leaves out of a cell, only for a script or a saved change form
+  // (Thornswood #8917).
+  enum class FormAsk
+  {
+    Stream,
+    ById,
+    ByScript
+  };
+  const std::shared_ptr<MpForm>& LookupOrLoadForm(
+    uint32_t formId, std::stringstream* optionalOutTrace, FormAsk ask);
+  void NoteEnableParent(uint32_t childId, uint32_t parentId, bool opposite,
+                        bool serverMakes, uint32_t cellOrWorld);
+  // Whether the reference's enable parent, once switched, has it off. Nothing
+  // when it has none, or one that still stands as its plugin places it.
+  std::optional<bool> IsDisabledByEnableParent(uint32_t childId);
+  std::vector<MpActor*> GetPeopleIn(uint32_t cellOrWorld) const;
+  void TellSwitchedEnableParent(MpActor& person, uint32_t parentId);
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,
                         std::stringstream* optionalOutTrace = nullptr,
-                        bool askedById = false);
+                        FormAsk ask = FormAsk::Stream);
 
   bool LoadForm(uint32_t formId, std::stringstream* optionalOutTrace = nullptr,
-                bool askedById = false);
+                FormAsk ask = FormAsk::Stream);
   void TickSaveStorage(const std::chrono::system_clock::time_point& now);
   void TickSaveStorageImpl(const std::chrono::system_clock::time_point& now);
   void CheckSaveCompletionProgress() const;

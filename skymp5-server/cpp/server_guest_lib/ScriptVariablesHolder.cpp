@@ -186,8 +186,8 @@ VarValue ScriptVariablesHolder::CastPrimitivePropertyValue(
           } else if (type == espm::REFR::kType || type == espm::ACHR::kType) {
             if (worldState) {
               std::stringstream traceStream;
-              auto& form = worldState->LookupFormById(propValueFormIdGlobal,
-                                                      &traceStream);
+              auto& form = worldState->LookupFormForScript(
+                propValueFormIdGlobal, &traceStream);
               if (form != nullptr) {
                 gameObject = std::make_shared<MpFormGameObject>(form.get());
                 spdlog::trace("CastPrimitivePropertyValue {} - Created {} "
