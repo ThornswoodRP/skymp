@@ -144,6 +144,9 @@ struct MpActor::Impl
     bool worn = false;
   };
   std::array<BoundWeapon, 2> boundWeapons;
+  // THORNSWOOD (Thornswood #9672). See GiveSpellPerk: perk, and until when.
+  std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
+    spellPerks;
 
   // THORNSWOOD. See NumberTeleportForOwnClient. 0: nothing outstanding.
   uint32_t newestTeleportSeq = 0;
@@ -362,6 +365,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
                            false);
   pImpl->selfHealing = {};
   pImpl->boundWeapons = {};
+  pImpl->spellPerks.clear();
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -1422,6 +1426,35 @@ bool MpActor::HasActiveBoundWeapon(
                      [&](const auto& bound) {
     return bound.formId == formId && bound.worn && now < bound.until;
   });
+}
+
+void MpActor::GiveSpellPerk(uint32_t perkId,
+                            std::chrono::system_clock::time_point until)
+{
+  if (!perkId) {
+    return;
+  }
+  auto& perks = pImpl->spellPerks;
+  const auto it = std::find_if(perks.begin(), perks.end(), [&](const auto& p) {
+    return p.first == perkId;
+  });
+  if (it == perks.end()) {
+    perks.push_back({ perkId, until });
+  } else {
+    it->second = until; // A second cast starts its time again.
+  }
+}
+
+std::vector<uint32_t> MpActor::GetSpellPerks(
+  std::chrono::system_clock::time_point now) const
+{
+  std::vector<uint32_t> held;
+  for (const auto& [perkId, until] : pImpl->spellPerks) {
+    if (now < until) {
+      held.push_back(perkId);
+    }
+  }
+  return held;
 }
 
 void MpActor::SetEquipment(const Equipment& newEquipment)

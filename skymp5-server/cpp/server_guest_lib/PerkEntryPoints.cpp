@@ -3,6 +3,7 @@
 #include "ActorCombatValues.h"
 #include "EvaluateTemplate.h"
 #include "MpActor.h"
+#include "MpObjectReference.h"
 #include "WorldState.h"
 #include "libespm/espm.h"
 
@@ -338,6 +339,27 @@ Value CallOnForm(WorldState* worldState, const ConditionRecord& condition,
              " on a weapon or spell tab is not answered" };
 }
 
+// Thornswood #9672. The same for a reference tab: its lock, which the
+// server keeps (MpObjectReference::ReadLock).
+Value CallOnReference(const ConditionRecord& condition,
+                      const PerkEntryPoints::Subject& subject)
+{
+  const MpObjectReference& reference = *subject.reference;
+  switch (condition.ctda.functionIndex) {
+    case kGetLocked:
+      return { reference.IsLocked() ? 1.f : 0.f };
+    case kGetLockLevel:
+      return { static_cast<float>(
+        reference.HasLock() ? reference.GetLockLevel() : 0) };
+    default:
+      break;
+  }
+  return { std::nullopt,
+           "condition function " +
+             std::to_string(condition.ctda.functionIndex) +
+             " on a reference tab is not answered" };
+}
+
 struct Answer
 {
   Holds holds = Holds::kYes;
@@ -361,9 +383,9 @@ Answer One(WorldState* worldState, const ConditionRecord& condition,
     return { Holds::kUnknown,
              "a condition run on another reference than its tab's" };
   }
-  const Value value = subject.actor
-    ? Call(condition, perk, subject)
-    : CallOnForm(worldState, condition, perk, subject);
+  const Value value = subject.actor ? Call(condition, perk, subject)
+    : subject.reference             ? CallOnReference(condition, subject)
+                        : CallOnForm(worldState, condition, perk, subject);
   if (!value.value) {
     return { Holds::kUnknown, value.why };
   }
@@ -428,6 +450,54 @@ bool SelfEffectConditionsHold(
 {
   return All(caster.GetParent(), conditions, spell, Subject::Actor(caster))
     .holds == Holds::kYes;
+}
+
+bool ActivateEntryHolds(const MpActor& owner, uint32_t perkId,
+                        const MpObjectReference& target)
+{
+  WorldState* worldState = owner.GetParent();
+  if (!worldState || !perkId) {
+    return false;
+  }
+  const auto perk = worldState->GetEspm().GetBrowser().LookupById(perkId);
+  const auto record = espm::Convert<espm::PERK>(perk.rec);
+  if (!record) {
+    return false;
+  }
+  const std::vector<Subject> tabs = { Subject::Actor(owner),
+                                      Subject::Reference(target) };
+  for (const auto& effect :
+       record->GetData(worldState->GetEspmCache()).entryPoints) {
+    if (effect.entryPoint != static_cast<uint8_t>(EntryPoint::kActivate)) {
+      continue;
+    }
+    Answer answer;
+    for (size_t t = 0; t < effect.tabs.size(); ++t) {
+      if (effect.tabs[t].empty()) {
+        continue;
+      }
+      if (t >= tabs.size()) {
+        answer = { Holds::kUnknown,
+                   "a condition tab an activation has no subject for" };
+        break;
+      }
+      const Answer tab = All(worldState, effect.tabs[t], perk, tabs[t]);
+      if (tab.holds == Holds::kNo) {
+        answer = tab;
+        break;
+      }
+      if (tab.holds == Holds::kUnknown) {
+        answer = tab;
+      }
+    }
+    if (answer.holds == Holds::kYes) {
+      return true;
+    }
+    if (answer.holds == Holds::kUnknown) {
+      LogOnce(perkId, answer.why);
+    }
+  }
+  return false;
 }
 
 std::vector<std::pair<uint32_t, uint8_t>> PerksOf(const MpActor& actor)

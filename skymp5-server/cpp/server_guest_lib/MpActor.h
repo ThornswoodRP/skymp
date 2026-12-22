@@ -200,6 +200,16 @@ public:
   [[nodiscard]] bool HasActiveBoundWeapon(
     uint32_t formId, std::chrono::system_clock::time_point now) const;
 
+  // THORNSWOOD (Thornswood #9672). A spell's effect gives its caster a perk
+  // while it lasts (MGEF DATA's perk to apply), as Odin's Ondusi's Opening
+  // and Unhinging do: their perk's Activate entry opens a lock. The server
+  // keeps which until when, from the cast it checked (ActionListener::
+  // OnSpellCast), and MpObjectReference::OpenLock asks it.
+  void GiveSpellPerk(uint32_t perkId,
+                     std::chrono::system_clock::time_point until);
+  [[nodiscard]] std::vector<uint32_t> GetSpellPerks(
+    std::chrono::system_clock::time_point now) const;
+
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
   void SetEquipment(const Equipment& newEquipment);

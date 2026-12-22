@@ -10,6 +10,7 @@
 #include "TestUtils.hpp"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
+#include <chrono>
 
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
@@ -395,6 +396,41 @@ TEST_CASE("The gamemode hears who opened a lock, and how", "[Lock][espm]")
   Leave(p, 0, 0xff000000);
   auto& ls = p.worldState.listeners;
   ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
+}
+
+// Thornswood #9672. Odin's Ondusi's Opening and Unhinging give their caster
+// a perk for a few seconds whose Activate entry opens a lock of Apprentice or
+// Adept level or lower. The server keeps the perks a checked cast gives
+// (MpActor::GiveSpellPerk) and OpenLock asks their Activate entries; Odin is
+// not in the test data, so these hold what Skyrim.esm can: a perk is kept
+// only while its spell lasts, and one with no Activate entry opens nothing.
+TEST_CASE("A spell's perk is kept while it lasts and opens only what its "
+          "Activate entry opens",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
+  chest.SetLocked(true);
+  auto& person = PersonAt(p, 0, 0xff000000, chest, kFortNeugrad, 60);
+  person.SetPropertyValueDump("thornswoodCharacter",
+                              R"({"unlocks":{"locks":2}})", false, false);
+
+  const auto now = p.worldState.GetTimerNow();
+  constexpr uint32_t kAlchemySkillBoosts = 0xa725c; // no Activate entry
+  person.GiveSpellPerk(kAlchemySkillBoosts, now + std::chrono::seconds(5));
+  CHECK(person.GetSpellPerks(now) ==
+        std::vector<uint32_t>{ kAlchemySkillBoosts });
+  CHECK(person.GetSpellPerks(now + std::chrono::seconds(6)).empty());
+  // A second cast starts its time again, and the perk is held once.
+  person.GiveSpellPerk(kAlchemySkillBoosts, now + std::chrono::seconds(10));
+  CHECK(person.GetSpellPerks(now + std::chrono::seconds(6)) ==
+        std::vector<uint32_t>{ kAlchemySkillBoosts });
+
+  // No lockpick, and the perk the spell gave has no Activate entry.
+  CHECK_FALSE(chest.OpenLock(person));
+  CHECK(chest.IsLocked());
+
+  Leave(p, 0, 0xff000000);
 }
 
 TEST_CASE("An opened lock stays open across a restart, and locking again "

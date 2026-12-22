@@ -29,6 +29,10 @@ MGEF::Data MGEF::GetData(
         result.data.resistValue = ActorValue(
           *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
                                                                        0x10));
+        if (size >= 0x8C) {
+          std::memcpy(&result.perkToApply, data + 0x88,
+                      sizeof(result.perkToApply));
+        }
       }
     },
     compressedFieldsCache);

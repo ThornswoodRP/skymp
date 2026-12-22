@@ -4,6 +4,7 @@
 #include <vector>
 
 class MpActor;
+class MpObjectReference;
 namespace espm {
 struct ConditionRecord;
 struct LookupResult;
@@ -58,6 +59,10 @@ enum class EntryPoint : uint8_t
   kModSneakAttackMult = 18,
   kModBashingDamage = 26,
   kModPowerAttackDamage = 28,
+  // Thornswood #9672: Activate (Odin's Ondusi's Opening and Unhinging: the
+  // perk their effect gives opens a lock, its tabs the perk's owner and the
+  // reference they press).
+  kActivate = 14,
   kModSpellMagnitude = 29,
   kModAttackDamage = 35,
   kModIncomingDamage = 36,
@@ -92,10 +97,19 @@ struct Subject
     s.effectId = effectId;
     return s;
   }
+  // Thornswood #9672: the reference an Activate entry's tab runs on, whose
+  // lock GetLocked and GetLockLevel read.
+  static Subject Reference(const MpObjectReference& reference)
+  {
+    Subject s;
+    s.reference = &reference;
+    return s;
+  }
 
   const MpActor* actor = nullptr;
   uint32_t weaponId = 0;
   uint32_t effectId = 0;
+  const MpObjectReference* reference = nullptr;
 };
 
 // value after the effects on entryPoint of every perk owner holds. tabs are
@@ -114,6 +128,13 @@ float Apply(EntryPoint entryPoint, const MpActor& owner,
 
 // The perks the actor holds: global id and rank.
 std::vector<std::pair<uint32_t, uint8_t>> PerksOf(const MpActor& actor);
+
+// Thornswood #9672. Whether perkId, which the owner holds for now through a
+// spell's effect (MpActor::GiveSpellPerk), has an Activate entry whose tabs
+// hold for the owner pressing target. A condition the server cannot answer
+// leaves the entry out, as on a hit.
+bool ActivateEntryHolds(const MpActor& owner, uint32_t perkId,
+                        const MpObjectReference& target);
 
 // Conditions on a self-cast effect run on the caster.
 bool SelfEffectConditionsHold(
