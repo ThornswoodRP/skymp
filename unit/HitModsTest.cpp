@@ -253,18 +253,30 @@ TEST_CASE("THORNSWOOD: the tree's per-point values change a blow",
           "[HitMods][ActorCombatValues][TES5DamageFormula]")
 {
   ModsPair t(GetPartOne());
-  ModsPair::Wear(*t.attacker, { ModsWorn(kModsIronDagger) });
-  auto blow = ModsPair::Hit(kModsIronDagger);
+  ModsPair::Wear(*t.attacker, { ModsWorn(kModsIronSword) });
+  auto blow = ModsPair::Hit(kModsIronSword);
   const float plain = t.Blow(blow);
 
   // One-Handed, ten points of 5: OneHandedMod 50, the hidden skill boost
-  // perk's half again.
+  // perk's half again, on a sword.
   t.attacker->SetGamemodeValueAdds(
     ActorCombatValues::AddsFromNames({ { "OneHandedMod", 50 } }));
   REQUIRE(t.Blow(blow) == Catch::Approx(plain * 1.5f));
   t.attacker->SetGamemodeValueAdds({});
 
+  // Skyrim.esm's skill boost entry names no dagger (as the Fortify
+  // One-Handed potion's, ActorCombatValuesTest), so a dagger gains nothing,
+  // as in the game. Measured on this pull request's first build.
+  ModsPair::Wear(*t.attacker, { ModsWorn(kModsIronDagger) });
+  const auto stab = ModsPair::Hit(kModsIronDagger);
+  const float plainStab = t.Blow(stab);
+  t.attacker->SetGamemodeValueAdds(
+    ActorCombatValues::AddsFromNames({ { "OneHandedMod", 50 } }));
+  REQUIRE(t.Blow(stab) == Catch::Approx(plainStab));
+  t.attacker->SetGamemodeValueAdds({});
+
   // Block: more of a blocked blow is taken.
+  ModsPair::Wear(*t.attacker, { ModsWorn(kModsIronSword) });
   blow.isHitBlocked = true;
   const float blocked = t.Blow(blow);
   t.target->SetGamemodeValueAdds(
