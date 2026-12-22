@@ -2606,12 +2606,16 @@ TEST_CASE("A spell a script casts from a body hurts those around it and not "
   SpellFight fight(SimulacrumScripts());
   auto& body = *fight.bandit;
   auto& beside = fight.AddBandit(0xff000010);
+  // The bandit is drawn from a leveled list, and one of its draws has 35
+  // health, which this spell kills outright: a dead body fights nobody.
+  beside.SetNpcCombatStats(nlohmann::json{ { "health", 100 } });
   auto& away = fight.AddBandit(0xff000011);
   away.SetPos({ 1000.f, 0.f, 0.f });
   body.Kill(fight.caster);
 
   ScriptedCast::Cast(*fight.caster, body, kFireball);
   REQUIRE(beside.GetActorValues().healthPercentage < 1.f);
+  REQUIRE_FALSE(beside.IsDead());
   REQUIRE(beside.GetServerCombatTarget() == fight.caster->GetFormId());
   REQUIRE(away.GetActorValues().healthPercentage == 1.f);
   REQUIRE(fight.caster->GetActorValues().healthPercentage == 1.f);
