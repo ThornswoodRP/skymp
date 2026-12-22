@@ -45,6 +45,13 @@ export class ArrowLandedService extends ClientListener {
             return logTrace(this, "Took away another person's landed arrow", shooterId.toString(16));
         }
 
+        // Thornswood #8569. A spell's arrow-type projectile has no ammo
+        // behind it, so there is no item for the server to put down:
+        // taking it away above is all there is to do.
+        if (!e.ammo) {
+            return logTrace(this, "Took away my spell's landed projectile");
+        }
+
         this.controller.emitter.emit("sendMessage", {
             message: {
                 t: MsgType.ArrowLanded,

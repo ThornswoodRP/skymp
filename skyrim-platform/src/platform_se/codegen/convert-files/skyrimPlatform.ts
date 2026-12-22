@@ -462,11 +462,12 @@ export interface PlayerBowShotEvent {
 
 // Thornswood #8993. An arrow came to rest in the world: stuck in the ground
 // or in something that is not a body. Its position, and how it is turned in
-// degrees. The projectile is the game's own drawn arrow.
+// degrees. The projectile is the game's own drawn arrow. Ammo is undefined
+// for an arrow-type projectile a spell fired (Thornswood #8569).
 export interface ArrowLandedEvent {
   projectile: ObjectReference | undefined
   shooter: Actor | undefined
-  ammo: Ammo
+  ammo: Ammo | undefined
   stuckIn: ObjectReference | undefined
   x: number
   y: number
