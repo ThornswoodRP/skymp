@@ -1214,7 +1214,13 @@ void Quests::SaveScriptsIfChanged(IGameObject* object)
   if (!quest) {
     return;
   }
-  if (!quest->lastSaved || *quest->lastSaved != quest->GetState()) {
+  // One never saved is as its record makes it, so it is saved only once it
+  // differs from that. StartQuests makes an object for every quest in the
+  // plugins, and saving those that never ran would write them all at every
+  // stop, and keep a quest that starts with the game but could not start
+  // from being tried again after the restart.
+  const auto now = quest->GetState();
+  if (quest->lastSaved ? *quest->lastSaved != now : now != QuestState()) {
     Save(*quest);
   }
 }

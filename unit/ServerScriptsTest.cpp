@@ -710,6 +710,29 @@ TEST_CASE("A quest's state on the server survives a restart",
     StopWorld(*server.partOne);
   }
 
+  // The stop saved the quests that ran, and none that is still as its
+  // record makes it: each quest in the plugins has an object by now
+  // (Thornswood #8402).
+  {
+    size_t ran = 0;
+    std::vector<std::string> untouched;
+    FileDatabase(folder.root.string(), spdlog::default_logger())
+      .Iterate(
+        [&](const MpChangeForm& saved) {
+          if (!saved.quest) {
+            return;
+          }
+          if (*saved.quest == QuestState()) {
+            untouched.push_back(saved.formDesc.ToString());
+          } else {
+            ++ran;
+          }
+        },
+        std::nullopt);
+    REQUIRE(ran > 0);
+    REQUIRE(untouched == std::vector<std::string>());
+  }
+
   // A quest that starts with the game and was stopped stays stopped, with
   // the stages it had done.
   {
@@ -934,7 +957,10 @@ TEST_CASE("A script's variables and its single update survive a restart, "
 
     auto& critters =
       server.World().GetFormAt<MpObjectReference>(kCritterSpawner);
-    auto& visitor = server.AddPerson(critters, 0xff000001);
+    // The quests that started made references of their own, from ff000000
+    // up, so the visitor takes the next free id.
+    auto& visitor =
+      server.AddPerson(critters, server.World().GenerateFormId());
     MpObjectReference::Subscribe(&critters, &visitor);
     REQUIRE(ReportsBy(server, "ref init", isRef) == 0);
     VarValue visitorValue(visitor.ToGameObject());
