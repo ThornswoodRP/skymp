@@ -184,6 +184,10 @@ struct MpActor::Impl
 
   // THORNSWOOD PATCH (Thornswood #8416). See MpActor::SetGamemodeValueAdds.
   std::map<espm::ActorValue, float> gamemodeValueAdds;
+
+  // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
+  std::map<std::string, float> gamemodeHitMods;
+  std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
 };
 
 namespace {
@@ -1876,6 +1880,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // Thornswood #8416. So do the gamemode's additions: it writes them again
   // for the character it puts in the world.
   pImpl->gamemodeValueAdds.clear();
+  // Thornswood #9823. And what its perks do to a hit, the same way.
+  pImpl->gamemodeHitMods.clear();
+  pImpl->lastBlockedHitAt.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -4395,6 +4402,28 @@ void MpActor::SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds)
 const std::map<espm::ActorValue, float>& MpActor::GetGamemodeValueAdds() const
 {
   return pImpl->gamemodeValueAdds;
+}
+
+void MpActor::SetGamemodeHitMods(std::map<std::string, float> mods)
+{
+  pImpl->gamemodeHitMods = std::move(mods);
+}
+
+const std::map<std::string, float>& MpActor::GetGamemodeHitMods() const
+{
+  return pImpl->gamemodeHitMods;
+}
+
+void MpActor::SetLastBlockedHitAt(
+  std::optional<std::chrono::system_clock::time_point> at)
+{
+  pImpl->lastBlockedHitAt = at;
+}
+
+std::optional<std::chrono::system_clock::time_point>
+MpActor::GetLastBlockedHitAt() const
+{
+  return pImpl->lastBlockedHitAt;
 }
 
 float MpActor::GetHeldValueDelta(espm::ActorValue av) const

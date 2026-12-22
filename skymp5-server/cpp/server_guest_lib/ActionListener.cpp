@@ -2737,6 +2737,13 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     targetActor.RecordServerCombatTarget(aggressor->GetFormId());
   }
   aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime, hand);
+  // THORNSWOOD PATCH (Thornswood #9823): Riposte. This blow was the
+  // aggressor's next one, so a block before it counts for no other; and a
+  // hit the target blocked starts the target's own (HitMods.h).
+  aggressor->SetLastBlockedHitAt(std::nullopt);
+  if (hitData.isHitBlocked) {
+    targetActor.SetLastBlockedHitAt(partOne.worldState.GetTimerNow());
+  }
 
   // Thornswood #8615 and #8619: testers reported a draugr that took about
   // twenty greatsword swings, and one already nearly dead when first met,

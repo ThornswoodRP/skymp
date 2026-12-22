@@ -2,6 +2,7 @@
 
 #include "ActorCombatValues.h"
 #include "HitData.h"
+#include "HitMods.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
 #include "SpellCastData.h"
@@ -9,6 +10,7 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fmt/format.h>
 #include <optional>
@@ -457,6 +459,9 @@ private:
   [[nodiscard]] float CalcArmorDamagePenalty() const;
   [[nodiscard]] float CalcPercentBlocked() const;
   [[nodiscard]] float CalcDifficultyMult() const;
+  // THORNSWOOD PATCH (Thornswood #9823). See HitMods.h.
+  [[nodiscard]] float CalcAfterBlockMult() const;
+  [[nodiscard]] float CalcHeavySetIncomingMult() const;
 };
 
 TES5DamageFormulaImpl::TES5DamageFormulaImpl(const MpActor& aggressor_,
@@ -641,6 +646,8 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
         break;
       case AnimType::OneHandDagger:
         mult = Setting("fCombatSneak1HDaggerMult", 3.f);
+        // THORNSWOOD PATCH (Thornswood #9823): Assassin. See HitMods.h.
+        mult *= HitMods::Of(aggressor, HitMods::kDaggerSneakAttackMult, 1.f);
         break;
       case AnimType::OneHandAxe:
         mult = Setting("fCombatSneak1HAxeMult", 3.f);
@@ -665,6 +672,8 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
         break;
     }
   }
+  // THORNSWOOD PATCH (Thornswood #9823): Backstab's points. See HitMods.h.
+  mult *= HitMods::Of(aggressor, HitMods::kSneakAttackMult, 1.f);
   return PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModSneakAttackMult, aggressor, BlowTabs(),
     mult) * (espmProvider->GetCombatRuleOverrides().sneakAttack / 100.f);
@@ -740,6 +749,12 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
 // the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcPercentBlocked() const
 {
+  // THORNSWOOD PATCH (Thornswood #9823): Shield Wall. A blocked arrow or bolt
+  // lands nothing, with a shield or without. See HitMods.h.
+  if (HitMods::Of(target, HitMods::kBlockStopsShots, 0.f) > 0.f &&
+      ActorCombatValues::IsBowOrCrossbowShot(*espmProvider, hitData)) {
+    return 1.f;
+  }
   const float block = ActorCombatValues::Get(target, espm::ActorValue::Block);
   const float least = Setting("fArmorRatingBase", 1.f);
   const float k =
@@ -778,6 +793,60 @@ float TES5DamageFormulaImpl::CalcPercentBlocked() const
   return std::min(blocked, Setting("fPlayerMaxResistance", 85.f) * 0.01f);
 }
 
+// THORNSWOOD PATCH (Thornswood #9823): Riposte. The attacker's first blow
+// within afterBlockSeconds of a hit it blocked (ActionListener::OnHit keeps
+// when, and lets it go at the attacker's next blow). See HitMods.h.
+float TES5DamageFormulaImpl::CalcAfterBlockMult() const
+{
+  const float mult = HitMods::Of(aggressor, HitMods::kAfterBlockMult, 1.f);
+  const float seconds =
+    HitMods::Of(aggressor, HitMods::kAfterBlockSeconds, 0.f);
+  const auto at = aggressor.GetLastBlockedHitAt();
+  if (mult == 1.f || !(seconds > 0.f) || !at || !espmProvider) {
+    return 1.f;
+  }
+  const auto since = espmProvider->GetTimerNow() - *at;
+  return since >= std::chrono::system_clock::duration::zero() &&
+      since <= std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                 std::chrono::duration<float>(seconds))
+    ? mult
+    : 1.f;
+}
+
+// THORNSWOOD PATCH (Thornswood #9823): Juggernaut. The target wears a
+// cuirass (BOD2 body, 0x4) and every armour piece it wears is heavy; clothing
+// is not armour and does not count either way. See HitMods.h.
+float TES5DamageFormulaImpl::CalcHeavySetIncomingMult() const
+{
+  const float mult = HitMods::Of(target, HitMods::kHeavySetIncomingMult, 1.f);
+  if (mult == 1.f || !espmProvider) {
+    return 1.f;
+  }
+  constexpr uint32_t kBodyFlag = 0x4;
+  bool cuirass = false;
+  for (const auto& entry : target.GetEquipment().inv.entries) {
+    if (entry.GetWorn() == Inventory::Worn::None ||
+        espm::GetRecordType(entry.baseId, espmProvider) !=
+          espm::ARMO::kType) {
+      continue;
+    }
+    const auto armorData =
+      espm::GetData<espm::ARMO>(entry.baseId, espmProvider);
+    if (ThornswoodIsClothing(armorData)) {
+      continue;
+    }
+    const auto& body = armorData.bod2.present ? armorData.bod2 : armorData.bodt;
+    if (body.skill == 2) {
+      continue;
+    }
+    if (body.skill != 1) {
+      return 1.f;
+    }
+    cuirass = cuirass || (body.bodyPartFlags & kBodyFlag) != 0;
+  }
+  return cuirass ? mult : 1.f;
+}
+
 // Thornswood #9063 (upstream skymp #461). See the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcDifficultyMult() const
 {
@@ -812,6 +881,9 @@ float TES5DamageFormulaImpl::CalculateDamage() const
     damage);
   damage *= CalcSneakMult();
   damage *= CalcAttackerMult();
+  // THORNSWOOD PATCH (Thornswood #9823): Riposte and Juggernaut.
+  damage *= CalcAfterBlockMult();
+  damage *= CalcHeavySetIncomingMult();
 
   // What lands: through the armour and the block, at the difficulty.
   damage *= CalcArmorDamagePenalty();
