@@ -94,7 +94,13 @@ export declare function setExperimentalRoomCamera(sessionId: string, action: "be
 export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
   baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
 
-export declare function setCharacterPortraitCamera(angle: number | null): "live" | "pending" | "closed" | "unavailable"
+/** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
+ * With the middle, width and height of a hole in the page, in shares of the screen and y from the top,
+ * the camera moves until the character fills it (Thornswood #9329). */
+export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number): "live" | "pending" | "closed" | "unavailable"
+/** Writes the character in that hole to Data/Platform/thornswood-portrait-<profile>.jpg with the next frame,
+ * without the page over it. False, and nothing is written, until they fill the hole. Call in update. */
+export declare function saveCharacterPortrait(profile: number): boolean
 /** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
  * the day of the week from them (whole days modulo 7, Sundas first) and writes the
  * GameDaysPassed global from them every frame, so a write of that global alone is lost.
