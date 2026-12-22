@@ -1,5 +1,5 @@
 import { Game, Utility, printConsole, createText, setTextSize } from "skyrimPlatform";
-import { getScreenResolution } from "../../view/formView";
+import { getScreenResolution } from "../../view/screenResolution";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { Mod } from "../messages_http/serverManifest";
 import { logTrace } from "../../logging";
