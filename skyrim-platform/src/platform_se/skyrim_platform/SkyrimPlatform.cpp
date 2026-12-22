@@ -3,6 +3,7 @@
 #include "CallNativeApi.h" // CallNativeApi::NativeCallRequirements
 #include "CalendarApi.h"
 #include "CameraApi.h"
+#include "CompassDotsApi.h"
 #include "ConsoleApi.h" // CommonExecutionListener
 #include "ConstEnumApi.h"
 #include "DevApi.h"
@@ -388,6 +389,7 @@ private:
       CraftingEditorApi::Register(env, e);
       DungeonGeometryApi::Register(env, e);
       MapCenterApi::Register(env, e);
+      CompassDotsApi::Register(env, e);
       BookTextApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);

@@ -83,6 +83,9 @@ export declare function loadGame(pos: number[], angle: number[], worldOrCell: nu
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
 /** Pan the active native map in its own worldspace; never changes the shown world. */
 export declare function centerWorldMap(worldId: number, x: number, y: number): "centered" | "pending" | "other-world" | "unavailable"
+/** Dots on the game's own compass, one for each place in the world (x and y), until the next call (Thornswood #9816).
+ * A dot turns with the view and is hidden past either end of the bar. color is 0xRRGGBB. An empty list takes them off. */
+export declare function setCompassDots(dots: { x: number, y: number, color: number }[]): void
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
@@ -142,6 +145,7 @@ export interface Win32 {
   loadUrl(url: string): void
   exitProcess(): void
   foregroundWindow(): ForegroundWindow | null
+  flashWindow(): boolean
 }
 export declare let win32: Win32
 
