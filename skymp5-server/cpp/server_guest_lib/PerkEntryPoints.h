@@ -167,4 +167,10 @@ bool LandingConditionsHold(
 // Nothing for an actor whose record does not read.
 std::optional<uint32_t> LevelOf(const MpActor& actor);
 
+// THORNSWOOD (Thornswood #9919). The same answers the conditions above give,
+// for the functions of scripts: HasKeyword as the actor's race and record
+// say, and IsCommandedActor, a creature somebody summoned.
+bool HasKeyword(const MpActor& actor, uint32_t keywordId);
+bool IsCommanded(const MpActor& actor);
+
 }

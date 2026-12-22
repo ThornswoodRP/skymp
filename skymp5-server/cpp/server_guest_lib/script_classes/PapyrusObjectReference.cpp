@@ -490,14 +490,22 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   std::unique_ptr<MpObjectReference> newRefr;
 
   const bool placesActor = akFormToPlace.rec->GetType() == "NPC_";
+  const auto selfActor = selfRefr->AsActor();
+  // Thornswood #9920: everybody's base is the same record, so placing it at
+  // a person copies that person.
+  constexpr uint32_t kPersonBase = 0x7;
+  const bool copiesPerson = placesActor && baseId <= kPersonBase &&
+    selfActor && selfActor->IsCreatedAsPlayer();
   if (placesActor) {
-    auto actor = new MpActor(locationalData, callbacks, baseId);
+    auto actor = new MpActor(locationalData, callbacks,
+                             copiesPerson ? MpActor::kPersonCopyBase : baseId);
     newRefr.reset(actor);
     actor->SetSpawnPoint(locationalData);
     // Thornswood #9889: a copy of a leveled NPC is the NPC it became, not a
     // new draw from its list.
-    if (const auto selfActor = selfRefr->AsActor();
-        selfActor && selfActor->GetBaseId() == baseId) {
+    if (copiesPerson) {
+      actor->CopyPerson(*selfActor);
+    } else if (selfActor && selfActor->GetBaseId() == baseId) {
       actor->SetTemplateChain(selfActor->GetTemplateChain());
     }
   } else {
@@ -547,14 +555,19 @@ VarValue PapyrusObjectReference::PlaceActorAtMe(
   constexpr uint32_t kPersonBase = 0x7;
   const auto base = GetRecordPtr(arguments[0]);
   const uint32_t baseId = base.rec ? base.ToGlobalId(base.rec->GetId()) : 0;
-  if (!base.rec || base.rec->GetType() != "NPC_" || baseId <= kPersonBase) {
-    const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  const auto selfActor = selfRefr ? selfRefr->AsActor() : nullptr;
+  const bool isNpc = base.rec && base.rec->GetType() == "NPC_";
+  // The base everybody shares says who to copy only when it is placed at
+  // them, as Odin's Simulacrum does (Thornswood #9920).
+  if (!isNpc ||
+      (baseId <= kPersonBase &&
+       !(selfActor && selfActor->IsCreatedAsPlayer()))) {
     spdlog::warn("PapyrusObjectReference::PlaceActorAtMe - placed nothing at "
                  "{:#x}: {:#x} is {}",
                  selfRefr ? selfRefr->GetFormId() : 0, baseId,
-                 base.rec && baseId && baseId <= kPersonBase
-                   ? "a person, and the server makes no copy of one"
-                   : "no NPC");
+                 isNpc ? "a person's base, and nobody is there to copy"
+                       : "no NPC");
     return VarValue::None();
   }
   return PlaceAtMe(
@@ -1181,6 +1194,31 @@ VarValue PapyrusObjectReference::GetTotalItemWeight(
   return VarValue(selfRefr->GetTotalItemWeight());
 }
 
+VarValue PapyrusObjectReference::GetCurrentScene(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  // The server plays no scenes, so nothing is ever in one.
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::Say(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 3) {
+    throw std::runtime_error("Say requires 3 arguments");
+  }
+  if (const auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    for (auto listener : selfRefr->GetActorListeners()) {
+      SpSnippet(GetName(), "Say",
+                SpSnippetFunctionGen::SerializeArguments(
+                  arguments, selfRefr->GetParent(), listener),
+                selfRefr->GetFormId())
+        .Execute(listener, SpSnippetMode::kNoReturnResult);
+    }
+  }
+  return VarValue::None();
+}
+
 void PapyrusObjectReference::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
@@ -1241,6 +1279,8 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "IsContainerEmpty", &PapyrusObjectReference::IsContainerEmpty);
   AddMethod(vm, "SetDisplayName", &PapyrusObjectReference::SetDisplayName);
   AddMethod(vm, "GetDistance", &PapyrusObjectReference::GetDistance);
+  AddMethod(vm, "GetCurrentScene", &PapyrusObjectReference::GetCurrentScene);
+  AddMethod(vm, "Say", &PapyrusObjectReference::Say);
   AddMethod(vm, "GetTotalItemWeight",
             &PapyrusObjectReference::GetTotalItemWeight);
   AddMethod(vm, "DamageObject", &PapyrusObjectReference::DamageObject);

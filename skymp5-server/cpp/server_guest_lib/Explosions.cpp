@@ -94,6 +94,13 @@ void TellClients(MpObjectReference& at, uint32_t explosionId)
 }
 }
 
+void Explosions::Show(MpObjectReference& at, uint32_t explosionId)
+{
+  if (at.GetParent()) {
+    TellClients(at, explosionId);
+  }
+}
+
 size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
                             uint32_t causeActorId, bool tellClients)
 {

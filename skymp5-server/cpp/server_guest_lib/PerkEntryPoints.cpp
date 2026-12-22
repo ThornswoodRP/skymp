@@ -539,6 +539,16 @@ bool LandingConditionsHold(
   return answer.holds == Holds::kYes;
 }
 
+bool HasKeyword(const MpActor& actor, uint32_t keywordId)
+{
+  return Contains(ActorKeywords(actor), keywordId);
+}
+
+bool IsCommanded(const MpActor& actor)
+{
+  return IsSummon(actor);
+}
+
 std::optional<uint32_t> LevelOf(const MpActor& actor)
 {
   // A person stays at the level the starting save has, 1: the client turns

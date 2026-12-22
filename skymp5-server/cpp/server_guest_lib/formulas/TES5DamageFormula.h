@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IDamageFormula.h"
+#include "libespm/ActorValue.h"
 
 class WorldState;
 namespace espm {
@@ -28,4 +29,9 @@ public:
   // duration. 0 for a spell that does no damage.
   static float GetBaseSpellDamage(WorldState& worldState,
                                   const espm::LookupResult& spell);
+
+  // The share of a harmful effect the target's magic resistance and the
+  // value that resists the effect let through.
+  static float ResistanceMult(const MpActor& target,
+                              espm::ActorValue resistValue);
 };

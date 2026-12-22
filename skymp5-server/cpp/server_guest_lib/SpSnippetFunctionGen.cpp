@@ -48,6 +48,12 @@ SpSnippetFunctionGen::SerializeArguments(
   for (auto& arg : arguments) {
     switch (arg.GetType()) {
       case VarValue::kType_Object: {
+        // THORNSWOOD (Thornswood #9919). None is no object on the client
+        // too, not a form with no id and no class.
+        if (!static_cast<IGameObject*>(arg)) {
+          result.push_back(std::nullopt);
+          break;
+        }
         auto formId = GetFormId(arg);
 
         // Player character is always 0x14 on client, but 0xff000000+ in our

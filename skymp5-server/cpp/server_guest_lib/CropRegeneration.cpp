@@ -8,11 +8,7 @@ namespace {
 
 BaseActorValues GetValues(MpActor* actor)
 {
-  uint32_t baseId = actor->GetBaseId();
-  uint32_t raceId = actor->GetRaceId();
-  auto worldState = actor->GetParent();
-  return GetBaseActorValues(worldState, baseId, raceId,
-                            actor->GetTemplateChain());
+  return actor->GetRecordValues();
 }
 
 float PlayerRelative(MpActor* actor, espm::ActorValue av)

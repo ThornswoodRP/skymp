@@ -424,10 +424,19 @@ float WorldState::GetGameSetting(std::string_view editorId,
         continue;
       }
       const char* name = setting->GetEditorId(cache);
-      if (!name || (name[0] != 'f' && name[0] != 'F')) {
+      if (!name) {
         continue;
       }
-      settings.emplace(lower(name), setting->GetData(cache).value);
+      const float value = setting->GetData(cache).value;
+      if (name[0] == 'f' || name[0] == 'F') {
+        settings.emplace(lower(name), value);
+      } else if (name[0] == 'i' || name[0] == 'I') {
+        // THORNSWOOD (Thornswood #9919). A whole number (the levels a soul's
+        // size starts at) is written as one.
+        int32_t whole = 0;
+        std::memcpy(&whole, &value, sizeof(whole));
+        settings.emplace(lower(name), static_cast<float>(whole));
+      }
     }
     pImpl->floatGameSettings = std::move(settings);
   }

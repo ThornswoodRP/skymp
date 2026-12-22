@@ -117,6 +117,9 @@ public:
     // Thornswood #9889: what carries the effect to its target (DATA at
     // 0x48), by the plugin's own form id, or 0.
     uint32_t projectile = 0;
+    // Thornswood #9919: what goes off where it lands (DATA at 0x4C), the
+    // same way.
+    uint32_t explosion = 0;
     // THORNSWOOD (Thornswood #9889). The effect's own conditions, asked of
     // whoever it lands on besides those its spell lists beside it. False in
     // validConditions: one of them is too short to read.

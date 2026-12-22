@@ -33,6 +33,10 @@ MGEF::Data MGEF::GetData(
           std::memcpy(&result.projectile, data + 0x48,
                       sizeof(result.projectile));
         }
+        if (size >= 0x50) {
+          std::memcpy(&result.explosion, data + 0x4C,
+                      sizeof(result.explosion));
+        }
         if (size >= 0x8C) {
           std::memcpy(&result.perkToApply, data + 0x88,
                       sizeof(result.perkToApply));

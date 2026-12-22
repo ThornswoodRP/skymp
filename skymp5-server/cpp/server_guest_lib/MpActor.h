@@ -100,6 +100,10 @@ public:
                             float speed);
   void StopServerMovement();
   UpdateMovementMessage GetServerMovementMessage() const;
+  // Thornswood #9920. Who this actor is in a fight with: the one it last
+  // fought or was struck by, for 30 seconds. A person has one as an NPC does;
+  // only an NPC the server runs acts on it (GetServerCombatTarget).
+  uint32_t GetFightTarget() const;
   uint32_t GetServerCombatTarget() const;
   void RecordServerCombatTarget(uint32_t targetId);
   // Thornswood #6720. Draws a server NPC's weapon in every game, ahead of
@@ -174,6 +178,16 @@ public:
   // of that base became, for a copy of it. Before the actor joins a world:
   // what it wears and its values are read through the chain as it joins.
   void SetTemplateChain(const std::vector<FormDesc>& templateChain);
+  // THORNSWOOD (Thornswood #9920). Makes this actor a copy of a person: their
+  // face, name and what they wear, which nobody can take off it. Its own base
+  // is an NPC's (kPersonCopyBase), since the person's says it is somebody's
+  // character, and its values are a person's. Before the actor joins a world.
+  void CopyPerson(const MpActor& person);
+  // The form id of the person this actor is a copy of, or 0.
+  uint32_t GetCopiedPerson() const;
+  // Skyrim.esm DB02PlayerFriend: a person of the starting skills who wears,
+  // carries and does nothing of their own.
+  static constexpr uint32_t kPersonCopyBase = 0x2001f;
   bool IsCreatedAsPlayer() const;
   const ActorValues& GetActorValues() const;
   const ActiveMagicEffectsMap& GetActiveMagicEffects() const;
@@ -226,6 +240,13 @@ public:
     uint32_t spellId, float durationMult,
     std::chrono::system_clock::time_point flightEnds,
     std::chrono::system_clock::time_point now);
+  // THORNSWOOD (Thornswood #9919). A stream (a concentration spell) lands on
+  // whoever it hits for as long as the hand that casts it holds it, and for
+  // as long again as its projectile flies.
+  void BeginSpellStream(size_t hand, uint32_t spellId, float durationMult,
+                        std::chrono::milliseconds flight);
+  void EndSpellStream(size_t hand,
+                             std::chrono::system_clock::time_point now);
   [[nodiscard]] std::optional<float> TakeSpellLanding(
     uint32_t spellId, uint32_t targetId,
     std::chrono::system_clock::time_point now);
@@ -404,13 +425,17 @@ public:
   void SetIsDead(bool isDead);
 
   void RestoreActorValue(espm::ActorValue av, float value);
-  void DamageActorValue(espm::ActorValue av, float value);
+  // aggressor: whose doing it is, who a death by it is put down to.
+  void DamageActorValue(espm::ActorValue av, float value,
+                        MpActor* aggressor = nullptr);
   void SetActorValue(espm::ActorValue actorValue, float value);
 
   // TODO: only used in legacy MGEF implementation, remove when MGEF is
   // rewritten
   void SetActorValues(const ActorValues& actorValues);
 
+  // What this actor's records and race give it, before what staff set for it.
+  BaseActorValues GetRecordValues() const;
   BaseActorValues GetBaseValues();
   void RefreshPlayerBase();
   void RefreshPlayerBase(const BaseActorValues& base);
@@ -440,7 +465,7 @@ public:
   uint32_t GetBlockCount() const noexcept;
   void ApplyMagicEffect(espm::Effects::Effect& effect,
                         bool hasSweetpie = false,
-                        bool durationOverriden = false);
+                        bool durationOverriden = false, uint32_t causeId = 0);
   void ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
                          bool hasSweetpie = false,
                          bool durationOverriden = false);
@@ -464,6 +489,37 @@ public:
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
   float GetHeldValueDelta(espm::ActorValue av) const;
+
+  /*
+    THORNSWOOD (Thornswood #9919). Actor.ModActorValue: a script adds to a
+    value, and takes it off again when it is done (a frost spell's slow holds
+    -50 on SpeedMult for its seconds). The sum by value is kept here, in
+    memory like the effects whose scripts it comes from, and the server's own
+    reads count it: ActorCombatValues, GetMaximumValues, and an NPC's walk
+    and run. A person's own game moves them, so it is told the whole of it
+    each time it changes and when it makes their character ("valueMods"), and
+    puts the difference on them.
+  */
+  void ModActorValue(espm::ActorValue av, float delta);
+  // [[name, sum], ...] in ActorValue's order: Skyrim looks at SpeedMult again
+  // only when CarryWeight changes, so CarryWeight comes after it.
+  std::string GetValueModsDump() const;
+
+  // THORNSWOOD (Thornswood #9919). Actor.SetCriticalStage: how far the body
+  // has come apart (0 not at all, 1 and 2 to goo, 3 and 4 to ash, begun and
+  // done). Every game near shows it, and one that comes near later
+  // ("criticalStage"). It ends when the actor stands up again.
+  void SetCriticalStage(int stage);
+
+  // THORNSWOOD (Thornswood #9919). Actor.AttachAshPile: a pile (an activator
+  // record) where the dead actor lies, which stands for the body: a press on
+  // it is a press on the body (MpObjectReference::Activate), whose pack
+  // stays its own. One pile a death; it goes when the body does or stands up.
+  void AttachAshPile(uint32_t activatorId);
+  void RemoveAshPile();
+
+  // Actor.TrapSoul takes a soul once a death. False: it is gone already.
+  bool TakeSoul();
 
   bool GetConsoleCommandsAllowedFlag() const;
   void SetConsoleCommandsAllowedFlag(bool newValue);
@@ -575,9 +631,10 @@ private:
   // every second of that duration, as the game does, on the world's effect
   // timers. EndValuesOverTime ends the running ones: at death all but those
   // whose effect has the No Death Dispel flag, at a new change form all.
+  // causeId: whose doing it is, who a death by it is put down to, or 0.
   void StartValueOverTime(espm::ActorValue av, float perSecond,
                           bool detrimental, uint32_t seconds,
-                          bool noDeathDispel);
+                          bool noDeathDispel, uint32_t causeId = 0);
   void QueueValueOverTimeTick(uint64_t id);
   void TickValueOverTime(uint64_t id);
   void EndValuesOverTime(bool death);
@@ -603,6 +660,9 @@ private:
   // a listener's refusal keeps the actor alive at. The caller checks the
   // actor (and the killer) are still the same lives afterwards.
   std::optional<float> AskBeforeDeath(MpActor* killer);
+
+  // Thornswood #9919. See AttachAshPile.
+  MpObjectReference* FindAshPile() const;
   void SendPendingKillMove(MpActor& killer);
   void SendServerStateToObservers(const IMessageBase& message,
                                   bool reliable) const;
@@ -615,7 +675,8 @@ private:
 
   bool ReadBook(uint32_t baseId);
 
-  void ModifyActorValuePercentage(espm::ActorValue av, float percentageDelta);
+  void ModifyActorValuePercentage(espm::ActorValue av, float percentageDelta,
+                                  MpActor* aggressor = nullptr);
 
   void EnsureTemplateChainEvaluated(
     espm::Loader& loader,

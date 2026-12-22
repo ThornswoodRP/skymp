@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include "SpellLanding.h"
 #include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
 #include "AnimationSystem.h"
@@ -18,6 +19,7 @@
 #include "Overloaded.h"
 #include "PerkEntryPoints.h"
 #include "WorldState.h"
+#include "gamemode_events/EffectBanishEvent.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
 #include "gamemode_events/SpellCastEvent.h"
@@ -2392,19 +2394,13 @@ void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
     return;
   }
   auto& cache = world.GetEspmCache();
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
-    return;
-  }
-  const auto data = spell->GetData(cache);
-  const auto* settings = data.spellItem;
-  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
-      settings->castType != espm::SPEL::CastType::FireAndForget ||
-      settings->delivery != espm::SPEL::Delivery::Self) {
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType != espm::SPEL::CastType::FireAndForget ||
+      cast->delivery != espm::SPEL::Delivery::Self) {
     return;
   }
 
-  for (const auto& effect : data.effects) {
+  for (const auto& effect : cast->effects) {
     const auto* item = effect.effectItem;
     if (!item || !effect.validConditions ||
         !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
@@ -2414,12 +2410,29 @@ void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
     const auto duration = static_cast<uint32_t>(std::clamp(
       std::round(static_cast<double>(item->duration) * durationMult), 0.0,
       static_cast<double>(std::numeric_limits<uint32_t>::max())));
-    const espm::Effects::Effect applied{
-      lookup.ToGlobalId(effect.effectFormId), item->magnitude,
-      item->areaOfEffect, duration
-    };
+    // Thornswood #9919. A harmful effect with an area on a spell cast on
+    // oneself is for those around (Blizzard's slow): each of them is hit
+    // (StartLandedEffectScripts), and the caster is not.
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    if (item->areaOfEffect &&
+        espm::GetData<espm::MGEF>(effectId, &world)
+          .data.IsFlagSet(espm::MGEF::Flags::Hostile)) {
+      continue;
+    }
+    const espm::Effects::Effect applied{ effectId, item->magnitude,
+                                         item->areaOfEffect, duration };
     world.GetMagicEffectScripts().OnEffectApplied(caster, &caster, applied);
   }
+}
+
+// The effects the server starts the scripts of when their spell lands: those
+// that are nothing but a script and, since Thornswood #9919, a Soul Trap,
+// whose script takes the soul, and a Banish, whose script shows it.
+bool RunsScriptsWhenItLands(espm::MGEF::EffectType effectType)
+{
+  using EffectType = espm::MGEF::EffectType;
+  return effectType == EffectType::Script ||
+    effectType == EffectType::SoulTrap || effectType == EffectType::Banish;
 }
 
 // THORNSWOOD (Thornswood #9889). A spell cast at somebody else is kept until
@@ -2427,26 +2440,20 @@ void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
 // script of its own. It is in the air for as long as the slowest of its
 // effects' projectiles needs to fly its whole range.
 void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
-                       float durationMult)
+                       float durationMult, size_t hand)
 {
   auto& world = *caster.GetParent();
   auto& cache = world.GetEspmCache();
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType == espm::SPEL::CastType::ConstantEffect) {
     return;
   }
-  const auto data = spell->GetData(cache);
-  const auto* settings = data.spellItem;
-  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
-      settings->castType != espm::SPEL::CastType::FireAndForget ||
-      settings->delivery == espm::SPEL::Delivery::Self) {
-    return;
-  }
+  const bool onSelf = cast->delivery == espm::SPEL::Delivery::Self;
 
   const auto& browser = world.GetEspm().GetBrowser();
   bool startsScripts = false;
   float flightSeconds = 0.f;
-  for (const auto& effect : data.effects) {
+  for (const auto& effect : cast->effects) {
     const auto magicLookup =
       browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
     const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
@@ -2454,8 +2461,10 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
       continue;
     }
     const auto magicData = magic->GetData(cache);
+    // One cast on oneself reaches others only with an area (Blizzard).
     startsScripts = startsScripts ||
-      magicData.data.effectType == espm::MGEF::EffectType::Script;
+      (RunsScriptsWhenItLands(magicData.data.effectType) &&
+       (!onSelf || (effect.effectItem && effect.effectItem->areaOfEffect)));
     if (!magicData.projectile) {
       continue;
     }
@@ -2473,21 +2482,14 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     return;
   }
   const auto now = world.GetTimerNow();
-  caster.RecordSpellInFlight(
-    lookup.ToGlobalId(spell->GetId()), durationMult,
-    now +
-      std::chrono::milliseconds(static_cast<int64_t>(flightSeconds * 1000.f)),
-    now);
-}
-
-// Whether the effect is one the game holds to its target's level: above its
-// magnitude, it does nothing.
-bool IsHeldToLevel(espm::MGEF::EffectType effectType)
-{
-  using EffectType = espm::MGEF::EffectType;
-  return effectType == EffectType::Calm ||
-    effectType == EffectType::Demoralize || effectType == EffectType::Frenzy ||
-    effectType == EffectType::TurnUndead || effectType == EffectType::Rally;
+  const auto spellId = lookup.ToGlobalId(lookup.rec->GetId());
+  const std::chrono::milliseconds flight(
+    static_cast<int64_t>(flightSeconds * 1000.f));
+  if (cast->castType == espm::SPEL::CastType::Concentration) {
+    caster.BeginSpellStream(hand, spellId, durationMult, flight);
+  } else {
+    caster.RecordSpellInFlight(spellId, durationMult, now + flight, now);
+  }
 }
 
 // THORNSWOOD (Thornswood #9889). A spell that hit an actor starts the
@@ -2502,6 +2504,10 @@ bool IsHeldToLevel(espm::MGEF::EffectType effectType)
 // what an earlier one did (Simulacrum's asks for the keyword of the effect
 // that tried the level). An effect whose scripts call something the server
 // lacks does not start (MagicEffectScripts::CanRunWhole).
+//
+// THORNSWOOD (Thornswood #9919). The conditions also say what lands on the
+// dead: Odin's Accelerated Decay asks for a body. A Banish that lands on a
+// summoned creature is told to the gamemode, which sends it back.
 void StartLandedEffectScripts(MpActor& caster, MpActor& target,
                               uint32_t spellId,
                               const std::function<bool()>& bothStillHere)
@@ -2518,63 +2524,54 @@ void StartLandedEffectScripts(MpActor& caster, MpActor& target,
   const auto& browser = world.GetEspm().GetBrowser();
   auto& cache = world.GetEspmCache();
   const auto lookup = browser.LookupById(spellId);
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast) {
     return;
   }
+  const bool streamed =
+    cast->castType == espm::SPEL::CastType::Concentration;
 
   std::vector<uint32_t> landedKeywords;
-  for (const auto& effect : spell->GetData(cache).effects) {
+  for (const auto& effect : cast->effects) {
+    if (!SpellLanding::Lands(caster, target, lookup, effect,
+                             landedKeywords)) {
+      continue;
+    }
     const auto* item = effect.effectItem;
     const auto effectId = lookup.ToGlobalId(effect.effectFormId);
     const auto magicLookup = browser.LookupById(effectId);
-    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
-    if (!item || !magic) {
-      continue;
-    }
-    const auto magicData = magic->GetData(cache);
-    if (!effect.validConditions || !magicData.validConditions ||
-        !PerkEntryPoints::LandingConditionsHold(caster, target, lookup,
-                                                effectId, effect.conditions,
-                                                landedKeywords) ||
-        !PerkEntryPoints::LandingConditionsHold(
-          caster, target, magicLookup, effectId, magicData.conditions,
-          landedKeywords)) {
-      continue;
-    }
-    const auto effectType = magicData.data.effectType;
-    if (IsHeldToLevel(effectType)) {
-      const float magnitude = PerkEntryPoints::Apply(
-        PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
-        { PerkEntryPoints::Subject::Actor(caster),
-          PerkEntryPoints::Subject::Effect(effectId),
-          PerkEntryPoints::Subject::Actor(target) },
-        item->magnitude);
-      const auto level = PerkEntryPoints::LevelOf(target);
-      if (!level || static_cast<float>(*level) > magnitude) {
-        continue;
-      }
-    }
+    const auto magicData =
+      espm::Convert<espm::MGEF>(magicLookup.rec)->GetData(cache);
     const auto keywords = magicLookup.GetGlobalKeywordIds(cache);
     landedKeywords.insert(landedKeywords.end(), keywords.begin(),
                           keywords.end());
 
-    if (effectType != espm::MGEF::EffectType::Script ||
-        !world.GetMagicEffectScripts().CanRunWhole(effectId)) {
-      continue;
+    const auto effectType = magicData.data.effectType;
+    const bool banishes = effectType == espm::MGEF::EffectType::Banish;
+    if (!RunsScriptsWhenItLands(effectType) ||
+        (banishes && !PerkEntryPoints::IsCommanded(target))) {
+      continue; // Only what somebody summoned goes home.
     }
-    if (magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile)) {
+    if (magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile) &&
+        !target.IsDead()) {
       target.RecordServerCombatTarget(caster.GetFormId());
     }
-    const auto duration = static_cast<uint32_t>(std::clamp(
-      std::round(static_cast<double>(item->duration) * *durationMult), 0.0,
-      static_cast<double>(std::numeric_limits<uint32_t>::max())));
-    world.GetMagicEffectScripts().OnEffectApplied(
-      target, &caster,
-      { effectId, item->magnitude, item->areaOfEffect, duration });
-    // The script may have taken either out of the world.
-    if (!bothStillHere() || target.IsDead()) {
-      return;
+    if (world.GetMagicEffectScripts().CanRunWhole(effectId)) {
+      const auto duration = static_cast<uint32_t>(std::clamp(
+        std::round(static_cast<double>(item->duration) * *durationMult), 0.0,
+        static_cast<double>(std::numeric_limits<uint32_t>::max())));
+      world.GetMagicEffectScripts().OnEffectApplied(
+        target, &caster,
+        { effectId, item->magnitude, item->areaOfEffect, duration }, streamed);
+      // The script may have taken either out of the world.
+      if (!bothStillHere()) {
+        return;
+      }
+    }
+    if (banishes) {
+      EffectBanishEvent(target.GetFormId(), caster.GetFormId(), effectId)
+        .Fire(&world);
+      return; // Whoever listens sends it back.
     }
   }
 }
@@ -2688,6 +2685,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     if (ownHand) {
       caster->EndSelfHealing(spellCastData.castingSource, spellCastData.spell,
                              partOne.worldState.GetTimerNow());
+      caster->EndSpellStream(spellCastData.castingSource,
+                             partOne.worldState.GetTimerNow());
     }
     SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
     return;
@@ -2754,6 +2753,12 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   forwarded.data.durationMult = spellCastEvent.GetDurationMult();
   SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
 
+  if (ownHand) {
+    // What the hand streamed ends as it casts anew.
+    caster->EndSpellStream(spellCastData.castingSource,
+                           partOne.worldState.GetTimerNow());
+  }
+
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
     : equipment.rightSpell;
@@ -2762,8 +2767,14 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     StartBoundWeapon(*caster, spellCastData.castingSource, spell,
                      spellCastEvent.GetDurationMult());
     GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
+  }
+  // A staff's enchantment runs its scripts as a spell does.
+  if (staffCast ||
+      (ownHand && equipped == spellCastData.spell &&
+       caster->IsSpellLearned(spellCastData.spell))) {
     StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
-    KeepSpellInFlight(*caster, spell, spellCastEvent.GetDurationMult());
+    KeepSpellInFlight(*caster, spell, spellCastEvent.GetDurationMult(),
+                      spellCastData.castingSource);
   }
   // The current cast began on the client before its strain price was updated.
   const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
@@ -2866,10 +2877,8 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
                spellCastData.target, spellCastData.spell, damage,
                spellCastData.caster);
 
-  if (!targetActorPtr->IsDead()) {
-    StartLandedEffectScripts(*aggressor, *targetActorPtr, hitData.source,
-                             [&] { return lease.Current(); });
-  }
+  StartLandedEffectScripts(*aggressor, *targetActorPtr, hitData.source,
+                           [&] { return lease.Current(); });
 }
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,

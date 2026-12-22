@@ -678,6 +678,20 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
     }
   }
 
+  // THORNSWOOD (Thornswood #9919). A press on an ash pile is a press on the
+  // body it stands for.
+  if (const auto bodyId = nlohmann::json::parse(
+        GetDynamicFields().GetValueDump(kAshPileBodyProperty), nullptr, false);
+      bodyId.is_number_unsigned()) {
+    const auto body =
+      GetParent()->LookupFormById(bodyId.get<uint32_t>());
+    if (body && body->AsActor()) {
+      body->AsActor()->Activate(activationSource, defaultProcessingOnly,
+                                isSecondActivation);
+    }
+    return;
+  }
+
   if (auto worldState = activationSource.GetParent(); worldState->HasEspm()) {
     CheckInteractionAbility(activationSource);
 
@@ -1385,6 +1399,10 @@ void MpObjectReference::Delete()
                  "object, ignoring",
                  GetFormId());
     return;
+  }
+
+  if (const auto actor = AsActor()) {
+    actor->RemoveAshPile(); // Thornswood #9919
   }
 
   // THORNSWOOD (Thornswood #9567). A character deleted in the running world

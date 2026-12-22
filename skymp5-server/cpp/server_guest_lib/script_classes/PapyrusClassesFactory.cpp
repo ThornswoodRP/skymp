@@ -2,6 +2,7 @@
 
 #include "PapyrusActiveMagicEffect.h"
 #include "PapyrusActor.h"
+#include "PapyrusActorBase.h"
 #include "PapyrusAlias.h"
 #include "PapyrusBook.h"
 #include "PapyrusCell.h"
@@ -12,6 +13,7 @@
 #include "PapyrusFormList.h"
 #include "PapyrusGame.h"
 #include "PapyrusGlobalVariable.h"
+#include "PapyrusImageSpaceModifier.h"
 #include "PapyrusKeyword.h"
 #include "PapyrusLeveledActor.h"
 #include "PapyrusLeveledItem.h"
@@ -23,6 +25,7 @@
 #include "PapyrusQuest.h"
 #include "PapyrusSkymp.h"
 #include "PapyrusSound.h"
+#include "PapyrusSpell.h"
 #include "PapyrusUtility.h"
 #include "PapyrusVisualEffect.h"
 
@@ -62,6 +65,10 @@ PapyrusClassesFactory::CreateAndRegister(
   result.emplace_back(std::make_unique<PapyrusActiveMagicEffect>());
   // THORNSWOOD (Thornswood #8376)
   result.emplace_back(std::make_unique<PapyrusGlobalVariable>());
+  // THORNSWOOD (Thornswood #9919)
+  result.emplace_back(std::make_unique<PapyrusSpell>());
+  result.emplace_back(std::make_unique<PapyrusActorBase>());
+  result.emplace_back(std::make_unique<PapyrusImageSpaceModifier>());
 
   for (auto& papyrusClass : result) {
     papyrusClass->Register(vm, compatibilityPolicy);

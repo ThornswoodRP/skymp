@@ -1,6 +1,10 @@
 #include "PapyrusActor.h"
 
+#include "ActorCombatValues.h"
+#include "MagicEffectScripts.h"
 #include "MpActor.h"
+#include "PerkEntryPoints.h"
+#include "SoulTrap.h"
 #include "SpSnippetFunctionGen.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
@@ -21,6 +25,38 @@ espm::ActorValue ConvertToAV(CIString actorValueName)
   if (!actorValueName.compare("magicka")) {
     return espm::ActorValue::Magicka;
   }
+  return espm::ActorValue::None;
+}
+
+// THORNSWOOD (Thornswood #9919). A blow a script deals. A death by it is put
+// down to killer, and is asked about like any other (MpActor::AskBeforeDeath,
+// the gamemode's onDying). One magic effect is one blow: Destroy Living
+// damages past all health and then calls Kill, and somebody whose death was
+// refused at the first is not asked for again at the second.
+template <class Fn>
+void DealBlow(MpActor& target, ActiveMagicEffectGameObject* effect, Fn&& blow)
+{
+  if (target.IsDead() || (effect && effect->WasDeathRefused())) {
+    return;
+  }
+  const auto worldState = target.GetParent();
+  const auto held = worldState->LookupFormById(target.GetFormId());
+  blow();
+  if (effect && worldState->LookupFormById(held->GetFormId()) == held &&
+      !target.IsDead()) {
+    effect->SetDeathRefused();
+  }
+}
+
+// The value a script names, or None with a line in the log.
+espm::ActorValue NamedValue(const char* function, const VarValue& name)
+{
+  const auto text = static_cast<const char*>(name);
+  if (const auto av = ActorCombatValues::FromName(text ? text : "")) {
+    return *av;
+  }
+  spdlog::error("Actor.{} - no actor value is named '{}'", function,
+                text ? text : "");
   return espm::ActorValue::None;
 }
 }
@@ -116,7 +152,26 @@ VarValue PapyrusActor::DamageActorValue(VarValue self,
     ConvertToAV(static_cast<const char*>(arguments[0]));
   float modifier = static_cast<double>(arguments[1]);
   if (auto actor = GetFormPtr<MpActor>(self)) {
-    actor->DamageActorValue(attributeName, modifier);
+    // Thornswood #9919. Whose doing it is: the one who cast the magic effect
+    // whose script this is.
+    const auto effect = compatibilityPolicy && self.HasMetaStackId()
+      ? compatibilityPolicy->FindRunningEffect(self.GetMetaStackId())
+      : nullptr;
+    const auto casterForm = effect
+      ? actor->GetParent()->LookupFormById(effect->GetCasterId())
+      : nullptr;
+    const auto caster = casterForm ? casterForm->AsActor() : nullptr;
+    auto blow = [&] {
+      actor->DamageActorValue(attributeName, modifier, caster);
+    };
+    const bool kills = attributeName == espm::ActorValue::Health &&
+      std::abs(modifier) >= actor->GetChangeForm().actorValues.healthPercentage *
+          actor->GetMaximumValues().health;
+    if (kills) {
+      DealBlow(*actor, effect.get(), blow);
+    } else {
+      blow();
+    }
   }
   return VarValue();
 }
@@ -755,10 +810,24 @@ VarValue PapyrusActor::Kill(VarValue self,
                             const std::vector<VarValue>& arguments)
 {
   const auto actor = GetFormPtr<MpActor>(self);
-  if (actor && !actor->IsDead()) {
-    actor->Kill(arguments.empty() ? nullptr
-                                  : GetFormPtr<MpActor>(arguments[0]));
+  if (!actor) {
+    return VarValue::None();
   }
+  const auto killer =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  const auto effect = compatibilityPolicy && self.HasMetaStackId()
+    ? compatibilityPolicy->FindRunningEffect(self.GetMetaStackId())
+    : nullptr;
+  DealBlow(*actor, effect.get(), [&] {
+    if (actor->IsGhost()) {
+      actor->Kill(killer); // No blow reaches it, and Kill is none.
+      return;
+    }
+    auto values = actor->GetChangeForm().actorValues;
+    values.healthPercentage = 0.f;
+    actor->NetSetPercentages(
+      values, killer, std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  });
   return VarValue::None();
 }
 
@@ -791,12 +860,13 @@ VarValue PapyrusActor::SetPlayerTeammate(
 VarValue PapyrusActor::IsHostileToActor(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  // An actor the server runs is hostile to whoever it fights.
+  // An actor is hostile to whoever it is in a fight with, a person to
+  // whoever struck them among them (Thornswood #9920).
   const auto actor = GetFormPtr<MpActor>(self);
   const auto other =
     arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
   return VarValue(actor && other &&
-                  actor->GetServerCombatTarget() == other->GetFormId());
+                  actor->GetFightTarget() == other->GetFormId());
 }
 
 VarValue PapyrusActor::StartCombat(VarValue self,
@@ -819,6 +889,114 @@ VarValue PapyrusActor::IsInKillmove(VarValue self,
   return VarValue(false);
 }
 
+VarValue PapyrusActor::GetActorValue(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("Actor.GetActorValue requires one argument");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  if (!actor) {
+    return VarValue(0.f);
+  }
+  const auto av = NamedValue("GetActorValue", arguments[0]);
+  const auto& now = actor->GetChangeForm().actorValues;
+  switch (av) {
+    case espm::ActorValue::None:
+      return VarValue(0.f);
+    case espm::ActorValue::Health:
+      return VarValue(now.healthPercentage *
+                      actor->GetMaximumValues().health);
+    case espm::ActorValue::Magicka:
+      return VarValue(now.magickaPercentage *
+                      actor->GetMaximumValues().magicka);
+    case espm::ActorValue::Stamina:
+      return VarValue(now.staminaPercentage *
+                      actor->GetMaximumValues().stamina);
+    case espm::ActorValue::SpeedMult:
+      return VarValue(100.f + ActorCombatValues::Get(*actor, av));
+    default:
+      return VarValue(ActorCombatValues::Get(*actor, av));
+  }
+}
+
+VarValue PapyrusActor::ModActorValue(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("Actor.ModActorValue requires two arguments");
+  }
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    actor->ModActorValue(
+      NamedValue("ModActorValue", arguments[0]),
+      static_cast<float>(static_cast<double>(arguments[1].CastToFloat())));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::IsCommandedActor(VarValue self,
+                                        const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  return VarValue(actor && PerkEntryPoints::IsCommanded(*actor));
+}
+
+VarValue PapyrusActor::IsPlayerTeammate(VarValue self,
+                                        const std::vector<VarValue>& arguments)
+{
+  // Those that stand by somebody on the server are what they summoned
+  // (SetPlayerTeammate).
+  return IsCommandedActor(self, arguments);
+}
+
+VarValue PapyrusActor::IsInCombat(VarValue self,
+                                  const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  return VarValue(actor && actor->GetFightTarget() != 0);
+}
+
+VarValue PapyrusActor::SetCriticalStage(VarValue self,
+                                        const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("Actor.SetCriticalStage requires one argument");
+  }
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    actor->SetCriticalStage(static_cast<int>(arguments[0].CastToInt()));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::AttachAshPile(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  // DefaultAshPile1, which the game takes when a script names none.
+  constexpr uint32_t kDefaultAshPile = 0x1b;
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    const auto pile =
+      arguments.empty() ? espm::LookupResult() : GetRecordPtr(arguments[0]);
+    actor->AttachAshPile(pile.rec ? pile.ToGlobalId(pile.rec->GetId())
+                                  : kDefaultAshPile);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::TrapSoul(VarValue self,
+                                const std::vector<VarValue>& arguments)
+{
+  const auto trapper = GetFormPtr<MpActor>(self);
+  const auto victim =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  if (!trapper || !victim || !SoulTrap::Trap(*trapper, *victim)) {
+    return VarValue(false);
+  }
+  // The game's own words (its sSoulCaptured setting), which it shows itself.
+  SpSnippet("Debug", "Notification", { std::string("Soul captured!") })
+    .Execute(trapper, SpSnippetMode::kNoReturnResult);
+  return VarValue(true);
+}
+
 void PapyrusActor::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
@@ -831,6 +1009,32 @@ void PapyrusActor::Register(
   AddMethod(vm, "IsHostileToActor", &PapyrusActor::IsHostileToActor);
   AddMethod(vm, "StartCombat", &PapyrusActor::StartCombat);
   AddMethod(vm, "IsInKillmove", &PapyrusActor::IsInKillmove);
+  // Thornswood #9919. The game's scripts use either name of these.
+  AddMethod(vm, "GetActorValue", &PapyrusActor::GetActorValue);
+  AddMethod(vm, "GetAV", &PapyrusActor::GetActorValue);
+  AddMethod(vm, "ModActorValue", &PapyrusActor::ModActorValue);
+  AddMethod(vm, "ModAV", &PapyrusActor::ModActorValue);
+  AddMethod(vm, "SetAV", &PapyrusActor::SetActorValue);
+  AddMethod(vm, "DamageAV", &PapyrusActor::DamageActorValue);
+  AddMethod(vm, "RestoreAV", &PapyrusActor::RestoreActorValue);
+  AddMethod(vm, "IsCommandedActor", &PapyrusActor::IsCommandedActor);
+  AddMethod(vm, "IsPlayerTeammate", &PapyrusActor::IsPlayerTeammate);
+  AddMethod(vm, "IsInCombat", &PapyrusActor::IsInCombat);
+  AddMethod(vm, "SetCriticalStage", &PapyrusActor::SetCriticalStage);
+  AddMethod(vm, "AttachAshPile", &PapyrusActor::AttachAshPile);
+  AddMethod(vm, "TrapSoul", &PapyrusActor::TrapSoul);
+  // The stages SetCriticalStage takes, as Actor.psc numbers them.
+  int stage = 0;
+  for (const auto name :
+       { "get CritStage_None", "get CritStage_GooStart", "get CritStage_GooEnd",
+         "get CritStage_DisintegrateStart",
+         "get CritStage_DisintegrateEnd" }) {
+    vm.RegisterFunction(GetName(), name, FunctionType::Method,
+                        [stage](VarValue, const std::vector<VarValue>&) {
+                          return VarValue(stage);
+                        });
+    ++stage;
+  }
   AddMethod(vm, "IsWeaponDrawn", &PapyrusActor::IsWeaponDrawn);
   AddMethod(vm, "DrawWeapon", &PapyrusActor::DrawWeapon);
   AddMethod(vm, "UnequipAll", &PapyrusActor::UnequipAll);

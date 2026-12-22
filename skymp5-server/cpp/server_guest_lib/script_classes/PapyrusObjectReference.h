@@ -131,6 +131,12 @@ public:
                             const std::vector<VarValue>& arguments);
   VarValue Reset(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #9919). What a creature cries when a spell lands
+  // on it (sayOnHitByMagicEffectScript).
+  VarValue GetCurrentScene(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue Say(VarValue self, const std::vector<VarValue>& arguments);
+
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;
 };

@@ -37,6 +37,12 @@ public:
   float GetDuration() const noexcept { return duration; }
   bool IsFinished() const noexcept { return finished; }
 
+  // THORNSWOOD (Thornswood #9919). Its script took a life, by damage or by
+  // Kill, and the server refused the death (onDying). The effect is one
+  // blow, so what it does after that asks for no second death.
+  bool WasDeathRefused() const noexcept { return deathRefused; }
+  void SetDeathRefused() noexcept { deathRefused = true; }
+
 protected:
   const std::vector<std::shared_ptr<ActivePexInstance>>&
   ListActivePexInstances() const override;
@@ -51,6 +57,7 @@ private:
   const float magnitude;
   const float duration;
   bool finished = false;
+  bool deathRefused = false;
   std::optional<uint32_t> finishTimerId;
   std::vector<std::shared_ptr<ActivePexInstance>> scripts;
   std::string stringId;
@@ -65,8 +72,16 @@ public:
   // its magic effect has scripts, they start now with OnEffectStart and
   // finish with OnEffectFinish when the effect's duration has passed, or
   // right away for an effect with no duration.
+  //
+  // THORNSWOOD (Thornswood #9919). streamed: one more moment of a stream
+  // (Frostbite). The effect that stream already has on the target lasts its
+  // whole duration again from now, and no second one starts. An effect with
+  // the flag to dispel effects by its keywords ends every scripted effect
+  // on the target that shares one first, so two frost spells slow somebody
+  // once.
   void OnEffectApplied(MpActor& target, MpActor* caster,
-                       const espm::Effects::Effect& effect);
+                       const espm::Effects::Effect& effect,
+                       bool streamed = false);
 
   // Thornswood #9889. Whether the server has every function the effect's
   // scripts call. One it lacks is skipped with an error while the rest of
@@ -95,6 +110,8 @@ public:
   void UnregisterForUpdate(ActiveMagicEffectGameObject* effect);
 
 private:
+  void ArmFinish(const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
+                 uint32_t seconds);
   void SendEvent(const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
                  const char* eventName);
 

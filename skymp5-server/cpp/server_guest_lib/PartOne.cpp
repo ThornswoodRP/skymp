@@ -1190,8 +1190,11 @@ void PartOne::Init()
     }
     message.refrId = longFormId;
 
+    // Thornswood #9920: a copy of a person is drawn from the face it was
+    // given, as a person is, and a client told a base draws the base's.
     if (emitter->GetBaseId() != 0x00000000 &&
-        emitter->GetBaseId() != 0x00000007) {
+        emitter->GetBaseId() != 0x00000007 &&
+        !(emitterAsActor && emitterAsActor->GetCopiedPerson())) {
       message.baseId = emitter->GetBaseId();
     }
 

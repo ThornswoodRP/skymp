@@ -113,7 +113,8 @@ MagicEffectScripts::MagicEffectScripts(WorldState& worldState_)
 }
 
 void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
-                                         const espm::Effects::Effect& effect)
+                                         const espm::Effects::Effect& effect,
+                                         bool streamed)
 {
   if (!worldState.HasEspm()) {
     return;
@@ -132,9 +133,35 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
   }
 
   const uint32_t baseEffectId = lookup.ToGlobalId(lookup.rec->GetId());
+  const uint32_t casterId =
+    caster ? caster->GetFormId() : target.GetFormId();
+  const auto already = EffectsOn(target.GetFormId());
+  if (streamed && effect.duration > 0) {
+    for (const auto& held : already) {
+      if (held->GetBaseEffectId() == baseEffectId &&
+          held->GetCasterId() == casterId && held->finishTimerId) {
+        ArmFinish(held, effect.duration);
+        return;
+      }
+    }
+  }
+  if (const auto magic = espm::Convert<espm::MGEF>(lookup.rec);
+      magic->GetData(cache).data.IsFlagSet(espm::MGEF::Flags::DispelEffects)) {
+    const auto keywords = lookup.GetGlobalKeywordIds(cache);
+    for (const auto& held : already) {
+      const auto theirs =
+        br.LookupById(held->GetBaseEffectId()).GetGlobalKeywordIds(cache);
+      if (std::any_of(theirs.begin(), theirs.end(), [&](uint32_t id) {
+            return std::find(keywords.begin(), keywords.end(), id) !=
+              keywords.end();
+          })) {
+        Finish(held);
+      }
+    }
+  }
+
   auto activeEffect = std::make_shared<ActiveMagicEffectGameObject>(
-    target.GetFormId(), caster ? caster->GetFormId() : target.GetFormId(),
-    baseEffectId, effect);
+    target.GetFormId(), casterId, baseEffectId, effect);
 
   auto& vm = worldState.GetPapyrusVm();
   std::vector<VirtualMachine::ScriptInfo> infos;
@@ -176,10 +203,19 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
     return;
   }
 
+  ArmFinish(activeEffect, effect.duration);
+}
+
+void MagicEffectScripts::ArmFinish(
+  const std::shared_ptr<ActiveMagicEffectGameObject>& activeEffect,
+  uint32_t seconds)
+{
+  if (activeEffect->finishTimerId) {
+    worldState.RemoveEffectTimer(*activeEffect->finishTimerId);
+  }
   uint32_t timerId = 0;
   std::weak_ptr<ActiveMagicEffectGameObject> weak = activeEffect;
-  worldState
-    .SetEffectTimer(std::chrono::seconds(effect.duration), &timerId)
+  worldState.SetEffectTimer(std::chrono::seconds(seconds), &timerId)
     .Then([this, weak](const Viet::Void&) {
       if (auto activeEffect = weak.lock()) {
         activeEffect->finishTimerId.reset();
@@ -340,7 +376,15 @@ void MagicEffectScripts::SendEvent(
 {
   auto& target = worldState.LookupFormById(effect->GetTargetId());
   auto& caster = worldState.LookupFormById(effect->GetCasterId());
-  auto targetActor = target ? target->AsActor() : nullptr;
+  // THORNSWOOD (Thornswood #9919). Who the script takes for the person whose
+  // game it is (Game.GetPlayer, and whose screen it tints): the target when
+  // that is a person, or the person who cast it on a creature.
+  auto person = target ? target->AsActor() : nullptr;
+  if (const auto casterActor = caster ? caster->AsActor() : nullptr;
+      casterActor && casterActor->IsCreatedAsPlayer() &&
+      !(person && person->IsCreatedAsPlayer())) {
+    person = casterActor;
+  }
 
   std::vector<VarValue> args;
   if (strcmp(eventName, "OnUpdate") != 0) {
@@ -349,5 +393,5 @@ void MagicEffectScripts::SendEvent(
              caster ? VarValue(caster->ToGameObject()) : VarValue::None() };
   }
   worldState.SendScriptObjectEvent(effect, eventName, args, target.get(),
-                                   targetActor);
+                                   person);
 }
