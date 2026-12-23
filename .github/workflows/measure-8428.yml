@@ -1,0 +1,36 @@
+# Measures Thornswood #8428 and is never merged: why WerFault.exe sometimes
+# logs a crash and ends without writing the LocalDumps dump. One job repeats
+# the crash_reporting test's two crashes with a trace of process, file and
+# registry work, and keeps the trace of each miss and of the first passes.
+name: Measure 8428
+on:
+  push:
+    branches: [ claude/project-thread-o0usw5 ]
+permissions: {}
+jobs:
+  measure:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the test alone
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          mkdir out
+          cl /nologo /std:c++20 /EHsc /O2 /MD /DUNICODE /D_UNICODE /DCRASH_REPORT_WINDOW_SECONDS=10 /I skymp5-server\cpp\addon misc\tests\crash_reporting_test.cpp skymp5-server\cpp\addon\CrashReporting.cpp /Fo:out\ /Fe:out\crash-reporting-test.exe /link Advapi32.lib
+      - name: Repeat the crashes
+        shell: pwsh
+        run: ./misc/measure-8428.ps1
+      - name: Keep the traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: traces-8428
+          path: keep
+          if-no-files-found: ignore
+          retention-days: 7
