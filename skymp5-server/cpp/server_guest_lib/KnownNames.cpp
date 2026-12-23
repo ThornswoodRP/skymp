@@ -24,6 +24,15 @@ bool KnownNames::Knows(const MpActor& emitter,
   if (emitter.GetFormId() == listener.GetFormId()) {
     return true;
   }
+  // Thornswood #9920. A copy of a person tells no more than the person does:
+  // it goes by their name only where they do.
+  if (const auto person = emitter.GetCopiedPerson()) {
+    if (person == listener.GetFormId()) {
+      return true;
+    }
+    const auto it = known.find(listener.GetFormId());
+    return it != known.end() && it->second.count(person) > 0;
+  }
   // Only a character somebody plays has a name to learn. An actor with no
   // profile (an NPC, a creature) keeps the name its record gives it.
   if (emitter.GetProfileId() < 0) {

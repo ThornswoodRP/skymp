@@ -460,8 +460,13 @@ void ActivePexInstance::ExecuteOpCode(
                                                     propertyName.data());
                            });
             if (it == instProps.end()) {
-              spdlog::trace("propget do nothing: prop {} not found",
-                            propertyName);
+              if (const auto native = parentVM->GetNativeProperty(
+                    object, propertyName, ctx->stackData)) {
+                *args[2] = *native;
+              } else {
+                spdlog::trace("propget do nothing: prop {} not found",
+                              propertyName);
+              }
             } else {
 
               VarValue* var;
@@ -494,6 +499,12 @@ void ActivePexInstance::ExecuteOpCode(
           spdlog::trace("propget propName={} object={} result={}",
                         args[0]->ToString(), args[1]->ToString(),
                         args[2]->ToString());
+        } else if (object) {
+          // THORNSWOOD (Thornswood #9919). An object with no script on it.
+          if (const auto native = parentVM->GetNativeProperty(
+                object, propertyName, ctx->stackData)) {
+            *args[2] = *native;
+          }
         }
       }
       break;

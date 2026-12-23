@@ -34,6 +34,10 @@ namespace Explosions {
 size_t Detonate(MpObjectReference& at, uint32_t explosionId,
                 uint32_t causeActorId, bool tellClients);
 
+// Its sight and sound alone, in every game near the reference: the explosion
+// a spell's effect names, whose harm is the effect's (ScriptedCast).
+void Show(MpObjectReference& at, uint32_t explosionId);
+
 // How far the point is from what the reference's model fills: its base's
 // object bounds, turned by its heading and sized by its record's scale. The
 // game finds what an explosion reaches by the shapes its sphere touches, so

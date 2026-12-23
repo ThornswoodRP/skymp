@@ -53,4 +53,6 @@ void PapyrusGlobalVariable::Register(
   compatibilityPolicy = policy;
   AddMethod(vm, "GetValue", &PapyrusGlobalVariable::GetValue);
   AddMethod(vm, "SetValue", &PapyrusGlobalVariable::SetValue);
+  // THORNSWOOD (Thornswood #9919). The Value property.
+  AddMethod(vm, "get Value", &PapyrusGlobalVariable::GetValue);
 }

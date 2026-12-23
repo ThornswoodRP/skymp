@@ -100,6 +100,8 @@ public:
   std::shared_ptr<std::string> stringHolder;
 
   int32_t GetMetaStackId() const;
+  // Whether this is the self of a native a script called, which has one.
+  bool HasMetaStackId() const noexcept { return stackId >= 0; }
   void SetMetaStackIdHolder(const StackIdHolder& stackIdHolder);
   static VarValue AttachTestStackId(VarValue original = VarValue::None(),
                                     int32_t stackId = 108);

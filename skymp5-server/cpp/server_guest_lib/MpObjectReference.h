@@ -291,6 +291,13 @@ public:
                                      const Inventory& secondInventory,
                                      uint32_t saleKind = 0);
   static constexpr const char* kInventoryReceiptProperty = "_inventoryReceipt";
+  // THORNSWOOD (Thornswood #9919). A body's ash pile and the pile's body
+  // (MpActor::AttachAshPile), by form id.
+  static constexpr const char* kAshPileProperty = "_skympAshPile";
+  static constexpr const char* kAshPileBodyProperty = "_skympAshPileBody";
+  // THORNSWOOD (Thornswood #9920). On a copy of a person: whose it is
+  // (MpActor::CopyPerson), by form id.
+  static constexpr const char* kCopiedPersonProperty = "_skympCopiedPerson";
   const std::string& GetInventoryReceiptDump() const;
   static void ValidateTransactionInventory(const Inventory& inventory);
   struct InventoryPropertyChange

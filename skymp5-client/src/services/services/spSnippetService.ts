@@ -159,6 +159,10 @@ export class SpSnippetService extends ClientListener {
   };
 
   private deserializeArg(arg: any) {
+    // THORNSWOOD (Thornswood #9919). None: the server sends it as nothing.
+    if (arg === null || arg === undefined) {
+      return null;
+    }
     if (typeof arg === "object") {
       const formId = remoteIdToLocalId(arg.formId);
       const form = this.sp.Game.getFormEx(formId);

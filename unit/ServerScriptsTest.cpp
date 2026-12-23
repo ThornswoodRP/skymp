@@ -1,16 +1,27 @@
+#include "ActionListener.h"
 #include "MerchantTransferController.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "CreateActorMessage.h"
 #include "GameClock.h"
 #include "GlobalVariables.h"
+#include "HitMessage.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "MpChangeForms.h"
+#include "PerkEntryPoints.h"
 #include "Quests.h"
+#include "ScriptedCast.h"
+#include "SoulTrap.h"
+#include "SpellCastMessage.h"
+#include "UpdatePropertyMessage.h"
 #include "database_drivers/FileDatabase.h"
+#include "formulas/TES5DamageFormula.h"
 #include "libespm/QUST.h"
 #include "save_storages/AsyncSaveStorage.h"
+#include "script_classes/PapyrusObjectReference.h"
+#include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
@@ -38,7 +49,7 @@ extern espm::Loader& GetEspmLoader();
 namespace server_scripts_test {
 
 // A Papyrus value in compiled code: None, an identifier (a variable or a
-// name), a string or an int.
+// name), a string, an int or a float.
 struct PexValue
 {
   uint8_t type = 0;
@@ -61,6 +72,13 @@ PexValue Int(int32_t value)
   return { 3, "", value };
 }
 
+PexValue Float(float value)
+{
+  int32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return { 4, "", bits };
+}
+
 struct PexInstruction
 {
   uint8_t op = 0;
@@ -72,6 +90,7 @@ struct PexInstruction
 constexpr uint8_t kOpAssign = 0x0d;
 constexpr uint8_t kOpCallMethod = 0x17;
 constexpr uint8_t kOpCallStatic = 0x19;
+constexpr uint8_t kOpPropGet = 0x1c;
 
 PexInstruction CallMethod(const std::string& function, const std::string& self,
                           const std::string& result,
@@ -88,6 +107,13 @@ PexInstruction CallStatic(const std::string& className,
 {
   return { kOpCallStatic, { Id(className), Id(function), Id(result) }, true,
            std::move(args) };
+}
+
+// result = object.property
+PexInstruction PropGet(const std::string& property, const std::string& object,
+                       const std::string& result)
+{
+  return { kOpPropGet, { Id(property), Id(object), Id(result) }, false, {} };
 }
 
 // variable = value
@@ -260,6 +286,7 @@ private:
         U16(out, Index(value.text));
         break;
       case 3:
+      case 4:
         U32(out, static_cast<uint32_t>(value.integer));
         break;
       default:
@@ -1891,4 +1918,938 @@ TEST_CASE("A script the storage lacks is said once per name, not on every "
     server.World().FirstAskForMissingScript("ThornswoodNotAScript"));
   WorldState another;
   REQUIRE(another.FirstAskForMissingScript("CritterSpawn"));
+}
+
+// THORNSWOOD (Thornswood #9889). An effect whose own script places a creature
+// names none in its record: Odin's Simulacrum and Exhume Wolf, Dawnguard's
+// werewolf howl. Every client blocks script events, so nobody's game placed
+// it, and the server started an effect's scripts for food and potions only.
+namespace server_scripts_test {
+
+// A spell of Skyrim.esm cast at somebody, whose one effect is a script and
+// asks no conditions: MGAppBSpell02 (fire and forget, aimed, an hour long).
+constexpr uint32_t kScriptedSpell = 0x106b10;
+constexpr uint32_t kScriptedEffect = 0x106b11;
+constexpr const char* kScriptedEffectScript = "MGRAppBSpell2EffectScript";
+constexpr uint32_t kLeveledBandit = 0x3decb; // LvlBanditMelee1H
+
+// What Odin's ODN_IllusorySimulacrum_Script does, function by function.
+std::shared_ptr<MemoryScriptStorage> SimulacrumScripts(
+  std::vector<PexInstruction> extra = {})
+{
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  std::vector<PexInstruction> start = {
+    Report("start", Id("akTarget")),
+    CallMethod("GetBaseObject", "akTarget", "base"),
+    CallMethod("PlaceActorAtMe", "akTarget", "::ghost_var",
+               { Id("base"), Int(0), PexValue{} }),
+    CallMethod("SetGhost", "::ghost_var", "::NoneVar", { Int(1) }),
+    CallMethod("SetPlayerTeammate", "::ghost_var", "::NoneVar",
+               { Int(1), Int(0) }),
+    CallMethod("IsHostileToActor", "akTarget", "hostile", { Id("akCaster") }),
+    Report("hostile", Id("hostile")),
+    CallMethod("StartCombat", "::ghost_var", "::NoneVar", { Id("akTarget") }),
+    CallMethod("StartCombat", "akTarget", "::NoneVar", { Id("akCaster") }),
+    Report("ghost", Id("::ghost_var")),
+  };
+  start.insert(start.end(), extra.begin(), extra.end());
+  scripts->Put(
+    kScriptedEffectScript,
+    PexBuilder(kScriptedEffectScript, "ActiveMagicEffect")
+      .Variable("::ghost_var", "ObjectReference")
+      .Function({ "OnEffectStart",
+                  { { "akTarget", "Actor" }, { "akCaster", "Actor" } },
+                  { { "base", "Form" }, { "hostile", "Bool" } },
+                  start })
+      .Function(
+        { "OnEffectFinish",
+          { { "akTarget", "Actor" }, { "akCaster", "Actor" } },
+          { { "moving", "Bool" } },
+          { CallMethod("IsInKillmove", "akCaster", "moving"),
+            Report("finish", Id("moving")),
+            CallMethod("Delete", "::ghost_var", "::NoneVar") } })
+      .Build());
+  return scripts;
+}
+
+// Stands in for the gamemode, which makes the creature the server's to run.
+class PlacedActorListener : public FakeListener
+{
+public:
+  explicit PlacedActorListener(WorldState& worldState_)
+    : worldState(worldState_)
+  {
+  }
+
+  bool OnMpApiEvent(const GameModeEvent& event) override
+  {
+    events.emplace_back(event.GetName(), event.GetArgumentsJsonArray());
+    if (refuseDeath && std::string(event.GetName()) == "onDying") {
+      return false;
+    }
+    if (std::string(event.GetName()) == "onEffectPlacedActor") {
+      heard.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
+      worldState.GetFormAt<MpActor>(heard.back().at(0).get<uint32_t>())
+        .SetServerControlled(true);
+    }
+    return true;
+  }
+
+  // Thornswood #9919. The arguments of every event of this name, in order.
+  std::vector<nlohmann::json> Heard(const std::string& name) const
+  {
+    std::vector<nlohmann::json> res;
+    for (const auto& [event, arguments] : events) {
+      if (event == name) {
+        res.push_back(nlohmann::json::parse(arguments));
+      }
+    }
+    return res;
+  }
+
+  std::vector<nlohmann::json> heard;
+  std::vector<std::pair<std::string, std::string>> events;
+  bool refuseDeath = false;
+
+private:
+  WorldState& worldState;
+};
+
+// A person with the scripted spell in the right hand, on user 0, and a
+// bandit the server runs beside them.
+struct SpellFight : Server
+{
+  std::shared_ptr<PlacedActorListener> listener =
+    std::make_shared<PlacedActorListener>(partOne->worldState);
+  MpActor* caster = nullptr;
+  MpActor* bandit = nullptr;
+  uint32_t spell;
+
+  explicit SpellFight(const std::shared_ptr<MemoryScriptStorage>& scripts,
+                      uint32_t spell_ = kScriptedSpell)
+    : Server(scripts)
+    , spell(spell_)
+  {
+    AttachSkyrimFiles(*partOne);
+    partOne->SetDamageFormula(
+      std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
+    partOne->AddListener(listener);
+    DoConnect(*partOne, 0);
+    partOne->CreateActor(0xff000001, { 0.f, 0.f, 0.f }, 0.f, 0x3c);
+    caster = &World().GetFormAt<MpActor>(0xff000001);
+    GiveStoredAppearance(*caster, NordAppearance());
+    partOne->SetUserActor(0, 0xff000001);
+    caster->AddSpell(spell);
+    Equipment eq = caster->GetEquipment();
+    eq.rightSpell = spell;
+    caster->SetEquipment(eq);
+    bandit = &AddBandit(0xff000002);
+  }
+
+  MpActor& AddBandit(uint32_t formId, uint32_t baseId = kLeveledBandit)
+  {
+    World().AddForm(std::make_unique<MpActor>(
+                      LocationalData{ { 50.f, 0.f, 0.f }, NiPoint3(),
+                                      caster->GetCellOrWorld() },
+                      FormCallbacks::DoNothing(), baseId),
+                    formId);
+    auto& res = World().GetFormAt<MpActor>(formId);
+    res.SetServerControlled(true);
+    return res;
+  }
+
+  void Cast()
+  {
+    SpellCastMessage cast;
+    cast.data.caster = 0x14;
+    cast.data.target = 0;
+    cast.data.spell = spell;
+    cast.data.castingSource = 1;
+    RawMessageData raw;
+    raw.userId = 0;
+    partOne->GetActionListener().OnSpellCast(raw, cast);
+  }
+
+  void HitWithSpell(uint32_t targetId)
+  {
+    HitMessage hit;
+    hit.data.aggressor = 0x14;
+    hit.data.target = targetId;
+    hit.data.source = spell;
+    RawMessageData raw;
+    raw.userId = 0;
+    partOne->GetActionListener().OnHit(raw, hit);
+  }
+};
+
+}
+
+TEST_CASE("A spell that lands starts its effect's script on the server, and "
+          "the gamemode hears what it placed",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& world = fight.World();
+
+  // The caster's effect is hostile: the one it lands on is in a fight with
+  // them, as IsHostileToActor answers.
+  fight.bandit->RecordServerCombatTarget(fight.caster->GetFormId());
+  fight.Cast();
+  REQUIRE(fight.Reported("start").empty());
+  fight.HitWithSpell(fight.bandit->GetFormId());
+
+  REQUIRE(FormIdOf(fight.Reported("start").at(0)) ==
+          fight.bandit->GetFormId());
+  REQUIRE(static_cast<bool>(fight.Reported("hostile").at(0)));
+  const uint32_t ghostId = FormIdOf(fight.Reported("ghost").at(0));
+  auto& ghost = world.GetFormAt<MpActor>(ghostId);
+  REQUIRE(fight.listener->heard ==
+          std::vector<nlohmann::json>{ { ghostId, fight.caster->GetFormId(),
+                                         fight.bandit->GetFormId(),
+                                         kScriptedEffect, 3600.f } });
+
+  // The copy is of the very bandit it was cast at.
+  REQUIRE(ghost.GetBaseId() == kLeveledBandit);
+  REQUIRE_FALSE(ghost.GetTemplateChain().empty());
+  REQUIRE(ghost.GetTemplateChain() == fight.bandit->GetTemplateChain());
+  REQUIRE(ghost.GetServerCombatTarget() == fight.bandit->GetFormId());
+
+  // Nothing hurts a ghost.
+  REQUIRE(ghost.IsGhost());
+  ActorValues hurt = ghost.GetActorValues();
+  hurt.healthPercentage = 0.f;
+  ghost.NetSetPercentages(
+    hurt, fight.bandit,
+    std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  REQUIRE(ghost.GetActorValues().healthPercentage == 1.f);
+  REQUIRE_FALSE(ghost.IsDead());
+
+  // One cast lands once on an actor.
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").size() == 1);
+  // An area spell lands on each it reaches.
+  auto& second = fight.AddBandit(0xff000003);
+  fight.HitWithSpell(second.GetFormId());
+  REQUIRE(fight.Reported("start").size() == 2);
+  // And the next cast lands on the first again.
+  fight.Cast();
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").size() == 3);
+
+  // The target's death ends its effects, which takes both copies away; the
+  // other bandit's stays.
+  auto& effects = world.GetMagicEffectScripts();
+  REQUIRE(effects.EffectsOn(fight.bandit->GetFormId()).size() == 2);
+  fight.bandit->Kill(fight.caster);
+  REQUIRE(fight.Reported("finish").size() == 2);
+  REQUIRE_FALSE(static_cast<bool>(fight.Reported("finish").at(0)));
+  REQUIRE(effects.EffectsOn(fight.bandit->GetFormId()).empty());
+  REQUIRE(effects.EffectsOn(second.GetFormId()).size() == 1);
+  const auto gone = world.LookupFormById(ghostId);
+  REQUIRE((!gone || gone->AsObjectReference()->IsDeleted()));
+
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A hit with a spell nobody cast starts no script",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").empty());
+  REQUIRE(fight.listener->heard.empty());
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("An effect whose script calls what the server lacks does not start "
+          "by half when its spell lands",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts(
+    { CallMethod("ThornswoodNoSuchNative", "akTarget", "::NoneVar") }));
+  auto& effects = fight.World().GetMagicEffectScripts();
+  REQUIRE_FALSE(effects.CanRunWhole(kScriptedEffect));
+  fight.Cast();
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  REQUIRE(fight.Reported("start").empty());
+  REQUIRE(fight.listener->heard.empty());
+  DoDisconnect(*fight.partOne, 0);
+
+  // An effect without a script has nothing to run.
+  REQUIRE_FALSE(effects.CanRunWhole(0x13cab)); // FireDamageFFAimed
+  SpellFight whole(SimulacrumScripts());
+  REQUIRE(whole.World().GetMagicEffectScripts().CanRunWhole(kScriptedEffect));
+  DoDisconnect(*whole.partOne, 0);
+}
+
+TEST_CASE("PlaceActorAtMe at a person makes a copy that looks like them and "
+          "fights them",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& world = fight.World();
+  fight.partOne->CreateActor(0xff000004, { 50.f, 0.f, 0.f }, 0.f, 0x3c);
+  auto& person = world.GetFormAt<MpActor>(0xff000004);
+  auto face = NordAppearance();
+  face["name"] = "Oberyn";
+  face["isFemale"] = true;
+  GiveStoredAppearance(person, face);
+
+  // What they wear and hold, a quest's own item among it, and what they only
+  // carry.
+  constexpr uint32_t kIronHelmet = 0x12e4d, kIronSword = 0x12eb7;
+  Inventory::Entry helmet(kIronHelmet, 1), sword(kIronSword, 1);
+  helmet.SetWorn(Inventory::Worn::Right);
+  helmet.health = 1.1f;
+  sword.SetWorn(Inventory::Worn::Right);
+  sword.reference = 0xff00abcd;
+  Equipment worn;
+  worn.inv.entries = { helmet, sword, Inventory::Entry(0xf, 100) };
+  person.SetEquipment(worn);
+  DoConnect(*fight.partOne, 1);
+  fight.partOne->SetUserActor(1, person.GetFormId());
+
+  fight.partOne->knownNames.SetOnlyKnown(true);
+  fight.partOne->Messages().clear();
+  // A harmful effect puts whoever it lands on in a fight with its caster, a
+  // person as well as an NPC (the Banish case holds that part). This one of
+  // Skyrim's own harms nobody, so the case says it.
+  person.RecordServerCombatTarget(fight.caster->GetFormId());
+  fight.Cast();
+  fight.HitWithSpell(person.GetFormId());
+  REQUIRE(fight.Reported("start").size() == 1);
+  REQUIRE(static_cast<bool>(fight.Reported("hostile").at(0)));
+  const uint32_t copyId = FormIdOf(fight.Reported("ghost").at(0));
+  REQUIRE(fight.listener->heard.size() == 1);
+  REQUIRE(fight.listener->heard[0].at(0) == copyId);
+
+  // It is nobody's character, and the server runs it.
+  auto& copy = world.GetFormAt<MpActor>(copyId);
+  REQUIRE_FALSE(copy.IsCreatedAsPlayer());
+  REQUIRE(copy.IsServerControlled());
+  REQUIRE(copy.GetCopiedPerson() == person.GetFormId());
+  REQUIRE(copy.GetServerCombatTarget() == person.GetFormId());
+
+  // Their face, their race, their values and what they wear.
+  REQUIRE(copy.GetAppearanceAsJson() == person.GetAppearanceAsJson());
+  REQUIRE(copy.GetRaceId() == person.GetRaceId());
+  REQUIRE(copy.GetBaseValues().health == person.GetBaseValues().health);
+  REQUIRE(copy.GetBaseValues().stamina == person.GetBaseValues().stamina);
+  const auto held = copy.GetEquipment().inv.entries;
+  REQUIRE(held.size() == 2);
+  REQUIRE(held[0].baseId == kIronHelmet);
+  REQUIRE(held[0].health == 1.1f);
+  REQUIRE(held[1].baseId == kIronSword);
+  REQUIRE(copy.GetEquippedWeapon()[1]->baseId == kIronSword);
+  // The copy's own, that nobody takes off it, and never the quest's item.
+  REQUIRE(copy.GetInventory().entries.size() == 2);
+  for (const auto& entries : { held, copy.GetInventory().entries }) {
+    for (const auto& entry : entries) {
+      REQUIRE(entry.npcEquipment.value_or(false));
+      REQUIRE_FALSE(entry.reference);
+    }
+  }
+  REQUIRE(person.GetEquipment() == worn);
+
+  // The caster's game is told to draw the face and not a base, and a name it
+  // does not know is not given away by the copy.
+  std::vector<CreateActorMessage> told;
+  for (auto& m : fight.partOne->Messages()) {
+    auto create = dynamic_cast<CreateActorMessage*>(m.message.get());
+    if (create && m.userId == 0 && create->refrId == copyId) {
+      told.push_back(*create);
+    }
+  }
+  REQUIRE(told.size() >= 1);
+  for (const auto& create : told) {
+    REQUIRE(create.baseId.value_or(0) == 0); // What a person is sent with.
+    REQUIRE(create.appearance);
+    REQUIRE(create.appearance->isFemale);
+    REQUIRE(create.appearance->name == KnownNames::kStranger);
+    REQUIRE(create.equipment);
+    REQUIRE(create.equipment->inv.entries.size() == 2);
+  }
+  auto& names = fight.partOne->knownNames;
+  REQUIRE(names.Knows(copy, person));
+  names.SetKnown(world, fight.caster->GetFormId(), { person.GetFormId() });
+  REQUIRE(names.Knows(copy, *fight.caster));
+  DoDisconnect(*fight.partOne, 1);
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("The base everybody shares, placed at no person, copies nobody",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  const auto everybody =
+    fight.World().GetEspm().GetBrowser().LookupById(0x7);
+  const VarValue base(std::make_shared<EspmGameObject>(everybody));
+  PapyrusObjectReference references;
+  const VarValue placed = references.PlaceActorAtMe(
+    fight.bandit->ToVarValue(), { base, VarValue(4), VarValue::None() });
+  REQUIRE(placed == VarValue::None());
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A cast lands until its projectile has flown its range, or until "
+          "the spell is cast again",
+          "[SpellLanding]")
+{
+  using namespace std::chrono_literals;
+  MpActor actor(LocationalData(), FormCallbacks::DoNothing());
+  const auto start = std::chrono::system_clock::time_point{ 1000s };
+  constexpr uint32_t kSpell = 0x100, kOther = 0x101, kA = 1, kB = 2;
+
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kA, start));
+  actor.RecordSpellInFlight(kSpell, 1.f, start + 5s, start);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kOther, kA, start));
+
+  // Two in the air: each lands once on an actor, the oldest first.
+  actor.RecordSpellInFlight(kSpell, 2.f, start + 6s, start + 1s);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 2s) == 1.f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kB, start + 2s) == 1.f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 2s) == 2.f);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kA, start + 2s));
+
+  // The first has flown its range; the newest still lands, however late the
+  // hit is told.
+  REQUIRE(actor.TakeSpellLanding(kSpell, kB, start + 60s) == 2.f);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kB, start + 60s));
+}
+
+TEST_CASE("An effect lands on whoever its conditions and its level allow",
+          "[SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& world = fight.World();
+  const auto lookup =
+    world.GetEspm().GetBrowser().LookupById(kScriptedEffect);
+  auto holds = [&](std::vector<espm::ConditionRecord> conditions,
+                   std::vector<uint32_t> landed = {}) {
+    return PerkEntryPoints::LandingConditionsHold(
+      *fight.caster, *fight.bandit, lookup, kScriptedEffect, conditions,
+      landed);
+  };
+  constexpr uint32_t kActorTypeUndead = 0x13796, kMagicInfluence = 0x78098;
+
+  // Simulacrum's: not a summon, not undead, not essential, and the keyword
+  // of the effect that tried the level before it.
+  REQUIRE(holds({}));
+  REQUIRE(holds({ LogCondition(700, 0x00, 0.f, 0),
+                  LogCondition(560, 0x00, 0.f, kActorTypeUndead),
+                  LogCondition(715, 0x00, 0.f, 0),
+                  LogCondition(354, 0x00, 0.f, 0) }));
+  const auto tested = LogCondition(699, 0x00, 1.f, kMagicInfluence);
+  REQUIRE_FALSE(holds({ tested }));
+  REQUIRE(holds({ tested }, { kMagicInfluence }));
+  REQUIRE_FALSE(holds({ LogCondition(46, 0x00, 1.f, 0) })); // GetDead
+
+  // A summon is commanded.
+  fight.bandit->SetPropertyValueDump("thornswoodNpcSummon",
+                                     R"({"caster":4278190081})", false,
+                                     false);
+  REQUIRE_FALSE(holds({ LogCondition(700, 0x00, 0.f, 0) }));
+
+  // A condition the server has no answer to lands nothing.
+  REQUIRE_FALSE(holds({ LogCondition(18, 0x00, 0.f, 0) })); // GetCurrentTime
+
+  // EncWolf's record says level 2, and a person is level 1.
+  REQUIRE(PerkEntryPoints::LevelOf(*fight.caster) == 1u);
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ fight.caster->GetPos(), NiPoint3(),
+                                  fight.caster->GetCellOrWorld() },
+                  FormCallbacks::DoNothing(), 0x23abe),
+                0xff000005);
+  REQUIRE(PerkEntryPoints::LevelOf(world.GetFormAt<MpActor>(0xff000005)) ==
+          2u);
+  DoDisconnect(*fight.partOne, 0);
+}
+
+// THORNSWOOD (Thornswood #9919). The scripts of Odin's frost spells, Destroy
+// Living, Banish, Soul Trap and Accelerated Decay called functions the server
+// did not have, so none of them started. Each test's scripts call what the
+// game's own do, read from the compiled scripts.
+namespace server_scripts_test {
+
+// An effect's script with a start and a finish, both given their target and
+// caster as the game gives them.
+std::shared_ptr<MemoryScriptStorage> EffectScript(
+  const std::string& name, std::vector<PexInstruction> start,
+  std::vector<PexInstruction> finish = {},
+  std::vector<std::pair<std::string, std::string>> locals = {},
+  std::shared_ptr<MemoryScriptStorage> scripts =
+    std::make_shared<MemoryScriptStorage>())
+{
+  const std::vector<std::pair<std::string, std::string>> params = {
+    { "akTarget", "Actor" }, { "akCaster", "Actor" }
+  };
+  scripts->Put(name,
+               PexBuilder(name, "ActiveMagicEffect")
+                 .Function({ "OnEffectStart", params, locals, start })
+                 .Function({ "OnEffectFinish", params, locals, finish })
+                 .Build());
+  return scripts;
+}
+
+// ODN_Slow_Script's: SpeedMult by its SpeedDelta, then CarryWeight a little,
+// which has the game look at the speed again.
+std::shared_ptr<MemoryScriptStorage> SlowScript(const std::string& name)
+{
+  auto mod = [](const char* value, float delta) {
+    return CallMethod("ModActorValue", "akTarget", "::NoneVar",
+                      { Str(value), Float(delta) });
+  };
+  return EffectScript(name,
+                      { mod("SpeedMult", -50.f), mod("CarryWeight", -0.01f),
+                        CallMethod("GetActorValue", "akTarget", "speed",
+                                   { Str("SpeedMult") }),
+                        Report("speed", Id("speed")) },
+                      { mod("SpeedMult", 50.f), mod("CarryWeight", 0.01f) },
+                      { { "speed", "Float" } });
+}
+
+}
+
+TEST_CASE("A frost spell's script slows whoever it lands on, and lets go of "
+          "them when it ends",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SlowScript(kScriptedEffectScript));
+  auto& effects = fight.World().GetMagicEffectScripts();
+  auto& bandit = *fight.bandit;
+  const auto usual = bandit.GetServerMovementSpeeds();
+  REQUIRE(usual.run > 0.f);
+
+  fight.Cast();
+  fight.HitWithSpell(bandit.GetFormId());
+  REQUIRE(static_cast<double>(fight.Reported("speed").at(0)) == 50.0);
+  REQUIRE(bandit.GetServerMovementSpeeds().run == usual.run / 2);
+  REQUIRE(bandit.GetServerMovementSpeeds().walk == usual.walk / 2);
+
+  auto held = effects.EffectsOn(bandit.GetFormId());
+  REQUIRE(held.size() == 1);
+  effects.Finish(held[0]);
+  REQUIRE(bandit.GetServerMovementSpeeds().run == usual.run);
+  REQUIRE(bandit.GetValueModsDump() == "[]");
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A person's own game is told what scripts hold on their values",
+          "[SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  SpellFight fight(SimulacrumScripts());
+  auto& person = *fight.caster;
+  auto told = [&] {
+    std::vector<std::string> res;
+    for (const auto& update :
+         FindRefrMessage<UpdatePropertyMessage>(*fight.partOne,
+                                                person.GetFormId())
+           .filteredMessages) {
+      if (update.propName == "valueMods") {
+        res.push_back(update.dataDump);
+      }
+    }
+    fight.partOne->Messages().clear();
+    return res;
+  };
+  told();
+  person.ModActorValue(espm::ActorValue::CarryWeight, -0.5f);
+  person.ModActorValue(espm::ActorValue::SpeedMult, -50.f);
+  // SpeedMult first, however they came: the game looks at it again when
+  // CarryWeight changes.
+  REQUIRE(told() ==
+          std::vector<std::string>{
+            R"([["CarryWeight",-0.5]])",
+            R"([["SpeedMult",-50.0],["CarryWeight",-0.5]])" });
+  person.ModActorValue(espm::ActorValue::SpeedMult, 50.f);
+  person.ModActorValue(espm::ActorValue::CarryWeight, 0.5f);
+  REQUIRE(told().back() == "[]");
+
+  // A value with a bar moves with its maximum.
+  const float most = person.GetMaximumValues().health;
+  person.ModActorValue(espm::ActorValue::Health, 50.f);
+  REQUIRE(person.GetMaximumValues().health == most + 50.f);
+  REQUIRE(person.GetActorValues().healthPercentage == 1.f);
+  person.ModActorValue(espm::ActorValue::Health, -50.f);
+  REQUIRE(person.GetMaximumValues().health == most);
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("An effect that dispels by its keywords ends the one before it, and "
+          "a stream keeps one effect going",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  // Skyrim.esm's InfluenceAggDownFFAimed: a script, keywords, and the flag
+  // to dispel effects with them, as Odin's slows have.
+  constexpr uint32_t kDispels = 0x4dee7;
+  SpellFight fight(SlowScript("SayOnHitByMagicEffectScript"));
+  auto& effects = fight.World().GetMagicEffectScripts();
+  auto& bandit = *fight.bandit;
+  const float usual = bandit.GetServerMovementSpeeds().run;
+  auto time = std::chrono::system_clock::now();
+  fight.World().SetTimerClock([&] { return time; });
+  auto wait = [&](int seconds) {
+    time += std::chrono::seconds(seconds);
+    fight.World().Tick();
+  };
+  const espm::Effects::Effect slow{ kDispels, 0.f, 0, 5 };
+
+  effects.OnEffectApplied(bandit, fight.caster, slow);
+  effects.OnEffectApplied(bandit, fight.caster, slow);
+  REQUIRE(fight.Reported("speed").size() == 2);
+  REQUIRE(effects.EffectsOn(bandit.GetFormId()).size() == 1);
+  REQUIRE(bandit.GetServerMovementSpeeds().run == usual / 2);
+
+  // Held on them by a stream, it starts no more, and lasts its five seconds
+  // from the last of it.
+  wait(4);
+  effects.OnEffectApplied(bandit, fight.caster, slow, true);
+  REQUIRE(fight.Reported("speed").size() == 2);
+  wait(4);
+  REQUIRE(bandit.GetServerMovementSpeeds().run == usual / 2);
+  wait(2);
+  REQUIRE(bandit.GetServerMovementSpeeds().run == usual);
+  REQUIRE(effects.EffectsOn(bandit.GetFormId()).empty());
+  DoDisconnect(*fight.partOne, 0);
+  fight.World().SetTimerClock({});
+}
+
+TEST_CASE("A stream lands for as long as its hand holds it, and while its "
+          "projectile flies",
+          "[SpellLanding]")
+{
+  using namespace std::chrono_literals;
+  MpActor actor(LocationalData(), FormCallbacks::DoNothing());
+  const auto start = std::chrono::system_clock::time_point{ 1000s };
+  constexpr uint32_t kSpell = 0x100, kOther = 0x101, kA = 1, kB = 2;
+
+  actor.BeginSpellStream(1, kSpell, 1.5f, 2000ms);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start) == 1.5f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 60s) == 1.5f);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kB, start + 60s) == 1.5f);
+  REQUIRE_FALSE(actor.TakeSpellLanding(kOther, kA, start));
+
+  // The other hand's end is not this one's.
+  actor.EndSpellStream(0, start + 60s);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 63s));
+  actor.EndSpellStream(1, start + 70s);
+  REQUIRE(actor.TakeSpellLanding(kSpell, kA, start + 71s));
+  REQUIRE_FALSE(actor.TakeSpellLanding(kSpell, kA, start + 72s));
+}
+
+TEST_CASE("Destroy Living is one blow of its caster's, which the gamemode is "
+          "asked about once",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  // ODN_SlayLiving_Script's: damage past all health, then Kill.
+  auto scripts = EffectScript(
+    kScriptedEffectScript,
+    { CallMethod("GetActorValue", "akTarget", "health", { Str("Health") }),
+      Report("health", Id("health")),
+      CallMethod("DamageActorValue", "akTarget", "::NoneVar",
+                 { Str("Health"), Float(99999.f) }),
+      CallMethod("Kill", "akTarget", "::NoneVar", { Id("akCaster") }),
+      CallStatic("Game", "TriggerScreenBlood", "::NoneVar", { Int(10) }) },
+    {}, { { "health", "Float" } });
+  SpellFight fight(scripts);
+  auto& world = fight.World();
+  REQUIRE(world.GetMagicEffectScripts().CanRunWhole(kScriptedEffect));
+  const uint32_t casterId = fight.caster->GetFormId();
+  const uint32_t banditId = fight.bandit->GetFormId();
+
+  // Somebody the gamemode keeps alive (they go down instead) is asked for
+  // once, and lives.
+  auto& person = fight.AddPerson(*fight.caster, 0xff000004);
+  fight.listener->refuseDeath = true;
+  fight.Cast();
+  fight.HitWithSpell(person.GetFormId());
+  REQUIRE_FALSE(person.IsDead());
+  REQUIRE(fight.listener->Heard("onDying").size() == 1);
+  REQUIRE(fight.listener->Heard("onDying")[0].at(0) == person.GetFormId());
+  REQUIRE(fight.listener->Heard("onDying")[0].at(1) == casterId);
+
+  fight.listener->refuseDeath = false;
+  fight.HitWithSpell(banditId);
+  REQUIRE(std::abs(static_cast<double>(fight.Reported("health").at(1)) -
+                   fight.bandit->GetMaximumValues().health) < 0.01);
+  REQUIRE(fight.bandit->IsDead());
+  REQUIRE(fight.listener->Heard("onDeath") ==
+          std::vector<nlohmann::json>{ { banditId, casterId } });
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A spell that brings whoever dies under it to ash hears the death",
+          "[Papyrus][SpellLanding][Death][espm]")
+{
+  using namespace server_scripts_test;
+  // Destroy Living's magicAttachAshPileOnDeath: it waits for its target's
+  // death.
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    kScriptedEffectScript,
+    PexBuilder(kScriptedEffectScript, "ActiveMagicEffect")
+      .Function({ "OnDying",
+                  { { "akKiller", "Actor" } },
+                  { { "victim", "Actor" }, { "stage", "Int" } },
+                  { CallMethod("GetTargetActor", "self", "victim"),
+                    PropGet("CritStage_DisintegrateEnd", "victim", "stage"),
+                    CallMethod("SetCriticalStage", "victim", "::NoneVar",
+                               { Id("stage") }),
+                    CallMethod("AttachAshPile", "victim", "::NoneVar",
+                               { PexValue{} }),
+                    Report("dying", Id("akKiller")) } })
+      .Build());
+  SpellFight fight(scripts);
+  auto& bandit = *fight.bandit;
+  auto pile = [&] {
+    return bandit.GetDynamicFields().GetValueDump(
+      MpObjectReference::kAshPileProperty);
+  };
+
+  fight.Cast();
+  fight.HitWithSpell(bandit.GetFormId());
+  REQUIRE(fight.Reported("dying").empty());
+  REQUIRE(pile() == "null");
+
+  bandit.Kill(fight.caster);
+  REQUIRE(fight.Reported("dying").size() == 1);
+  REQUIRE(bandit.GetDynamicFields().GetValueDump("criticalStage") == "4");
+  REQUIRE(pile() != "null");
+  REQUIRE(fight.World()
+            .GetMagicEffectScripts()
+            .EffectsOn(bandit.GetFormId())
+            .empty());
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A body that turned to ash leaves a pile that opens it, until it "
+          "stands up again",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  // magicAttachAshPileOnDeath's, on the dead.
+  auto scripts = EffectScript(
+    kScriptedEffectScript,
+    { PropGet("CritStage_DisintegrateStart", "akTarget", "stage"),
+      Report("begins", Id("stage")),
+      PropGet("CritStage_DisintegrateEnd", "akTarget", "stage"),
+      CallMethod("SetCriticalStage", "akTarget", "::NoneVar",
+                 { Id("stage") }),
+      CallMethod("AttachAshPile", "akTarget", "::NoneVar", { PexValue{} }) },
+    {}, { { "stage", "Int" } });
+  SpellFight fight(scripts);
+  auto& world = fight.World();
+  auto& bandit = *fight.bandit;
+
+  // The living leave none.
+  bandit.AttachAshPile(0x1b);
+  REQUIRE(bandit.GetDynamicFields().GetValueDump(
+            MpObjectReference::kAshPileProperty) == "null");
+
+  bandit.Kill(fight.caster);
+  fight.Cast();
+  fight.HitWithSpell(bandit.GetFormId()); // Its conditions allow the dead.
+  REQUIRE(static_cast<int32_t>(fight.Reported("begins").at(0)) == 3);
+  REQUIRE(bandit.GetDynamicFields().GetValueDump("criticalStage") == "4");
+  const auto pileId = static_cast<uint32_t>(std::stoul(
+    bandit.GetDynamicFields().GetValueDump(
+      MpObjectReference::kAshPileProperty)));
+  auto& pile = world.GetFormAt<MpObjectReference>(pileId);
+  REQUIRE(pile.GetBaseId() == 0x1b);
+  REQUIRE(pile.GetPos() == bandit.GetPos());
+
+  // A press on the pile is one on the body.
+  pile.Activate(*fight.caster);
+  REQUIRE(fight.listener->Heard("onActivate").size() == 1);
+  REQUIRE(fight.listener->Heard("onActivate")[0].at(0) ==
+          bandit.GetFormId());
+
+  bandit.Respawn(false);
+  REQUIRE_FALSE(bandit.IsDead());
+  REQUIRE(bandit.GetDynamicFields().GetValueDump("criticalStage") == "null");
+  const auto gone = world.LookupFormById(pileId);
+  REQUIRE((!gone || gone->AsObjectReference()->IsDeleted()));
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("Banish sends back what somebody summoned, by its level, and "
+          "nothing else",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  // Skyrim.esm's Banish Daedra, to level 15, and its Flame Atronach, level 5,
+  // and Storm Atronach, level 30.
+  constexpr uint32_t kBanishDaedra = 0x6d22c, kBanishEffect = 0x6d22b;
+  constexpr uint32_t kFlameAtronach = 0x23aa6, kStormAtronach = 0x23aa8;
+  auto scripts = EffectScript(
+    "magicBanishScript",
+    { Report("banished", Id("akTarget")) });
+  EffectScript(
+    "SayOnHitByMagicEffectScript",
+    { CallMethod("GetCurrentScene", "akTarget", "scene"),
+      CallMethod("IsCommandedActor", "akTarget", "answer"),
+      Report("commanded", Id("answer")),
+      CallMethod("IsPlayerTeammate", "akTarget", "answer"),
+      CallMethod("IsInCombat", "akTarget", "answer"),
+      Report("fighting", Id("answer")),
+      PropGet("Value", "::ItWasNonHostileTimer_var", "value"),
+      Report("global", Id("value")),
+      CallMethod("Say", "akTarget", "::NoneVar",
+                 { PexValue{}, PexValue{}, Int(0) }) },
+    {},
+    { { "scene", "Scene" }, { "answer", "Bool" }, { "value", "Float" } },
+    scripts);
+  SpellFight fight(scripts, kBanishDaedra);
+  auto& world = fight.World();
+  auto& weak = fight.AddBandit(0xff000010, kFlameAtronach);
+  auto& strong = fight.AddBandit(0xff000011, kStormAtronach);
+  auto& wild = fight.AddBandit(0xff000012, kFlameAtronach);
+  for (auto summon : { &weak, &strong }) {
+    summon->SetPropertyValueDump("thornswoodNpcSummon",
+                                 R"({"caster":4278190082})", false, false);
+  }
+  REQUIRE(world.GetMagicEffectScripts().CanRunWhole(kBanishEffect));
+
+  fight.Cast();
+  for (const auto id : { strong.GetFormId(), wild.GetFormId(),
+                         fight.bandit->GetFormId(), weak.GetFormId() }) {
+    fight.HitWithSpell(id);
+  }
+  REQUIRE(fight.listener->Heard("onEffectBanish") ==
+          std::vector<nlohmann::json>{
+            { weak.GetFormId(), fight.caster->GetFormId(), kBanishEffect } });
+  REQUIRE(fight.Reported("banished").size() == 1);
+  REQUIRE(FormIdOf(fight.Reported("banished")[0]) == weak.GetFormId());
+  REQUIRE(static_cast<bool>(fight.Reported("commanded").at(0)));
+  REQUIRE(static_cast<bool>(fight.Reported("fighting").at(0)));
+
+  // The staff of the same spell does as the spell does.
+  constexpr uint32_t kStaff = 0x29b79, kStaffEnchantment = 0x29b4f;
+  Equipment held;
+  held.inv.AddItem(kStaff, 1);
+  held.inv.entries[0].SetWorn(Inventory::Worn::Right);
+  fight.caster->AddItem(kStaff, 1);
+  fight.caster->SetEquipment(held);
+  fight.spell = kStaffEnchantment;
+  fight.HitWithSpell(weak.GetFormId());
+  REQUIRE(fight.listener->Heard("onEffectBanish").size() == 1); // No cast yet.
+  fight.Cast();
+  fight.HitWithSpell(weak.GetFormId());
+  REQUIRE(fight.listener->Heard("onEffectBanish").size() == 2);
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("Soul Trap fills the smallest empty gem the soul fits when its "
+          "target dies",
+          "[Papyrus][SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kSoulTrap = 0x4dba4;
+  constexpr uint32_t kPetty = 0x2e4e2;
+  constexpr uint32_t kGrand = 0x2e4fc, kBlack = 0x2e500, kBlackFull = 0x2e504;
+  constexpr uint32_t kWolf = 0x23abe; // EncWolf, level 2
+  // magicSoulTrapFXScript's finish, without its wait.
+  auto scripts =
+    EffectScript("magicSoulTrapFXScript", {},
+                 { CallMethod("TrapSoul", "akCaster", "trapped",
+                              { Id("akTarget") }),
+                   Report("trapped", Id("trapped")) },
+                 { { "trapped", "Bool" } });
+  EffectScript("SayOnHitByMagicEffectScript", {}, {}, {}, scripts);
+  SpellFight fight(scripts, kSoulTrap);
+  auto& person = *fight.caster;
+  auto& wolf = fight.AddBandit(0xff000010, kWolf);
+  person.AddItem(kGrand, 1);
+  person.AddItem(kPetty, 1);
+  person.AddItem(kBlack, 1);
+  auto count = [&](uint32_t base) {
+    return person.GetInventory().GetItemCount(base);
+  };
+
+  fight.Cast();
+  fight.HitWithSpell(wolf.GetFormId());
+  REQUIRE(fight.Reported("trapped").empty());
+  wolf.Kill(&person);
+  REQUIRE(fight.Reported("trapped").size() == 1);
+  REQUIRE(static_cast<bool>(fight.Reported("trapped")[0]));
+  // The petty gem's record names no filled gem (only the grand and the black
+  // one's do), so it stays itself with the soul in it.
+  auto gemOf = [&](uint32_t base) {
+    const auto& entries = person.GetInventory().entries;
+    const auto it =
+      std::find_if(entries.begin(), entries.end(),
+                   [&](const auto& entry) { return entry.baseId == base; });
+    REQUIRE(it != entries.end());
+    return *it;
+  };
+  REQUIRE(count(kPetty) == 1);
+  REQUIRE(gemOf(kPetty).soul == 1);
+  REQUIRE(count(kGrand) == 1);
+  REQUIRE_FALSE(gemOf(kGrand).soul);
+
+  // A soul is taken once a death.
+  REQUIRE_FALSE(SoulTrap::Trap(person, wolf));
+
+  // A bandit is one of the peoples: only a black gem holds such a soul.
+  fight.Cast();
+  fight.HitWithSpell(fight.bandit->GetFormId());
+  fight.bandit->Kill(&person);
+  REQUIRE(count(kBlack) == 0);
+  REQUIRE(count(kBlackFull) == 1);
+  REQUIRE(count(kGrand) == 1);
+
+  // A person's soul is their own.
+  auto& other = fight.AddPerson(person, 0xff000004);
+  person.AddItem(kBlack, 1);
+  other.Kill(&person);
+  REQUIRE_FALSE(SoulTrap::Trap(person, other));
+  REQUIRE(count(kBlack) == 1);
+
+  // Nothing empty that fits: the soul is not lost with it.
+  auto& second = fight.AddBandit(0xff000011, kWolf);
+  person.RemoveItems({ { kGrand, 1 } });
+  person.RemoveItems({ { kBlack, 1 } });
+  second.Kill(&person);
+  REQUIRE_FALSE(SoulTrap::Trap(person, second));
+  person.AddItem(kGrand, 1);
+  REQUIRE(SoulTrap::Trap(person, second));
+  // Not full: the same gem, with a petty soul in it.
+  REQUIRE(gemOf(kGrand).soul == 1);
+  DoDisconnect(*fight.partOne, 0);
+}
+
+TEST_CASE("A spell a script casts from a body hurts those around it and not "
+          "its caster",
+          "[SpellLanding][espm]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kFireball = 0x1c789; // Skyrim.esm, 40 fire, 15 feet
+  SpellFight fight(SimulacrumScripts());
+  auto& body = *fight.bandit;
+  auto& beside = fight.AddBandit(0xff000010);
+  // The bandit is drawn from a leveled list, and one of its draws has 35
+  // health, which this spell kills outright: a dead body fights nobody.
+  beside.SetNpcCombatStats(nlohmann::json{ { "health", 100 } });
+  auto& away = fight.AddBandit(0xff000011);
+  away.SetPos({ 1000.f, 0.f, 0.f });
+  body.Kill(fight.caster);
+
+  ScriptedCast::Cast(*fight.caster, body, kFireball);
+  REQUIRE(beside.GetActorValues().healthPercentage < 1.f);
+  REQUIRE_FALSE(beside.IsDead());
+  REQUIRE(beside.GetServerCombatTarget() == fight.caster->GetFormId());
+  REQUIRE(away.GetActorValues().healthPercentage == 1.f);
+  REQUIRE(fight.caster->GetActorValues().healthPercentage == 1.f);
+  REQUIRE(body.IsDead());
+  DoDisconnect(*fight.partOne, 0);
 }

@@ -51,6 +51,13 @@ const apply = method('view/formView.ts', 'applyAll', {
   TESModPlatform: { moveRefrToPosition: (...args) => moves.push(args) },
 });
 
+// The real check applyAll makes on every body (#9919), with the fields a new
+// view starts with: a body the server says is whole is left as it is.
+const wholeBody = { criticalStage: 0, criticalStageOn: 0,
+  applyCriticalStage: method('view/formView.ts', 'applyCriticalStage', {
+    Actor: { from() { throw new Error('a whole body is not touched'); } },
+  }) };
+
 // Reuse the real view and receipt path for an already-drawn server NPC.
 const npc = { isDead: () => false, is3DLoaded: () => false,
   getBaseActorValue: (name) => npc[name] ?? 0.7,
@@ -72,7 +79,7 @@ const changeValues = method('services/services/remoteServer.ts', 'onChangeValues
 });
 const npcForm = { refrId: 0x100000100, serverNpcHealth: true, healthPercentage: 0.8,
   movement: { healthPercentage: 0.8 }, isHostedByOther: true, numMovementChanges: 1 };
-const npcView = { removeNickname() {}, drawOverHead() {}, isHostedHere: () => false,
+const npcView = { ...wholeBody, removeNickname() {}, drawOverHead() {}, isHostedHere: () => false,
   movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true };
 const receiver = { worldModel: { forms: [npcForm] }, getIdManager: () => ({ getId: () => 0 }),
   getMyActorIndex: () => 1, changed() {}, skipFormViewCreation: () => true,
@@ -110,7 +117,7 @@ const clients = [0xff005000, 0xff006000].map((id) => {
   const form = { idx, refrId: board, movement: { pos: [0, 0, 0], rot: [0, 0, 0], worldOrCell: 60 } };
   return {
     form, ref: { id, is3DLoaded: () => false },
-    view: { removeNickname() {}, drawOverHead() {}, isHostedHere, movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true },
+    view: { ...wholeBody, removeNickname() {}, drawOverHead() {}, isHostedHere, movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true },
     server: { worldModel: { forms: [form] }, getIdManager: () => ({ getId: () => 0 }),
       // RemoteServer.changed, as written (#6254): one more change on the form.
       changed(f) { f.numChanges = (f.numChanges || 0) + 1; },

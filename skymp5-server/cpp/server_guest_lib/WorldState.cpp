@@ -436,10 +436,19 @@ float WorldState::GetGameSetting(std::string_view editorId,
         continue;
       }
       const char* name = setting->GetEditorId(cache);
-      if (!name || (name[0] != 'f' && name[0] != 'F')) {
+      if (!name) {
         continue;
       }
-      settings.emplace(lower(name), setting->GetData(cache).value);
+      const float value = setting->GetData(cache).value;
+      if (name[0] == 'f' || name[0] == 'F') {
+        settings.emplace(lower(name), value);
+      } else if (name[0] == 'i' || name[0] == 'I') {
+        // THORNSWOOD (Thornswood #9919). A whole number (the levels a soul's
+        // size starts at) is written as one.
+        int32_t whole = 0;
+        std::memcpy(&whole, &value, sizeof(whole));
+        settings.emplace(lower(name), static_cast<float>(whole));
+      }
     }
     pImpl->floatGameSettings = std::move(settings);
   }
@@ -2153,10 +2162,17 @@ void WorldState::SendScriptObjectEvent(
   const std::shared_ptr<IGameObject>& object, const char* eventName,
   const std::vector<VarValue>& arguments, MpForm* form, MpActor* eventActor)
 {
+  const auto effect =
+    std::dynamic_pointer_cast<ActiveMagicEffectGameObject>(object);
   VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
-    pImpl->policy->BeforeSendPapyrusEvent(
-      form, eventName, arguments.data(), arguments.size(),
-      stackData.stackIdHolder.GetStackId(), eventActor);
+    const auto stackId = stackData.stackIdHolder.GetStackId();
+    pImpl->policy->BeforeSendPapyrusEvent(form, eventName, arguments.data(),
+                                          arguments.size(), stackId,
+                                          eventActor);
+    // Thornswood #9889: what the effect's script places is that effect's.
+    if (effect) {
+      pImpl->policy->SetRunningEffect(stackId, effect);
+    }
   };
   GetPapyrusVm().SendEvent(object, eventName, arguments, onEnter);
   // THORNSWOOD (Thornswood #8402). What the event changed in a quest's or
@@ -2175,6 +2191,7 @@ VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
   std::shared_ptr<StackData> stackData(new StackData{ StackIdHolder{ vm } });
   pImpl->policy->SetDefaultActor(stackData->stackIdHolder.GetStackId(),
                                  actor);
+  pImpl->policy->SetRunningEffect(stackData->stackIdHolder.GetStackId(), {});
   auto res = vm.CallMethod(object, methodName, arguments, stackData);
   // THORNSWOOD (Thornswood #8402). What the call changed is saved, as after
   // an event.

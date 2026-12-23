@@ -37,6 +37,12 @@ public:
   float GetDuration() const noexcept { return duration; }
   bool IsFinished() const noexcept { return finished; }
 
+  // THORNSWOOD (Thornswood #9919). Its script took a life, by damage or by
+  // Kill, and the server refused the death (onDying). The effect is one
+  // blow, so what it does after that asks for no second death.
+  bool WasDeathRefused() const noexcept { return deathRefused; }
+  void SetDeathRefused() noexcept { deathRefused = true; }
+
 protected:
   const std::vector<std::shared_ptr<ActivePexInstance>>&
   ListActivePexInstances() const override;
@@ -51,6 +57,7 @@ private:
   const float magnitude;
   const float duration;
   bool finished = false;
+  bool deathRefused = false;
   std::optional<uint32_t> finishTimerId;
   std::vector<std::shared_ptr<ActivePexInstance>> scripts;
   std::string stringId;
@@ -65,8 +72,28 @@ public:
   // its magic effect has scripts, they start now with OnEffectStart and
   // finish with OnEffectFinish when the effect's duration has passed, or
   // right away for an effect with no duration.
+  //
+  // THORNSWOOD (Thornswood #9919). streamed: one more moment of a stream
+  // (Frostbite). The effect that stream already has on the target lasts its
+  // whole duration again from now, and no second one starts. An effect with
+  // the flag to dispel effects by its keywords ends every scripted effect
+  // on the target that shares one first, so two frost spells slow somebody
+  // once.
   void OnEffectApplied(MpActor& target, MpActor* caster,
-                       const espm::Effects::Effect& effect);
+                       const espm::Effects::Effect& effect,
+                       bool streamed = false);
+
+  // Thornswood #9889. Whether the server has every function the effect's
+  // scripts call. One it lacks is skipped with an error while the rest of
+  // the script goes on, so an effect that takes something and gives it back
+  // could do only half. The log says once which functions are missing. Asked
+  // before a spell's effect lands (ActionListener::OnSpellHit).
+  bool CanRunWhole(uint32_t effectId);
+
+  // Thornswood #9889. The effects a death ends, as the game's does: every
+  // one on the actor whose magic effect lacks No Death Dispel. Called once
+  // the actor's death events have reached them.
+  void EndOnDeath(uint32_t targetId);
 
   // ActiveMagicEffect.Dispel, and an effect whose time is up.
   void Finish(const std::shared_ptr<ActiveMagicEffectGameObject>& effect);
@@ -83,6 +110,8 @@ public:
   void UnregisterForUpdate(ActiveMagicEffectGameObject* effect);
 
 private:
+  void ArmFinish(const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
+                 uint32_t seconds);
   void SendEvent(const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
                  const char* eventName);
 
@@ -91,4 +120,6 @@ private:
                      std::vector<std::shared_ptr<ActiveMagicEffectGameObject>>>
     effectsByTarget;
   std::unordered_map<ActiveMagicEffectGameObject*, uint32_t> updateTimers;
+  // By magic effect: CanRunWhole's answer, which no running server changes.
+  std::unordered_map<uint32_t, bool> runsWhole;
 };

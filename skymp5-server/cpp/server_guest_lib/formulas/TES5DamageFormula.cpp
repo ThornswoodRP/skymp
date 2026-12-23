@@ -1081,10 +1081,8 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
         PerkEntryPoints::Subject::Effect(effect.effectId),
         PerkEntryPoints::Subject::Actor(target) },
       effect.base * scale);
-    magnitude *= ResistMult(target, espm::ActorValue::MagicResist);
-    if (effect.resistValue != espm::ActorValue::MagicResist) {
-      magnitude *= ResistMult(target, effect.resistValue);
-    }
+    magnitude *=
+      TES5DamageFormula::ResistanceMult(target, effect.resistValue);
     damage += magnitude;
   }
   return damage;
@@ -1135,4 +1133,14 @@ float TES5DamageFormula::CalculateDamage(
 {
   return internal::TES5SpellDamageFormulaImpl(aggressor, target, spellCastData)
     .CalculateDamage();
+}
+
+float TES5DamageFormula::ResistanceMult(const MpActor& target,
+                                        espm::ActorValue resistValue)
+{
+  float mult = internal::ResistMult(target, espm::ActorValue::MagicResist);
+  if (resistValue != espm::ActorValue::MagicResist) {
+    mult *= internal::ResistMult(target, resistValue);
+  }
+  return mult;
 }

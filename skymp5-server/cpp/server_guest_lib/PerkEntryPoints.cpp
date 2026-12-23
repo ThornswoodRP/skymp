@@ -8,6 +8,7 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <nlohmann/json.hpp>
 #include <cstring>
 #include <optional>
 #include <set>
@@ -184,6 +185,19 @@ bool WornHasKeyword(const MpActor& actor, uint32_t keywordId)
   return false;
 }
 
+// Skyrim.esm's ActorTypeUndead, which the game's IsUndead asks for.
+constexpr uint32_t kActorTypeUndead = 0x13796;
+
+// Whether the actor is somebody's summoned creature: the gamemode marks each
+// one it places for a caster (thornswoodNpcSummon, summons.ts in the
+// Thornswood repository). A summon is the only commanded actor a server has.
+bool IsSummon(const MpActor& actor)
+{
+  return nlohmann::json::parse(
+           actor.GetDynamicFields().GetValueDump("thornswoodNpcSummon"))
+    .is_object();
+}
+
 // GetEquippedItemType's answer for a hand (0 left, 1 right), as the game
 // numbers it: a weapon's animation type, 9 a spell or scroll, 10 a shield,
 // 11 a torch, 12 a crossbow, 0 nothing.
@@ -271,21 +285,57 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
       break;
     case kGetLevel:
       if (actor) {
-        // A person stays at the level the starting save has, 1: the client
-        // turns the game's level experience off.
-        if (actor->IsCreatedAsPlayer()) {
-          return { 1.f };
+        if (const auto level = PerkEntryPoints::LevelOf(*actor)) {
+          return { static_cast<float>(*level) };
         }
-        const auto stats = EvaluateTemplateNoThrow<espm::NPC_::UseStats>(
-          actor->GetParent(), actor->GetBaseId(), actor->GetTemplateChain(),
-          [](const auto&, const auto& npcData) { return npcData; }, nullptr);
-        if (stats && !stats->pcLevelMult) {
-          return { static_cast<float>(stats->level) };
-        }
-        return { std::nullopt,
-                 "GetLevel of an NPC whose level follows a person's" };
+        return { std::nullopt, "GetLevel of an NPC whose record is unread" };
       }
       break;
+    // Thornswood #9889: what the effects of Odin's Simulacrum spells ask of
+    // the actor they land on.
+    case kIsActor:
+      if (actor) {
+        return { 1.f };
+      }
+      break;
+    case kGetDead:
+      if (actor) {
+        return { actor->IsDead() ? 1.f : 0.f };
+      }
+      break;
+    case kIsEssential:
+      if (actor) {
+        const auto essential =
+          EvaluateTemplateNoThrow<espm::NPC_::UseBaseData>(
+            actor->GetParent(), actor->GetBaseId(), actor->GetTemplateChain(),
+            [](const auto&, const auto& npcData) {
+              return npcData.isEssential;
+            },
+            nullptr);
+        if (essential) {
+          return { *essential ? 1.f : 0.f };
+        }
+        return { std::nullopt,
+                 "IsEssential of an NPC whose record is unread" };
+      }
+      break;
+    case kIsUndead:
+      if (actor) {
+        return { Contains(ActorKeywords(*actor), kActorTypeUndead) ? 1.f
+                                                                   : 0.f };
+      }
+      break;
+    case kIsCommandedActor:
+      if (actor) {
+        return { IsSummon(*actor) ? 1.f : 0.f };
+      }
+      break;
+    case kHasMagicEffectKeyword:
+      if (actor && subject.landedKeywords) {
+        return { Contains(*subject.landedKeywords, formParam()) ? 1.f : 0.f };
+      }
+      return { std::nullopt,
+               "HasMagicEffectKeyword outside a spell that is landing" };
     case kWornHasKeyword:
       if (actor) {
         return { WornHasKeyword(*actor, formParam()) ? 1.f : 0.f };
@@ -455,6 +505,21 @@ Answer One(WorldState* worldState, const ConditionRecord& condition,
              "a condition that compares a global, swaps its subject or reads "
              "package data" };
   }
+  // Thornswood #9889: the Target of a landing effect's conditions is its
+  // caster (Odin asks the caster for the Master of the Mind perk).
+  if (condition.ctda.runOnType == CTDA::RunOnTypeFlags::Target &&
+      subject.caster) {
+    PerkEntryPoints::Subject onCaster =
+      PerkEntryPoints::Subject::Actor(*subject.caster);
+    const Value value = Call(condition, perk, onCaster);
+    if (!value.value) {
+      return { Holds::kUnknown, value.why };
+    }
+    return { CTDA::Compare(*value.value, condition.ctda.GetOperator(),
+                           condition.ctda.comparisonValue)
+               ? Holds::kYes
+               : Holds::kNo };
+  }
   if (condition.ctda.runOnType != CTDA::RunOnTypeFlags::Subject) {
     return { Holds::kUnknown,
              "a condition run on another reference than its tab's" };
@@ -526,6 +591,66 @@ bool SelfEffectConditionsHold(
 {
   return All(caster.GetParent(), conditions, spell, Subject::Actor(caster))
     .holds == Holds::kYes;
+}
+
+bool LandingConditionsHold(
+  const MpActor& caster, const MpActor& target,
+  const espm::LookupResult& conditionsOf, uint32_t effectId,
+  const std::vector<espm::ConditionRecord>& conditions,
+  const std::vector<uint32_t>& landedKeywords)
+{
+  Subject subject = Subject::Actor(target);
+  subject.caster = &caster;
+  subject.landedKeywords = &landedKeywords;
+  const Answer answer =
+    All(target.GetParent(), conditions, conditionsOf, subject);
+  if (answer.holds == Holds::kUnknown) {
+    static std::set<std::pair<uint32_t, std::string>> logged;
+    if (logged.insert({ effectId, answer.why }).second) {
+      spdlog::warn("PerkEntryPoints: magic effect {:x} does not land on the "
+                   "server: {}",
+                   effectId, answer.why);
+    }
+  }
+  return answer.holds == Holds::kYes;
+}
+
+bool HasKeyword(const MpActor& actor, uint32_t keywordId)
+{
+  return Contains(ActorKeywords(actor), keywordId);
+}
+
+bool IsCommanded(const MpActor& actor)
+{
+  return IsSummon(actor);
+}
+
+std::optional<uint32_t> LevelOf(const MpActor& actor)
+{
+  // A person stays at the level the starting save has, 1: the client turns
+  // the game's level experience off.
+  constexpr uint32_t kPersonLevel = 1;
+  if (actor.IsCreatedAsPlayer()) {
+    return kPersonLevel;
+  }
+  const auto stats = EvaluateTemplateNoThrow<espm::NPC_::UseStats>(
+    actor.GetParent(), actor.GetBaseId(), actor.GetTemplateChain(),
+    [](const auto&, const auto& npcData) { return npcData; }, nullptr);
+  if (!stats) {
+    return std::nullopt;
+  }
+  if (!stats->pcLevelMult) {
+    return stats->level;
+  }
+  // PC Level Mult: a thousandth of the record's level times the person's,
+  // no lower than the calc range's first number and, when it has a second,
+  // no higher than that.
+  uint32_t level = std::max<uint32_t>(kPersonLevel * stats->level / 1000, 1);
+  level = std::max<uint32_t>(level, stats->calcMinLevel);
+  if (stats->calcMaxLevel) {
+    level = std::min<uint32_t>(level, stats->calcMaxLevel);
+  }
+  return level;
 }
 
 bool ActivateEntryHolds(const MpActor& owner, uint32_t perkId,

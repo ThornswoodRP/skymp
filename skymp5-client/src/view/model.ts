@@ -28,6 +28,13 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // the same as before (a lock this game opened that the server keeps shut).
   numLockChanges?: number;
   isMyClone?: boolean;
+  // THORNSWOOD (Thornswood #9919). What scripts on the server hold on this
+  // person's own values, [name, sum] each (ValueModsService). Only on one's
+  // own form.
+  valueMods?: Array<[string, number]> | null;
+  // THORNSWOOD (Thornswood #9919). How far a body has come apart, as
+  // Actor.SetCriticalStage numbers it: 1 and 2 to goo, 3 and 4 to ash.
+  criticalStage?: number | null;
   // THORNSWOOD (Thornswood #6254). One more each time the server says
   // anything about this form (RemoteServer.changed). FormView looks at a
   // form again when this moves, rather than every frame.

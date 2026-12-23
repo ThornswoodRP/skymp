@@ -4,11 +4,14 @@
 #include "Quests.h"
 #include "ScriptVariablesHolder.h"
 #include "WorldState.h"
+#include "libespm/espm.h"
+#include "papyrus-vm/PexScript.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <set>
 #include <spdlog/spdlog.h>
 
 ActiveMagicEffectGameObject::ActiveMagicEffectGameObject(
@@ -45,13 +48,73 @@ void ActiveMagicEffectGameObject::AddScript(
   scripts.push_back(script);
 }
 
+namespace {
+// The functions a script and its parents call that are neither the server's
+// natives nor written in those scripts, by name.
+std::set<CIString> FunctionsMissingFor(const VirtualMachine& vm,
+                                       const std::string& scriptName)
+{
+  std::set<CIString> methods;
+  for (const auto& className : vm.ListClasses()) {
+    methods.merge(vm.ListMethods(className));
+  }
+  std::vector<std::shared_ptr<PexScript>> chain;
+  for (auto name = scriptName; !name.empty();) {
+    const auto pex = vm.GetPexByName(name);
+    if (!pex.fn) {
+      break;
+    }
+    chain.push_back(pex.fn());
+    name = chain.back()->objectTable[0].parentClassName;
+  }
+  for (const auto& pex : chain) {
+    for (const auto& state : pex->objectTable[0].states) {
+      for (const auto& function : state.functions) {
+        if (!function.function.IsNative()) {
+          methods.insert(function.name.data());
+        }
+      }
+    }
+  }
+
+  std::set<CIString> missing;
+  for (const auto& pex : chain) {
+    for (const auto& state : pex->objectTable[0].states) {
+      for (const auto& function : state.functions) {
+        for (const auto& call : function.function.code.instructions) {
+          if (call.op == FunctionCode::kOp_CallMethod) {
+            const CIString called(static_cast<const char*>(call.args.at(0)));
+            // The state events a script may leave out (CallMethod's own
+            // rule in ActivePexInstance).
+            if (called != "onBeginState" && called != "onEndState" &&
+                !methods.count(called)) {
+              missing.insert(called);
+            }
+          } else if (call.op == FunctionCode::kOp_CallStatic) {
+            const CIString className(
+              static_cast<const char*>(call.args.at(0)));
+            const CIString called(static_cast<const char*>(call.args.at(1)));
+            if (!vm.GetFunctionImplementation(className, called, true) &&
+                !vm.GetFunctionImplementation("", called, true)) {
+              missing.insert(className + "." + called);
+            }
+          }
+        }
+      }
+    }
+  }
+  return missing;
+}
+}
+
 MagicEffectScripts::MagicEffectScripts(WorldState& worldState_)
   : worldState(worldState_)
 {
 }
 
 void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
-                                         const espm::Effects::Effect& effect)
+                                         const espm::Effects::Effect& effect,
+                                         bool streamed)
 {
   if (!worldState.HasEspm()) {
     return;
@@ -70,9 +133,35 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
   }
 
   const uint32_t baseEffectId = lookup.ToGlobalId(lookup.rec->GetId());
+  const uint32_t casterId =
+    caster ? caster->GetFormId() : target.GetFormId();
+  const auto already = EffectsOn(target.GetFormId());
+  if (streamed && effect.duration > 0) {
+    for (const auto& held : already) {
+      if (held->GetBaseEffectId() == baseEffectId &&
+          held->GetCasterId() == casterId && held->finishTimerId) {
+        ArmFinish(held, effect.duration);
+        return;
+      }
+    }
+  }
+  if (const auto magic = espm::Convert<espm::MGEF>(lookup.rec);
+      magic->GetData(cache).data.IsFlagSet(espm::MGEF::Flags::DispelEffects)) {
+    const auto keywords = lookup.GetGlobalKeywordIds(cache);
+    for (const auto& held : already) {
+      const auto theirs =
+        br.LookupById(held->GetBaseEffectId()).GetGlobalKeywordIds(cache);
+      if (std::any_of(theirs.begin(), theirs.end(), [&](uint32_t id) {
+            return std::find(keywords.begin(), keywords.end(), id) !=
+              keywords.end();
+          })) {
+        Finish(held);
+      }
+    }
+  }
+
   auto activeEffect = std::make_shared<ActiveMagicEffectGameObject>(
-    target.GetFormId(), caster ? caster->GetFormId() : target.GetFormId(),
-    baseEffectId, effect);
+    target.GetFormId(), casterId, baseEffectId, effect);
 
   auto& vm = worldState.GetPapyrusVm();
   std::vector<VirtualMachine::ScriptInfo> infos;
@@ -114,10 +203,19 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
     return;
   }
 
+  ArmFinish(activeEffect, effect.duration);
+}
+
+void MagicEffectScripts::ArmFinish(
+  const std::shared_ptr<ActiveMagicEffectGameObject>& activeEffect,
+  uint32_t seconds)
+{
+  if (activeEffect->finishTimerId) {
+    worldState.RemoveEffectTimer(*activeEffect->finishTimerId);
+  }
   uint32_t timerId = 0;
   std::weak_ptr<ActiveMagicEffectGameObject> weak = activeEffect;
-  worldState
-    .SetEffectTimer(std::chrono::seconds(effect.duration), &timerId)
+  worldState.SetEffectTimer(std::chrono::seconds(seconds), &timerId)
     .Then([this, weak](const Viet::Void&) {
       if (auto activeEffect = weak.lock()) {
         activeEffect->finishTimerId.reset();
@@ -125,6 +223,58 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
       }
     });
   activeEffect->finishTimerId = timerId;
+}
+
+bool MagicEffectScripts::CanRunWhole(uint32_t effectId)
+{
+  if (const auto it = runsWhole.find(effectId); it != runsWhole.end()) {
+    return it->second;
+  }
+  const auto lookup =
+    worldState.GetEspm().GetBrowser().LookupById(effectId);
+  bool whole = false;
+  if (lookup.rec && lookup.rec->GetType() == "MGEF") {
+    espm::ScriptData scriptData;
+    lookup.rec->GetScriptData(&scriptData, worldState.GetEspmCache());
+    whole = !scriptData.scripts.empty();
+    auto& vm = worldState.GetPapyrusVm();
+    for (const auto& script : scriptData.scripts) {
+      if (const auto absent = FindMissingScript(vm, script.scriptName);
+          !absent.empty()) {
+        if (worldState.FirstAskForMissingScript(absent)) {
+          spdlog::warn("magic effect {:x}: script '{}' not found in the "
+                       "script storage (said once per script)",
+                       effectId, absent);
+        }
+        whole = false;
+        continue;
+      }
+      std::vector<std::string> missing;
+      for (const auto& name : FunctionsMissingFor(vm, script.scriptName)) {
+        missing.push_back(name.data());
+      }
+      if (!missing.empty()) {
+        spdlog::warn("magic effect {:x} does not start on the server when "
+                     "its spell lands: its script {} calls [{}], which the "
+                     "server lacks (said once per effect)",
+                     effectId, script.scriptName, fmt::join(missing, ", "));
+        whole = false;
+      }
+    }
+  }
+  runsWhole[effectId] = whole;
+  return whole;
+}
+
+void MagicEffectScripts::EndOnDeath(uint32_t targetId)
+{
+  for (const auto& effect : EffectsOn(targetId)) {
+    const auto data =
+      espm::GetData<espm::MGEF>(effect->GetBaseEffectId(), &worldState);
+    if (!data.data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel)) {
+      Finish(effect);
+    }
+  }
 }
 
 void MagicEffectScripts::Finish(
@@ -226,7 +376,15 @@ void MagicEffectScripts::SendEvent(
 {
   auto& target = worldState.LookupFormById(effect->GetTargetId());
   auto& caster = worldState.LookupFormById(effect->GetCasterId());
-  auto targetActor = target ? target->AsActor() : nullptr;
+  // THORNSWOOD (Thornswood #9919). Who the script takes for the person whose
+  // game it is (Game.GetPlayer, and whose screen it tints): the target when
+  // that is a person, or the person who cast it on a creature.
+  auto person = target ? target->AsActor() : nullptr;
+  if (const auto casterActor = caster ? caster->AsActor() : nullptr;
+      casterActor && casterActor->IsCreatedAsPlayer() &&
+      !(person && person->IsCreatedAsPlayer())) {
+    person = casterActor;
+  }
 
   std::vector<VarValue> args;
   if (strcmp(eventName, "OnUpdate") != 0) {
@@ -235,5 +393,5 @@ void MagicEffectScripts::SendEvent(
              caster ? VarValue(caster->ToGameObject()) : VarValue::None() };
   }
   worldState.SendScriptObjectEvent(effect, eventName, args, target.get(),
-                                   targetActor);
+                                   person);
 }

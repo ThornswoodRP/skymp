@@ -226,6 +226,13 @@ VarValue PapyrusGame::ShakeController(VarValue self,
                                        compatibilityPolicy, self, arguments);
 }
 
+VarValue PapyrusGame::TriggerScreenBlood(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  return ExecuteSpSnippetAndGetPromise(GetName(), "TriggerScreenBlood",
+                                       compatibilityPolicy, self, arguments);
+}
+
 void PapyrusGame::Register(VirtualMachine& vm,
                            std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
@@ -246,4 +253,5 @@ void PapyrusGame::Register(VirtualMachine& vm,
   AddStatic(vm, "GetForm", &PapyrusGame::GetForm);
   AddStatic(vm, "GetFormEx", &PapyrusGame::GetFormEx);
   AddStatic(vm, "ShakeController", &PapyrusGame::ShakeController);
+  AddStatic(vm, "TriggerScreenBlood", &PapyrusGame::TriggerScreenBlood);
 }

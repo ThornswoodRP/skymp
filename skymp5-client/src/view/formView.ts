@@ -648,6 +648,7 @@ export class FormView {
       ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
       ModelApplyUtils.applyModelLockLevel(refr, model.lockLevel);
     }
+    this.applyCriticalStage(refr, model.criticalStage || 0);
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -1145,6 +1146,31 @@ export class FormView {
   private state = {};
   private localImmortal = false;
   private appliedServerNpcHealth?: number;
+
+  // THORNSWOOD (Thornswood #9919). A body that comes apart (Destroy Living
+  // leaves ash) does so in every game near, and is gone in one that comes
+  // near later: at the last stage of either kind only the pile is left. It
+  // is whole again when the server says so.
+  private applyCriticalStage(refr: ObjectReference, stage: number): void {
+    const shown = this.criticalStageOn === this.refrId ? this.criticalStage : 0;
+    if (shown === stage) {
+      return;
+    }
+    const actor = Actor.from(refr);
+    if (!actor) {
+      return;
+    }
+    this.criticalStageOn = this.refrId;
+    this.criticalStage = stage;
+    actor.setCriticalStage(stage);
+    if (stage === 2 || stage === 4) {
+      actor.setAlpha(0, false);
+    } else if (stage === 0) {
+      actor.setAlpha(1, false);
+    }
+  }
+  private criticalStage = 0;
+  private criticalStageOn = 0;
   private npcLocalHealRate?: number;
   // Made the first time their name is drawn: most forms never have one.
   private nameTag: NameTag | undefined = undefined;

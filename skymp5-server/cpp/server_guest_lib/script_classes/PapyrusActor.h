@@ -66,6 +66,36 @@ public:
 
   VarValue GetNthSpell(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #9889). What the scripts of effects that place a
+  // creature ask of it.
+  VarValue Kill(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetGhost(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsGhost(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetPlayerTeammate(VarValue self,
+                             const std::vector<VarValue>& arguments);
+  VarValue IsHostileToActor(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue StartCombat(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsInKillmove(VarValue self,
+                        const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #9919). What the scripts of Odin's frost spells,
+  // Destroy Living, Banish, Soul Trap and Accelerated Decay ask of it.
+  VarValue GetActorValue(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  VarValue ModActorValue(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  VarValue IsCommandedActor(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue IsPlayerTeammate(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue IsInCombat(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetCriticalStage(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue AttachAshPile(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  VarValue TrapSoul(VarValue self, const std::vector<VarValue>& arguments);
+
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;
 };

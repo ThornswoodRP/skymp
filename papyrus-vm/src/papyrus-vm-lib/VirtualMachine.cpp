@@ -373,6 +373,36 @@ VarValue VirtualMachine::CallMethod(
   return VarValue::None();
 }
 
+std::optional<VarValue> VirtualMachine::GetNativeProperty(
+  IGameObject* selfObj, const std::string& propertyName,
+  const std::shared_ptr<StackData>& stackData)
+{
+  if (!selfObj) {
+    return std::nullopt;
+  }
+  const auto getter = "get " + propertyName;
+  for (CIString className(selfObj->GetParentNativeScript());
+       !className.empty(); className = GetBaseClass(className)) {
+    const auto fn =
+      GetFunctionImplementation(className, CIString(getter.data()), false);
+    if (!fn) {
+      continue;
+    }
+    auto self = VarValue(selfObj);
+    if (stackData) {
+      self.SetMetaStackIdHolder(stackData->stackIdHolder);
+    }
+    try {
+      return fn(self, {});
+    } catch (std::exception& e) {
+      spdlog::error("VirtualMachine::GetNativeProperty - {} errored with {}",
+                    propertyName, e.what());
+      return VarValue::None();
+    }
+  }
+  return std::nullopt;
+}
+
 VarValue VirtualMachine::CallStatic(const std::string& className,
                                     const std::string& functionName,
                                     std::vector<VarValue>& arguments,

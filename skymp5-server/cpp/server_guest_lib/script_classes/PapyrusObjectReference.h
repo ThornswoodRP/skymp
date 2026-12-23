@@ -34,6 +34,14 @@ public:
   VarValue PlaceAtMeBeforeShown(
     VarValue self, const std::vector<VarValue>& arguments,
     const std::function<void(MpObjectReference&)>& beforeShown);
+  // THORNSWOOD (Thornswood #9889). An actor of the base at this reference.
+  // A base this reference itself has makes the same NPC of it. A person
+  // cannot be placed: None, and the log says so.
+  VarValue PlaceActorAtMe(VarValue self,
+                          const std::vector<VarValue>& arguments);
+  VarValue GetAngleX(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetAngleY(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetAngleZ(VarValue self, const std::vector<VarValue>& arguments);
   VarValue SetAngle(VarValue self, const std::vector<VarValue>& arguments);
   VarValue Enable(VarValue self, const std::vector<VarValue>& arguments);
   VarValue Disable(VarValue self, const std::vector<VarValue>& arguments);
@@ -125,6 +133,12 @@ public:
   VarValue DisableLinkChain(VarValue self,
                             const std::vector<VarValue>& arguments);
   VarValue Reset(VarValue self, const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #9919). What a creature cries when a spell lands
+  // on it (sayOnHitByMagicEffectScript).
+  VarValue GetCurrentScene(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue Say(VarValue self, const std::vector<VarValue>& arguments);
 
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;

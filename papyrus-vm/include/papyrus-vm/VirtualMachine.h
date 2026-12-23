@@ -99,6 +99,14 @@ public:
                       const std::vector<std::shared_ptr<ActivePexInstance>>*
                         activePexInstancesOverride = nullptr);
 
+  // THORNSWOOD (Thornswood #9919). A property of the game's own scripts read
+  // on an object that has none of its own by that name: the engine answers
+  // it (Actor.CritStage_DisintegrateStart, GlobalVariable.Value). Registered
+  // as the method "get <name>" of its class. No value: nobody answers it.
+  std::optional<VarValue> GetNativeProperty(
+    IGameObject* self, const std::string& propertyName,
+    const std::shared_ptr<StackData>& stackData);
+
   VarValue CallStatic(const std::string& className,
                       const std::string& functionName,
                       std::vector<VarValue>& arguments,
