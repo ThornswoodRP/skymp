@@ -14,6 +14,9 @@ AMMO::Data AMMO::GetData(CompressedFieldsCache& cache) const
         res.weight = *reinterpret_cast<const float*>(data + 0x10);
         res.projectile = *reinterpret_cast<const uint32_t*>(data);
         res.damage = *reinterpret_cast<const float*>(data + 0x8);
+        constexpr uint32_t kNonBolt = 0x4;
+        res.isBolt =
+          !(*reinterpret_cast<const uint32_t*>(data + 0x4) & kNonBolt);
       }
     },
     cache);

@@ -1,5 +1,7 @@
 import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
-import { setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
+// @ts-expect-error Thornswood's Skyrim Platform call (ShotAimApi.cpp in skyrim-platform)
+import { setShotTarget } from "skyrimPlatform";
+import { Animation, setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
 import { isBadMenuShown, applyEquipment, wornList, Equipment } from "../sync/equipment";
 import { getInventory } from "../sync/inventory";
@@ -16,7 +18,7 @@ import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
 import { NameTag } from "./nameTag";
-import { localIdToRemoteId } from "./worldViewMisc";
+import { localIdToRemoteId, remoteIdToLocalId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
@@ -789,6 +791,7 @@ export class FormView {
       }
     }
 
+    this.isServerNpc = !!model.serverNpcHealth;
     const loaded3D = refr.is3DLoaded();
     if (!model.serverNpcHealth && this.npcLocalHealRate !== undefined) {
       const actor = Actor.from(refr);
@@ -813,6 +816,7 @@ export class FormView {
     }
     if (loaded3D) {
       if (model.animation) {
+        this.aimShot(model.animation);
         applyAnimation(refr, model.animation, this.animState);
       }
       // Use them only once, for spawning actors with correct animations
@@ -1111,8 +1115,29 @@ export class FormView {
     return !!this.appearanceState.appearance;
   }
 
+  // THORNSWOOD (Thornswood #10192). Whether this is an NPC the server runs.
+  isServerNpcCopy(): boolean {
+    return this.isServerNpc;
+  }
+
   getLocalRefrId(): number {
     return this.refrId;
+  }
+
+  // THORNSWOOD (Thornswood #10192). The event that lets a server NPC's arrow
+  // go names whom it is shot at, and the game aims this copy's arrow there
+  // (ShotAim.h in skyrim-platform). Said before the event is played, and only
+  // for an event not played yet.
+  private aimShot(animation: Animation): void {
+    const aimedAt = animation.aimedAt;
+    if (aimedAt === undefined || this.animState.lastNumChanges === animation.numChanges) {
+      return;
+    }
+    const mine = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer).getMyRemoteRefrId();
+    // A placed NPC is known here by its id and 2^32 (remoteServer.ts).
+    const target = aimedAt === mine ? 0x14
+      : remoteIdToLocalId(aimedAt < 0xff000000 ? aimedAt + 0x100000000 : aimedAt);
+    setShotTarget(this.refrId, target);
   }
 
   getRemoteRefrId(): number {
@@ -1172,6 +1197,7 @@ export class FormView {
   private criticalStage = 0;
   private criticalStageOn = 0;
   private npcLocalHealRate?: number;
+  private isServerNpc = false;
   // Made the first time their name is drawn: most forms never have one.
   private nameTag: NameTag | undefined = undefined;
   // THORNSWOOD (Thornswood #6254). See wants().

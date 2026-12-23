@@ -41,6 +41,8 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <optional>
+#include <random>
 #include <spdlog/spdlog.h>
 #include <unordered_set>
 
@@ -1934,6 +1936,361 @@ bool InServerNpcReach(const MpActor& aggressor, const MpActor& target,
   return std::isfinite(reach) && reach > 0 && std::isfinite(distance) &&
     distance <= std::min(300.f, reach + allowance);
 }
+
+// Whether the server may have aggressor strike at target now: a standing
+// NPC of its own, and a living target in the same cell who, if a person, is
+// in the game.
+bool CanServerNpcStrike(const MpActor* aggressor, const MpActor* target)
+{
+  return aggressor && target && aggressor != target &&
+    aggressor->IsServerControlled() && !aggressor->IsServerNpcStaggered() &&
+    !aggressor->IsCreatedAsPlayer() && aggressor->GetProfileId() < 0 &&
+    aggressor->GetUserId() == Networking::InvalidUserId &&
+    !((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
+      target->GetUserId() == Networking::InvalidUserId) &&
+    !aggressor->IsDead() && !target->IsDead() && !aggressor->IsDisabled() &&
+    !target->IsDisabled() &&
+    aggressor->GetCellOrWorld() == target->GetCellOrWorld();
+}
+
+// How many times faster than its clip an attack with this weapon plays: the
+// people's swings play at the weapon's speed, the graph's weaponSpeedMult:
+// the weapon's own speed (WEAP DNAM), times the actor's WeaponSpeedMult when
+// an effect has set it (0, its default, is none).
+float ServerNpcAttackSpeed(const MpActor& aggressor, const AttackTiming& timing,
+                           float weaponSpeed)
+{
+  if (!timing.atWeaponSpeed) return 1.f;
+  const float speedMult =
+    ActorCombatValues::Get(aggressor, espm::ActorValue::WeaponSpeedMult);
+  return weaponSpeed * (speedMult > 0.f ? speedMult : 1.f);
+}
+
+std::chrono::milliseconds SecondsToMs(float seconds)
+{
+  return std::chrono::milliseconds(std::lround(seconds * 1000.f));
+}
+
+// Thornswood #10192. The bow or crossbow a server NPC can shoot: in its
+// hands, with arrows or bolts for it worn, and with its race's draw and
+// release in the attack timing table.
+struct ServerNpcBow
+{
+  uint32_t weaponId = 0;
+  float weaponSpeed = 1.f;
+  // How far off it shoots.
+  float range = 0.f;
+  // The arrow's speed, and how long one is in the air at most, in seconds.
+  float arrowSpeed = 0.f;
+  float arrowLife = 0.f;
+  const char* drawEvent = "";
+  const AttackTiming* draw = nullptr;
+  const AttackTiming* release = nullptr;
+};
+
+constexpr const char* kLooseEvent = "attackRelease";
+
+std::optional<ServerNpcBow> FindServerNpcBow(const MpActor& actor)
+{
+  auto* world = actor.GetParent();
+  if (!world || !world->HasEspm()) return std::nullopt;
+  auto& browser = world->GetEspm().GetBrowser();
+  auto& cache = world->GetEspmCache();
+  for (const auto& equipped : actor.GetEquippedWeapon()) {
+    if (!equipped || !actor.GetInventory().HasItem(equipped->baseId)) continue;
+    const auto weapon =
+      espm::Convert<espm::WEAP>(browser.LookupById(equipped->baseId).rec);
+    if (!weapon) continue;
+    const auto data = weapon->GetData(cache);
+    const auto dnam = data.weapDNAM;
+    if (!dnam || !std::isfinite(dnam->speed) || dnam->speed <= 0) continue;
+    const bool isCrossbow = dnam->animType == espm::WEAP::AnimType::Crossbow;
+    if (!isCrossbow && dnam->animType != espm::WEAP::AnimType::Bow) continue;
+
+    HitData shot{};
+    shot.source = equipped->baseId;
+    const auto ammoLookup = ActorCombatValues::ShotAmmo(actor, shot);
+    const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec);
+    if (!ammo || !actor.GetInventory().HasItem(ammoLookup.ToGlobalId(
+                   ammoLookup.rec->GetId()))) {
+      return std::nullopt;
+    }
+    const auto ammoData = ammo->GetData(cache);
+    if (ammoData.isBolt != isCrossbow) return std::nullopt;
+    const auto projectile = espm::Convert<espm::PROJ>(
+      browser.LookupById(ammoLookup.ToGlobalId(ammoData.projectile)).rec);
+    if (!projectile) return std::nullopt;
+    const auto flight = projectile->GetData(cache);
+    if (!(flight.speed > 0.f) || !(flight.range > 0.f)) return std::nullopt;
+
+    ServerNpcBow bow;
+    bow.weaponId = equipped->baseId;
+    bow.weaponSpeed = dnam->speed;
+    bow.arrowSpeed = flight.speed;
+    bow.arrowLife = flight.range / flight.speed;
+    // The weapon's own range, or where the game's arrows stop being any use
+    // when the record leaves it open, as the Falmer's bows do.
+    bow.range = std::min(
+      flight.range,
+      data.rangeMax > 0.f
+        ? data.rangeMax
+        : world->GetGameSetting("fArrowMaxDistance", 2000.f));
+    // Every race draws a bow on the one event (Skyrim - Animations.bsa, read
+    // on 23 Dec 2026): people, draugr, skeletons, Falmer, rieklings, Dwarven
+    // spheres and ballistas. People raise a crossbow on its own.
+    bow.drawEvent = isCrossbow ? "crossbowAttackStart" : "bowAttackStart";
+    const auto graph = ActorCombatValues::BehaviorGraph(actor);
+    const char* hand =
+      AttackTimings::kHands[static_cast<size_t>(dnam->animType)];
+    bow.draw = world->attackTimings.Find(graph, bow.drawEvent, hand);
+    bow.release = world->attackTimings.Find(graph, kLooseEvent, hand);
+    if (!bow.draw || !bow.release || bow.release->hits.empty()) {
+      static std::unordered_set<std::string> said;
+      if (!world->attackTimings.Empty() &&
+          said.insert(graph + " " + hand).second) {
+        spdlog::error("FindServerNpcBow - the attack timings have no draw and "
+                      "release for '{}' with a {}; {:x} does not shoot",
+                      graph, hand, actor.GetFormId());
+      }
+      return std::nullopt;
+    }
+    return bow;
+  }
+  return std::nullopt;
+}
+
+float RandomBetween(float from, float to)
+{
+  static std::mt19937 generator{ std::random_device{}() };
+  return std::uniform_real_distribution<float>(std::min(from, to),
+                                               std::max(from, to))(generator);
+}
+}
+
+float ActionListener::GetServerNpcShotRange(const MpActor& actor)
+{
+  const auto bow = FindServerNpcBow(actor);
+  return bow ? bow->range : 0.f;
+}
+
+/*
+  Thornswood #10192. A server NPC shoots its bow at target.
+
+  Until 23 Dec 2026 the server had no ranged attack at all: an NPC with a bow
+  walked up to whoever it fought and hit them with it, a bash, and no arrow
+  ever flew.
+
+  A shot is played by the archer's own animation events, as a person's is:
+  the draw (bowAttackStart), which takes as long as its race's clip does, a
+  moment's hold, then attackRelease, on which every game looses an arrow from
+  its own copy of the archer. That event names the target (aimedAt), and each
+  game aims its copy's arrow there as Skyrim aims an NPC's: with the arrow's
+  fall and the target's movement counted in, and the archer's own scatter.
+
+  Whether a person is hit is what that person's own game shows: the arrow
+  flies there past the walls, pillars and people that are there, and they may
+  step out of its way. That game reports the hit, and OnHit takes it once for
+  each arrow shot. What the hit does is the server's to work out, as for any
+  other. An NPC has no game of its own, so LandServerNpcShot settles that.
+*/
+uint32_t ActionListener::ServerNpcShoot(uint32_t aggressorId,
+                                        uint32_t targetId)
+{
+  auto& world = partOne.worldState;
+  auto aggressorForm = world.LookupFormByIdNoLoad(aggressorId);
+  auto targetForm = world.LookupFormByIdNoLoad(targetId);
+  auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!CanServerNpcStrike(aggressor, target)) return 0;
+  const auto bow = FindServerNpcBow(*aggressor);
+  if (!bow ||
+      !((target->GetPos() - aggressor->GetPos()).Length() <= bow->range)) {
+    return 0;
+  }
+  const auto toCount = [](std::chrono::milliseconds ms) {
+    return static_cast<uint32_t>(std::max<int64_t>(1, ms.count()));
+  };
+  using std::chrono::duration_cast;
+  using std::chrono::milliseconds;
+
+  // The bow comes out first (Thornswood #6720), and has to be in the hands
+  // before the draw or no game plays it. The people's crossbow takes longest
+  // to be ready, 1.47 s (CrossBow_Equip's WeapEquip_Out), their bow 1.17 s.
+  constexpr milliseconds kInHands{ 1500 };
+  const auto steadyNow = std::chrono::steady_clock::now();
+  if (!aggressor->IsWeaponDrawn()) {
+    aggressor->DrawServerWeapon(steadyNow);
+    return toCount(kInHands);
+  }
+  const auto sinceDrawn = duration_cast<milliseconds>(
+    steadyNow - aggressor->GetServerWeaponDrawnAt());
+  if (sinceDrawn < kInHands) return toCount(kInHands - sinceDrawn);
+
+  const auto now = world.GetTimerNow();
+  if (now < aggressor->GetServerSwingEnd()) {
+    return toCount(
+      duration_cast<milliseconds>(aggressor->GetServerSwingEnd() - now));
+  }
+
+  UpdateAnimationMessage animation;
+  animation.idx = aggressor->GetIdx();
+  animation.data.animEventName = bow->drawEvent;
+  const auto last = aggressor->GetLastAnimEvent();
+  animation.data.numChanges = last ? last->numChanges + 1 : 1;
+  const HitActorLease lease(*aggressor, *target);
+  partOne.animationSystem.Process(aggressor, animation.data);
+  if (!lease.Current()) return 0;
+  aggressor->PublishServerAttackAnimation(animation.data);
+
+  const float hold = RandomBetween(
+    world.GetGameSetting("fCombatRangedAttackHoldTimeMin", 0.25f),
+    world.GetGameSetting("fCombatRangedAttackHoldTimeMax", 1.5f));
+  const auto untilLoose =
+    SecondsToMs(bow->draw->length /
+                  ServerNpcAttackSpeed(*aggressor, *bow->draw,
+                                       bow->weaponSpeed) +
+                hold);
+  const auto whole = untilLoose +
+    SecondsToMs(bow->release->length /
+                ServerNpcAttackSpeed(*aggressor, *bow->release,
+                                     bow->weaponSpeed));
+  const uint64_t swing = aggressor->BeginServerSwing(now + whole);
+  world.SetTimer(untilLoose)
+    .Then([this, aggressorId,
+           aggressorRuntime = aggressor->GetRuntimeIdentity(), swing, targetId,
+           targetLife = target->GetRuntimeLifeIdentity()](Viet::Void) {
+      LooseServerNpcShot(aggressorId, aggressorRuntime, swing, targetId,
+                         targetLife);
+    });
+  return toCount(whole);
+}
+
+// The end of a drawn shot: the arrow goes, unless the archer died or was
+// staggered over it. It goes also when the target fell or left meanwhile, so
+// no archer is left standing with its bow drawn; it is aimed at nobody then.
+void ActionListener::LooseServerNpcShot(uint32_t aggressorId,
+                                        uint64_t aggressorRuntime,
+                                        uint64_t swing, uint32_t targetId,
+                                        uint64_t targetLife)
+{
+  auto& world = partOne.worldState;
+  auto aggressorForm = world.LookupFormByIdNoLoad(aggressorId);
+  auto targetForm = world.LookupFormByIdNoLoad(targetId);
+  auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!aggressor || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      !aggressor->IsServerSwingCurrent(swing)) {
+    return;
+  }
+  const bool aimed = targetLife && CanServerNpcStrike(aggressor, target) &&
+    target->GetRuntimeLifeIdentity() == targetLife;
+  const auto bow = FindServerNpcBow(*aggressor);
+
+  UpdateAnimationMessage animation;
+  animation.idx = aggressor->GetIdx();
+  animation.data.animEventName = kLooseEvent;
+  const auto last = aggressor->GetLastAnimEvent();
+  animation.data.numChanges = last ? last->numChanges + 1 : 1;
+  if (aimed) animation.data.aimedAt = targetId;
+  // Held: the event may take stamina, which tells the gamemode.
+  const auto held = world.LookupFormById(aggressorId);
+  partOne.animationSystem.Process(aggressor, animation.data);
+  if (!held || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      !aggressor->IsServerSwingCurrent(swing)) {
+    return;
+  }
+  aggressor->PublishServerAttackAnimation(animation.data);
+  if (!aimed || !bow) return;
+
+  const float loosedAt = bow->release->hits.front() /
+    ServerNpcAttackSpeed(*aggressor, *bow->release, bow->weaponSpeed);
+  if (target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) {
+    // Their game may play the shot and report its hit a little late.
+    constexpr std::chrono::seconds kReportDelay{ 2 };
+    aggressor->NoteServerShot(bow->weaponId,
+                              world.GetTimerNow() +
+                                SecondsToMs(loosedAt + bow->arrowLife) +
+                                kReportDelay);
+    return;
+  }
+
+  const NiPoint3 flight = target->GetPos() - aggressor->GetPos();
+  const float distance = flight.Length();
+  // The game's own scatter (TESObjectWEAP::Fire): a random turn off the aim
+  // in any direction, up to fBowNPCSpreadAngle for an archer of no skill and
+  // none for one of 100.
+  constexpr float kDegree = 3.14159265f / 180.f;
+  const float skill =
+    ActorCombatValues::Get(*aggressor, espm::ActorValue::Marksman);
+  const float spread = kDegree *
+    world.GetGameSetting("fBowNPCSpreadAngle", 4.f) *
+    std::min(1.f, std::max(0.f, (100.f - skill) * 0.01f));
+  const float off = distance * std::tan(RandomBetween(0.f, spread));
+  const float direction = RandomBetween(0.f, 360.f * kDegree);
+  const auto bounds = target->GetBounds();
+  const float halfWidth = std::max(
+    16.f, std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1])));
+  const float halfHeight =
+    std::max(16.f, float(bounds.pos2[2] - bounds.pos1[2]) / 2.f);
+  if (std::abs(off * std::cos(direction)) > halfWidth ||
+      std::abs(off * std::sin(direction)) > halfHeight) {
+    return;
+  }
+  world.SetTimer(SecondsToMs(loosedAt + distance / bow->arrowSpeed))
+    .Then([this, aggressorId, aggressorRuntime, targetId, targetLife,
+           weaponId = bow->weaponId](Viet::Void) {
+      LandServerNpcShot(aggressorId, aggressorRuntime, targetId, targetLife,
+                        weaponId);
+    });
+}
+
+// A server NPC's arrow reaches another NPC.
+void ActionListener::LandServerNpcShot(uint32_t aggressorId,
+                                       uint64_t aggressorRuntime,
+                                       uint32_t targetId, uint64_t targetLife,
+                                       uint32_t weaponId)
+{
+  auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
+  auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
+  auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!aggressor || !target ||
+      !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      target->GetRuntimeLifeIdentity() != targetLife || target->IsDead() ||
+      target->IsDisabled() ||
+      aggressor->GetCellOrWorld() != target->GetCellOrWorld()) {
+    return;
+  }
+  HitData hit{};
+  hit.aggressor = aggressorId;
+  hit.target = targetId;
+  hit.source = weaponId;
+  OnWeaponHit(aggressor, target, hit, false, true);
+}
+
+// A person's game reports that a server NPC's arrow hit them. The server
+// takes the report from the one who was hit, only of a bow or crossbow the
+// NPC shot, and once for each arrow; the rest of what the hit says, but for
+// a raised shield, is the server's to know. False when it was no such arrow.
+bool ActionListener::TakeServerNpcShotHit(MpActor& aggressor,
+                                          MpActor& reporter,
+                                          const HitData& reported)
+{
+  if ((reported.target != 0x14 && reported.target != reporter.GetFormId()) ||
+      !ActorCombatValues::IsBowOrCrossbowShot(partOne.worldState, reported) ||
+      reporter.IsDead() ||
+      aggressor.GetCellOrWorld() != reporter.GetCellOrWorld() ||
+      !aggressor.TakeServerShot(reported.source)) {
+    return false;
+  }
+  HitData hit{};
+  hit.aggressor = aggressor.GetFormId();
+  hit.target = reporter.GetFormId();
+  hit.source = reported.source;
+  hit.projectile = reported.projectile;
+  hit.isHitBlocked = reported.isHitBlocked;
+  OnWeaponHit(&aggressor, &reporter, hit, false, true);
+  return true;
 }
 
 bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
@@ -1942,15 +2299,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
   auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
   auto target = targetForm ? targetForm->AsActor() : nullptr;
-  if (!aggressor || !target || aggressor == target ||
-      !aggressor->IsServerControlled() || aggressor->IsServerNpcStaggered() || aggressor->IsCreatedAsPlayer() ||
-      aggressor->GetProfileId() >= 0 ||
-      aggressor->GetUserId() != Networking::InvalidUserId ||
-      ((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
-       target->GetUserId() == Networking::InvalidUserId) ||
-      aggressor->IsDead() || target->IsDead() ||
-      aggressor->IsDisabled() || target->IsDisabled() ||
-      aggressor->GetCellOrWorld() != target->GetCellOrWorld()) return false;
+  if (!CanServerNpcStrike(aggressor, target)) return false;
 
   HitData hit{};
   hit.aggressor = aggressorId;
@@ -1970,7 +2319,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     const auto data = weapon->GetData(partOne.worldState.GetEspmCache()).weapDNAM;
     if (!data || !std::isfinite(data->speed) || data->speed <= 0 ||
         !std::isfinite(data->reach) || data->reach <= 0) return false;
-    // A bow in melee uses a bash; ranged projectile flight is a separate action.
+    // A bow in melee uses a bash; its shot is ServerNpcShoot.
     hit.isBashAttack = data->animType == espm::WEAP::AnimType::Bow ||
       data->animType == espm::WEAP::AnimType::Crossbow;
     hit.source = equipped->baseId;
@@ -2036,14 +2385,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     partOne.worldState.attackTimings.Find(graph, swingEvent, hand);
   // The pick took a timed attack, so it has its row.
   if (!timing) return false;
-  // The people's swings play at the weapon's speed, the graph's
-  // weaponSpeedMult: the weapon's own speed (WEAP DNAM), times the actor's
-  // WeaponSpeedMult when an effect has set it (0, its default, is none).
-  const float speedMult = ActorCombatValues::Get(
-    *aggressor, espm::ActorValue::WeaponSpeedMult);
-  const float speed = timing->atWeaponSpeed
-    ? weapon->speed * (speedMult > 0.f ? speedMult : 1.f)
-    : 1.f;
+  const float speed = ServerNpcAttackSpeed(*aggressor, *timing, weapon->speed);
   const auto swingNow = partOne.worldState.GetTimerNow();
   if (swingNow < aggressor->GetServerSwingEnd()) return false;
   UpdateAnimationMessage animation;
@@ -2055,16 +2397,13 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   partOne.animationSystem.Process(aggressor, animation.data);
   if (!lease.Current()) return false;
   aggressor->PublishServerAttackAnimation(animation.data);
-  const auto toMs = [](float seconds) {
-    return std::chrono::milliseconds(std::lround(seconds * 1000.f));
-  };
   const uint64_t swing =
-    aggressor->BeginServerSwing(swingNow + toMs(timing->length / speed));
+    aggressor->BeginServerSwing(swingNow + SecondsToMs(timing->length / speed));
   const uint64_t aggressorRuntime = aggressor->GetRuntimeIdentity();
   const uint64_t targetLife = target->GetRuntimeLifeIdentity();
   auto* listener = this;
   for (const float at : timing->hits) {
-    partOne.worldState.SetTimer(toMs(at / speed)).Then(
+    partOne.worldState.SetTimer(SecondsToMs(at / speed)).Then(
       [listener, aggressorId, aggressorRuntime, swing, targetId, targetLife,
        hit](Viet::Void) {
         listener->LandServerNpcBlow(aggressorId, aggressorRuntime, swing,
@@ -2150,7 +2489,11 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   } else {
     aggressor = &partOne.worldState.GetFormAt<MpActor>(hitData.aggressor);
     if (aggressor->IsServerControlled()) {
-      partOne.SendHostStop(rawMsgData.userId, *aggressor);
+      // Thornswood #10192. An arrow the server had it shoot hit this
+      // person. Any other blow comes from a game that still runs the NPC.
+      if (!TakeServerNpcShotHit(*aggressor, *myActor, msg.data)) {
+        partOne.SendHostStop(rawMsgData.userId, *aggressor);
+      }
       return;
     }
     auto it = partOne.worldState.hosters.find(hitData.aggressor);

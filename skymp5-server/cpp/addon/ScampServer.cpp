@@ -199,6 +199,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("supportsHeavyArmourSwimming", &ScampServer::SupportsHeavyArmourSwimming),
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
+      InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
       InstanceMethod("setAttackTimings", &ScampServer::SetAttackTimings),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
@@ -2878,6 +2879,9 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("meleeReach", std::isfinite(meleeReach) && meleeReach > 0 ? meleeReach : 0);
     result.Set("meleeAllowance", std::min(96.f, std::max(16.f,
       std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1])))));
+    // Thornswood #10192. How far off it can shoot what it holds, 0 for no
+    // bow, no arrows for it or a race with no draw in the attack timings.
+    result.Set("shotRange", ActionListener::GetServerNpcShotRange(actor));
     result.Set("canSwim", (raceFlags & espm::RACE::kSwims) != 0);
     result.Set("canFly", (raceFlags & espm::RACE::kFlies) != 0);
     result.Set("immobile", (raceFlags & espm::RACE::kImmobile) != 0);
@@ -2938,6 +2942,18 @@ Napi::Value ScampServer::ServerNpcAttack(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Boolean::New(info.Env(),
       partOne->GetActionListener().ServerNpcAttack(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::ServerNpcShoot(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto aggressor = NapiHelper::ExtractUInt32(info[0], "aggressorId");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
+    return Napi::Number::New(info.Env(),
+      partOne->GetActionListener().ServerNpcShoot(aggressor, target));
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

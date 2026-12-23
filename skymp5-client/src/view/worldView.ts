@@ -46,6 +46,10 @@ export class WorldView extends ClientListener {
     return this.state.formViews.isPersonCopy(clientsideRefrId);
   }
 
+  isServerNpcCopy(clientsideRefrId: number): boolean {
+    return this.state.formViews.isServerNpcCopy(clientsideRefrId);
+  }
+
   getLocalRefrId(remoteRefrId: number): number {
     return this.state.formViews.getLocalRefrId(remoteRefrId);
   }
