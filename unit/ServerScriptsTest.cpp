@@ -27,6 +27,7 @@
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -1228,6 +1229,8 @@ TEST_CASE("A script object's saved state is written and read back whole",
   state.scripts = saved;
   SavedScripts aliasSaved;
   aliasSaved.scripts = { script };
+  aliasSaved.updateDue = 1767225600123;
+  aliasSaved.updateInterval = 2500;
   state.aliasScripts = { { 6, aliasSaved } };
   quest.quest = state;
   json = MpChangeForm::ToJson(quest).dump();
@@ -1243,6 +1246,192 @@ TEST_CASE("A script object's saved state is written and read back whole",
   REQUIRE(nlohmann::json::parse(json).count("scripts") == 0);
   element = parser.parse(json).value();
   REQUIRE_FALSE(MpChangeForm::JsonToChangeForm(element).scripts.has_value());
+}
+
+// THORNSWOOD (Thornswood #9664). RegisterForUpdate, which repeats, on each of
+// the four kinds of script object.
+namespace server_scripts_test {
+
+// The gate stop quest's own script and its alias's, a critter spawner's and a
+// drink's effect's, each asking for an update every two seconds as it starts
+// and stopping them on ThornswoodStop.
+std::shared_ptr<MemoryScriptStorage> RepeatingScripts()
+{
+  auto scripts = GateStopScripts();
+  auto put = [&](const std::string& name, const std::string& parent,
+                 const std::string& tag, const PexFunction& start) {
+    scripts->Put(
+      name,
+      PexBuilder(name, parent)
+        .Function(start)
+        .Function({ "ThornswoodStop",
+                    {},
+                    {},
+                    { CallMethod("UnregisterForUpdate", "self",
+                                 "::NoneVar") } })
+        .Function({ "ThornswoodOnce",
+                    {},
+                    {},
+                    { CallMethod("RegisterForSingleUpdate", "self",
+                                 "::NoneVar", { Int(1) }) } })
+        .Function({ "OnUpdate", {}, {}, { Report(tag, Id("self")) } })
+        .Build());
+  };
+  const std::vector<PexInstruction> everyTwo{ CallMethod(
+    "RegisterForUpdate", "self", "::NoneVar", { Int(2) }) };
+  put("WhiterunStableScene3Script", "Quest", "quest update",
+      { "OnInit", {}, {}, everyTwo });
+  put("defaultsetstagealiasscript", "ReferenceAlias", "alias update",
+      { "OnInit", {}, {}, everyTwo });
+  put("CritterSpawn", "ObjectReference", "ref update",
+      { "OnInit", {}, {}, everyTwo });
+  put("MagicImodOnPlayerHitScript", "ActiveMagicEffect", "effect update",
+      { "OnEffectStart",
+        { { "akTarget", "Actor" }, { "akCaster", "Actor" } },
+        {},
+        everyTwo });
+  return scripts;
+}
+
+}
+
+TEST_CASE("RegisterForUpdate repeats until it is stopped, on every kind of "
+          "script object, and goes on after a restart",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  using namespace std::chrono_literals;
+  constexpr uint32_t kGateStop = 0xd1984; // DialogueWhiterunGuardGateStop
+  constexpr uint32_t kCritterSpawner = 0x77d2f;
+  constexpr uint32_t kAlchDamageHealth = 0x3eb42;
+  WorldFolder folder;
+  auto clock = std::chrono::system_clock::now();
+  // How many updates each kind has had, on this server.
+  auto counts = [&](const Server& server) {
+    auto quest = server.partOne->worldState.GetQuests().Get(kGateStop);
+    auto alias = quest->GetAlias(6);
+    return std::array<size_t, 4>{
+      ReportsBy(server, "quest update",
+                [&](const VarValue& v) {
+                  return static_cast<IGameObject*>(v) == quest.get();
+                }),
+      ReportsBy(server, "alias update",
+                [&](const VarValue& v) {
+                  return static_cast<IGameObject*>(v) == alias.get();
+                }),
+      ReportsBy(server, "ref update",
+                [&](const VarValue& v) {
+                  return FormIdOf(v) == kCritterSpawner;
+                }),
+      server.Reported("effect update").size()
+    };
+  };
+  using Counts = std::array<size_t, 4>;
+
+  {
+    Server server(RepeatingScripts());
+    auto& world = server.World();
+    world.SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto quest = world.GetQuests().Get(kGateStop);
+    REQUIRE(quest->Start(nullptr));
+    auto& critters = world.GetFormAt<MpObjectReference>(kCritterSpawner);
+    auto& visitor = server.AddPerson(critters, 0xff000000);
+    MpObjectReference::Subscribe(&critters, &visitor);
+    std::vector<espm::Effects::Effect> effects(1);
+    effects[0].effectId = kAlchDamageHealth;
+    effects[0].duration = 9;
+    visitor.ApplyMagicEffects(effects);
+
+    // One each time two seconds are up, and none between.
+    world.Tick();
+    REQUIRE(counts(server) == Counts{});
+    clock += 1s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{});
+    for (size_t i = 1; i <= 3; ++i) {
+      clock += i == 1 ? 1s : 2s;
+      world.Tick();
+      REQUIRE(counts(server) == Counts{ i, i, i, i });
+      world.Tick();
+      REQUIRE(counts(server) == Counts{ i, i, i, i });
+    }
+
+    // The effect ends at nine seconds and takes its updates with it. A
+    // server that stood still for two of the others' sends one, and the next
+    // comes when it would have.
+    clock += 2s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 4, 4, 4, 4 });
+    clock += 1s;
+    world.Tick();
+    clock += 3500ms;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 5, 5, 5, 4 });
+    clock += 1500ms;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 6, 6, 6, 4 });
+    StopWorld(*server.partOne);
+  }
+
+  // Three seconds down, past the time of one: the next comes on the same
+  // beat.
+  clock += 3s;
+  {
+    Server server(RepeatingScripts());
+    auto& world = server.World();
+    world.SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    world.GetQuests().StartQuests();
+    auto quest = world.GetQuests().Get(kGateStop);
+    auto alias = quest->GetAlias(6);
+    auto& critters = world.GetFormAt<MpObjectReference>(kCritterSpawner);
+    world.Tick();
+    REQUIRE(counts(server) == Counts{});
+    clock += 1s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 1, 1, 1, 0 });
+    clock += 2s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 2, 2, 2, 0 });
+
+    // A single one takes the place of the repeating one.
+    critters.SendPapyrusEvent("ThornswoodOnce");
+    world.GetQuests().SendEvent(alias, "ThornswoodOnce", {}, nullptr);
+    clock += 1s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 2, 3, 3, 0 });
+    clock += 1s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 3, 3, 3, 0 });
+    clock += 10s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 4, 3, 3, 0 });
+
+    // And UnregisterForUpdate stops it, in what is saved as well.
+    REQUIRE(quest->GetState().scripts->updateInterval == 2000);
+    world.GetQuests().SendEvent(quest, "ThornswoodStop", {}, nullptr);
+    REQUIRE(quest->GetState().scripts->updateDue == 0);
+    REQUIRE(quest->GetState().scripts->updateInterval == 0);
+    critters.RegisterForUpdate(2.0);
+    REQUIRE(critters.GetChangeForm().scripts->updateInterval == 2000);
+    critters.SendPapyrusEvent("ThornswoodStop");
+    REQUIRE((!critters.GetChangeForm().scripts ||
+             critters.GetChangeForm().scripts->updateDue == 0));
+    clock += 10s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 4, 3, 3, 0 });
+
+    // A quest that stops waits on nothing, nor do its aliases.
+    world.GetQuests().RegisterForUpdate(quest, 2.0);
+    world.GetQuests().RegisterForUpdate(alias, 2.0);
+    quest->Stop();
+    clock += 10s;
+    world.Tick();
+    REQUIRE(counts(server) == Counts{ 4, 3, 3, 0 });
+  }
 }
 
 // THORNSWOOD (Thornswood #8375). The alias fills the game has beside a

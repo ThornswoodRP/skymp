@@ -3240,10 +3240,11 @@ void MpObjectReference::ApplyChangeForm(const MpChangeForm& changeForm)
     ArmDeleteTimer(changeForm.deleteDatetime);
   }
 
-  // THORNSWOOD (Thornswood #8402). The single update its scripts waited on
+  // THORNSWOOD (Thornswood #8402, #9664). The update its scripts waited on
   // before the restart.
   if (changeForm.scripts && changeForm.scripts->updateDue) {
-    ArmSingleUpdate(changeForm.scripts->updateDue);
+    ArmUpdate(changeForm.scripts->updateDue,
+              changeForm.scripts->updateInterval);
   }
 
   // Perform all required grid operations
@@ -3683,6 +3684,7 @@ void MpObjectReference::SaveScriptsIfChanged()
   const auto& earlier = ChangeForm().scripts;
   auto now = GetSavedScripts(ListActivePexInstances(), earlier,
                              earlier ? earlier->updateDue : 0);
+  now.updateInterval = earlier ? earlier->updateInterval : 0;
   std::optional<SavedScripts> next;
   if (!now.IsEmpty()) {
     next = std::move(now);
@@ -3695,22 +3697,60 @@ void MpObjectReference::SaveScriptsIfChanged()
 
 void MpObjectReference::RegisterForSingleUpdate(double seconds)
 {
+  RegisterUpdate(seconds, false);
+}
+
+void MpObjectReference::RegisterForUpdate(double seconds)
+{
+  RegisterUpdate(seconds, true);
+}
+
+void MpObjectReference::RegisterUpdate(double seconds, bool repeats)
+{
   auto worldState = GetParent();
   if (!worldState) {
     return;
   }
-  const int64_t due = SavedScriptsTimerNowMs(*worldState) +
-    static_cast<int64_t>(std::llround(seconds * 1000.0));
-  ArmSingleUpdate(due);
+  const auto wait = SavedScripts::UpdateMs(seconds, repeats);
+  const int64_t due = SavedScriptsTimerNowMs(*worldState) + wait;
+  const int64_t interval = repeats ? wait : 0;
+  ArmUpdate(due, interval);
   EditChangeForm([&](MpChangeForm& f) {
     if (!f.scripts) {
       f.scripts.emplace();
     }
     f.scripts->updateDue = due;
+    f.scripts->updateInterval = interval;
   });
 }
 
-void MpObjectReference::ArmSingleUpdate(int64_t dueMs)
+void MpObjectReference::UnregisterForUpdate()
+{
+  if (auto existing = GetSingleUpdateTimerId()) {
+    if (auto worldState = GetParent()) {
+      worldState->RemoveTimer(*existing);
+    }
+    SetSingleUpdateTimerId(std::nullopt);
+  }
+  ForgetUpdate();
+}
+
+void MpObjectReference::ForgetUpdate()
+{
+  const auto& scripts = ChangeForm().scripts;
+  if (!scripts || !scripts->updateDue) {
+    return;
+  }
+  EditChangeForm([](MpChangeForm& f) {
+    f.scripts->updateDue = 0;
+    f.scripts->updateInterval = 0;
+    if (f.scripts->IsEmpty()) {
+      f.scripts.reset();
+    }
+  });
+}
+
+void MpObjectReference::ArmUpdate(int64_t dueMs, int64_t intervalMs)
 {
   auto worldState = GetParent();
   if (!worldState) {
@@ -3719,30 +3759,28 @@ void MpObjectReference::ArmSingleUpdate(int64_t dueMs)
   if (auto existing = GetSingleUpdateTimerId()) {
     worldState->RemoveTimer(*existing);
   }
-  const auto wait = std::chrono::milliseconds(
-    std::max<int64_t>(0, dueMs - SavedScriptsTimerNowMs(*worldState)));
+  const auto now = SavedScriptsTimerNowMs(*worldState);
+  const auto wait = std::chrono::milliseconds(std::max<int64_t>(
+    0, SavedScripts::NextUpdate(dueMs, intervalMs, now) - now));
   uint32_t timerId = 0;
   auto promise = worldState->SetTimer(wait, &timerId);
   SetSingleUpdateTimerId(timerId);
-  promise.Then(
-    [worldState, formId = GetFormId(), self = this, dueMs](const Viet::Void&) {
-      if (self != worldState->LookupFormById(formId).get()) {
-        spdlog::error("form mismatch on timer resolve: formId={:x}", formId);
-        return;
-      }
-      self->SetSingleUpdateTimerId(std::nullopt);
-      // It came, so nothing waits now, unless its OnUpdate registers again.
-      const auto& scripts = self->ChangeForm().scripts;
-      if (scripts && scripts->updateDue == dueMs) {
-        self->EditChangeForm([](MpChangeForm& f) {
-          f.scripts->updateDue = 0;
-          if (f.scripts->IsEmpty()) {
-            f.scripts.reset();
-          }
-        });
-      }
-      self->Update();
-    });
+  promise.Then([worldState, formId = GetFormId(), self = this, dueMs,
+                intervalMs](const Viet::Void&) {
+    if (self != worldState->LookupFormById(formId).get()) {
+      spdlog::error("form mismatch on timer resolve: formId={:x}", formId);
+      return;
+    }
+    self->SetSingleUpdateTimerId(std::nullopt);
+    // The next one waits before this one is sent, so its OnUpdate can stop
+    // them or register another. After a single one nothing waits.
+    if (intervalMs) {
+      self->ArmUpdate(dueMs, intervalMs);
+    } else {
+      self->ForgetUpdate();
+    }
+    self->Update();
+  });
 }
 
 void MpObjectReference::ProcessActivateNormal(

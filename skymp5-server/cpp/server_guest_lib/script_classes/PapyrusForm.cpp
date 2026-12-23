@@ -16,43 +16,40 @@ std::unordered_map<std::string, int> InitFormTypeMap();
 int GetFormType(const std::string& recordName);
 }
 
+// THORNSWOOD (Thornswood #8402, #9664). Every form a script of the server is
+// on is a reference, and its update is saved with it, so it still comes after
+// a restart.
 VarValue PapyrusForm::RegisterForSingleUpdate(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  if (arguments.size() >= 1) {
-    // THORNSWOOD (Thornswood #8402). A reference's is saved with it, so it
-    // still comes after a restart.
-    if (auto refr = GetFormPtr<MpObjectReference>(self)) {
-      refr->RegisterForSingleUpdate(static_cast<double>(arguments[0]));
-      return VarValue::None();
-    }
-    if (auto form = GetFormPtr<MpForm>(self)) {
-      auto worldState = form->GetParent();
-
-      std::optional<uint32_t> existingTimerId = form->GetSingleUpdateTimerId();
-      if (existingTimerId) {
-        worldState->RemoveTimer(*existingTimerId);
-      }
-
-      double seconds = static_cast<double>(arguments[0]);
-      auto time = Viet::TimeUtils::To<std::chrono::milliseconds>(seconds);
-
-      uint32_t timerId = 0;
-      auto promise = worldState->SetTimer(time, &timerId);
-      uint32_t formId = form->GetFormId();
-      promise.Then([form, formId, worldState](const Viet::Void&) {
-        if (form != worldState->LookupFormById(formId).get()) {
-          spdlog::error("form mismatch on timer resolve: formId={:x}", formId);
-          return;
-        }
-        form->SetSingleUpdateTimerId(std::nullopt);
-        form->Update();
-      });
-
-      form->SetSingleUpdateTimerId(timerId);
-    }
+  if (arguments.size() < 1) {
+    throw std::runtime_error(
+      "Form.RegisterForSingleUpdate requires one argument");
   }
+  if (auto refr = GetFormPtr<MpObjectReference>(self)) {
+    refr->RegisterForSingleUpdate(static_cast<double>(arguments[0]));
+  }
+  return VarValue::None();
+}
 
+VarValue PapyrusForm::RegisterForUpdate(VarValue self,
+                                        const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 1) {
+    throw std::runtime_error("Form.RegisterForUpdate requires one argument");
+  }
+  if (auto refr = GetFormPtr<MpObjectReference>(self)) {
+    refr->RegisterForUpdate(static_cast<double>(arguments[0]));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusForm::UnregisterForUpdate(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (auto refr = GetFormPtr<MpObjectReference>(self)) {
+    refr->UnregisterForUpdate();
+  }
   return VarValue::None();
 }
 
@@ -179,6 +176,8 @@ void PapyrusForm::Register(VirtualMachine& vm,
 {
   AddMethod(vm, "RegisterForSingleUpdate",
             &PapyrusForm::RegisterForSingleUpdate);
+  AddMethod(vm, "RegisterForUpdate", &PapyrusForm::RegisterForUpdate);
+  AddMethod(vm, "UnregisterForUpdate", &PapyrusForm::UnregisterForUpdate);
   AddMethod(vm, "GetType", &PapyrusForm::GetType);
   AddMethod(vm, "HasKeyword", &PapyrusForm::HasKeyword);
   AddMethod(vm, "GetFormID", &PapyrusForm::GetFormId);

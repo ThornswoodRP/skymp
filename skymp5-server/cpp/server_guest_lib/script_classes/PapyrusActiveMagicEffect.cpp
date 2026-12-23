@@ -102,6 +102,21 @@ VarValue PapyrusActiveMagicEffect::RegisterForSingleUpdate(
   return VarValue::None();
 }
 
+VarValue PapyrusActiveMagicEffect::RegisterForUpdate(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 1) {
+    throw std::runtime_error("ActiveMagicEffect.RegisterForUpdate requires one argument");
+  }
+  auto worldState =
+    compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+  if (auto effect = EffectOf(self); effect && worldState) {
+    worldState->GetMagicEffectScripts().RegisterForUpdate(
+      effect, static_cast<double>(arguments[0]));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusActiveMagicEffect::UnregisterForUpdate(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -125,6 +140,7 @@ void PapyrusActiveMagicEffect::Register(
   AddMethod(vm, "Dispel", &PapyrusActiveMagicEffect::Dispel);
   AddMethod(vm, "RegisterForSingleUpdate",
             &PapyrusActiveMagicEffect::RegisterForSingleUpdate);
+  AddMethod(vm, "RegisterForUpdate", &PapyrusActiveMagicEffect::RegisterForUpdate);
   AddMethod(vm, "UnregisterForUpdate",
             &PapyrusActiveMagicEffect::UnregisterForUpdate);
 }

@@ -646,7 +646,8 @@ void QuestGameObject::AttachQuestScripts()
   if (savedScripts) {
     SetSavedScripts(scripts, *savedScripts);
     if (savedScripts->updateDue) {
-      quests.RegisterForSingleUpdateAt(self.lock(), savedScripts->updateDue);
+      quests.ArmUpdate(self.lock(), savedScripts->updateDue,
+                       savedScripts->updateInterval);
     }
   }
 }
@@ -684,8 +685,8 @@ void QuestGameObject::AttachAliasScripts(AliasGameObject& alias)
   if (saved != savedAliasScripts.end()) {
     SetSavedScripts(alias.scripts, saved->second);
     if (saved->second.updateDue) {
-      quests.RegisterForSingleUpdateAt(GetAlias(alias.GetId()),
-                                       saved->second.updateDue);
+      quests.ArmUpdate(GetAlias(alias.GetId()), saved->second.updateDue,
+                       saved->second.updateInterval);
     }
   }
 }
@@ -879,8 +880,9 @@ QuestState QuestGameObject::GetState() const
   // single updates: the quest's own once they ran, and its aliases' while
   // it runs. Scripts not attached since the restart keep what was saved.
   if (scriptsAttached) {
-    auto own =
-      GetSavedScripts(scripts, savedScripts, quests.GetUpdateDue(this));
+    const auto update = quests.GetUpdate(this);
+    auto own = GetSavedScripts(scripts, savedScripts, update.dueMs);
+    own.updateInterval = update.intervalMs;
     if (!own.IsEmpty()) {
       state.scripts = std::move(own);
     }
@@ -894,8 +896,10 @@ QuestState QuestGameObject::GetState() const
       if (saved != savedAliasScripts.end()) {
         earlier = saved->second;
       }
-      auto aliasScripts = GetSavedScripts(alias->scripts, earlier,
-                                          quests.GetUpdateDue(alias.get()));
+      const auto update = quests.GetUpdate(alias.get());
+      auto aliasScripts =
+        GetSavedScripts(alias->scripts, earlier, update.dueMs);
+      aliasScripts.updateInterval = update.intervalMs;
       if (!aliasScripts.IsEmpty()) {
         state.aliasScripts.emplace_back(alias->GetId(),
                                         std::move(aliasScripts));
@@ -968,7 +972,11 @@ void QuestGameObject::Stop()
   running = false;
   resumePending = false;
   quests.ReleaseReservations(this);
+  // Thornswood #9664. A quest that stops waits on no update, nor do its
+  // aliases, as in the game.
+  quests.UnregisterForUpdate(this);
   for (auto& alias : aliases) {
+    quests.UnregisterForUpdate(alias.get());
     alias->SetFilled(0);
     alias->scripts.clear();
   }
@@ -1250,10 +1258,10 @@ QuestGameObject* Quests::OwnerQuest(IGameObject* object)
   return dynamic_cast<QuestGameObject*>(object);
 }
 
-int64_t Quests::GetUpdateDue(const IGameObject* object) const
+Quests::UpdateTimer Quests::GetUpdate(const IGameObject* object) const
 {
   auto it = updateTimers.find(const_cast<IGameObject*>(object));
-  return it == updateTimers.end() ? 0 : it->second.dueMs;
+  return it == updateTimers.end() ? UpdateTimer{} : it->second;
 }
 
 void Quests::StartQuests()
@@ -1380,28 +1388,44 @@ void Quests::SendEvent(const std::shared_ptr<IGameObject>& object,
 void Quests::RegisterForSingleUpdate(
   const std::shared_ptr<IGameObject>& object, double seconds)
 {
-  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        worldState.GetTimerNow().time_since_epoch())
-                        .count();
-  RegisterForSingleUpdateAt(
-    object, now + static_cast<int64_t>(std::llround(seconds * 1000.0)));
+  RegisterUpdate(object, seconds, false);
+}
+
+void Quests::RegisterForUpdate(const std::shared_ptr<IGameObject>& object,
+                               double seconds)
+{
+  RegisterUpdate(object, seconds, true);
+}
+
+int64_t Quests::TimerNowMs() const
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+           worldState.GetTimerNow().time_since_epoch())
+    .count();
+}
+
+void Quests::RegisterUpdate(const std::shared_ptr<IGameObject>& object,
+                            double seconds, bool repeats)
+{
+  const auto wait = SavedScripts::UpdateMs(seconds, repeats);
+  ArmUpdate(object, TimerNowMs() + wait, repeats ? wait : 0);
   // Saved now, so a restart before it comes still sends it.
   if (auto quest = OwnerQuest(object.get())) {
     Save(*quest);
   }
 }
 
-void Quests::RegisterForSingleUpdateAt(
-  const std::shared_ptr<IGameObject>& object, int64_t dueMs)
+void Quests::ArmUpdate(const std::shared_ptr<IGameObject>& object,
+                       int64_t dueMs, int64_t intervalMs)
 {
   UnregisterForUpdate(object.get());
-  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        worldState.GetTimerNow().time_since_epoch())
-                        .count();
+  const int64_t now = TimerNowMs();
   uint32_t timerId = 0;
   auto promise = worldState.SetTimer(
-    std::chrono::milliseconds(std::max<int64_t>(0, dueMs - now)), &timerId);
-  updateTimers[object.get()] = { timerId, dueMs };
+    std::chrono::milliseconds(std::max<int64_t>(
+      0, SavedScripts::NextUpdate(dueMs, intervalMs, now) - now)),
+    &timerId);
+  updateTimers[object.get()] = { timerId, dueMs, intervalMs };
   std::weak_ptr<IGameObject> weak = object;
   promise.Then([this, weak, timerId](const Viet::Void&) {
     auto object = weak.lock();
@@ -1412,7 +1436,13 @@ void Quests::RegisterForSingleUpdateAt(
     if (it == updateTimers.end() || it->second.timerId != timerId) {
       return;
     }
+    const auto update = it->second;
     updateTimers.erase(it);
+    // The next one waits before this one is sent, so its OnUpdate can stop
+    // them or register another.
+    if (update.intervalMs) {
+      ArmUpdate(object, update.dueMs, update.intervalMs);
+    }
     SendEvent(object, "OnUpdate", {}, nullptr);
   });
 }

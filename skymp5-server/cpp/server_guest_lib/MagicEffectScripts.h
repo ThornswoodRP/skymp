@@ -107,6 +107,10 @@ public:
 
   void RegisterForSingleUpdate(ActiveMagicEffectGameObject* effect,
                                double seconds);
+  // THORNSWOOD (Thornswood #9664). RegisterForUpdate: OnUpdate every that
+  // many seconds until UnregisterForUpdate or the effect ends, in place of the
+  // one waiting before it.
+  void RegisterForUpdate(ActiveMagicEffectGameObject* effect, double seconds);
   void UnregisterForUpdate(ActiveMagicEffectGameObject* effect);
 
 private:
@@ -119,6 +123,10 @@ private:
   std::unordered_map<uint32_t,
                      std::vector<std::shared_ptr<ActiveMagicEffectGameObject>>>
     effectsByTarget;
+  void RegisterUpdate(ActiveMagicEffectGameObject* effect, double seconds,
+                      bool repeats);
+  void ArmUpdate(const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
+                 int64_t waitMs, int64_t intervalMs);
   std::unordered_map<ActiveMagicEffectGameObject*, uint32_t> updateTimers;
   // By magic effect: CanRunWhole's answer, which no running server changes.
   std::unordered_map<uint32_t, bool> runsWhole;
