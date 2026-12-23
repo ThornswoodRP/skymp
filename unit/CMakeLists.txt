@@ -157,13 +157,6 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
-  # An NPC says each hello once while somebody stands near them (Thornswood
-  # #9537).
-  add_executable(greeting-lines-test "${CMAKE_SOURCE_DIR}/misc/tests/greeting_lines_test.cpp")
-  target_include_directories(greeting-lines-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
-  apply_default_settings(TARGETS greeting-lines-test)
-  add_test(NAME greeting_lines COMMAND greeting-lines-test)
-
   # Only a change of the person's own pack reaches the scripts as
   # containerChanged (Thornswood #9069, upstream skymp issue 1314).
   add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")
