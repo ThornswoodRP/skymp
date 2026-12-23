@@ -65,4 +65,22 @@ inline bool ShouldDraw(bool visible, bool loading)
   return visible || loading;
 }
 
+// Thornswood #10187: the plugins' texts (createText: the names over heads,
+// their numbers, the words and voice marks beside them) are drawn only while
+// the world is on the screen.
+//
+// They are drawn after the page, from the last place a plugin put them, and a
+// plugin moves or removes them only on an update. No update runs while the
+// game loads, so whatever text was up when the Loading Menu opened stayed
+// over the loading screen until the load was over. On Dev on 23 Dec 2026 the
+// Loading Menu was open from 14:43:53.382 to 14:43:58.711, the first update
+// after it ran at 14:43:58.805, and Patrick's own name was over it all that
+// while. The Fader Menu opened with it and closed at 14:44:01.503: until then
+// the screen is black, the updates run again, and a name would be drawn on
+// the black.
+inline bool ShouldDrawTexts(bool loading, bool fading)
+{
+  return !loading && !fading;
+}
+
 }

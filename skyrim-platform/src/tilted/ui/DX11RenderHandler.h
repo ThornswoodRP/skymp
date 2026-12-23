@@ -39,6 +39,15 @@ struct DX11RenderHandler : MyRenderHandler
     return g_loading;
   }
 
+  // Thornswood #10187: true from the game's Fader Menu opening to its closing,
+  // while the screen is black before and after a load. Written and read on
+  // the same threads as Loading().
+  static std::atomic<bool>& Fading()
+  {
+    static std::atomic<bool> g_fading{ false };
+    return g_fading;
+  }
+
   // Thornswood #7481: whether the frame last presented drew the page's
   // cursor. Written by Render, read by MyInputListener before it hands the
   // page a press (PagePresses.h says why).

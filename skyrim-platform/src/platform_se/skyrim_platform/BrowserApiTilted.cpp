@@ -156,6 +156,9 @@ public:
     if (event->menuName == RE::LoadingMenu::MENU_NAME) {
       BrowserApiTilted::OnLoadingMenu(event->opening);
     }
+    if (event->menuName == RE::FaderMenu::MENU_NAME) {
+      CEFUtils::DX11RenderHandler::Fading() = event->opening;
+    }
     if (event->menuName == RE::LoadingMenu::MENU_NAME && event->opening) {
       CameraApi::ClearLoadedObservation(false);
     } else if (event->menuName == RE::CursorMenu::MENU_NAME) {

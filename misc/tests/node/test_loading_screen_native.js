@@ -100,6 +100,15 @@ check('the page is drawn by ShouldDraw(Visible(), Loading())',
     at > 0 && clear > at && clear < begin && render.indexOf('LoadingScreen::kCover', clear) > clear &&
     render.indexOf('LoadingScreen::kCover', clear) < begin && render.indexOf('GetRenderTargetSize();') < at);
 }
+// Thornswood #10187: a name over a head stayed over the loading screen.
+{
+  const texts = render.match(/\bobtainTextsToDraw\(/g) || [];
+  check('texts are drawn in one place, and only while ShouldDrawTexts(Loading(), Fading())',
+    texts.length === 1 &&
+    /if \(LoadingScreen::ShouldDrawTexts\(Loading\(\), Fading\(\)\)\) \{\s*obtainTextsToDraw\(/.test(render));
+}
+check('the menu sink says when the Fader Menu opens and closes',
+  /if \(event->menuName == RE::FaderMenu::MENU_NAME\) \{\s*CEFUtils::DX11RenderHandler::Fading\(\) = event->opening;\s*\}/.test(tilted));
 const load = read('skyrim-platform/src/tilted/ui/MyLoadHandler.cpp');
 check('a page that loads during a load is told',
   /if \(DX11RenderHandler::Loading\(\)\) \{\s*frame->ExecuteJavaScript\(LoadingScreen::Script\(true\)/.test(load));

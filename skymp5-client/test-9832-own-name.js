@@ -137,16 +137,16 @@ for (const [why, hide, show] of [
   });
 }
 
-for (const menu of ['Main Menu', 'Loading Menu']) {
-  test('it goes as the ' + menu + ' opens, with no frame after it', () => {
-    const w = rig(); w.frame();
-    w.open(menu);
-    assert.equal(w.texts.size, 0);
-    assert.equal(w.frame().length, 0);
-    w.close(menu);
-    assert.equal(w.frame().length, 1);
-  });
-}
+// The Loading Menu is not here: a plugin hears of it only after the load, so
+// the engine draws no text in one (misc/tests/node/test_loading_screen_native).
+test('it goes as the Main Menu opens, with no frame after it', () => {
+  const w = rig(); w.frame();
+  w.open('Main Menu');
+  assert.equal(w.texts.size, 0);
+  assert.equal(w.frame().length, 0);
+  w.close('Main Menu');
+  assert.equal(w.frame().length, 1);
+});
 
 test('a new name, and another character, are written over the old one', () => {
   const w = rig(); w.frame();

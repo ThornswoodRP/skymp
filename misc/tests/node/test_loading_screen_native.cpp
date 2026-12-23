@@ -24,6 +24,14 @@ int main()
   assert(LoadingScreen::kCover[2] == 7.f / 255.f);
   assert(LoadingScreen::kCover[3] == 1.f);
 
+  // Thornswood #10187. The plugins' texts, the names over heads among them, are
+  // drawn only with the world on the screen: not in a load, and not on the
+  // black the Fader Menu keeps before and after it.
+  assert(LoadingScreen::ShouldDrawTexts(false, false));
+  assert(!LoadingScreen::ShouldDrawTexts(true, false));
+  assert(!LoadingScreen::ShouldDrawTexts(true, true));
+  assert(!LoadingScreen::ShouldDrawTexts(false, true));
+
   const std::string open = LoadingScreen::Script(true);
   const std::string closed = LoadingScreen::Script(false);
   assert(open != closed);
