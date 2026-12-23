@@ -145,6 +145,7 @@ public:
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);
   Napi::Value SetKnownNames(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedNpcIds(const Napi::CallbackInfo& info);
+  Napi::Value HasForm(const Napi::CallbackInfo& info);
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);
   Napi::Value GetDescFromId(const Napi::CallbackInfo& info);
   Napi::Value GetIdFromDesc(const Napi::CallbackInfo& info);
