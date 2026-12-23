@@ -10,6 +10,7 @@
 #include "MessageBase.h"
 #include "HostStopMessage.h"
 #include "MpActor.h"
+#include "PerkEntryPoints.h"
 #include "Quests.h"
 #include "MpChangeForms.h"
 #include "Explosions.h"
@@ -521,6 +522,10 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   // THORNSWOOD (Thornswood #9062). See HasLock.
   if (const auto lock = ReadLock(); lock.has) {
     message.props.isLocked = lock.locked;
+    // THORNSWOOD (Thornswood #9672). A level a script on the server set.
+    if (lock.leveled) {
+      message.props.lockLevel = lock.level;
+    }
   }
   if (HasLockLatch()) {
     message.props.lockLatch = true;
@@ -648,7 +653,8 @@ bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
                  "with its key",
                  GetFormId(), actorActivator->GetFormId());
     SetLocked(false);
-    LockOpenedEvent(GetFormId(), actorActivator->GetFormId(), true)
+    LockOpenedEvent(GetFormId(), actorActivator->GetFormId(),
+                    LockOpenedEvent::How::kKey)
       .Fire(worldState);
     return true;
   }
@@ -2491,6 +2497,7 @@ MpObjectReference::LockState MpObjectReference::OwnLock() const
   res.key = plugin.key;
   res.holderId = GetFormId();
   res.turned = changeForm.isLocked.has_value();
+  res.leveled = changeForm.lockLevel.has_value();
   return res;
 }
 
@@ -2527,6 +2534,7 @@ MpObjectReference::LockState MpObjectReference::PartnerLock() const
   res.key = plugin.key;
   res.holderId = destination;
   res.turned = savedLocked.has_value();
+  res.leveled = savedLevel.has_value();
   return res;
 }
 
@@ -2621,6 +2629,15 @@ void MpObjectReference::SetLockLevel(int32_t level)
   }
   holder.EditChangeForm(
     [&](MpChangeFormREFR& changeForm) { changeForm.lockLevel = level; });
+  // THORNSWOOD (Thornswood #9672). Every game near it is told the level,
+  // so a lock a spell lowered on the server is lowered for everybody
+  // (Patrick's answer B on q-9672-lowered-lock-shared), and stays so with
+  // the lock (MpChangeFormREFR::lockLevel).
+  holder.SendLockLevelProperty();
+  if (auto* partner = holder.LoadedLockPartner();
+      partner && partner != &holder) {
+    partner->SendLockLevelProperty();
+  }
 }
 
 void MpObjectReference::SetLockLatch(bool latch)
@@ -2659,6 +2676,14 @@ bool MpObjectReference::HasPluginLatch() const
   return partner.has && !partner.turned;
 }
 
+void MpObjectReference::SendLockLevelProperty()
+{
+  SendMessageToActorListeners(
+    CreatePropertyMessage_(this, "lockLevel",
+                           std::to_string(ReadLock().level)),
+    true);
+}
+
 void MpObjectReference::SendLockLatchProperty()
 {
   SendMessageToActorListeners(
@@ -2676,6 +2701,26 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
   const char* refused = nullptr;
   const bool hasKey =
     lock.key && actor.GetInventory().GetItemCount(lock.key) > 0;
+  // Thornswood #9672. A spell that gives a perk whose Activate entry opens
+  // this lock (Odin's Ondusi's Opening, Apprentice level or lower, and
+  // Unhinging, Adept or lower), cast within its time: the server kept the
+  // perk from the cast it checked (MpActor::GiveSpellPerk), and the entry's
+  // conditions are asked of this lock here. It still needs the lockpicking
+  // unlock (Patrick, 21 Dec 2026, B on q-9672-spell-needs-picking), and it
+  // uses no lockpick.
+  auto spellOpens = [&] {
+    auto* world = GetParent();
+    if (!world || !world->HasEspm()) {
+      return false;
+    }
+    for (uint32_t perkId : actor.GetSpellPerks(world->GetTimerNow())) {
+      if (PerkEntryPoints::ActivateEntryHolds(actor, perkId, *this)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  bool bySpell = false;
   if (actor.IsDisabled() || actor.IsDead()) {
     refused = "they are not in the world";
   } else if (!(actor.GetCellOrWorld() == GetCellOrWorld()) ||
@@ -2687,7 +2732,11 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
   } else if (!hasKey && lock.level >= kLockRequiresKey) {
     refused = "it needs its key and they do not carry it";
   } else if (!hasKey && actor.GetInventory().GetItemCount(kLockpick) == 0) {
-    refused = "they carry no lockpick and not its key";
+    bySpell = spellOpens();
+    if (!bySpell) {
+      refused = "they carry no lockpick and not its key, and no spell of "
+                "theirs opens it";
+    }
   }
 
   if (refused) {
@@ -2700,11 +2749,16 @@ bool MpObjectReference::OpenLock(MpActor& actor, bool tellRefused)
     return false;
   }
 
+  const auto how = hasKey ? LockOpenedEvent::How::kKey
+    : bySpell             ? LockOpenedEvent::How::kSpell
+                          : LockOpenedEvent::How::kLockpick;
   spdlog::info("MpObjectReference::OpenLock {:x} - opened by {:x} with {}",
                GetFormId(), actor.GetFormId(),
-               hasKey ? "its key" : "a lockpick");
+               hasKey      ? "its key"
+                 : bySpell ? "a spell"
+                           : "a lockpick");
   SetLocked(false);
-  LockOpenedEvent(GetFormId(), actor.GetFormId(), hasKey).Fire(GetParent());
+  LockOpenedEvent(GetFormId(), actor.GetFormId(), how).Fire(GetParent());
   return true;
 }
 

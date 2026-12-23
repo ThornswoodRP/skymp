@@ -646,6 +646,7 @@ export class FormView {
       this.lockSeen = lockNews;
       ModelApplyUtils.applyModelIsLocked(refr, model.refrId || 0, model.isLocked);
       ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
+      ModelApplyUtils.applyModelLockLevel(refr, model.lockLevel);
     }
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;

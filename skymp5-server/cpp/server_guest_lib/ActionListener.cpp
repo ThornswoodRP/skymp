@@ -11,6 +11,7 @@
 #include "HitData.h"
 #include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
+#include "MagicEffectScripts.h"
 #include "MathUtils.h"
 #include "MovementValidation.h"
 #include "MpObjectReference.h"
@@ -2462,6 +2463,102 @@ void StartBoundWeapon(MpActor& caster, size_t hand,
   }
 }
 
+// THORNSWOOD (Thornswood #9672). The perks a self-cast spell's effects give
+// the caster while they last (MGEF DATA's perk to apply), kept on the caster
+// from this cast the server checked, so the server can do what the perk does
+// where it decides: Odin's Ondusi's Opening and Unhinging give a perk whose
+// Activate entry opens a lock of Apprentice or Adept level or lower, and
+// MpObjectReference::OpenLock asks for it. Before this the server heard only
+// that the lock opened in the person's game, and refused it for want of a
+// lockpick.
+void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
+                    float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto magicLookup =
+      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto perkToApply = magic->GetData(cache).perkToApply;
+    if (!perkToApply ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                   effect.conditions)) {
+      continue;
+    }
+    const auto duration = std::chrono::milliseconds(static_cast<int64_t>(
+      durationMult * static_cast<double>(item->duration) * 1000));
+    caster.GiveSpellPerk(magicLookup.ToGlobalId(perkToApply),
+                         world.GetTimerNow() + duration);
+  }
+}
+
+// THORNSWOOD (Thornswood #9672). A spell cast on oneself starts its effects'
+// scripts on the server, as an aimed spell's start when it lands on someone
+// (MpActor::ApplyMagicEffects, #8191). The caster's own game runs them too,
+// but what they change there stays in that one game: Odin's Latch Crack
+// lowers the locks around its caster through a quest its effect's script
+// starts, and only the server's run of it keeps the lowered level for
+// everybody (Patrick's answer B on q-9672-lowered-lock-shared). An effect
+// with no script of its own starts nothing here.
+void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
+                            float durationMult)
+{
+  auto& world = *caster.GetParent();
+  if (!world.HasEspm()) {
+    return;
+  }
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !effect.validConditions ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                   effect.conditions)) {
+      continue;
+    }
+    const auto duration = static_cast<uint32_t>(std::clamp(
+      std::round(static_cast<double>(item->duration) * durationMult), 0.0,
+      static_cast<double>(std::numeric_limits<uint32_t>::max())));
+    const espm::Effects::Effect applied{
+      lookup.ToGlobalId(effect.effectFormId), item->magnitude,
+      item->areaOfEffect, duration
+    };
+    world.GetMagicEffectScripts().OnEffectApplied(caster, &caster, applied);
+  }
+}
+
 void ApplyOakflesh(MpActor& caster, const espm::LookupResult& lookup,
                    float durationMult)
 {
@@ -2649,6 +2746,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
       caster->IsSpellLearned(spellCastData.spell)) {
     StartBoundWeapon(*caster, spellCastData.castingSource, spell,
                      spellCastEvent.GetDurationMult());
+    GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
+    StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
   }
   // The current cast began on the client before its strain price was updated.
   const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&

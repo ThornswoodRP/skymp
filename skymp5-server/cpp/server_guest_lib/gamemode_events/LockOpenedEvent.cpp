@@ -2,11 +2,10 @@
 
 #include <spdlog/spdlog.h>
 
-LockOpenedEvent::LockOpenedEvent(uint32_t refrId_, uint32_t actorId_,
-                                 bool withKey_)
+LockOpenedEvent::LockOpenedEvent(uint32_t refrId_, uint32_t actorId_, How how_)
   : refrId(refrId_)
   , actorId(actorId_)
-  , withKey(withKey_)
+  , how(how_)
 {
 }
 
@@ -23,7 +22,9 @@ std::string LockOpenedEvent::GetArgumentsJsonArray() const
   result += ",";
   result += std::to_string(actorId);
   result += ",";
-  result += withKey ? "\"key\"" : "\"lockpick\"";
+  result += how == How::kKey ? "\"key\""
+    : how == How::kSpell     ? "\"spell\""
+                             : "\"lockpick\"";
   result += "]";
   return result;
 }

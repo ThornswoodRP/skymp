@@ -101,6 +101,18 @@ export class ModelApplyUtils {
     }
   }
 
+  // THORNSWOOD (Thornswood #9672). The lock's level when a script on the
+  // server set it, so this game's lockpicking is as hard as the server's
+  // lock. Absent while the lock keeps its plugin's level.
+  static applyModelLockLevel(refr: ObjectReference, level: number | undefined): void {
+    if (typeof level !== "number" || !Number.isInteger(level)) {
+      return;
+    }
+    if (refr.getLockLevel() !== level) {
+      refr.setLockLevel(level);
+    }
+  }
+
   static applyModelInventory(refr: ObjectReference, inventory: Inventory) {
     applyInventory(refr, inventory, false, true);
   }

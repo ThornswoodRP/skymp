@@ -239,9 +239,18 @@ std::optional<std::string> QuestGameObject::Fill(AliasGameObject& alias,
 
   if (r.aliasForcedReference) {
     const uint32_t id = record.ToGlobalId(r.aliasForcedReference);
+    // THORNSWOOD (Thornswood #9672). The player's own reference is the
+    // person the quest starts for, as a condition that names it asks about
+    // that person (QuestConditions). Odin's Latch Crack starts its quest
+    // from its caster's effect and finds the locks near its alias for the
+    // player.
     if (id == kQuestsPlayerRefId) {
-      return "is forced to the player's own reference, and nobody is that "
-             "one person on the server";
+      if (!startedBy) {
+        return "is forced to the player's own reference, which is the "
+               "person the quest starts for, and it starts for nobody";
+      }
+      Put(alias, startedBy->GetFormId());
+      return std::nullopt;
     }
     auto lookup = br.LookupById(id);
     if (!lookup.rec ||

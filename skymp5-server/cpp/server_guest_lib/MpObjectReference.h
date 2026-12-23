@@ -696,6 +696,9 @@ private:
     // The server turned it (MpChangeFormREFR::isLocked is set): it is no
     // longer only the lock the plugin placed.
     bool turned = false;
+    // A script on the server set its level (MpChangeFormREFR::lockLevel is
+    // set), which every game is told (Thornswood #9672).
+    bool leveled = false;
   };
   LockState OwnLock() const;
   LockState PartnerLock() const;
@@ -705,6 +708,7 @@ private:
   bool HasPluginLatch() const;
   void SendLockProperty();
   void SendLockLatchProperty();
+  void SendLockLevelProperty();
   void SendLockPropertyTo(MpActor& actor);
   std::string LockPropertyDump() const;
 

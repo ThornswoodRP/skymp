@@ -107,6 +107,11 @@ public:
   {
     DATA data{};
     uint32_t associatedFormId = 0;
+    // THORNSWOOD (Thornswood #9672). The perk the effect gives its target
+    // while it lasts (DATA at 0x88), by the plugin's own form id, or 0.
+    // Odin's Ondusi's Opening and Unhinging open a lock through the Activate
+    // entry of the perk their effect gives.
+    uint32_t perkToApply = 0;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

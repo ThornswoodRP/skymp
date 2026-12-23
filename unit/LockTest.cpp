@@ -10,6 +10,7 @@
 #include "TestUtils.hpp"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
+#include <chrono>
 
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
@@ -397,6 +398,41 @@ TEST_CASE("The gamemode hears who opened a lock, and how", "[Lock][espm]")
   ls.erase(std::remove(ls.begin(), ls.end(), listener), ls.end());
 }
 
+// Thornswood #9672. Odin's Ondusi's Opening and Unhinging give their caster
+// a perk for a few seconds whose Activate entry opens a lock of Apprentice or
+// Adept level or lower. The server keeps the perks a checked cast gives
+// (MpActor::GiveSpellPerk) and OpenLock asks their Activate entries; Odin is
+// not in the test data, so these hold what Skyrim.esm can: a perk is kept
+// only while its spell lasts, and one with no Activate entry opens nothing.
+TEST_CASE("A spell's perk is kept while it lasts and opens only what its "
+          "Activate entry opens",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
+  chest.SetLocked(true);
+  auto& person = PersonAt(p, 0, 0xff000000, chest, kFortNeugrad, 60);
+  person.SetPropertyValueDump("thornswoodCharacter",
+                              R"({"unlocks":{"locks":2}})", false, false);
+
+  const auto now = p.worldState.GetTimerNow();
+  constexpr uint32_t kAlchemySkillBoosts = 0xa725c; // no Activate entry
+  person.GiveSpellPerk(kAlchemySkillBoosts, now + std::chrono::seconds(5));
+  CHECK(person.GetSpellPerks(now) ==
+        std::vector<uint32_t>{ kAlchemySkillBoosts });
+  CHECK(person.GetSpellPerks(now + std::chrono::seconds(6)).empty());
+  // A second cast starts its time again, and the perk is held once.
+  person.GiveSpellPerk(kAlchemySkillBoosts, now + std::chrono::seconds(10));
+  CHECK(person.GetSpellPerks(now + std::chrono::seconds(6)) ==
+        std::vector<uint32_t>{ kAlchemySkillBoosts });
+
+  // No lockpick, and the perk the spell gave has no Activate entry.
+  CHECK_FALSE(chest.OpenLock(person));
+  CHECK(chest.IsLocked());
+
+  Leave(p, 0, 0xff000000);
+}
+
 TEST_CASE("An opened lock stays open across a restart, and locking again "
           "works",
           "[Lock][espm]")
@@ -575,6 +611,54 @@ TEST_CASE("A door that does not teleport takes no latch", "[Lock][espm]")
   auto& chest = p.worldState.GetFormAt<MpObjectReference>(kBanditChest);
   chest.SetLockLatch(true);
   CHECK_FALSE(chest.GetChangeForm().lockLatch);
+}
+
+// Thornswood #9672. A level a script on the server set (Odin's Latch Crack
+// lowers the locks around its caster) is kept and told to every game: to one
+// near the lock when it changes, and to one that comes near it later.
+TEST_CASE("A lock's level a script set is told to every game near it",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  p.Messages().clear();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  REQUIRE(chest.GetLockLevel() == 75);
+  PersonAt(p, 0, 0xff000000, chest, kKorirHouse, 60);
+  // A chest as the plugins place it is not sent at all (PartOne,
+  // IsAsThePluginsPlaceIt), and one an earlier case changed is sent without
+  // a level: the plugin's level is the one the game loaded it with.
+  auto first = FindRefrMessage<CreateActorMessage>(p, kKorirChest);
+  for (auto& m : first.filteredMessages) {
+    CHECK_FALSE(m.props.lockLevel.has_value());
+  }
+
+  p.Messages().clear();
+  chest.SetLockLevel(50);
+  CHECK(chest.GetLockLevel() == 50);
+  std::vector<std::string> told;
+  for (auto& m : p.Messages()) {
+    if (m.userId == 0 &&
+        m.j.value("t", -1) == static_cast<int>(MsgType::UpdateProperty) &&
+        m.j.value("propName", "") == "lockLevel" &&
+        m.j.value("refrId", 0u) == kKorirChest) {
+      told.push_back(m.j.at("dataDump").get<std::string>());
+    }
+  }
+  REQUIRE(told == std::vector<std::string>{ "50" });
+
+  p.Messages().clear();
+  PersonAt(p, 1, 0xff000001, chest, kKorirHouse, -60);
+  auto later = FindRefrMessage<CreateActorMessage>(p, kKorirChest);
+  REQUIRE(!later.filteredMessages.empty());
+  REQUIRE(later.filteredMessages.back().props.lockLevel.has_value());
+  CHECK(*later.filteredMessages.back().props.lockLevel == 50);
+  // Kept with the lock across a restart.
+  CHECK(ThroughJson(chest.GetChangeForm()).lockLevel ==
+        std::optional<int32_t>(50));
+
+  Leave(p, 1, 0xff000001);
+  Leave(p, 0, 0xff000000);
+  chest.SetLockLevel(75);
 }
 
 TEST_CASE("The Papyrus lock natives work on the server's lock", "[Lock][espm]")
