@@ -2,6 +2,7 @@
 #include "CameraFov.h"
 #include "BrowserApi.h"
 #include "CallNativeApi.h"
+#include "PortraitFrame.h"
 #include "SkyrimPlatform.h"
 #include <atomic>
 #include <array>
@@ -117,6 +118,11 @@ struct PortraitSnapshot
   Clock::time_point began;
   bool live = false;
   Clock::time_point refreshed = Clock::now();
+  // Thornswood #9329: the hole of the page the character stands in, the pose
+  // that puts them there, and whether the last frame drew them in it.
+  std::optional<PortraitFrame::Hole> hole;
+  PortraitFrame::Pose pose;
+  bool settled = false;
 };
 std::optional<PortraitSnapshot> portrait;
 
@@ -371,6 +377,52 @@ bool SafePortrait(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
 }
 }
 
+namespace {
+// Where the last frame drew the character's feet and head, y from the top.
+std::optional<PortraitFrame::Seen> SeenOnScreen(RE::NiCamera* view,
+                                                RE::PlayerCharacter* actor)
+{
+  const auto project = [&](RE::NiPoint3 point, float& x, float& y) {
+    float depth = 0.f;
+    RE::NiCamera::WorldPtToScreenPt3(view->GetRuntimeData().worldToCam,
+      view->GetRuntimeData2().port, point, x, y, depth, 1.f);
+    y = 1.f - y;
+    return depth > 0.f;
+  };
+  PortraitFrame::Seen seen;
+  float headX = 0.f;
+  const auto feet = actor->GetPosition();
+  if (!project(feet, seen.x, seen.feet) ||
+      !project({ feet.x, feet.y, feet.z + actor->GetHeight() }, headX, seen.head))
+    return std::nullopt;
+  seen.x = (seen.x + headX) / 2;
+  return seen;
+}
+
+float VanityDistance(const char* name, float otherwise)
+{
+  auto* settings = RE::INISettingCollection::GetSingleton();
+  auto* setting = settings ? settings->GetSetting(name) : nullptr;
+  return setting ? setting->GetFloat() : otherwise;
+}
+
+// The next pose that puts the character in the hole (PortraitFrame.h).
+void FramePortrait(RE::PlayerCharacter* actor)
+{
+  auto* view = RE::Main::WorldRootCamera();
+  const auto seen = view ? SeenOnScreen(view, actor) : std::nullopt;
+  portrait->settled = seen && PortraitFrame::Settled(*portrait->hole, *seen);
+  if (!seen) return;
+  const auto* screen = RE::BSGraphics::State::GetSingleton();
+  if (!screen || !screen->screenWidth || !screen->screenHeight) return;
+  const float range = VanityDistance("fVanityModeMaxDist:Camera", 600.f) -
+    VanityDistance("fVanityModeMinDist:Camera", 150.f);
+  portrait->pose = PortraitFrame::Next(portrait->pose, *portrait->hole, *seen,
+    actor->GetHeight(), view->world.translate.GetDistance(actor->GetPosition()), range,
+    static_cast<float>(screen->screenWidth) / static_cast<float>(screen->screenHeight));
+}
+}
+
 // The lease restores only fields the portrait owns. It never writes actor
 // position, facing, rotation, input flags, camera target or gameplay FOV.
 void CameraApi::ClearCharacterPortrait(bool restoreMode)
@@ -413,6 +465,18 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
   if (!std::isfinite(yaw) || std::abs(yaw) > 2.0 * kPi) {
     ClearCharacterPortrait();
     return answer("unavailable");
+  }
+  std::optional<PortraitFrame::Hole> hole;
+  if (info.Length() > 1 && !info[1].IsUndefined()) {
+    hole = PortraitFrame::Hole{
+      static_cast<float>(NapiHelper::ExtractDouble(info[1], "x")),
+      static_cast<float>(NapiHelper::ExtractDouble(info[2], "y")),
+      static_cast<float>(NapiHelper::ExtractDouble(info[3], "width")),
+      static_cast<float>(NapiHelper::ExtractDouble(info[4], "height")) };
+    if (!PortraitFrame::IsValid(*hole)) {
+      ClearCharacterPortrait();
+      return answer("unavailable");
+    }
   }
   // The interior editor and portrait never own the camera at the same time.
   if (roomCamera) return answer("unavailable");
@@ -457,6 +521,18 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
   state->targetYaw = state->currentYaw;
   state->freeRotation.x = static_cast<float>(yaw);
   state->freeRotation.y = 0.0f;
+  portrait->hole = hole;
+  if (hole) {
+    if (portrait->live) FramePortrait(actor);
+    state->posOffsetExpected = { portrait->pose.across, 0.0f, portrait->pose.up };
+    state->posOffsetActual = state->posOffsetExpected;
+    state->targetZoomOffset = portrait->pose.zoom;
+    state->currentZoomOffset = state->targetZoomOffset;
+    if (!portrait->model) portrait->model = actor->Get3D(false);
+    portrait->live = true;
+    portrait->refreshed = Clock::now();
+    return answer("live");
+  }
   // Keep the character near the left half of the viewport; the facts card
   // covers the right. The model height allows small races the same framing.
   const auto height = actor->GetHeight();
@@ -469,6 +545,23 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
   portrait->live = true;
   portrait->refreshed = Clock::now();
   return answer("live");
+}
+
+// Thornswood #9329: keeps the picture in the hole on this machine, as
+// Data/Platform/thornswood-portrait-<profile>.jpg, for when the game cannot
+// show the character. Only once they stand in the hole; the frame after this
+// call writes it, before the page is drawn over it (DX11RenderHandler).
+Napi::Value CameraApi::SaveCharacterPortrait(const Napi::CallbackInfo& info)
+{
+  const auto profile = NapiHelper::ExtractUInt32(info[0], "profile");
+  const bool ready = portrait && portrait->live && portrait->hole && portrait->settled;
+  if (ready) {
+    const auto& hole = *portrait->hole;
+    CEFUtils::DX11RenderHandler::Portrait().Ask(
+      { hole.x - hole.width / 2, hole.y - hole.height / 2, hole.width, hole.height,
+        L"Data/Platform/thornswood-portrait-" + std::to_wstring(profile) + L".jpg" });
+  }
+  return Napi::Boolean::New(info.Env(), ready);
 }
 
 // If the page or its plugin vanishes without a close message, expire the

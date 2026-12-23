@@ -5,10 +5,12 @@
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
 #include "libespm/espm.h"
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 
 #include "DeathStateContainerMessage.h"
 
@@ -501,6 +503,19 @@ public:
   void SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds);
   const std::map<espm::ActorValue, float>& GetGamemodeValueAdds() const;
 
+  /*
+    THORNSWOOD PATCH (Thornswood #9823). What the skill tree's perks do to a
+    hit this actor deals or takes (HitMods.h): the hitMods property, written
+    whole, in memory only like valueAdds. And when this actor last blocked a
+    hit, by the world's timer clock, which Riposte reads on its next blow.
+  */
+  void SetGamemodeHitMods(std::map<std::string, float> mods);
+  const std::map<std::string, float>& GetGamemodeHitMods() const;
+  void SetLastBlockedHitAt(
+    std::optional<std::chrono::system_clock::time_point> at);
+  std::optional<std::chrono::system_clock::time_point> GetLastBlockedHitAt()
+    const;
+
   // THORNSWOOD PATCH (Thornswood #8416). What the timed effects of eaten and
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
@@ -700,6 +715,7 @@ private:
 
   std::map<uint32_t, uint32_t> EvaluateDeathItem();
   void AddDeathItem(uint64_t expectedRuntimeIdentity);
+  void SendDeathToScripts(MpForm* killer, uint64_t killerLife);
   void LoadFactions();
 
 protected:

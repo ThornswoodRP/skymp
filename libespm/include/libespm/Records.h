@@ -10,6 +10,7 @@
 #include "COLL.h"
 #include "CONT.h"
 #include "DOOR.h"
+#include "ECZN.h"
 #include "ENCH.h"
 #include "EXPL.h"
 #include "FACT.h"

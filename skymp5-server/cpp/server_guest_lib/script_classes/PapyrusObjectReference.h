@@ -88,6 +88,9 @@ public:
   VarValue IsLocked(VarValue self, const std::vector<VarValue>& arguments);
   VarValue GetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
   VarValue SetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
+  // THORNSWOOD (Thornswood #8493). See the definition.
+  VarValue CalculateEncounterLevel(VarValue self,
+                                   const std::vector<VarValue>& arguments);
   // THORNSWOOD (Thornswood #8991). See the definition.
   VarValue ProcessTrapHit(VarValue self,
                           const std::vector<VarValue>& arguments);

@@ -108,7 +108,7 @@ VarValue PapyrusReferenceAlias::GetReference(
     return VarValue::None();
   }
   auto& worldState = alias->GetQuest()->GetQuests().GetWorldState();
-  auto& form = worldState.LookupFormById(alias->GetFilledId());
+  auto& form = worldState.LookupFormForScript(alias->GetFilledId());
   if (!form) {
     spdlog::warn("{} holds {:x}, which is not in the world",
                  alias->GetStringID(), alias->GetFilledId());

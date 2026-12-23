@@ -78,6 +78,18 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The Esc menu's portrait (Thornswood #9329): the camera that puts the
+  # character in the page's hole, and the picture kept of them there.
+  add_executable(portrait-frame-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_frame_test.cpp")
+  target_include_directories(portrait-frame-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS portrait-frame-test)
+  add_test(NAME portrait_frame COMMAND portrait-frame-test)
+
+  add_executable(portrait-picture-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_picture_test.cpp")
+  target_include_directories(portrait-picture-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/tilted/ui")
+  apply_default_settings(TARGETS portrait-picture-test)
+  add_test(NAME portrait_picture COMMAND portrait-picture-test)
+
   # The whole days sp.setCalendarDaysPassed gives the game's Calendar
   # (Thornswood #4661).
   add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
@@ -165,6 +177,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(speed-mult-handler-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS speed-mult-handler-patch-test)
   add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
+
+  # A body out of sight makes no footstep (Thornswood #9533).
+  add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
+  target_include_directories(footfalls-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS footfalls-test)
+  add_test(NAME footfalls COMMAND footfalls-test)
 
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.

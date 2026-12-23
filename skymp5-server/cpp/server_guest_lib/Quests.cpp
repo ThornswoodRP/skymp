@@ -578,7 +578,8 @@ bool QuestGameObject::MayTake(AliasGameObject& alias, uint32_t id)
   }
   constexpr uint32_t kInitiallyDisabled = 0x800;
   constexpr uint32_t kStartsDead = 0x200;
-  if ((lookup.rec->GetFlags() & kInitiallyDisabled) &&
+  if (((lookup.rec->GetFlags() & kInitiallyDisabled) ||
+       worldState.IsDisabledNow(id)) &&
       !alias.HasFlag(Flags::AllowDisabled)) {
     return false;
   }

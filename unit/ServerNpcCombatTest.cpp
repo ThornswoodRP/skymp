@@ -311,6 +311,50 @@ TEST_CASE("A server NPC swings with an attack its own race lists",
     REQUIRE(f.Attack());
     REQUIRE(SentSwing(f) == "attackStart");
   }
+  SECTION("A flame atronach swings its attacks, every one flagged left")
+  {
+    // Thornswood #10007. Unarmed every hand strikes, so a left attack is a
+    // blow; until 23 Dec 2026 none was swung and the atronach never attacked.
+    GiveRace(f.Npc(), 0x131f5); // AtronachFlameRace
+    f.Npc().SetEquipment(Equipment());
+    const std::set<std::string> flame = { "attackStart_R1", "attackStart_L1",
+      "attackStart_PowerAttackForward1", "attackStart_PowerAttackForward2" };
+    TimeAttacksOf(f.Npc());
+    REQUIRE(f.Attack());
+    const auto first = SentSwing(f);
+    REQUIRE(flame.count(first));
+    f.p.Messages().clear();
+    f.SwingOver();
+    REQUIRE(f.Attack());
+    const auto second = SentSwing(f);
+    REQUIRE(flame.count(second));
+    REQUIRE(second != first);
+  }
+  SECTION("A dwarven spider swings its rotating attacks, not a power one")
+  {
+    GiveRace(f.Npc(), 0x131f3); // DwarvenSpiderRace
+    f.Npc().SetEquipment(Equipment());
+    const std::set<std::string> spider = { "AttackStart_RightState",
+      "AttackStart_LeftState", "AttackStart_RightStab", "AttackStart_LeftStab",
+      "attackStart_ComboHigh", "attackStart_ComboLow" };
+    TimeAttacksOf(f.Npc());
+    REQUIRE(f.Attack());
+    REQUIRE(spider.count(SentSwing(f)));
+  }
+  SECTION("An unarmed draugr still punches with its right, which it prefers")
+  {
+    // Its left punch, AttackStartH2HLeft, is a standard attack unarmed now,
+    // but the race lists the people's right punch, which comes first.
+    GiveRace(f.Npc(), 0xd53);
+    f.Npc().SetEquipment(Equipment());
+    TimeAttacksOf(f.Npc());
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(f.Attack());
+      REQUIRE(SentSwing(f) == "AttackStartH2HRight");
+      f.p.Messages().clear();
+      f.SwingOver();
+    }
+  }
   SECTION("A race with no standard attack has no swing, so no blow")
   {
     // Armed, so its reach is the dagger's and only the race refuses.
@@ -2071,6 +2115,32 @@ TEST_CASE("A server NPC with a bow in melee bashes",
   f.Clock().Advance(std::chrono::milliseconds(600));
   REQUIRE(f.damage->calls == 1);
   REQUIRE(f.damage->last.isBashAttack);
+}
+
+TEST_CASE("A server NPC swings only the attacks its graph times",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  // Thornswood #10007. A skeever lists five attacks; with only one of them
+  // timed it swings that one every time, instead of drawing an untimed one
+  // and never swinging again.
+  CombatFixture f;
+  f.Human().SetPos({ 0, 10, 0 });
+  GiveRace(f.Npc(), 0x13201); // SkeeverRace
+  f.Npc().SetEquipment(Equipment());
+  nlohmann::json events = nlohmann::json::object();
+  events[AttackTimings::Key("attackStart_SkeeverLungeShort")]
+        [AttackTimings::kAnyHand] = { { "length", 1.0 },
+                                      { "hits", nlohmann::json::array({ 0.5 }) },
+                                      { "speed", "clip" } };
+  nlohmann::json table = nlohmann::json::object();
+  table[ActorCombatValues::BehaviorGraph(f.Npc())] = events;
+  f.p.worldState.attackTimings.Replace(table);
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(f.Attack());
+    REQUIRE(SentSwing(f) == "attackStart_SkeeverLungeShort");
+    f.p.Messages().clear();
+    f.SwingOver();
+  }
 }
 
 TEST_CASE("A server NPC with no timing for its attack does not swing",

@@ -161,6 +161,11 @@ public:
   // just so, so a client is told nothing of it (PartOne's onSubscribe).
   bool IsAsThePluginsPlaceIt() const;
 
+  // THORNSWOOD (Thornswood #9953). Tells the scripts that their cell is
+  // detached (OnCellDetach) when the last person near has gone. Called by
+  // WorldState::DetachWhenNobodyNear.
+  void DetachIfNobodyNear();
+
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
   // anything else at once (SetPosMode says why).
@@ -237,6 +242,11 @@ public:
   const std::string& GetSessionPropertyValueDump(
     const std::string& propertyName) const;
   void ForgetSessionProperties();
+  // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+  // Takes a saved value of this name out of the change form, and saves the
+  // form without it. True when there was one. See
+  // PartOne::ForgetSavedValuesOf.
+  bool ForgetSavedPropertyValue(const std::string& propertyName);
   void SetTeleportFlag(bool value);
   void SetPosAndAngleSilent(const NiPoint3& pos, const NiPoint3& rot);
   void SendPlacedTransform();
@@ -594,6 +604,9 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void SendOnLoadIfShown(MpActor* arrived = nullptr);
+  static bool IsPersonHere(const MpActor* actor);
+  bool IsAnybodyNear() const;
   // Thornswood #8402. Sets the timer of the single update due at dueMs
   // (milliseconds since the Unix epoch), in place of any set before.
   void ArmSingleUpdate(int64_t dueMs);

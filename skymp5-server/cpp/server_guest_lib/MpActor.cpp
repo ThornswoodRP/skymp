@@ -216,6 +216,9 @@ struct MpActor::Impl
   // THORNSWOOD (Thornswood #9919). See MpActor::ModActorValue.
   std::map<espm::ActorValue, float> scriptValueMods;
   bool soulTaken = false; // See MpActor::TakeSoul.
+  // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
+  std::map<std::string, float> gamemodeHitMods;
+  std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
 };
 
 namespace {
@@ -2044,6 +2047,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // Thornswood #8416. So do the gamemode's additions: it writes them again
   // for the character it puts in the world.
   pImpl->gamemodeValueAdds.clear();
+  // Thornswood #9823. And what its perks do to a hit, the same way.
+  pImpl->gamemodeHitMods.clear();
+  pImpl->lastBlockedHitAt.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -3236,10 +3242,37 @@ void MpActor::Kill(MpActor* killer, bool shouldTeleport)
                         staminaPercentageBeforeDeath);
   deathEvent.Fire(GetParent());
 
+  if (HasRuntimeIdentity(runtimeIdentity))
+    SendDeathToScripts(keepKiller.get(), killerLife);
   if (HasRuntimeIdentity(runtimeIdentity)) {
     GetParent()->GetMagicEffectScripts().EndOnDeath(GetFormId());
   }
   if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
+}
+
+// THORNSWOOD (Thornswood #9953). The game tells an actor's scripts, its quest
+// aliases' and those of the effects on it that it is dying and then that it
+// is dead, each with who did it, None for nobody. The server told them
+// nothing, so a gate that a dungeon's enemies open as they die stayed shut.
+void MpActor::SendDeathToScripts(MpForm* killer, uint64_t killerLife)
+{
+  const auto runtimeIdentity = GetRuntimeIdentity();
+  // A script that heard the first may have raised or removed either one.
+  const auto who = [&]() -> MpActor* {
+    const auto by = killer ? killer->AsActor() : nullptr;
+    return by && by->GetRuntimeLifeIdentity() == killerLife &&
+        by->HasRuntimeIdentity(by->GetRuntimeIdentity())
+      ? by
+      : nullptr;
+  };
+  auto by = who();
+  VarValue arg = by ? by->ToVarValue() : VarValue::None();
+  SendPapyrusEvent("OnDying", &arg, 1, by);
+  if (HasRuntimeIdentity(runtimeIdentity) && IsDead()) {
+    by = who();
+    arg = by ? by->ToVarValue() : VarValue::None();
+    SendPapyrusEvent("OnDeath", &arg, 1, by);
+  }
 }
 
 void MpActor::SetPendingKillMove(uint32_t killerId, uint32_t idleId)
@@ -3604,6 +3637,8 @@ void MpActor::SetIsDead(bool isDead)
                             staminaPercentageBeforeDeath);
       deathEvent.Fire(GetParent());
 
+      if (HasRuntimeIdentity(runtimeIdentity))
+        SendDeathToScripts(nullptr, 0);
       if (HasRuntimeIdentity(runtimeIdentity)) {
         GetParent()->GetMagicEffectScripts().EndOnDeath(formId);
       }
@@ -4801,6 +4836,28 @@ std::string MpActor::GetValueModsDump() const
     dump.push_back({ std::string(name.substr(0, name.find("_or_"))), sum });
   }
   return dump.dump();
+}
+
+void MpActor::SetGamemodeHitMods(std::map<std::string, float> mods)
+{
+  pImpl->gamemodeHitMods = std::move(mods);
+}
+
+const std::map<std::string, float>& MpActor::GetGamemodeHitMods() const
+{
+  return pImpl->gamemodeHitMods;
+}
+
+void MpActor::SetLastBlockedHitAt(
+  std::optional<std::chrono::system_clock::time_point> at)
+{
+  pImpl->lastBlockedHitAt = at;
+}
+
+std::optional<std::chrono::system_clock::time_point>
+MpActor::GetLastBlockedHitAt() const
+{
+  return pImpl->lastBlockedHitAt;
 }
 
 float MpActor::GetHeldValueDelta(espm::ActorValue av) const

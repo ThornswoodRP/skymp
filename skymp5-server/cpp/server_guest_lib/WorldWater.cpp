@@ -16,7 +16,6 @@
 
 namespace {
 constexpr uint32_t kWaterDeletedFlag = 0x20;
-constexpr uint32_t kWaterInitiallyDisabledFlag = 0x800;
 constexpr float kWaterCellSize = 4096.f;
 constexpr float kToRadians = 0.017453292519943295f;
 
@@ -219,13 +218,15 @@ std::optional<float> WorldWater::Depth(WorldState& world, uint32_t cellOrWorld,
         water.pos = ref->GetPos();
         water.angles = ref->GetAngle() * kToRadians;
       } else if (const auto saved = world.FindDeferredChangeForm(water.id)) {
-        if (saved->isDisabled || saved->isDeleted ||
-            saved->worldOrCellDesc.ToFormId(world.espmFiles) != cellOrWorld) continue;
+        if (world.IsDisabledNow(water.id) || saved->isDeleted ||
+            saved->worldOrCellDesc.ToFormId(world.espmFiles) != cellOrWorld)
+          continue;
         water.pos = saved->position;
         water.angles = saved->angle * kToRadians;
       } else {
-        const auto rec = browser.LookupById(water.id).rec;
-        if (rec && rec->GetFlags() & kWaterInitiallyDisabledFlag) continue;
+        // Asked last: few waters are over anybody.
+        if (!water.SurfaceAt(pos) || world.IsDisabledNow(water.id))
+          continue;
       }
       if (const auto level = water.SurfaceAt(pos)) consider(*level);
     }

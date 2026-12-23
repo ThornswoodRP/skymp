@@ -2,6 +2,7 @@
 #include "ArrowLandedHook.h"
 #include "CompassDotsHook.h"
 #include "EventHandler.h"
+#include "FootfallHook.h"
 #include "ItemNameStackHook.h"
 #include "MagicApi.h"
 #include "MenuOpenKeyBlockHook.h"
@@ -140,6 +141,8 @@ void Hooks::Install()
   ValueModifierEffectHook::Install();
   // THORNSWOOD PATCH (Thornswood #8993)
   ArrowLandedHook::Install();
+  // THORNSWOOD PATCH (Thornswood #9533)
+  FootfallHook::Install();
   // THORNSWOOD PATCH (Thornswood #9816)
   CompassDotsHook::Install();
 
