@@ -478,3 +478,167 @@ TEST_CASE("Stable ids: owners move with their plugins", "[StableIds]")
   REQUIRE(!forgot.owner.has_value());
   REQUIRE(forgot.inv.GetItemCount(Id(withoutSword, "f:Skyrim.esm")) == 7);
 }
+
+// Thornswood #9569: a form whose own keys name a forgotten plugin used to
+// stop the whole server starting (FormDesc::ToFormId threw at load). Decode
+// now answers for the form as a whole, and says each thing it did.
+namespace {
+const auto kWithoutTown = Order({ "Skyrim.esm", "Beards.esl" });
+const auto kWithTown = Order({ "Skyrim.esm", "Town.esp", "Beards.esl" });
+
+StableIds::Place Start()
+{
+  StableIds::Place p;
+  p.cellOrWorld = "3c:Skyrim.esm";
+  p.pos = { 100.f, 200.f, 300.f };
+  p.angleZ = 72.f;
+  return p;
+}
+
+MpChangeForm Placed(const char* form, const char* base, const char* cell)
+{
+  MpChangeForm f;
+  f.recType = MpChangeForm::REFR;
+  f.formDesc = FormDesc::FromString(form);
+  f.baseDesc = FormDesc::FromString(base);
+  f.worldOrCellDesc = FormDesc::FromString(cell);
+  f.position = { 1.f, 2.f, 3.f };
+  f.angle = { 0.f, 0.f, 9.f };
+  return f;
+}
+
+MpChangeForm Person(const char* cell, const char* spawnCell)
+{
+  MpChangeForm f = Placed("ff000801", "7:Skyrim.esm", cell);
+  f.recType = MpChangeForm::ACHR;
+  f.profileId = 42;
+  f.spawnPoint.cellOrWorldDesc = FormDesc::FromString(spawnCell);
+  f.spawnPoint.pos = { 10.f, 20.f, 30.f };
+  f.spawnPoint.rot = { 0.f, 0.f, 45.f };
+  f.inv.AddItem(Id(kWithTown, "f:Skyrim.esm"), 5);
+  return f;
+}
+
+StableIds::Form Answer(const MpChangeForm& f, const StableIds& ids,
+                       StableIds::Notes& notes, nlohmann::json* out = nullptr)
+{
+  auto j = nlohmann::json::parse(Stored(f, StableIds(kWithTown, {})));
+  auto answer = ids.Decode(j, notes);
+  if (out) {
+    *out = j;
+  }
+  return answer;
+}
+}
+
+TEST_CASE("Stable ids: a forgotten plugin's own form is dropped whole and "
+          "said",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, { "Town.esp" }, Start());
+  // A chest of the town's, holding gold somebody put in.
+  auto chest = Placed("a1:Town.esp", "b1:Town.esp", "c1:Town.esp");
+  chest.inv.AddItem(Id(kWithTown, "f:Skyrim.esm"), 120);
+  StableIds::Notes notes;
+  REQUIRE(Answer(chest, ids, notes) == StableIds::Form::Drop);
+  REQUIRE(notes.size() == 1);
+  REQUIRE_THAT(notes[0], ContainsSubstring("a1:Town.esp was dropped"));
+
+  // An item the server made on the town's base, lying on a Skyrim road.
+  auto made = Placed("ff000900", "d1:Town.esp", "3c:Skyrim.esm");
+  notes.clear();
+  REQUIRE(Answer(made, ids, notes) == StableIds::Form::Drop);
+  REQUIRE_THAT(notes[0], ContainsSubstring("baseDesc is d1:Town.esp"));
+
+  // An actor whose template is the town's.
+  auto npc = Placed("30:Skyrim.esm", "30:Skyrim.esm", "3c:Skyrim.esm");
+  npc.templateChain = { FormDesc::FromString("e1:Town.esp") };
+  notes.clear();
+  REQUIRE(Answer(npc, ids, notes) == StableIds::Form::Drop);
+  REQUIRE_THAT(notes[0], ContainsSubstring("template e1:Town.esp"));
+}
+
+TEST_CASE("Stable ids: a form standing in a forgotten plugin's cell is "
+          "dropped; one outside it is kept as it was",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, { "Town.esp" }, Start());
+  StableIds::Notes notes;
+  REQUIRE(Answer(Placed("20:Skyrim.esm", "20:Skyrim.esm", "c1:Town.esp"), ids,
+                 notes) == StableIds::Form::Drop);
+  REQUIRE_THAT(notes[0], ContainsSubstring("stood in c1:Town.esp"));
+
+  notes.clear();
+  nlohmann::json j;
+  REQUIRE(Answer(Placed("21:Skyrim.esm", "21:Skyrim.esm", "3c:Skyrim.esm"),
+                 ids, notes, &j) == StableIds::Form::Keep);
+  REQUIRE(notes.empty());
+  REQUIRE(j["worldOrCellDesc"] == "3c:Skyrim.esm");
+}
+
+TEST_CASE("Stable ids: a character in a forgotten plugin's cell is put at "
+          "their spawn point, with what they carry",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, { "Town.esp" }, Start());
+  StableIds::Notes notes;
+  nlohmann::json j;
+  REQUIRE(Answer(Person("c2:Town.esp", "3c:Skyrim.esm"), ids, notes, &j) ==
+          StableIds::Form::Keep);
+  REQUIRE(notes.size() == 1);
+  REQUIRE_THAT(notes[0], ContainsSubstring("stood in c2:Town.esp"));
+
+  simdjson::dom::parser parser;
+  auto dump = j.dump();
+  auto element = parser.parse(dump).value();
+  auto f = MpChangeForm::JsonToChangeForm(element);
+  REQUIRE(f.worldOrCellDesc.ToString() == "3c:Skyrim.esm");
+  REQUIRE(f.position == NiPoint3(10.f, 20.f, 30.f));
+  REQUIRE(f.angle == NiPoint3(0.f, 0.f, 45.f));
+  REQUIRE(f.inv.GetItemCount(Id(kWithoutTown, "f:Skyrim.esm")) == 5);
+  REQUIRE(f.profileId == 42);
+}
+
+TEST_CASE("Stable ids: a character whose spawn point is gone respawns at the "
+          "server's start point, and stands there if their place is gone too",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, { "Town.esp" }, Start());
+  StableIds::Notes notes;
+  nlohmann::json j;
+  REQUIRE(Answer(Person("3c:Skyrim.esm", "c1:Town.esp"), ids, notes, &j) ==
+          StableIds::Form::Keep);
+  REQUIRE(j["spawnPoint_cellOrWorldDesc"] == "3c:Skyrim.esm");
+  REQUIRE(j["spawnPoint_pos"][0] == 100.f);
+  REQUIRE(j["worldOrCellDesc"] == "3c:Skyrim.esm");
+  REQUIRE(j["position"][0] == 1.f); // where they stood is kept
+
+  notes.clear();
+  REQUIRE(Answer(Person("c2:Town.esp", "c1:Town.esp"), ids, notes, &j) ==
+          StableIds::Form::Keep);
+  REQUIRE(notes.size() == 2);
+  REQUIRE(j["worldOrCellDesc"] == "3c:Skyrim.esm");
+  REQUIRE(j["position"][2] == 300.f);
+  REQUIRE(j["angle"][2] == 72.f);
+}
+
+TEST_CASE("Stable ids: a character whose every place is gone stops the load "
+          "when the server names no start point",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, { "Town.esp" });
+  StableIds::Notes notes;
+  REQUIRE_THROWS_WITH(Answer(Person("c2:Town.esp", "c1:Town.esp"), ids, notes),
+                      ContainsSubstring("name no startPoints"));
+}
+
+TEST_CASE("Stable ids: a form of a plugin that is gone and not forgotten is "
+          "left for the world to refuse",
+          "[StableIds]")
+{
+  StableIds ids(kWithoutTown, {}, Start());
+  StableIds::Notes notes;
+  REQUIRE(Answer(Placed("a1:Town.esp", "b1:Town.esp", "c1:Town.esp"), ids,
+                 notes) == StableIds::Form::Keep);
+  REQUIRE(notes.empty());
+}

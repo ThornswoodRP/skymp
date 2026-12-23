@@ -41,9 +41,11 @@ std::optional<uint32_t> Number(const nlohmann::json& value)
 }
 
 StableIds::StableIds(espm::LoadOrder loadOrder_,
-                     std::vector<std::string> forgetPlugins_)
+                     std::vector<std::string> forgetPlugins_,
+                     std::optional<Place> startPoint_)
   : loadOrder(std::move(loadOrder_))
   , forgetPlugins(forgetPlugins_.begin(), forgetPlugins_.end())
+  , startPoint(std::move(startPoint_))
 {
   for (const auto& name : forgetPlugins) {
     if (loadOrder.FindByFileName(name)) {
@@ -409,10 +411,126 @@ void StableIds::Encode(nlohmann::json& changeForm, Notes& notes) const
   }
 }
 
-void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
+std::optional<std::string> StableIds::Forgotten(
+  const nlohmann::json& changeForm, const char* key) const
+{
+  if (!Has(changeForm, key) || !changeForm[key].is_string()) {
+    return std::nullopt;
+  }
+  const auto desc = FormDesc::FromString(changeForm[key].get<std::string>());
+  if (desc.file.empty() || loadOrder.FindByFileName(desc.file) ||
+      !forgetPlugins.count(desc.file)) {
+    // Loaded, made by the server, or a plugin nobody forgot: the world's
+    // own reading of it says what is wrong with the last.
+    return std::nullopt;
+  }
+  return desc.file;
+}
+
+StableIds::Form StableIds::DecodePlace(nlohmann::json& changeForm,
+                                       const std::string& form,
+                                       Notes& notes) const
+{
+  for (const char* key : { "formDesc", "baseDesc" }) {
+    if (auto plugin = Forgotten(changeForm, key)) {
+      notes.push_back(fmt::format(
+        "{} was dropped with all it held: its {} is {}, and {} is in "
+        "forgetPlugins",
+        form, key, changeForm[key].get<std::string>(), *plugin));
+      return Form::Drop;
+    }
+  }
+  if (Has(changeForm, "templateChain")) {
+    for (auto& entry : changeForm["templateChain"]) {
+      if (!entry.is_string()) {
+        continue;
+      }
+      const auto desc = FormDesc::FromString(entry.get<std::string>());
+      if (!desc.file.empty() && !loadOrder.FindByFileName(desc.file) &&
+          forgetPlugins.count(desc.file)) {
+        notes.push_back(fmt::format(
+          "{} was dropped with all it held: its template {} is {}'s, which "
+          "is in forgetPlugins",
+          form, entry.get<std::string>(), desc.file));
+        return Form::Drop;
+      }
+    }
+  }
+
+  const bool person = changeForm.value("profileId", -1) >= 0;
+  const auto cell = Forgotten(changeForm, "worldOrCellDesc");
+  const auto spawn = Forgotten(changeForm, "spawnPoint_cellOrWorldDesc");
+
+  if (!person) {
+    if (cell) {
+      notes.push_back(fmt::format(
+        "{} was dropped with all it held: it stood in {}, and {} is in "
+        "forgetPlugins",
+        form, changeForm["worldOrCellDesc"].get<std::string>(), *cell));
+      return Form::Drop;
+    }
+    if (spawn) {
+      notes.push_back(fmt::format(
+        "{} respawned in {}, and {} is in forgetPlugins; it respawns where "
+        "it stands now",
+        form, changeForm["spawnPoint_cellOrWorldDesc"].get<std::string>(),
+        *spawn));
+      changeForm["spawnPoint_cellOrWorldDesc"] = changeForm["worldOrCellDesc"];
+      if (Has(changeForm, "position")) {
+        changeForm["spawnPoint_pos"] = changeForm["position"];
+      }
+      if (Has(changeForm, "angle")) {
+        changeForm["spawnPoint_rot"] = changeForm["angle"];
+      }
+    }
+    return Form::Keep;
+  }
+
+  if (spawn) {
+    if (!startPoint) {
+      throw std::runtime_error(fmt::format(
+        "{} is a character who respawns in {}, and {} is in forgetPlugins, "
+        "but the settings name no startPoints to put them at. Nothing was "
+        "changed",
+        form, changeForm["spawnPoint_cellOrWorldDesc"].get<std::string>(),
+        *spawn));
+    }
+    notes.push_back(fmt::format(
+      "{} respawned in {}, and {} is in forgetPlugins; they respawn at the "
+      "server's start point in {} now",
+      form, changeForm["spawnPoint_cellOrWorldDesc"].get<std::string>(),
+      *spawn, startPoint->cellOrWorld));
+    changeForm["spawnPoint_cellOrWorldDesc"] = startPoint->cellOrWorld;
+    changeForm["spawnPoint_pos"] = { startPoint->pos[0], startPoint->pos[1],
+                                     startPoint->pos[2] };
+    changeForm["spawnPoint_rot"] = { 0.f, 0.f, startPoint->angleZ };
+  }
+  if (cell) {
+    notes.push_back(fmt::format(
+      "{} is a character who stood in {}, and {} is in forgetPlugins; they "
+      "are at their spawn point in {} now",
+      form, changeForm["worldOrCellDesc"].get<std::string>(), *cell,
+      changeForm.value("spawnPoint_cellOrWorldDesc", std::string("?"))));
+    changeForm["worldOrCellDesc"] = changeForm["spawnPoint_cellOrWorldDesc"];
+    if (Has(changeForm, "spawnPoint_pos")) {
+      changeForm["position"] = changeForm["spawnPoint_pos"];
+    }
+    if (Has(changeForm, "spawnPoint_rot")) {
+      changeForm["angle"] = changeForm["spawnPoint_rot"];
+    }
+  }
+  return Form::Keep;
+}
+
+StableIds::Form StableIds::Decode(nlohmann::json& changeForm,
+                                  Notes& notes) const
 {
   const std::string form =
     "form " + changeForm.value("formDesc", std::string("?"));
+
+  if (DecodePlace(changeForm, form, notes) == Form::Drop) {
+    return Form::Drop;
+  }
 
   if (Has(changeForm, "inv")) {
     DecodeEntries(changeForm["inv"], form + " inv", RawIds::Refuse, notes);
@@ -512,4 +630,5 @@ void StableIds::Decode(nlohmann::json& changeForm, Notes& notes) const
       changeForm.erase("owner");
     }
   }
+  return Form::Keep;
 }
