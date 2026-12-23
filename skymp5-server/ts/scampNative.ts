@@ -242,6 +242,9 @@ export interface ScampServer {
    * name changed are sent it at once. */
   setKnownNames(listenerFormId: number, knownFormIds: number[]): void;
   getLoadedNpcIds(): number[];
+  /** Thornswood #10195. Whether the world holds a form at this id, loading it
+   * first as get does. False for one the server never makes. */
+  hasForm(formId: number): boolean;
 
   createActor(
     formId: number,
