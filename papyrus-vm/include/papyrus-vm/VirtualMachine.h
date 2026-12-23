@@ -131,6 +131,10 @@ public:
   bool DynamicCast(const VarValue& object, const CIString& className) const;
 
 private:
+  // The script a static call runs in, or null when it can't be run.
+  std::shared_ptr<ActivePexInstance> GetInstanceForStaticCalls(
+    const std::string& className, const std::string& functionName);
+
   CIMap<PexScript::Lazy> allLoadedScripts;
 
   CIMap<CIMap<NativeFunction>> nativeFunctions, nativeStaticFunctions;
