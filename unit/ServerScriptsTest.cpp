@@ -19,6 +19,8 @@
 #include "database_drivers/FileDatabase.h"
 #include "formulas/TES5DamageFormula.h"
 #include "libespm/QUST.h"
+#include "papyrus-vm/Reader.h"
+#include "papyrus-vm/VirtualMachine.h"
 #include "save_storages/AsyncSaveStorage.h"
 #include "script_classes/PapyrusObjectReference.h"
 #include "script_objects/EspmGameObject.h"
@@ -1868,6 +1870,73 @@ TEST_CASE("Quest conditions: a lock's state and the distance to another "
   // The player's own reference with nobody the quest starts for is unknown.
   REQUIRE(answerOn(kBanditChest, { LogCondition(1, 0x80, 640.f, 0x14) }) ==
           Kind::kUnknown);
+}
+
+TEST_CASE("A static call into a script that is not there gives None, and the "
+          "script goes on",
+          "[Papyrus]")
+{
+  // THORNSWOOD (Thornswood #10103). Skyrim Unbound's first script calls
+  // PapyrusUtil.GetVersion(), a plugin of the game's, which the server has no
+  // script of. The machine threw, inside a function that must not, and the
+  // server ended before the gamemode loaded.
+  using namespace server_scripts_test;
+  auto lazy = [](const std::string& name, std::vector<uint8_t> pex) {
+    auto structure = Reader({ std::move(pex) }).GetSourceStructures().at(0);
+    return PexScript::Lazy{ name, [structure] { return structure; } };
+  };
+  std::vector<std::string> asked;
+  VirtualMachine vm(std::vector<PexScript::Lazy>{
+    lazy("Start",
+         PexBuilder("Start", "")
+           .Function(
+             { "OnInit",
+               {},
+               { { "version", "Int" } },
+               { CallStatic("PapyrusUtil", "GetVersion", "version"),
+                 Report("version", Id("version")),
+                 CallStatic("PapyrusUtil", "GetVersion", "version"),
+                 CallStatic("ChildUtil", "GetVersion", "version"),
+                 Report("parent", Id("version")),
+                 CallStatic("BrokenUtil", "GetVersion", "version"),
+                 Report("broken", Id("version")), Report("end", Int(1)) } })
+           .Build()),
+    // Here, but the script it extends is not.
+    lazy("ChildUtil",
+         PexBuilder("ChildUtil", "PapyrusUtil")
+           .Function({ "GetVersion", {}, {}, {} })
+           .Build()),
+    // Listed, but can't be read.
+    PexScript::Lazy{ "BrokenUtil", []() -> std::shared_ptr<PexScript> {
+                      throw std::runtime_error("failed to load");
+                    } } });
+  vm.SetMissingScriptHandler(
+    [&asked](std::string name) -> std::optional<PexScript::Lazy> {
+      asked.push_back(name);
+      return std::nullopt;
+    });
+  std::vector<Hit> hits;
+  vm.RegisterFunction(
+    "ThornswoodTestProbe", "Hit", FunctionType::GlobalFunction,
+    [&hits](VarValue, std::vector<VarValue> args) {
+      hits.push_back({ static_cast<const char*>(args.at(0)), args.at(1) });
+      return VarValue::None();
+    });
+
+  std::vector<VarValue> none;
+  vm.CallStatic("Start", "OnInit", none);
+
+  REQUIRE(hits.size() == 4);
+  REQUIRE(hits[0].tag == "version");
+  REQUIRE(hits[0].value == VarValue::None());
+  REQUIRE(hits[1].tag == "parent");
+  REQUIRE(hits[1].value == VarValue::None());
+  REQUIRE(hits[2].tag == "broken");
+  REQUIRE(hits[2].value == VarValue::None());
+  REQUIRE(hits[3].tag == "end");
+  // Looked for once: a script calls these in loops, and a look lists every
+  // script the server has.
+  REQUIRE(asked == std::vector<std::string>{ "PapyrusUtil" });
 }
 
 TEST_CASE("A script the storage lacks is said once per name, not on every "

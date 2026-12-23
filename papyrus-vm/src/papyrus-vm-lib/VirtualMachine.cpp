@@ -438,23 +438,9 @@ VarValue VirtualMachine::CallStatic(const std::string& className,
     }
   }
 
-  auto classNameCi = CIString{ className.begin(), className.end() };
-  auto it = allLoadedScripts.find(classNameCi);
-  if (it == allLoadedScripts.end()) {
-    if (this->missingScriptHandler) {
-      if (auto newScript = this->missingScriptHandler(className)) {
-        allLoadedScripts[classNameCi] = *newScript;
-      }
-    }
-    it = allLoadedScripts.find(classNameCi);
-    if (it == allLoadedScripts.end())
-      throw std::runtime_error("script is missing - '" + className + "'");
-  }
-
-  auto& instance = instancesForStaticCalls[className];
+  auto instance = GetInstanceForStaticCalls(className, functionName);
   if (!instance) {
-    instance = std::make_shared<ActivePexInstance>(it->second, nullptr, this,
-                                                   VarValue::None(), "");
+    return VarValue::None();
   }
 
   // TODO: const&
@@ -477,6 +463,47 @@ VarValue VirtualMachine::CallStatic(const std::string& className,
   }
 
   return result;
+}
+
+std::shared_ptr<ActivePexInstance> VirtualMachine::GetInstanceForStaticCalls(
+  const std::string& className, const std::string& functionName)
+{
+  auto known = instancesForStaticCalls.find(className);
+  if (known != instancesForStaticCalls.end()) {
+    return known->second;
+  }
+
+  // THORNSWOOD (Thornswood #10103). The mods' scripts call classes that only
+  // a plugin of the game brings (PapyrusUtil, JsonUtil), and the script here
+  // or the one it extends may be missing. The game writes that in its log,
+  // gives the caller None and goes on. This threw instead, and opcodes run
+  // in noexcept functions, so one such call ended the server.
+  std::shared_ptr<ActivePexInstance> instance;
+  std::string whyNot = "no such script";
+  try {
+    CIString classNameCi{ className.begin(), className.end() };
+    auto it = allLoadedScripts.find(classNameCi);
+    if (it == allLoadedScripts.end() && missingScriptHandler) {
+      if (auto newScript = missingScriptHandler(className)) {
+        it = allLoadedScripts.emplace(classNameCi, *newScript).first;
+      }
+    }
+    if (it != allLoadedScripts.end()) {
+      instance = std::make_shared<ActivePexInstance>(it->second, nullptr, this,
+                                                     VarValue::None(), "");
+    }
+  } catch (std::exception& e) {
+    whyNot = e.what();
+  }
+
+  if (!instance) {
+    spdlog::error("VirtualMachine::CallStatic - {}.{} gives None, script '{}' "
+                  "can't be run: {} (said once per script)",
+                  className, functionName, className, whyNot);
+  }
+  // Kept when there is none too: looking again lists the whole storage.
+  instancesForStaticCalls[className] = instance;
+  return instance;
 }
 
 PexScript::Lazy VirtualMachine::GetPexByName(const std::string& name) const
