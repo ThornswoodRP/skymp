@@ -2588,6 +2588,50 @@ TEST_CASE("Destroy Living is one blow of its caster's, which the gamemode is "
   DoDisconnect(*fight.partOne, 0);
 }
 
+TEST_CASE("A spell that brings whoever dies under it to ash hears the death",
+          "[Papyrus][SpellLanding][Death][espm]")
+{
+  using namespace server_scripts_test;
+  // Destroy Living's magicAttachAshPileOnDeath: it waits for its target's
+  // death.
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    kScriptedEffectScript,
+    PexBuilder(kScriptedEffectScript, "ActiveMagicEffect")
+      .Function({ "OnDying",
+                  { { "akKiller", "Actor" } },
+                  { { "victim", "Actor" }, { "stage", "Int" } },
+                  { CallMethod("GetTargetActor", "self", "victim"),
+                    PropGet("CritStage_DisintegrateEnd", "victim", "stage"),
+                    CallMethod("SetCriticalStage", "victim", "::NoneVar",
+                               { Id("stage") }),
+                    CallMethod("AttachAshPile", "victim", "::NoneVar",
+                               { PexValue{} }),
+                    Report("dying", Id("akKiller")) } })
+      .Build());
+  SpellFight fight(scripts);
+  auto& bandit = *fight.bandit;
+  auto pile = [&] {
+    return bandit.GetDynamicFields().GetValueDump(
+      MpObjectReference::kAshPileProperty);
+  };
+
+  fight.Cast();
+  fight.HitWithSpell(bandit.GetFormId());
+  REQUIRE(fight.Reported("dying").empty());
+  REQUIRE(pile() == "null");
+
+  bandit.Kill(fight.caster);
+  REQUIRE(fight.Reported("dying").size() == 1);
+  REQUIRE(bandit.GetDynamicFields().GetValueDump("criticalStage") == "4");
+  REQUIRE(pile() != "null");
+  REQUIRE(fight.World()
+            .GetMagicEffectScripts()
+            .EffectsOn(bandit.GetFormId())
+            .empty());
+  DoDisconnect(*fight.partOne, 0);
+}
+
 TEST_CASE("A body that turned to ash leaves a pile that opens it, until it "
           "stands up again",
           "[Papyrus][SpellLanding][espm]")
