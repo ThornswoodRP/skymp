@@ -1,3 +1,4 @@
+#include "AttackTimingsForTests.h"
 #include <algorithm>
 #include <chrono>
 #include "ActionListener.h"
@@ -352,7 +353,8 @@ TEST_CASE("Damage publication cannot mutate a replacement runtime",
   CAPTURE(change, entry);
   PartOne p;
   p.AttachEspm(&GetEspmLoader());
-  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   constexpr uint32_t id = 0xff000abc;
   constexpr uint32_t aggressorId = 0xff000abd;
   bool armed = false, published = false;
@@ -542,7 +544,8 @@ TEST_CASE("Server attack animation stops after stamina publication replaces a pa
   CAPTURE(change);
   PartOne p;
   p.AttachEspm(&GetEspmLoader());
-  p.SetDamageFormula(std::make_unique<TES5DamageFormula>());
+  p.SetDamageFormula(
+    std::make_unique<TES5DamageFormula>(DamageFormulaWithoutCriticals()));
   p.worldState.npcEnabled = true;
   p.worldState.npcAllowEssential = true;
   p.worldState.npcAllowCrimeFaction = true;
@@ -592,8 +595,12 @@ TEST_CASE("Server attack animation stops after stamina publication replaces a pa
   p.animationSystem.Init(&p.worldState);
   p.worldState.espmFiles = loadOrder;
   npc.DrawServerWeapon(std::chrono::steady_clock::now() - std::chrono::seconds(10));
+  // Thornswood #8986: a server NPC swings only an attack the table times.
+  TimeAttacksOf(npc);
   armed = true;
-  REQUIRE(p.GetActionListener().ServerNpcAttack(npcId, humanId) == (change == "none"));
+  const bool swung = p.GetActionListener().ServerNpcAttack(npcId, humanId);
+  p.worldState.attackTimings.Replace(nlohmann::json::object());
+  REQUIRE(swung == (change == "none"));
   REQUIRE(published);
   if (change != "destroy-source")
     REQUIRE(npc.GetLastAnimEvent().has_value() == (change == "none"));

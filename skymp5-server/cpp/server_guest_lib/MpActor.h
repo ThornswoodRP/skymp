@@ -5,10 +5,12 @@
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
 #include "libespm/espm.h"
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 
 #include "DeathStateContainerMessage.h"
 
@@ -73,16 +75,25 @@ public:
   static constexpr int kMaxNpcDifficultyTier = 5;
   void SetNpcDifficultyTier(int tier);
   int GetNpcDifficultyTier() const;
-  float GetNpcHealthMultiplier() const;
+  // The whole health of this NPC, from what its record gives it: its own
+  // number where the combat stats hold one, or the record's times the tier's
+  // multiplier and the stats'.
+  float GetNpcHealthFrom(float recordHealth) const;
   float GetNpcDamageMultiplier() const;
   // THORNSWOOD (the Server Mechanics package's dungeon combat stats, for the
   // dungeon port of Thornswood #9179). A spawn's own health and damage, as
   // multipliers over its record and on top of its tier:
   // {"healthMultiplier": 0.1..100, "damageMultiplier": 0.1..100}, or null to
-  // take them off. Server owned NPCs only, as the tier.
+  // take them off. Server owned NPCs only, as the tier. "health" (1..100000)
+  // in place of healthMultiplier is the whole health itself, whatever the
+  // record and the tier say (Thornswood #8615): a leveled list draws bases of
+  // 50 to 710 health for one spot, and no one multiplier makes those even.
   static constexpr float kMinNpcCombatMultiplier = 0.1f;
   static constexpr float kMaxNpcCombatMultiplier = 100.f;
+  static constexpr float kMinNpcOwnHealth = 1.f;
+  static constexpr float kMaxNpcOwnHealth = 100000.f;
   void SetNpcCombatStats(const nlohmann::json& stats);
+  std::optional<float> GetNpcOwnHealth() const;
   std::pair<float, float> GetNpcCombatStats() const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
@@ -113,6 +124,13 @@ public:
   void PublishServerAttackAnimation(const AnimationData& animation);
   bool StaggerServerNpc();
   bool IsServerNpcStaggered() const;
+  // Thornswood #8986. A server NPC's swing: begun now and over at end, on
+  // the world's timer clock, its blows landing at their hit frames on
+  // timers. A later swing or a stagger ends it, and so does death or being
+  // disabled, so a blow still waiting for its hit frame does not land.
+  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
+  bool IsServerSwingCurrent(uint64_t swing) const;
+  std::chrono::system_clock::time_point GetServerSwingEnd() const;
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
@@ -434,6 +452,19 @@ public:
   void SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds);
   const std::map<espm::ActorValue, float>& GetGamemodeValueAdds() const;
 
+  /*
+    THORNSWOOD PATCH (Thornswood #9823). What the skill tree's perks do to a
+    hit this actor deals or takes (HitMods.h): the hitMods property, written
+    whole, in memory only like valueAdds. And when this actor last blocked a
+    hit, by the world's timer clock, which Riposte reads on its next blow.
+  */
+  void SetGamemodeHitMods(std::map<std::string, float> mods);
+  const std::map<std::string, float>& GetGamemodeHitMods() const;
+  void SetLastBlockedHitAt(
+    std::optional<std::chrono::system_clock::time_point> at);
+  std::optional<std::chrono::system_clock::time_point> GetLastBlockedHitAt()
+    const;
+
   // THORNSWOOD PATCH (Thornswood #8416). What the timed effects of eaten and
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
@@ -597,6 +628,7 @@ private:
 
   std::map<uint32_t, uint32_t> EvaluateDeathItem();
   void AddDeathItem(uint64_t expectedRuntimeIdentity);
+  void SendDeathToScripts(MpForm* killer, uint64_t killerLife);
   void LoadFactions();
 
 protected:

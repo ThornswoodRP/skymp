@@ -133,6 +133,10 @@ function formViewRig() {
       SpApiInteractor: { getControllerInstance: function () { return controller; } },
     },
   };
+  // The real name over a head (Thornswood #9832), over the same game.
+  stubs['./screenResolution'] = load(path.join(ROOT, 'src', 'view', 'screenResolution.ts'), stubs);
+  stubs['./nameTag'] = load(path.join(ROOT, 'src', 'view', 'nameTag.ts'), stubs);
+  w.NameTag = stubs['./nameTag'].NameTag;
   w.FormView = load(FORMVIEW, stubs).FormView;
   w.spawned = function (id) {
     const refr = { id: id, actor: true, delete: function () { w.deleted.push(id); } };
@@ -178,7 +182,8 @@ function elsewhere(remoteId) {
   const view = new w.FormView(0xff000a02);
   w.spawned(0xff000b02);
   view.refrId = 0xff000b02;
-  view.textNameId = 7;
+  view.nameTag = new w.NameTag();
+  view.nameTag.textId = 7;
   const model = elsewhere(0xff000a02);
   for (let i = 0; i < 600; i++) { view.update(model); }
   yes('a spawned actor whose form leaves for another worldOrCell asks for the next update exactly once, asked ' +

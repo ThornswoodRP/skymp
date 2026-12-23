@@ -113,6 +113,9 @@ struct MpActor::Impl
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
   std::chrono::steady_clock::time_point serverStaggerUntil{};
+  // Thornswood #8986. See MpActor::BeginServerSwing.
+  uint64_t serverSwing = 0;
+  std::chrono::system_clock::time_point serverSwingEnd{};
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -187,6 +190,10 @@ struct MpActor::Impl
 
   // THORNSWOOD PATCH (Thornswood #8416). See MpActor::SetGamemodeValueAdds.
   std::map<espm::ActorValue, float> gamemodeValueAdds;
+
+  // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
+  std::map<std::string, float> gamemodeHitMods;
+  std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
 };
 
 namespace {
@@ -937,6 +944,10 @@ bool MpActor::StaggerServerNpc()
   if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
       IsDead() || IsDisabled()) return false;
   pImpl->serverStaggerUntil = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  // A stagger breaks the swing: its blow does not land, and the next
+  // swing waits for the stagger, not for the broken one's end.
+  ++pImpl->serverSwing;
+  pImpl->serverSwingEnd = {};
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -950,6 +961,23 @@ bool MpActor::StaggerServerNpc()
   message.data = animation;
   SendServerStateToObservers(message, true);
   return true;
+}
+
+uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
+{
+  pImpl->serverSwingEnd = end;
+  return ++pImpl->serverSwing;
+}
+
+bool MpActor::IsServerSwingCurrent(uint64_t swing) const
+{
+  return swing == pImpl->serverSwing && IsServerControlled() && !IsDead() &&
+    !IsDisabled() && !IsServerNpcStaggered();
+}
+
+std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
+{
+  return pImpl->serverSwingEnd;
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
@@ -1599,7 +1627,7 @@ void MpActor::VisitProperties(CreateActorMessage& message,
                                          ChangeForm().templateChain);
   }
 
-  baseActorValues.health *= GetNpcHealthMultiplier();
+  baseActorValues.health = GetNpcHealthFrom(baseActorValues.health);
   MpChangeForm changeForm = GetChangeForm();
 
   MpObjectReference::VisitProperties(message, mode);
@@ -1909,6 +1937,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // Thornswood #8416. So do the gamemode's additions: it writes them again
   // for the character it puts in the world.
   pImpl->gamemodeValueAdds.clear();
+  // Thornswood #9823. And what its perks do to a hit, the same way.
+  pImpl->gamemodeHitMods.clear();
+  pImpl->lastBlockedHitAt.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -3031,7 +3062,34 @@ void MpActor::Kill(MpActor* killer, bool shouldTeleport)
                         staminaPercentageBeforeDeath);
   deathEvent.Fire(GetParent());
 
+  if (HasRuntimeIdentity(runtimeIdentity))
+    SendDeathToScripts(keepKiller.get(), killerLife);
   if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
+}
+
+// THORNSWOOD (Thornswood #9953). The game tells an actor's scripts, its quest
+// aliases' and those of the effects on it that it is dying and then that it
+// is dead, each with who did it, None for nobody. The server told them
+// nothing, so a gate that a dungeon's enemies open as they die stayed shut.
+void MpActor::SendDeathToScripts(MpForm* killer, uint64_t killerLife)
+{
+  const auto runtimeIdentity = GetRuntimeIdentity();
+  // A script that heard the first may have raised or removed either one.
+  const auto who = [&]() -> MpActor* {
+    const auto by = killer ? killer->AsActor() : nullptr;
+    return by && by->GetRuntimeLifeIdentity() == killerLife &&
+        by->HasRuntimeIdentity(by->GetRuntimeIdentity())
+      ? by
+      : nullptr;
+  };
+  auto by = who();
+  VarValue arg = by ? by->ToVarValue() : VarValue::None();
+  SendPapyrusEvent("OnDying", &arg, 1, by);
+  if (HasRuntimeIdentity(runtimeIdentity) && IsDead()) {
+    by = who();
+    arg = by ? by->ToVarValue() : VarValue::None();
+    SendPapyrusEvent("OnDeath", &arg, 1, by);
+  }
 }
 
 void MpActor::SetPendingKillMove(uint32_t killerId, uint32_t idleId)
@@ -3396,6 +3454,8 @@ void MpActor::SetIsDead(bool isDead)
                             staminaPercentageBeforeDeath);
       deathEvent.Fire(GetParent());
 
+      if (HasRuntimeIdentity(runtimeIdentity))
+        SendDeathToScripts(nullptr, 0);
       if (HasRuntimeIdentity(runtimeIdentity)) AddDeathItem(runtimeIdentity);
 
       spdlog::trace("MpActor::SetIsDead {:x} - actor is now dead",
@@ -3452,7 +3512,7 @@ BaseActorValues MpActor::GetBaseValues()
 {
   auto values = GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
                                    ChangeForm().templateChain);
-  values.health *= GetNpcHealthMultiplier();
+  values.health = GetNpcHealthFrom(values.health);
   return values;
 }
 
@@ -3476,12 +3536,16 @@ void MpActor::SetNpcDifficultyTier(int tier)
   SetPropertyValueDump("_skympNpcDifficultyTier", std::to_string(tier), false, false);
 }
 
-float MpActor::GetNpcHealthMultiplier() const
+float MpActor::GetNpcHealthFrom(float recordHealth) const
 {
+  if (const auto own = GetNpcOwnHealth()) {
+    return *own;
+  }
   static constexpr float values[kMaxNpcDifficultyTier + 1] = {
     1.f, 1.f, 1.25f, 1.5f, 2.f, 2.5f
   };
-  return values[GetNpcDifficultyTier()] * GetNpcCombatStats().first;
+  return recordHealth * values[GetNpcDifficultyTier()] *
+    GetNpcCombatStats().first;
 }
 
 float MpActor::GetNpcDamageMultiplier() const
@@ -3513,6 +3577,23 @@ float NpcCombatMultiplierOf(const nlohmann::json& stats, const char* key)
   }
   return number;
 }
+
+std::optional<float> NpcOwnHealthOf(const nlohmann::json& stats)
+{
+  if (!stats.contains("health")) {
+    return std::nullopt;
+  }
+  const auto& value = stats.at("health");
+  if (!value.is_number()) {
+    throw std::invalid_argument("health must be a number");
+  }
+  const float number = value.get<float>();
+  if (!std::isfinite(number) || number < MpActor::kMinNpcOwnHealth ||
+      number > MpActor::kMaxNpcOwnHealth) {
+    throw std::invalid_argument("health must be from 1 to 100000");
+  }
+  return number;
+}
 }
 
 void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
@@ -3529,14 +3610,22 @@ void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
     throw std::invalid_argument("Combat stats must be an object or null");
   }
   for (const auto& [key, value] : stats.items()) {
-    if (key != "healthMultiplier" && key != "damageMultiplier") {
+    if (key != "healthMultiplier" && key != "damageMultiplier" &&
+        key != "health") {
       throw std::invalid_argument("Unknown combat stat " + key);
     }
   }
-  const nlohmann::json saved = {
+  if (stats.contains("health") && stats.contains("healthMultiplier")) {
+    throw std::invalid_argument(
+      "Combat stats take health or healthMultiplier, not both");
+  }
+  nlohmann::json saved = {
     { "healthMultiplier", NpcCombatMultiplierOf(stats, "healthMultiplier") },
     { "damageMultiplier", NpcCombatMultiplierOf(stats, "damageMultiplier") }
   };
+  if (const auto own = NpcOwnHealthOf(stats)) {
+    saved["health"] = *own;
+  }
   SetPropertyValueDump(kNpcCombatStatsProperty, saved.dump(), false, false);
 }
 
@@ -3548,6 +3637,15 @@ std::pair<float, float> MpActor::GetNpcCombatStats() const
   if (!saved.is_object()) return { 1.f, 1.f };
   return { NpcCombatMultiplierOf(saved, "healthMultiplier"),
            NpcCombatMultiplierOf(saved, "damageMultiplier") };
+}
+
+std::optional<float> MpActor::GetNpcOwnHealth() const
+{
+  if (!IsServerControlled()) return std::nullopt;
+  const auto saved = nlohmann::json::parse(
+    GetDynamicFields().GetValueDump(kNpcCombatStatsProperty), nullptr, false);
+  if (!saved.is_object()) return std::nullopt;
+  return NpcOwnHealthOf(saved);
 }
 
 BaseActorValues MpActor::GetMaximumValues()
@@ -4428,6 +4526,28 @@ void MpActor::SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds)
 const std::map<espm::ActorValue, float>& MpActor::GetGamemodeValueAdds() const
 {
   return pImpl->gamemodeValueAdds;
+}
+
+void MpActor::SetGamemodeHitMods(std::map<std::string, float> mods)
+{
+  pImpl->gamemodeHitMods = std::move(mods);
+}
+
+const std::map<std::string, float>& MpActor::GetGamemodeHitMods() const
+{
+  return pImpl->gamemodeHitMods;
+}
+
+void MpActor::SetLastBlockedHitAt(
+  std::optional<std::chrono::system_clock::time_point> at)
+{
+  pImpl->lastBlockedHitAt = at;
+}
+
+std::optional<std::chrono::system_clock::time_point>
+MpActor::GetLastBlockedHitAt() const
+{
+  return pImpl->lastBlockedHitAt;
 }
 
 float MpActor::GetHeldValueDelta(espm::ActorValue av) const

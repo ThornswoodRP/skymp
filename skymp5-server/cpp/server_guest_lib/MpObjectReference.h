@@ -161,6 +161,11 @@ public:
   // just so, so a client is told nothing of it (PartOne's onSubscribe).
   bool IsAsThePluginsPlaceIt() const;
 
+  // THORNSWOOD (Thornswood #9953). Tells the scripts that their cell is
+  // detached (OnCellDetach) when the last person near has gone. Called by
+  // WorldState::DetachWhenNobodyNear.
+  void DetachIfNobodyNear();
+
   // Whether a move or a turn asks for a save: a player's movement once its
   // last save is 30 seconds old, the server's own NPC movement never, and
   // anything else at once (SetPosMode says why).
@@ -237,6 +242,11 @@ public:
   const std::string& GetSessionPropertyValueDump(
     const std::string& propertyName) const;
   void ForgetSessionProperties();
+  // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+  // Takes a saved value of this name out of the change form, and saves the
+  // form without it. True when there was one. See
+  // PartOne::ForgetSavedValuesOf.
+  bool ForgetSavedPropertyValue(const std::string& propertyName);
   void SetTeleportFlag(bool value);
   void SetPosAndAngleSilent(const NiPoint3& pos, const NiPoint3& rot);
   void SendPlacedTransform();
@@ -567,6 +577,18 @@ public:
                         size_t argumentsCount = 0,
                         MpActor* eventActor = nullptr) override;
 
+  // THORNSWOOD (Thornswood #8402). Saves the variables and states of the
+  // reference's scripts with it (MpChangeForm::scripts) when they changed
+  // since it last did. The world calls it after each event and call it gives
+  // the scripts, and before it stops.
+  void SaveScriptsIfChanged();
+
+  // Form.RegisterForSingleUpdate: OnUpdate in that many seconds, the one
+  // waiting before it put off. Saved with the reference, so it still comes
+  // after a restart (at once when its time passed while the server was
+  // down).
+  void RegisterForSingleUpdate(double seconds);
+
 protected:
   void Init(WorldState* parent, uint32_t formId, bool hasChangeForm) override;
 
@@ -575,6 +597,13 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void SendOnLoadIfShown(MpActor* arrived = nullptr);
+  static bool IsPersonHere(const MpActor* actor);
+  bool IsAnybodyNear() const;
+  // Thornswood #8402. Sets the timer of the single update due at dueMs
+  // (milliseconds since the Unix epoch), in place of any set before.
+  void ArmSingleUpdate(int64_t dueMs);
+
   void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData,
                                 bool craftedPotion);

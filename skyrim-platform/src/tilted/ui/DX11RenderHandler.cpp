@@ -4,6 +4,7 @@
 #include <LoadingScreen.h>
 #include <DirectXColors.h>
 #include <DirectXTK/DDSTextureLoader.h>
+#include <DirectXTK/ScreenGrab.h>
 #include <DirectXTK/SimpleMath.h>
 #include <DirectXTK/WICTextureLoader.h>
 #include <OverlayClient.h>
@@ -17,6 +18,7 @@
 #include <iterator>
 #include <spdlog/spdlog.h>
 #include <string>
+#include <wincodec.h>
 
 CMRC_DECLARE(skyrim_plugin_resources);
 
@@ -47,6 +49,7 @@ void DX11RenderHandler::Render(
   }
 
   GetRenderTargetSize();
+  KeepPortrait();
 
   // Thornswood #7582: the page's newest picture into its texture, here on
   // the thread that draws the frame, once per frame (PageFrame.h says why).
@@ -318,6 +321,57 @@ void DX11RenderHandler::Upload()
     }
     return true;
   });
+}
+
+// Thornswood #9329: the part of the game's own frame the page asked for, into
+// a file, before the page is drawn over it. The file takes its name only once
+// it is whole, so whoever reads it never has half of one.
+void DX11RenderHandler::KeepPortrait()
+{
+  const auto asked = Portrait().Take();
+  if (!asked)
+    return;
+
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> pView;
+  m_pImmediateContext->OMGetRenderTargets(1, pView.ReleaseAndGetAddressOf(),
+                                          nullptr);
+  if (!pView)
+    return;
+  Microsoft::WRL::ComPtr<ID3D11Resource> pFrame;
+  pView->GetResource(pFrame.ReleaseAndGetAddressOf());
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> pFrameTexture;
+  if (FAILED(pFrame.As(&pFrameTexture)))
+    return;
+
+  D3D11_TEXTURE2D_DESC desc;
+  pFrameTexture->GetDesc(&desc);
+  const auto box = asked->Pixels(desc.Width, desc.Height);
+  const D3D11_BOX part{ box.left, box.top, 0, box.right, box.bottom, 1 };
+  desc.Width = box.right - box.left;
+  desc.Height = box.bottom - box.top;
+  desc.MipLevels = desc.ArraySize = 1;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = 0;
+  desc.MiscFlags = 0;
+
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> pPart;
+  auto hr =
+    m_pDevice->CreateTexture2D(&desc, nullptr, pPart.ReleaseAndGetAddressOf());
+  const auto unfinished = asked->path + L".tmp";
+  if (SUCCEEDED(hr)) {
+    m_pImmediateContext->CopySubresourceRegion(pPart.Get(), 0, 0, 0, 0,
+                                               pFrameTexture.Get(), 0, &part);
+    hr = DirectX::SaveWICTextureToFile(m_pImmediateContext.Get(), pPart.Get(),
+                                       GUID_ContainerFormatJpeg,
+                                       unfinished.c_str());
+  }
+  std::error_code error;
+  if (SUCCEEDED(hr))
+    std::filesystem::rename(unfinished, asked->path, error);
+  if (FAILED(hr) || error)
+    spdlog::warn("the character's picture could not be kept: {:#x} {}",
+                 static_cast<uint32_t>(hr), error.message());
 }
 
 void DX11RenderHandler::GetRenderTargetSize()

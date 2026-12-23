@@ -84,7 +84,8 @@ struct Pair
   {
     HitData hitData;
     hitData.source = weapon;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, hitData) /
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           hitData) /
       kLandsOnPersonAtExpert;
   }
 
@@ -108,7 +109,8 @@ struct Pair
   {
     SpellCastData cast;
     cast.spell = kFlames;
-    return TES5DamageFormula{}.CalculateDamage(*attacker, *target, cast) /
+    return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
+                                                           cast) /
       kLandsOnPersonAtExpert;
   }
 
@@ -238,11 +240,11 @@ TEST_CASE("A drunk Resist or Fortify potion holds for its duration",
   REQUIRE(t.attacker->GetHeldValueDelta(espm::ActorValue::OneHandedPowerMod) ==
           20.f);
   // The hidden AlchemySkillBoosts perk: 1 + 20 / 100, on a mace, a sword or
-  // a war axe. Skyrim.esm's entry names no dagger, so in the game a dagger
-  // gains nothing from the potion, and here neither.
+  // a war axe, and on a dagger too: Skyrim.esm's entry names no dagger, and
+  // the server adds it (Thornswood #9823, PerkEntryPoints WithDagger).
   REQUIRE(t.Blow(kIronSword) ==
           Catch::Approx(7.f * kNordOneHandedMult * 1.2f));
-  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult));
+  REQUIRE(t.Blow() == Catch::Approx(4.f * kNordOneHandedMult * 1.2f));
 
   t.Drink(*t.target, kAlchResistFire, 40.f, 60);
   REQUIRE(t.Flames() == Catch::Approx(8.f * 0.6f));
@@ -289,7 +291,8 @@ TEST_CASE("A blow is multiplied by its weapon skill",
   REQUIRE(ActorCombatValues::Get(bandit, espm::ActorValue::OneHanded) == 20.f);
   HitData hitData;
   hitData.source = kIronDagger;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(4.f * 1.4f * 0.5f * kLandsOnPersonAtExpert));
 }
 
@@ -302,10 +305,12 @@ TEST_CASE("The perks an NPC holds change its blows and what lands on it",
   auto& bandit = t.Npc(0xff000010, kEncBandit04TemplateMelee);
   HitData hitData;
   hitData.source = kIronDagger;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(4.f * 1.96f * 2.f * kLandsOnPersonAtExpert));
   hitData.source = kIronGreatsword;
-  REQUIRE(TES5DamageFormula{}.CalculateDamage(bandit, *t.target, hitData) ==
+  REQUIRE(DamageFormulaWithoutCriticals().CalculateDamage(bandit, *t.target,
+                                                          hitData) ==
           Catch::Approx(15.f * 2.06f * 1.5f * kLandsOnPersonAtExpert));
 
   // crDragonResistNPCs: what lands on the dragon from an NPC is halved, from

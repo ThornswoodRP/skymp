@@ -83,6 +83,9 @@ export declare function loadGame(pos: number[], angle: number[], worldOrCell: nu
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
 /** Pan the active native map in its own worldspace; never changes the shown world. */
 export declare function centerWorldMap(worldId: number, x: number, y: number): "centered" | "pending" | "other-world" | "unavailable"
+/** Dots on the game's own compass, one for each place in the world (x and y), until the next call (Thornswood #9816).
+ * A dot turns with the view and is hidden past either end of the bar. color is 0xRRGGBB. An empty list takes them off. */
+export declare function setCompassDots(dots: { x: number, y: number, color: number }[]): void
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
@@ -94,7 +97,13 @@ export declare function setExperimentalRoomCamera(sessionId: string, action: "be
 export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
   baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
 
-export declare function setCharacterPortraitCamera(angle: number | null): "live" | "pending" | "closed" | "unavailable"
+/** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
+ * With the middle, width and height of a hole in the page, in shares of the screen and y from the top,
+ * the camera moves until the character fills it (Thornswood #9329). */
+export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number): "live" | "pending" | "closed" | "unavailable"
+/** Writes the character in that hole to Data/Platform/thornswood-portrait-<profile>.jpg with the next frame,
+ * without the page over it. False, and nothing is written, until they fill the hole. Call in update. */
+export declare function saveCharacterPortrait(profile: number): boolean
 /** Sets the whole days the game's Calendar counts (Thornswood #4661). The game takes
  * the day of the week from them (whole days modulo 7, Sundas first) and writes the
  * GameDaysPassed global from them every frame, so a write of that global alone is lost.
@@ -142,6 +151,7 @@ export interface Win32 {
   loadUrl(url: string): void
   exitProcess(): void
   foregroundWindow(): ForegroundWindow | null
+  flashWindow(): boolean
 }
 export declare let win32: Win32
 
@@ -462,11 +472,12 @@ export interface PlayerBowShotEvent {
 
 // Thornswood #8993. An arrow came to rest in the world: stuck in the ground
 // or in something that is not a body. Its position, and how it is turned in
-// degrees. The projectile is the game's own drawn arrow.
+// degrees. The projectile is the game's own drawn arrow. Ammo is undefined
+// for an arrow-type projectile a spell fired (Thornswood #8569).
 export interface ArrowLandedEvent {
   projectile: ObjectReference | undefined
   shooter: Actor | undefined
-  ammo: Ammo
+  ammo: Ammo | undefined
   stuckIn: ObjectReference | undefined
   x: number
   y: number

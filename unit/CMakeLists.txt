@@ -78,6 +78,18 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The Esc menu's portrait (Thornswood #9329): the camera that puts the
+  # character in the page's hole, and the picture kept of them there.
+  add_executable(portrait-frame-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_frame_test.cpp")
+  target_include_directories(portrait-frame-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS portrait-frame-test)
+  add_test(NAME portrait_frame COMMAND portrait-frame-test)
+
+  add_executable(portrait-picture-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_picture_test.cpp")
+  target_include_directories(portrait-picture-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/tilted/ui")
+  apply_default_settings(TARGETS portrait-picture-test)
+  add_test(NAME portrait_picture COMMAND portrait-picture-test)
+
   # The whole days sp.setCalendarDaysPassed gives the game's Calendar
   # (Thornswood #4661).
   add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
@@ -145,6 +157,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
+  # An NPC says each hello once while somebody stands near them (Thornswood
+  # #9537).
+  add_executable(greeting-lines-test "${CMAKE_SOURCE_DIR}/misc/tests/greeting_lines_test.cpp")
+  target_include_directories(greeting-lines-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS greeting-lines-test)
+  add_test(NAME greeting_lines COMMAND greeting-lines-test)
+
   # Only a change of the person's own pack reaches the scripts as
   # containerChanged (Thornswood #9069, upstream skymp issue 1314).
   add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")
@@ -158,6 +177,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(speed-mult-handler-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS speed-mult-handler-patch-test)
   add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
+
+  # A body out of sight makes no footstep (Thornswood #9533).
+  add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
+  target_include_directories(footfalls-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS footfalls-test)
+  add_test(NAME footfalls COMMAND footfalls-test)
 
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.

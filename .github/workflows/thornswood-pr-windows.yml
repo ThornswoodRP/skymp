@@ -270,6 +270,8 @@ jobs:
           node-version: '22'
       - name: Every engine test is run by something, or says why not
         run: node misc/thornswood/test-every-test-runs.js
+      - name: The Linux build keeps what it compiled (Thornswood 9951)
+        run: node misc/thornswood/test-linux-build-keeps.js
       - name: No checkout leaves its token behind (Thornswood 6093)
         run: node misc/thornswood/test-checkout-credentials.js
       - name: The required checks run in the merge queue (Thornswood 8224)

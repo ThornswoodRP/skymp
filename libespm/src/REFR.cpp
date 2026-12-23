@@ -36,6 +36,12 @@ REFR::Data REFR::GetData(
         ActivationParentInfo info;
         info = *reinterpret_cast<const ActivationParentInfo*>(data);
         result.activationParents.push_back(info);
+      } else if (!std::memcmp(type, "XESP", 4) && dataSize >= 5) {
+        result.enableParentId = *reinterpret_cast<const uint32_t*>(data);
+        result.enableParentOpposite =
+          (*reinterpret_cast<const uint8_t*>(data + 4) & 1) != 0;
+      } else if (!std::memcmp(type, "XEZN", 4) && dataSize >= 4) {
+        result.encounterZoneId = *reinterpret_cast<const uint32_t*>(data);
       } else if (!std::memcmp(type, "XLKR", 4)) {
         [[likely]] if (dataSize == 8) {
           result.linkedRefKeywordId = *reinterpret_cast<const uint32_t*>(data);

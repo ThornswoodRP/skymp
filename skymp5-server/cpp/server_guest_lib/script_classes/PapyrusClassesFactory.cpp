@@ -16,6 +16,7 @@
 #include "PapyrusLeveledActor.h"
 #include "PapyrusLeveledItem.h"
 #include "PapyrusLeveledSpell.h"
+#include "PapyrusMath.h"
 #include "PapyrusMessage.h"
 #include "PapyrusNetImmerse.h"
 #include "PapyrusObjectReference.h"
@@ -25,6 +26,7 @@
 #include "PapyrusSound.h"
 #include "PapyrusUtility.h"
 #include "PapyrusVisualEffect.h"
+#include "PapyrusWeapon.h"
 
 std::vector<std::unique_ptr<IPapyrusClassBase>>
 PapyrusClassesFactory::CreateAndRegister(
@@ -62,6 +64,10 @@ PapyrusClassesFactory::CreateAndRegister(
   result.emplace_back(std::make_unique<PapyrusActiveMagicEffect>());
   // THORNSWOOD (Thornswood #8376)
   result.emplace_back(std::make_unique<PapyrusGlobalVariable>());
+  // THORNSWOOD (Thornswood #8493)
+  result.emplace_back(std::make_unique<PapyrusWeapon>());
+  // THORNSWOOD (Thornswood #5035)
+  result.emplace_back(std::make_unique<PapyrusMath>());
 
   for (auto& papyrusClass : result) {
     papyrusClass->Register(vm, compatibilityPolicy);

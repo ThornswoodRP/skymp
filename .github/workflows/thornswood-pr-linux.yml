@@ -29,6 +29,31 @@
 # kept 7 days, as the Windows build's logs are (#3675): nothing of
 # Thornswood's reads them yet. Public repository, GitHub's runner, no secret.
 #
+# WHAT IS KEPT BETWEEN BUILDS (Thornswood #9951). Until 22 Dec 2026 every run
+# compiled everything, because nothing kept what the last one had compiled: of
+# the 19 minutes of push run 50908236784 (21 Dec), 9 built vcpkg's 42
+# libraries ("Restored 0 package(s)": the image's own are of an older vcpkg
+# than this branch's) and 6 compiled the engine. It was the largest user of
+# the fork's Actions time when GitHub paused its workflows on 21 Dec for the
+# scale of their use (Thornswood #9822). keep_compiled now keeps two things in
+# the Actions cache: the folder vcpkg installs its libraries into, and
+# ccache's store of the engine's compiled objects.
+#   - WHO SAVES. Only a push to this branch, after its tests passed. A pull
+#     request restores the newest a push saved and saves nothing, and GitHub
+#     keeps its caches out of the branch's reach anyway, so unreviewed code
+#     never gets into what a later build reads.
+#   - WHAT IS REUSED. An object, for the same build image, flags and
+#     preprocessed source; a library, for the same Abi, vcpkg's hash of
+#     everything it is built from. So a hit is the compile it replaces.
+#   - THE ROOM. One build's 317 objects are 76 MB and the libraries 56 MB as
+#     the cache keeps them (22 Dec 2026), and the store is held to 200 MB. The
+#     repository's 10 GB held 4.9 then, and 8.7 while a new Windows store and
+#     the one it replaces are both there, so these fit.
+#     thornswood-prune-caches.yml deletes each one a newer one replaced.
+#   - WHAT IT SAVES. On 22 Dec 2026, in this image: with everything kept the
+#     configure took 3 s, and all 317 compiles came from the store, so the
+#     whole build took 10 s.
+#
 # HOW LONG (#3557). 70 minutes: twice the slowest Linux build measured (34 to
 # 36 minutes when vcpkg builds every library, as after a pin change).
 name: Thornswood PR Linux
@@ -49,3 +74,4 @@ jobs:
       base_system: ubuntu-vcpkg-deps
       timeout_minutes: 70
       retention_days: '7'
+      keep_compiled: true

@@ -21,8 +21,11 @@ public:
   // from 0 to 999.
   using CriticalRoll = std::function<uint32_t()>;
 
-  // Rolls at random unless given another roll (the unit tests' own).
-  explicit TES5DamageFormula(CriticalRoll criticalRoll = {});
+  // Whoever makes the formula names its roll: the server's is
+  // RandomCriticalRoll, and a unit test's is one it can count on.
+  explicit TES5DamageFormula(CriticalRoll criticalRoll);
+
+  static CriticalRoll RandomCriticalRoll();
 
   [[nodiscard]] float CalculateDamage(const MpActor& aggressor,
                                       const MpActor& target,

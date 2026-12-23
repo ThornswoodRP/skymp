@@ -200,6 +200,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
+      InstanceMethod("setAttackTimings", &ScampServer::SetAttackTimings),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
       InstanceMethod("getLoadedFormCount", &ScampServer::GetLoadedFormCount),
@@ -584,7 +585,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       serverSettings["conditionsEvaluatorSettings"];
 
     std::unique_ptr<IDamageFormula> formula;
-    formula = std::make_unique<TES5DamageFormula>();
+    formula = std::make_unique<TES5DamageFormula>(
+      TES5DamageFormula::RandomCriticalRoll());
     formula = std::make_unique<DamageMultFormula>(std::move(formula),
                                                   damageMultFormulaSettings);
     formula = std::make_unique<SweetPieDamageFormula>(
@@ -1828,6 +1830,12 @@ Napi::Value ScampServer::MakeProperty(const Napi::CallbackInfo& info)
     gamemodeApiState.createdProperties[propertyName] = propertyInfo;
     partOne->NotifyGamemodeApiStateChanged(gamemodeApiState);
 
+    // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157):
+    // see PartOne::ForgetSavedValuesOf.
+    if (propertyInfo.isSession) {
+      partOne->ForgetSavedValuesOf(propertyName);
+    }
+
     return info.Env().Undefined();
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), std::string(e.what()));
@@ -2940,6 +2948,20 @@ Napi::Value ScampServer::StaggerNpc(const Napi::CallbackInfo& info)
     auto form = partOne->worldState.LookupFormByIdNoLoad(id);
     auto actor = form ? form->AsActor() : nullptr;
     return Napi::Boolean::New(info.Env(), actor && actor->StaggerServerNpc());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #8986. The content build's attack timing table, as JSON text,
+// set whole (AttackTimings::Replace): a table it cannot read throws and
+// leaves the one before in place.
+Napi::Value ScampServer::SetAttackTimings(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto text = NapiHelper::ExtractString(info[0], "timingsJson");
+    partOne->worldState.attackTimings.Replace(nlohmann::json::parse(text));
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

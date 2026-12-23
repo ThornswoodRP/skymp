@@ -22,6 +22,8 @@ CELL::Data CELL::GetData(CompressedFieldsCache& cache) const noexcept
         result.gridY = *reinterpret_cast<const int32_t*>(data + 4);
       } else if (!std::memcmp(type, "XOWN", 4) && size >= 4) {
         result.ownerId = *reinterpret_cast<const uint32_t*>(data);
+      } else if (!std::memcmp(type, "XEZN", 4) && size >= 4) {
+        result.encounterZoneId = *reinterpret_cast<const uint32_t*>(data);
       }
     },
     cache);
