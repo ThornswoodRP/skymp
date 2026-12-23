@@ -1,0 +1,52 @@
+# Deletes the branch of a pull request that was closed here without merging
+# (Thornswood #10168).
+#
+# WHY. GitHub deletes a pull request's branch only when it merges, so one that
+# was replaced or dropped left its branch until somebody deleted it by hand.
+#
+# WHAT IT RUNS. Thornswood main's scripts/ops/Drop-Branch.js, the one copy of
+# the rules, which says when a branch stays: something was pushed to it since,
+# another open pull request comes from it or is built onto it, or it is a
+# branch that lives on. Nothing of the pull request is checked out or run, and
+# only its number, a number GitHub gives, reaches the script. GitHub keeps the
+# commits, and "Restore branch" on the pull request brings the branch back.
+#
+# pull_request_target, because GitHub starts no pull_request run for one that
+# conflicts with its base, closing included (Thornswood #8339), and those are
+# the ones most often dropped. It runs this file from the default branch, never
+# a pull request's copy. Its token can delete a branch and read pull requests,
+# nothing else, and there is no secret. GitHub's hosted runner, never a
+# self-hosted one. Never check out a pull request's code here.
+name: Thornswood drop branch
+run-name: Pull request ${{ github.event.pull_request.number }} dropped
+on:
+  pull_request_target:
+    types: [closed]
+permissions: {}
+jobs:
+  drop:
+    name: Delete the dropped pull request's branch
+    if: github.event.pull_request.merged == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Six calls at most. Past this it is stuck, not slow.
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check out Thornswood's script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/Thornswood
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/ops/Drop-Branch.js
+          sparse-checkout-cone-mode: false
+
+      - name: Delete it, or say why it stays
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DROP_WORKFLOW: Pull request dropped
+          DROP_TITLE: Pull request ${{ github.event.pull_request.number }} dropped
+          DROP_DEFAULT: ${{ github.event.repository.default_branch }}
+        run: node scripts/ops/Drop-Branch.js
