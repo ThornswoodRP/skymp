@@ -1830,6 +1830,12 @@ Napi::Value ScampServer::MakeProperty(const Napi::CallbackInfo& info)
     gamemodeApiState.createdProperties[propertyName] = propertyInfo;
     partOne->NotifyGamemodeApiStateChanged(gamemodeApiState);
 
+    // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157):
+    // see PartOne::ForgetSavedValuesOf.
+    if (propertyInfo.isSession) {
+      partOne->ForgetSavedValuesOf(propertyName);
+    }
+
     return info.Env().Undefined();
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), std::string(e.what()));

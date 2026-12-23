@@ -1430,6 +1430,29 @@ void MpObjectReference::ForgetSessionProperties()
   pImpl->sessionFields = DynamicFields();
 }
 
+// ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+bool MpObjectReference::ForgetSavedPropertyValue(
+  const std::string& propertyName)
+{
+  bool found = false;
+  DynamicFields kept;
+  ChangeForm().dynamicFields.ForEachValueDump(
+    [&](const std::string& name, const std::string& valueDump) {
+      if (name == propertyName) {
+        found = true;
+      } else {
+        kept.SetValueDump(name, valueDump);
+      }
+    });
+  if (!found) {
+    return false;
+  }
+  EditChangeForm([&](MpChangeFormREFR& changeForm) {
+    changeForm.dynamicFields = std::move(kept);
+  });
+  return true;
+}
+
 void MpObjectReference::SetTeleportFlag(bool value)
 {
   pImpl->teleportFlag = value;

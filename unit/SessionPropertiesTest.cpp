@@ -148,3 +148,40 @@ TEST_CASE("A session property can only be set on an actor",
   REQUIRE_THROWS(
     refr.SetSessionPropertyValueDump("thornswoodTest", "1", true, false));
 }
+
+// ONE SHOT, 23 Dec 2026, deleted in the next release with
+// PartOne::ForgetSavedValuesOf.
+TEST_CASE("A copy saved before a name became a session property is taken "
+          "out of every character",
+          "[SessionProperties][8157][espm]")
+{
+  PartOne partOne;
+  partOne.AttachEspm(&GetEspmLoader());
+  partOne.CreateActor(kFirst, { 1.f, 2.f, 3.f }, 180.f, 0x3c, 7);
+  partOne.CreateActor(kSecond, { 1.f, 2.f, 3.f }, 180.f, 0x3c, 8);
+  auto& first = partOne.worldState.GetFormAt<MpActor>(kFirst);
+  auto& second = partOne.worldState.GetFormAt<MpActor>(kSecond);
+
+  // As the gamemode saved it before #8157: in the change form.
+  first.SetPropertyValueDump("thornswoodTest", kShared, true, false);
+  first.SetPropertyValueDump("thornswoodKept", "1", true, false);
+  second.SetPropertyValueDump("thornswoodKept", "2", true, false);
+  REQUIRE(DumpChangeForm(ThroughSave(first.GetChangeForm()))
+            .find("a friend's page") != std::string::npos);
+
+  REQUIRE(partOne.ForgetSavedValuesOf("thornswoodTest") == 1);
+
+  REQUIRE(first.GetChangeForm().dynamicFields.GetValueDump(
+            "thornswoodTest") == "null");
+  REQUIRE(DumpChangeForm(ThroughSave(first.GetChangeForm()))
+            .find("a friend's page") == std::string::npos);
+  REQUIRE(!Visited(first, "thornswoodTest", kShared));
+  // The character's other saved values stay as they were.
+  REQUIRE(first.GetChangeForm().dynamicFields.GetValueDump(
+            "thornswoodKept") == "1");
+  REQUIRE(second.GetChangeForm().dynamicFields.GetValueDump(
+            "thornswoodKept") == "2");
+
+  // The next start finds nothing to take out.
+  REQUIRE(partOne.ForgetSavedValuesOf("thornswoodTest") == 0);
+}
