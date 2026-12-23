@@ -1818,8 +1818,16 @@ namespace {
 // event their behavior does not have and showed no swing while the damage
 // landed (measured from the five masters on ThornswoodRP/skymp#223's CI).
 //
-// The swing is a standard attack of the race: not a bash, a power attack, a
-// left hand or a rotating one. The event the playable races use stays when
+// The swing is a standard attack of the race: not a bash nor a power attack.
+// With a weapon it is also one that swings the hand holding the weapon
+// (ActorCombatValues::AttackSwingsHand, the rule OnHit refuses a blow by,
+// Thornswood #9063): a left attack swings the left hand. Unarmed, every hand
+// strikes, so a left attack is a blow too. Until 23 Dec 2026 left and
+// rotating attacks were never swung, and every attack of the flame and storm
+// atronach (left) and the dwarven spider (rotating) is one, so those never
+// attacked at all (Thornswood #10007, read from the five masters on One). A
+// rotating attack turns the attacker as it strikes; nothing in the game
+// keeps it from an NPC. The event the playable races use stays when
 // the race lists it. Otherwise, with a weapon whose family the race names
 // its attacks by (1HM, 2HM, GS, H2H), only those; then the attacks take
 // turns. A race with no standard attack has no swing to show: empty.
@@ -1832,17 +1840,18 @@ namespace {
 // bash, taking turns the same way.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
                                      uint32_t source, bool unarmed, bool bash,
-                                     uint32_t turn)
+                                     uint32_t turn, size_t hand)
 {
   using Race = espm::RACE::Data;
-  constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower |
-    Race::kAttackLeft | Race::kAttackRotating;
+  constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower;
   std::vector<std::string> standard, bashes;
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(worldState, raceId)) {
     if (attack.event.empty()) continue;
     if (!(attack.flags & kNotStandard)) {
-      standard.push_back(attack.event);
+      if (unarmed || ActorCombatValues::AttackSwingsHand(attack, hand)) {
+        standard.push_back(attack.event);
+      }
     } else if ((attack.flags & Race::kAttackBash) &&
                !(attack.flags & Race::kAttackPower)) {
       bashes.push_back(attack.event);
@@ -1932,7 +1941,12 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   hit.aggressor = aggressorId;
   hit.target = targetId;
   hit.source = 0x1f4;
-  for (const auto& equipped : aggressor->GetEquippedWeapon()) {
+  // The hand holding the weapon swung, as GetEquippedWeapon numbers them (0
+  // left, 1 right); unarmed, the right, as PickHitHand takes it.
+  size_t weaponHand = 1;
+  const auto equippedWeapons = aggressor->GetEquippedWeapon();
+  for (size_t h = 0; h < equippedWeapons.size(); ++h) {
+    const auto& equipped = equippedWeapons[h];
     if (!equipped) continue;
     if (!aggressor->GetInventory().HasItem(equipped->baseId)) return false;
     const auto record = partOne.GetEspm().GetBrowser().LookupById(equipped->baseId);
@@ -1945,6 +1959,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     hit.isBashAttack = data->animType == espm::WEAP::AnimType::Bow ||
       data->animType == espm::WEAP::AnimType::Crossbow;
     hit.source = equipped->baseId;
+    weaponHand = h;
     break;
   }
   const auto weapon = espm::GetData<espm::WEAP>(hit.source, &partOne.worldState).weapDNAM;
@@ -1954,7 +1969,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
   const std::string swingEvent = PickServerNpcAttackEvent(
     partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber);
+    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber, weaponHand);
   if (swingEvent.empty()) return false;
   // Thornswood #9063. The blow is struck with the attack it is played with.
   hit.attackEvent = swingEvent;
