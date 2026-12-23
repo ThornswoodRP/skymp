@@ -42,9 +42,12 @@ export function validPluginList(mods: unknown): mods is Mod[] {
     mod.filename.length > 0);
 }
 
+// A crc32 is a signed 32 bit number on both sides: crc-32 in manifestGen.ts
+// returns one, and getFileInfo (FileInfoApi.cpp) casts to one to match it. So
+// about half of all plugins have one below zero (Thornswood #10163).
 function measured(mod: Mod): boolean {
-  return Number.isFinite(mod.size) && mod.size > 0 && Number.isSafeInteger(mod.crc32) &&
-    mod.crc32 >= 0 && mod.crc32 <= 0xffffffff;
+  return Number.isFinite(mod.size) && mod.size > 0 && Number.isInteger(mod.crc32) &&
+    mod.crc32 === (mod.crc32 | 0);
 }
 
 export function noticeTooManyClientMods(): ScreenNotice {

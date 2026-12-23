@@ -104,6 +104,25 @@ const unknown = evaluateLoadOrder(lists([mod('ThirdParty.esp',0,0)]), {mods:[mod
 yes('unreadable third-party file is unmeasured, never a verified match',unknown.kind==='unmeasured');
 yes('unmeasured is yellow, not red',screenNoticeForEval(unknown,false).color[1]===255);
 yes('CRC32 zero is a valid measured value',evaluateLoadOrder(lists([mod('A.esp',10,0)]),{mods:[mod('A.esp',10,0)]}).kind==='ok');
+// Thornswood #10163. Both sides write a crc32 as a signed 32 bit number, so one
+// below zero is a measured value like any other. The bytes are the check value
+// every crc32 is known by, whose own is 0xcbf43926: the server's library must
+// give it signed, and the platform must hand the client the same.
+const serverCrc = require(path.join(ROOT, '..', 'skymp5-server', 'node_modules', 'crc-32')).buf(Buffer.from('123456789'));
+yes('the server writes the crc32 as a signed number', serverCrc === (0xcbf43926 | 0) && serverCrc < 0);
+yes('the platform gives the client the same signed number',
+  /int src32signed = static_cast<int>\(cppResult\.crc32\);[\s\S]*Set\("crc32", Napi::Number::New\(info\.Env\(\), src32signed\)\)/.test(
+    fs.readFileSync(path.join(ROOT, '..', 'skyrim-platform/src/platform_se/skyrim_platform/FileInfoApi.cpp'), 'utf8')));
+yes('matching plugins with a crc32 below zero are ok, full and light',
+  evaluateLoadOrder(lists([mod('A.esp',9,serverCrc)],[mod('B.esl',9,serverCrc)]),
+    {mods:[mod('A.esp',9,serverCrc)],light:[mod('B.esl',9,serverCrc)]}).kind==='ok');
+yes('other bytes are a mismatch when the crc32 is below zero',
+  evaluateLoadOrder(lists([mod('A.esp',9,serverCrc)]),{mods:[mod('A.esp',9,serverCrc + 1)]}).kind==='mismatch');
+yes('the lowest and highest crc32 are measured values',
+  [-0x80000000, 0x7fffffff].every(crc =>
+    evaluateLoadOrder(lists([mod('A.esp',9,crc)]),{mods:[mod('A.esp',9,crc)]}).kind==='ok'));
+yes('a crc32 that is no number at all is unmeasured',
+  evaluateLoadOrder(lists([mod('A.esp',9,1)]),{mods:[mod('A.esp',9,undefined)]}).kind==='unmeasured');
 yes('unmeasured full plugin cannot conceal definite light order mismatch',
   evaluateLoadOrder(lists([mod('A.esp',0,0)],[mod('B.esl',1,1)]),{mods:[mod('A.esp',10,10)],light:[mod('C.esl',1,1)]}).kind==='mismatch');
 yes('invalid plugin array returns unavailable',evaluateLoadOrder(lists([mod('A.esp',10,0)]),{mods:[{}]}).kind==='unavailable');
