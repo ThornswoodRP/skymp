@@ -154,7 +154,19 @@ public:
       return RE::BSEventNotifyControl::kContinue;
     }
     if (event->menuName == RE::LoadingMenu::MENU_NAME) {
-      BrowserApiTilted::OnLoadingMenu(event->opening);
+      spdlog::info(event->opening
+                     ? "Loading Menu opened, the page is drawn over it"
+                     : "Loading Menu closed");
+      TellCover(LoadingScreen::Cover::Menu::Loading, event->opening);
+    } else if (event->menuName == RE::FaderMenu::MENU_NAME) {
+      CEFUtils::DX11RenderHandler::Fading() = event->opening;
+      TellCover(LoadingScreen::Cover::Menu::Fader, event->opening);
+    } else if (event->menuName == RE::MainMenu::MENU_NAME) {
+      TellCover(LoadingScreen::Cover::Menu::Main, event->opening);
+    } else if (event->menuName == RE::RaceSexMenu::MENU_NAME) {
+      TellCover(LoadingScreen::Cover::Menu::RaceSex, event->opening);
+    } else if (event->menuName == RE::MessageBoxMenu::MENU_NAME) {
+      TellCover(LoadingScreen::Cover::Menu::MessageBox, event->opening);
     }
     if (event->menuName == RE::LoadingMenu::MENU_NAME && event->opening) {
       CameraApi::ClearLoadedObservation(false);
@@ -181,6 +193,17 @@ public:
     }
     return RE::BSEventNotifyControl::kContinue;
   }
+
+private:
+  void TellCover(LoadingScreen::Cover::Menu menu, bool opening)
+  {
+    const bool up = cover.Tell(menu, opening);
+    if (up != CEFUtils::DX11RenderHandler::Loading()) {
+      BrowserApiTilted::OnLoadingScreen(up);
+    }
+  }
+
+  LoadingScreen::Cover cover;
 };
 
 MenuSink g_menuSink;
@@ -242,15 +265,14 @@ void BrowserApiTilted::WatchMenus()
   }
 }
 
-void BrowserApiTilted::OnLoadingMenu(bool opening)
+void BrowserApiTilted::OnLoadingScreen(bool up)
 {
   // Thornswood #3130: called from WatchMenus' sink, on the game's thread, as
-  // the Loading Menu itself opens or closes, which is before and after the
-  // load. The plugins hear of it only after the load (LoadingScreen.h). The
-  // page is drawn while it is open, and told.
-  CEFUtils::DX11RenderHandler::Loading() = opening;
-  spdlog::info(opening ? "Loading Menu opened, the page is drawn over it"
-                       : "Loading Menu closed");
+  // the game's own menus open and close. The plugins hear of a load only
+  // after it (LoadingScreen.h). The page is drawn while the loading screen is
+  // up, and told.
+  CEFUtils::DX11RenderHandler::Loading() = up;
+  spdlog::info("the page's loading screen is {}", up ? "up" : "down");
   auto overlayService = OverlayService::GetInstance();
   if (!overlayService) {
     return;
@@ -259,7 +281,7 @@ void BrowserApiTilted::OnLoadingMenu(bool opening)
   if (!app) {
     return;
   }
-  app->ExecuteJavaScript(LoadingScreen::Script(opening));
+  app->ExecuteJavaScript(LoadingScreen::Script(up));
 }
 
 bool BrowserApiTilted::HasInputFocus()
