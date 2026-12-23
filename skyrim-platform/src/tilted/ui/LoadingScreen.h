@@ -1,8 +1,9 @@
 #pragma once
+#include <cstddef>
 #include <string>
 
-// Thornswood #3130: the page is told at once when the game's Loading Menu
-// opens and closes, and is drawn while it is open.
+// Thornswood #3130: the page is told at once when the game starts to load and
+// when the world is back (Cover, below), and is drawn in between.
 //
 // Skyrim draws its own loading screen (a model and a hint) for every load,
 // and the page only heard of it through the plugins' menuOpen and menuClose,
@@ -50,6 +51,53 @@ inline std::string Script(bool loading)
 // hint, is drawn over it.
 inline constexpr float kCover[4] = { 11.f / 255.f, 9.f / 255.f, 7.f / 255.f,
                                      1.f };
+
+// Thornswood #10193: how long the loading screen stays up. It goes up as the
+// Loading Menu opens and comes down when the world is on the screen.
+//
+// The Loading Menu's closing is not that moment. The game opens its Fader
+// Menu with the Loading Menu and keeps the screen black until the Fader Menu
+// closes: on Dev on 23 Dec 2026 the Loading Menu closed at 14:43:58.711 and
+// the Fader Menu at 14:44:01.503. The page's loading screen came down at the
+// first of the two, so the chat and the needs bars stood on black for 2.8 s.
+//
+// It never stays for a menu the game waits in. The Fader Menu is open all
+// through the main menu, and the race menu and a message box are drawn by the
+// game under the page, so any of those opening ends it once the load is over.
+class Cover
+{
+public:
+  enum class Menu
+  {
+    Loading,
+    Fader,
+    Main,
+    RaceSex,
+    MessageBox,
+    Count
+  };
+
+  // The menu opened or closed. Returns whether the loading screen is up now.
+  bool Tell(Menu menu, bool opening)
+  {
+    open[static_cast<size_t>(menu)] = opening;
+    if (menu == Menu::Loading && opening) {
+      up = true;
+    }
+    if (!Is(Menu::Loading) &&
+        (!Is(Menu::Fader) || Is(Menu::Main) || Is(Menu::RaceSex) ||
+         Is(Menu::MessageBox))) {
+      up = false;
+    }
+    return up;
+  }
+
+private:
+  bool Is(Menu menu) const { return open[static_cast<size_t>(menu)]; }
+
+  bool open[static_cast<size_t>(Menu::Count)] = {};
+  bool up = false;
+};
 
 // The game's picture is cleared only while the game loads. Outside a load
 // the page is drawn over the game, never instead of it.

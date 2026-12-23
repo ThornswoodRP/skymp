@@ -30,9 +30,10 @@ struct DX11RenderHandler : MyRenderHandler
     return g_visible;
   }
 
-  // Thornswood #3130: true from the game's Loading Menu opening to its
-  // closing (LoadingScreen.h). Written on the game's thread, read on the
-  // thread that presents.
+  // Thornswood #3130: true while the page's loading screen is up, from the
+  // game's Loading Menu opening until the world is on the screen
+  // (LoadingScreen::Cover). Written on the game's thread, read on the thread
+  // that presents.
   static std::atomic<bool>& Loading()
   {
     static std::atomic<bool> g_loading{ false };

@@ -83,12 +83,18 @@ function watchThenTick(src) {
   return src.slice(a + 'BrowserApiTilted::WatchMenus();'.length, b).split('\n')
     .map((l) => l.trim()).every((l) => l === '' || l.startsWith('//') || /^\w+::Install\(\);$/.test(l));
 }
-check('the menu sink tells the browser of the Loading Menu, before the queued menuOpen',
-  /if \(event->menuName == RE::LoadingMenu::MENU_NAME\) \{\s*BrowserApiTilted::OnLoadingMenu\(event->opening\);\s*\}/.test(tilted) &&
+const told = { Loading: 'LoadingMenu', Fader: 'FaderMenu', Main: 'MainMenu', RaceSex: 'RaceSexMenu', MessageBox: 'MessageBoxMenu' };
+for (const [name, menu] of Object.entries(told)) {
+  const at = tilted.indexOf('if (event->menuName == RE::' + menu + '::MENU_NAME) {');
+  const tell = tilted.indexOf('TellCover(LoadingScreen::Cover::Menu::' + name + ', event->opening);');
+  check('the menu sink tells the loading screen of the ' + menu, at > 0 && tell > at && tilted.lastIndexOf('if (event->menuName', tell) === at);
+}
+check('the menu sink is on before the queued menuOpen, and the page is told only of a change',
+  /const bool up = cover\.Tell\(menu, opening\);\s*if \(up != CEFUtils::DX11RenderHandler::Loading\(\)\) \{\s*BrowserApiTilted::OnLoadingScreen\(up\);\s*\}/.test(tilted) &&
   watchThenTick(events) &&
-  !events.includes('BrowserApiTilted::OnLoadingMenu('));
-check('OnLoadingMenu sets Loading() and runs the script',
-  /void BrowserApiTilted::OnLoadingMenu\(bool opening\)[\s\S]*?DX11RenderHandler::Loading\(\) = opening;[\s\S]*?ExecuteJavaScript\(LoadingScreen::Script\(opening\)\)/.test(tilted));
+  !events.includes('BrowserApiTilted::OnLoadingScreen('));
+check('OnLoadingScreen sets Loading() and runs the script',
+  /void BrowserApiTilted::OnLoadingScreen\(bool up\)[\s\S]*?DX11RenderHandler::Loading\(\) = up;[\s\S]*?ExecuteJavaScript\(LoadingScreen::Script\(up\)\)/.test(tilted));
 const render = read('skyrim-platform/src/tilted/ui/DX11RenderHandler.cpp');
 check('the page is drawn by ShouldDraw(Visible(), Loading())',
   render.includes('if (LoadingScreen::ShouldDraw(Visible(), Loading())) {') && !/\n  if \(Visible\(\)\) \{\n    std::unique_lock/.test(render));
@@ -108,7 +114,7 @@ check('the page is drawn by ShouldDraw(Visible(), Loading())',
     /if \(LoadingScreen::ShouldDrawTexts\(Loading\(\), Fading\(\)\)\) \{\s*obtainTextsToDraw\(/.test(render));
 }
 check('the menu sink says when the Fader Menu opens and closes',
-  /if \(event->menuName == RE::FaderMenu::MENU_NAME\) \{\s*CEFUtils::DX11RenderHandler::Fading\(\) = event->opening;\s*\}/.test(tilted));
+  /if \(event->menuName == RE::FaderMenu::MENU_NAME\) \{\s*CEFUtils::DX11RenderHandler::Fading\(\) = event->opening;/.test(tilted));
 const load = read('skyrim-platform/src/tilted/ui/MyLoadHandler.cpp');
 check('a page that loads during a load is told',
   /if \(DX11RenderHandler::Loading\(\)\) \{\s*frame->ExecuteJavaScript\(LoadingScreen::Script\(true\)/.test(load));
