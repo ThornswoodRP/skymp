@@ -5,6 +5,7 @@
 #include <spdlog/spdlog.h>
 
 #include "FileDatabase.h"
+#include "FormDesc.h"
 #include "ZipDatabase.h"
 #include "utils/StableIds.h"
 #include <database_drivers/MongoDatabase.h>
@@ -45,14 +46,38 @@ std::shared_ptr<const StableIds> DatabaseFactory::MakeStableIds(
 {
   std::vector<std::string> forgetPlugins;
   if (settings.count("forgetPlugins")) {
-    forgetPlugins = settings.at("forgetPlugins").get<std::vector<std::string>>();
+    forgetPlugins =
+      settings.at("forgetPlugins").get<std::vector<std::string>>();
     for (const auto& name : forgetPlugins) {
       logger->warn("forgetPlugins: what the saves hold from {} is dropped as "
                    "each form is loaded",
                    name);
     }
   }
-  return std::make_shared<const StableIds>(loadOrder, forgetPlugins);
+  // The server's first start point, where a character goes when every
+  // place their save gives them is a forgotten plugin's (Thornswood #9569).
+  // startPoints[0] is { pos, worldOrCell, angleZ }, worldOrCell an id such
+  // as "0x3c", as the gamemode's settings write it.
+  std::optional<StableIds::Place> startPoint;
+  if (!forgetPlugins.empty() && settings.count("startPoints") &&
+      settings.at("startPoints").is_array() &&
+      !settings.at("startPoints").empty()) {
+    const auto& first = settings.at("startPoints").at(0);
+    const auto& where = first.at("worldOrCell");
+    const uint32_t id = where.is_string()
+      ? static_cast<uint32_t>(std::stoul(where.get<std::string>(), nullptr, 0))
+      : where.get<uint32_t>();
+    StableIds::Place place;
+    place.cellOrWorld = FormDesc::FromFormId(id, loadOrder).ToString();
+    const auto& pos = first.at("pos");
+    for (size_t i = 0; i < 3; ++i) {
+      place.pos[i] = pos.at(i).get<float>();
+    }
+    place.angleZ = first.value("angleZ", 0.f);
+    startPoint = place;
+  }
+  return std::make_shared<const StableIds>(loadOrder, forgetPlugins,
+                                           startPoint);
 }
 
 std::shared_ptr<DatabaseFactory::Database> DatabaseFactory::Create(

@@ -386,7 +386,7 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
                                                             restored);
 
       StableIds::Notes notes;
-      pImpl->stableIds->Decode(restoredDocument, notes);
+      const auto kept = pImpl->stableIds->Decode(restoredDocument, notes);
       pImpl->Say(notes);
       dropped += notes.size();
 
@@ -402,6 +402,15 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
           desc, previous));
       }
       previous = desc;
+
+      // A forgotten plugin's own form, or one that stood in its place
+      // (Thornswood #9569): said above, counted, and never loaded. It stays
+      // in the database until the world writes over it.
+      if (kept == StableIds::Form::Drop) {
+        ++processed;
+        hash = Sha256(hash + desc);
+        continue;
+      }
 
       iterateCallback(changeForm);
 
