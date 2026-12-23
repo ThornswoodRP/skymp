@@ -2117,6 +2117,32 @@ TEST_CASE("A server NPC with a bow in melee bashes",
   REQUIRE(f.damage->last.isBashAttack);
 }
 
+TEST_CASE("A server NPC swings only the attacks its graph times",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  // Thornswood #10007. A skeever lists five attacks; with only one of them
+  // timed it swings that one every time, instead of drawing an untimed one
+  // and never swinging again.
+  CombatFixture f;
+  f.Human().SetPos({ 0, 10, 0 });
+  GiveRace(f.Npc(), 0x13201); // SkeeverRace
+  f.Npc().SetEquipment(Equipment());
+  nlohmann::json events = nlohmann::json::object();
+  events[AttackTimings::Key("attackStart_SkeeverLungeShort")]
+        [AttackTimings::kAnyHand] = { { "length", 1.0 },
+                                      { "hits", nlohmann::json::array({ 0.5 }) },
+                                      { "speed", "clip" } };
+  nlohmann::json table = nlohmann::json::object();
+  table[ActorCombatValues::BehaviorGraph(f.Npc())] = events;
+  f.p.worldState.attackTimings.Replace(table);
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(f.Attack());
+    REQUIRE(SentSwing(f) == "attackStart_SkeeverLungeShort");
+    f.p.Messages().clear();
+    f.SwingOver();
+  }
+}
+
 TEST_CASE("A server NPC with no timing for its attack does not swing",
           "[ServerNpcCombat][AttackTimings][PartOne][espm]")
 {

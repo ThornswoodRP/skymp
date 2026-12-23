@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include <functional>
 #include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
 #include "AnimationSystem.h"
@@ -1827,7 +1828,15 @@ namespace {
 // atronach (left) and the dwarven spider (rotating) is one, so those never
 // attacked at all (Thornswood #10007, read from the five masters on One). A
 // rotating attack turns the attacker as it strikes; nothing in the game
-// keeps it from an NPC. The event the playable races use stays when
+// keeps it from an NPC.
+//
+// Only an attack the NPC's behaviour graph plays a blow for is a swing: one
+// the attack timing table times for this hand (timed). A race's records list
+// attacks its graph strikes nothing with (an elk lists 12 and its graph
+// times one, a wolf 9 and its graph 4; the trial content build on the box,
+// 23 Dec 2026). Until then the engine picked
+// among them all, and an NPC that drew an untimed one never swung again,
+// since the turn only moves on with a swing. The event the playable races use stays when
 // the race lists it. Otherwise, with a weapon whose family the race names
 // its attacks by (1HM, 2HM, GS, H2H), only those; then the attacks take
 // turns. A race with no standard attack has no swing to show: empty.
@@ -1840,14 +1849,15 @@ namespace {
 // bash, taking turns the same way.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
                                      uint32_t source, bool unarmed, bool bash,
-                                     uint32_t turn, size_t hand)
+                                     uint32_t turn, size_t hand,
+                                     const std::function<bool(const std::string&)>& timed)
 {
   using Race = espm::RACE::Data;
   constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower;
   std::vector<std::string> standard, bashes;
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(worldState, raceId)) {
-    if (attack.event.empty()) continue;
+    if (attack.event.empty() || !timed(attack.event)) continue;
     if (!(attack.flags & kNotStandard)) {
       if (unarmed || ActorCombatValues::AttackSwingsHand(attack, hand)) {
         standard.push_back(attack.event);
@@ -1965,12 +1975,38 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const auto weapon = espm::GetData<espm::WEAP>(hit.source, &partOne.worldState).weapDNAM;
   if (!weapon || !std::isfinite(weapon->speed) || weapon->speed <= 0) return false;
   if (!InServerNpcReach(*aggressor, *target, hit)) return false;
+  // The graph the NPC's race plays for its sex, and the row of the attack
+  // timing table for the weapon in hand (Thornswood #8986).
+  const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
+  const auto animType = static_cast<size_t>(weapon->animType);
+  const char* hand = animType < std::size(AttackTimings::kHands)
+    ? AttackTimings::kHands[animType]
+    : AttackTimings::kAnyHand;
+  const auto timed = [&](const std::string& event) {
+    return partOne.worldState.attackTimings.Find(graph, event, hand) !=
+      nullptr;
+  };
   const auto lastAnimation = aggressor->GetLastAnimEvent();
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
   const std::string swingEvent = PickServerNpcAttackEvent(
     partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber, weaponHand);
-  if (swingEvent.empty()) return false;
+    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber, weaponHand,
+    timed);
+  if (swingEvent.empty()) {
+    static std::unordered_set<std::string> said;
+    if (said.insert(AttackTimings::Key(graph + " " +
+                                       std::to_string(aggressor->GetRaceId()) +
+                                       " " + hand))
+          .second) {
+      spdlog::error("ServerNpcAttack - race {:x} has no attack '{}' times "
+                    "with {} (attack timings: {}); {:x} does not swing",
+                    aggressor->GetRaceId(), graph, hand,
+                    partOne.worldState.attackTimings.Empty() ? "none set"
+                                                             : "set",
+                    aggressorId);
+    }
+    return false;
+  }
   // Thornswood #9063. The blow is struck with the attack it is played with.
   hit.attackEvent = swingEvent;
   // Thornswood #6720. A sheathed weapon is drawn first, and that is this
@@ -1991,26 +2027,10 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   // bite) and the blow landed as the swing started, so a frostbite spider,
   // whose bites run 1.17 to 1.5 s and strike at 0.53 to 0.9 s, bit about
   // half again as often as anybody saw, each bite before it showed.
-  const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
-  const auto animType = static_cast<size_t>(weapon->animType);
-  const char* hand = animType < std::size(AttackTimings::kHands)
-    ? AttackTimings::kHands[animType]
-    : AttackTimings::kAnyHand;
   const AttackTiming* timing =
     partOne.worldState.attackTimings.Find(graph, swingEvent, hand);
-  if (!timing) {
-    static std::unordered_set<std::string> said;
-    if (said.insert(AttackTimings::Key(graph + " " + swingEvent + " " + hand))
-          .second) {
-      spdlog::error("ServerNpcAttack - no attack timing for {} with {} in "
-                    "'{}' (attack timings: {}); {:x} does not swing",
-                    swingEvent, hand, graph,
-                    partOne.worldState.attackTimings.Empty() ? "none set"
-                                                             : "set",
-                    aggressorId);
-    }
-    return false;
-  }
+  // The pick took a timed attack, so it has its row.
+  if (!timing) return false;
   // The people's swings play at the weapon's speed, the graph's
   // weaponSpeedMult: the weapon's own speed (WEAP DNAM), times the actor's
   // WeaponSpeedMult when an effect has set it (0, its default, is none).
