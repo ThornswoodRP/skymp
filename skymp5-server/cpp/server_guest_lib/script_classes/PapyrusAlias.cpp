@@ -79,6 +79,19 @@ VarValue PapyrusAlias::RegisterForSingleUpdate(
   return VarValue::None();
 }
 
+VarValue PapyrusAlias::RegisterForUpdate(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 1) {
+    throw std::runtime_error("Alias.RegisterForUpdate requires one argument");
+  }
+  if (auto alias = SharedAliasOf(AliasOf(self))) {
+    alias->GetQuest()->GetQuests().RegisterForUpdate(
+      alias, static_cast<double>(arguments[0]));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusAlias::UnregisterForUpdate(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -97,6 +110,7 @@ void PapyrusAlias::Register(
   AddMethod(vm, "GetID", &PapyrusAlias::GetID);
   AddMethod(vm, "RegisterForSingleUpdate",
             &PapyrusAlias::RegisterForSingleUpdate);
+  AddMethod(vm, "RegisterForUpdate", &PapyrusAlias::RegisterForUpdate);
   AddMethod(vm, "UnregisterForUpdate", &PapyrusAlias::UnregisterForUpdate);
 }
 

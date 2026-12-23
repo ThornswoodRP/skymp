@@ -161,6 +161,19 @@ VarValue PapyrusQuest::RegisterForSingleUpdate(
   return VarValue::None();
 }
 
+VarValue PapyrusQuest::RegisterForUpdate(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 1) {
+    throw std::runtime_error("Quest.RegisterForUpdate requires one argument");
+  }
+  if (auto quest = Resolve(self)) {
+    quest->GetQuests().RegisterForUpdate(quest,
+                                         static_cast<double>(arguments[0]));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusQuest::UnregisterForUpdate(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -193,5 +206,6 @@ void PapyrusQuest::Register(
   AddMethod(vm, "GetAlias", &PapyrusQuest::GetAlias);
   AddMethod(vm, "RegisterForSingleUpdate",
             &PapyrusQuest::RegisterForSingleUpdate);
+  AddMethod(vm, "RegisterForUpdate", &PapyrusQuest::RegisterForUpdate);
   AddMethod(vm, "UnregisterForUpdate", &PapyrusQuest::UnregisterForUpdate);
 }

@@ -596,6 +596,12 @@ public:
   // down).
   void RegisterForSingleUpdate(double seconds);
 
+  // THORNSWOOD (Thornswood #9664). Form.RegisterForUpdate: OnUpdate every
+  // that many seconds until UnregisterForUpdate, in place of the one waiting
+  // before it. Saved as the single one is.
+  void RegisterForUpdate(double seconds);
+  void UnregisterForUpdate();
+
 protected:
   void Init(WorldState* parent, uint32_t formId, bool hasChangeForm) override;
 
@@ -609,7 +615,11 @@ private:
   bool IsAnybodyNear() const;
   // Thornswood #8402. Sets the timer of the single update due at dueMs
   // (milliseconds since the Unix epoch), in place of any set before.
-  void ArmSingleUpdate(int64_t dueMs);
+  // Thornswood #9664: SavedScripts::updateInterval.
+  void ArmUpdate(int64_t dueMs, int64_t intervalMs);
+  void RegisterUpdate(double seconds, bool repeats);
+  // Nothing waits any more, in what is saved.
+  void ForgetUpdate();
 
   void AddItemWithCraftActivity(uint32_t baseId, uint32_t count,
                                 const Inventory::ExtraData& extraData,

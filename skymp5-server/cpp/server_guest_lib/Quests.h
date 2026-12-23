@@ -296,6 +296,11 @@ public:
   // restart.
   void RegisterForSingleUpdate(const std::shared_ptr<IGameObject>& object,
                                double seconds);
+  // THORNSWOOD (Thornswood #9664). RegisterForUpdate: OnUpdate every that
+  // many seconds until UnregisterForUpdate or the quest stops, in place of
+  // the one waiting before it. Saved as the single one is.
+  void RegisterForUpdate(const std::shared_ptr<IGameObject>& object,
+                         double seconds);
   void UnregisterForUpdate(IGameObject* object);
 
   // THORNSWOOD (Thornswood #8402). Saves the quest of this quest or alias
@@ -313,10 +318,20 @@ private:
 
   // Thornswood #8402. The quest a quest or alias is of, or null.
   static QuestGameObject* OwnerQuest(IGameObject* object);
-  // When the object's single update is due (SavedScripts::updateDue), or 0.
-  int64_t GetUpdateDue(const IGameObject* object) const;
-  void RegisterForSingleUpdateAt(const std::shared_ptr<IGameObject>& object,
-                                 int64_t dueMs);
+  struct UpdateTimer
+  {
+    uint32_t timerId = 0;
+    // Thornswood #8402, #9664: SavedScripts::updateDue and updateInterval.
+    int64_t dueMs = 0;
+    int64_t intervalMs = 0;
+  };
+  // The update the object waits on, all 0 for none.
+  UpdateTimer GetUpdate(const IGameObject* object) const;
+  int64_t TimerNowMs() const;
+  void RegisterUpdate(const std::shared_ptr<IGameObject>& object,
+                      double seconds, bool repeats);
+  void ArmUpdate(const std::shared_ptr<IGameObject>& object, int64_t dueMs,
+                 int64_t intervalMs);
 
   void Reserve(AliasGameObject* alias, uint32_t id);
   void ReleaseReservations(QuestGameObject* quest);
@@ -328,12 +343,6 @@ private:
   std::unordered_map<uint32_t, std::shared_ptr<QuestGameObject>> quests;
   std::unordered_map<uint32_t, std::vector<AliasGameObject*>> holders;
   std::optional<std::unordered_map<uint32_t, uint32_t>> uniqueActorRefs;
-  struct UpdateTimer
-  {
-    uint32_t timerId = 0;
-    // Thornswood #8402: SavedScripts::updateDue.
-    int64_t dueMs = 0;
-  };
   std::unordered_map<IGameObject*, UpdateTimer> updateTimers;
   std::map<uint32_t, QuestState> savedStates;
   bool questsStarted = false;

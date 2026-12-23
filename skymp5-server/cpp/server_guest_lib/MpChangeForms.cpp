@@ -638,6 +638,9 @@ nlohmann::json SavedScriptsToJson(const SavedScripts& saved)
   if (saved.updateDue) {
     res["updateDue"] = saved.updateDue;
   }
+  if (saved.updateInterval) {
+    res["updateInterval"] = saved.updateInterval;
+  }
   return res;
 }
 
@@ -645,6 +648,7 @@ SavedScripts SavedScriptsFromJson(const simdjson::dom::element& element)
 {
   static const JsonPointer list("list");
   static const JsonPointer updateDue("updateDue");
+  static const JsonPointer updateInterval("updateInterval");
   static const JsonPointer name("name");
   static const JsonPointer state("state");
   static const JsonPointer variables("variables");
@@ -654,6 +658,10 @@ SavedScripts SavedScriptsFromJson(const simdjson::dom::element& element)
   if (element.at_pointer(updateDue.GetData()).error() ==
       simdjson::error_code::SUCCESS) {
     ReadEx(element, updateDue, &res.updateDue);
+  }
+  if (element.at_pointer(updateInterval.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, updateInterval, &res.updateInterval);
   }
   std::vector<simdjson::dom::element> jScripts;
   ReadVector(element, list, &jScripts);

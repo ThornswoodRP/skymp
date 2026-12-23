@@ -335,18 +335,37 @@ std::shared_ptr<ActiveMagicEffectGameObject> MagicEffectScripts::Find(
 void MagicEffectScripts::RegisterForSingleUpdate(
   ActiveMagicEffectGameObject* effect, double seconds)
 {
+  RegisterUpdate(effect, seconds, false);
+}
+
+void MagicEffectScripts::RegisterForUpdate(ActiveMagicEffectGameObject* effect,
+                                           double seconds)
+{
+  RegisterUpdate(effect, seconds, true);
+}
+
+void MagicEffectScripts::RegisterUpdate(ActiveMagicEffectGameObject* effect,
+                                        double seconds, bool repeats)
+{
   auto shared = Find(effect);
   if (!shared) {
     return;
   }
-  UnregisterForUpdate(effect);
+  const auto wait = SavedScripts::UpdateMs(seconds, repeats);
+  ArmUpdate(shared, wait, repeats ? wait : 0);
+}
+
+void MagicEffectScripts::ArmUpdate(
+  const std::shared_ptr<ActiveMagicEffectGameObject>& effect, int64_t waitMs,
+  int64_t intervalMs)
+{
+  UnregisterForUpdate(effect.get());
   uint32_t timerId = 0;
-  auto promise = worldState.SetTimer(
-    std::chrono::milliseconds(static_cast<int64_t>(seconds * 1000.0)),
-    &timerId);
-  updateTimers[effect] = timerId;
-  std::weak_ptr<ActiveMagicEffectGameObject> weak = shared;
-  promise.Then([this, weak, timerId](const Viet::Void&) {
+  auto promise =
+    worldState.SetTimer(std::chrono::milliseconds(waitMs), &timerId);
+  updateTimers[effect.get()] = timerId;
+  std::weak_ptr<ActiveMagicEffectGameObject> weak = effect;
+  promise.Then([this, weak, timerId, intervalMs](const Viet::Void&) {
     auto activeEffect = weak.lock();
     if (!activeEffect) {
       return;
@@ -356,6 +375,11 @@ void MagicEffectScripts::RegisterForSingleUpdate(
       return;
     }
     updateTimers.erase(it);
+    // The next one waits before this one is sent, so its OnUpdate can stop
+    // them, register another or end the effect, which stops them too.
+    if (intervalMs) {
+      ArmUpdate(activeEffect, intervalMs, intervalMs);
+    }
     SendEvent(activeEffect, "OnUpdate");
   });
 }

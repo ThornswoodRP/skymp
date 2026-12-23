@@ -33,6 +33,8 @@ public:
 
   VarValue RegisterForSingleUpdate(VarValue self,
                                    const std::vector<VarValue>& arguments);
+  VarValue RegisterForUpdate(VarValue self,
+                             const std::vector<VarValue>& arguments);
   VarValue UnregisterForUpdate(VarValue self,
                                const std::vector<VarValue>& arguments);
 
