@@ -36,6 +36,12 @@ Read-only examination of the running executable confirms:
   Its hook preserves RSI/R11 and replays the displaced comparison.
 - Map local update, ID 53112, adds background bit 5 at `+95`. Its hook retains
   the native store at `+9D`. The cursor-bit write at `+53` is untouched.
+- Map clouds, ID 53148, update the cloud scene at `+10E` and immediately
+  flip the same renderer buffer that the unpaused main update advances.
+  In a live session with zero pauses and no native time freeze, our wrapper
+  cancels the extra map flip. The original scene update runs in either case.
+  The independent guard checks the call, its target and the buffer address to
+  avoid changing the map if another mod already owns that call site.
 - Stats input, ID 52518 `+46`, normally rejects worker-thread UI mode. The
   policy bypasses that one gate only in a live world whose UI is now owned by
   the main thread; offline it replays the original AL test and branch.
@@ -94,6 +100,46 @@ The sleep check also refuses when the player's waiting flag (+0xB0A bit 2,
 written by Game.SetInChargen's abDisableWaiting) is set, with sNoSleepInCell
 for a bed and sNoWaitInCell for the Wait key. The client no longer sets it
 (enforceLimitationsService.ts); this picker's OK is where hours are refused.
+
+## Getting up out of a bed (Thornswood #8997)
+
+Read from the 1.6.1170 in-memory image. The player's update (ID 40447) stands
+the character up when a movement key is held: at +0x625, off a mount (ID
+17965), when the sit/sleep state (+0xC8, bits 14-17) is exactly 3, sitting,
+and the move vector is not zero, it activates the furniture the character is
+in (ID 19796). TESFurniture Activate answers an actor already in a sit or
+sleep state with its InitiateGetUpPackage (vtable +0x6F0, ID 40487), which is
+what E reaches too. A bed lays the character down in state 7, sleeping, so a
+movement key did nothing there and only E got them up. In a live world the
+compare now masks the state with 0x2C000, which reads 7 as 3 and no other
+state as 3, so a movement key gets the character out of a bed the way it gets
+them off a chair. Offline the game's compare is unchanged. The 38-byte window
+at 40447+0x625 and its call to 17965 are checked before the 10 bytes at
++0x63B are replaced. The fixture runs the emitted stub for all 16 states, live
+and offline.
+
+## A menu keeps its keys from the character (Thornswood #9545)
+
+Read from the 1.6.1170 in-memory image. ControlMap (ID 68542) names a press
+from the topmost menu's list of keys and, when that list has no line for the
+key, from each list under it, down to the world's. So a mouse wheel turned in
+the inventory arrives as the world's "Zoom In" or "Zoom Out". PlayerControls
+(ID 42338) hands it to the character's handlers, and the third person camera
+(IDs 50905 and 50906) moves. The game stops this in one place: PlayerControls
+leaves at +0x6C while UI's count of pausing menus is not zero. In a live world
+no menu pauses, so the count stays zero and the camera, jump, sneak and every
+other handler act on any key the open menu has no line for.
+
+The policy already knows which menus it took the pause from. While one of them
+is on the stack, PlayerControls passes its handlers over the way it passes over
+one whose input is switched off (+0x207, 10 bytes). A button being let go still
+reaches them, so a key held down as the menu opens is not held for good. The
+rest of the function runs, so Auto-Move goes on. Menus that never paused the
+game (dialogue, the HUD, the page's focus) and the face menu, which keeps its
+pause, are left as the game has them. The 25-byte window at 42338+0x204 is
+checked before anything is written, in a commit of its own after the menu set.
+The fixture runs the emitted stub for every kind of event, with and without a
+menu.
 
 ## UI scheduling
 

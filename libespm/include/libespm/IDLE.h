@@ -17,15 +17,8 @@ class IDLE final : public RecordHeader
 public:
   static constexpr auto kType = "IDLE";
 
-  struct Condition
-  {
-    CTDA ctda;
-    // CIS1 and CIS2: a condition's string parameters, for the functions that
-    // take one (GetGraphVariableInt names its graph variable in CIS1). The
-    // CTDA's own parameter holds no meaning then.
-    std::string firstStringParameter;
-    std::string secondStringParameter;
-  };
+  // GetGraphVariableInt names its graph variable in CIS1.
+  using Condition = ConditionRecord;
 
   struct Data
   {

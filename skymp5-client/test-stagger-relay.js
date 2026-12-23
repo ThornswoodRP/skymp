@@ -12,10 +12,14 @@
 // WHAT THIS RUNS. The real sync/animation.ts and services/deathService.ts,
 // their TypeScript types taken off (node's module.stripTypeScriptTypes, Node
 // 22.13 or newer, or the typescript package), over a stand-in Skyrim Platform
-// whose sendAnimationEvent hooks behave as the fork's do: handlers run in the
-// order they were added, each only when its id range and its exact event name
-// match the name as the handlers before it left it (Handler::Matches,
-// Hook::HandleEnter), and Debug.sendAnimationEvent does not send the event
+// whose sendAnimationEvent hooks behave as the fork's do: hook scripts (source
+// text, Thornswood #9057) run in the order they were added, each only when
+// its id range and its exact event name match the name as the scripts before
+// it left it (HookFilter::Matches, HookCore::Enter), each in a scope of its
+// own that sees only ctx and hooksStorage (QuickJSHookEngine::Compile, the
+// same wrapping); hooksStorage is HooksStorage's rules (set undefined erases,
+// add and take in one step); handler objects are told afterwards and change
+// nothing; and Debug.sendAnimationEvent does not send the event
 // inside the call but queues it for the game thread (CallNative.cpp,
 // isSendAnimEvent), so the hooks run when the queue is run.
 //
@@ -86,13 +90,48 @@ function load(file, stubs) {
   return new Function('__stub', js)(function (from) { return stubs[from] || {}; });
 }
 
-// A stand-in Skyrim Platform: the hooks and the game thread queue.
+// A stand-in Skyrim Platform: the hooks, hooksStorage and the game thread
+// queue.
+const stored = new Map();
+const hooksStorage = {
+  get: function (k) { return stored.get(k); },
+  set: function (k, v) {
+    if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') stored.set(k, v);
+    else stored.delete(k);
+  },
+  has: function (k) { return stored.has(k); },
+  erase: function (k) { stored.delete(k); },
+  add: function (k, d) {
+    const n = (typeof stored.get(k) === 'number' ? stored.get(k) : 0) + (d === undefined ? 1 : d);
+    if (n <= 0) stored.delete(k); else stored.set(k, n);
+    return n;
+  },
+  take: function (k) {
+    const v = stored.get(k);
+    if (v === true) { stored.delete(k); return true; }
+    if (typeof v === 'number' && v > 0) { this.add(k, -1); return true; }
+    return false;
+  },
+};
+// QuickJSHookEngine::Compile's wrapping: the source in a function of its own,
+// with nothing of this file in scope but hooksStorage.
+function compileHookScript(source) {
+  const wrapped = '(function () {\n' + source +
+    '\n;return [typeof enter === "function" ? enter : undefined, typeof leave === "function" ? leave : undefined];\n})()';
+  const fns = new Function('hooksStorage', 'require', 'process', 'return ' + wrapped)(hooksStorage);
+  if (!fns[0] && !fns[1]) throw new Error('A hook script must define enter(ctx), leave(ctx) or both');
+  return { enter: fns[0], leave: fns[1] };
+}
+const scripts = [];
 const handlers = [];
-const gameThread = [];
 const played = [];   // [refrId, name as the game got it]
+const gameThread = [];
 const hooks = {
   sendAnimationEvent: {
-    add: function (h, minId, maxId, pattern) { handlers.push({ h: h, minId: minId, maxId: maxId, pattern: pattern }); },
+    add: function (h, minId, maxId, pattern) {
+      const entry = { h: typeof h === 'string' ? compileHookScript(h) : h, minId: minId, maxId: maxId, pattern: pattern };
+      (typeof h === 'string' ? scripts : handlers).push(entry);
+    },
   },
 };
 function matches(x, selfId, name) {
@@ -102,16 +141,19 @@ function matches(x, selfId, name) {
   if (x.pattern.endsWith('*')) return name.startsWith(x.pattern.slice(0, -1));
   return name === x.pattern;
 }
-// What the game does with one event: every handler's enter, then the result.
+// What the game does with one event: every matching script's enter, then the
+// result. Handlers are told later and cannot change it.
 function gameSends(selfId, name) {
   if (name === '') return;
-  const ctx = { selfId: selfId, animEventName: name };
-  handlers.forEach(function (x) {
-    if (!matches(x, selfId, ctx.animEventName)) return;
-    x.h.enter(ctx);
+  let current = name;
+  scripts.forEach(function (x) {
+    if (!matches(x, selfId, current)) return;
+    const ctx = { selfId: selfId, animEventName: current, storage: new Map() };
+    if (x.h.enter) x.h.enter(ctx);
+    if (typeof ctx.animEventName === 'string') current = ctx.animEventName;
   });
-  played.push([selfId, ctx.animEventName]);
-  return ctx.animEventName;
+  played.push([selfId, current]);
+  return current;
 }
 function runGameThread() {
   gameThread.splice(0).forEach(function (f) { f(); });
@@ -128,6 +170,7 @@ const Debug = {
 const skyrimPlatform = {
   Debug: Debug,
   hooks: hooks,
+  hooksStorage: hooksStorage,
   Actor: { from: function () { return null; } },
   ObjectReference: { from: function () { return null; } },
   printConsole: function () { },
@@ -152,7 +195,7 @@ const death = load(DEATH, {
   '../../sync/animation': animation,
   './ragdollService': { RagdollService: class { } },
 });
-const sp = { hooks: hooks, Game: skyrimPlatform.Game, Debug: Debug, Utility: skyrimPlatform.Utility };
+const sp = { hooks: hooks, hooksStorage: hooksStorage, Game: skyrimPlatform.Game, Debug: Debug, Utility: skyrimPlatform.Utility };
 const controller = { once: function () { }, on: function () { }, emitter: { on: function () { } }, lookupListener: function () { return null; } };
 new death.DeathService(sp, controller);
 

@@ -12,6 +12,7 @@ public:
 
   VarValue IsHarvested(VarValue self, const std::vector<VarValue>& arguments);
   VarValue IsDisabled(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsEnabled(VarValue self, const std::vector<VarValue>& arguments);
   VarValue IsDeleted(VarValue self, const std::vector<VarValue>& arguments);
   VarValue GetScale(VarValue self, const std::vector<VarValue>& arguments);
   VarValue SetScale(VarValue self, const std::vector<VarValue>& arguments);
@@ -33,6 +34,14 @@ public:
   VarValue PlaceAtMeBeforeShown(
     VarValue self, const std::vector<VarValue>& arguments,
     const std::function<void(MpObjectReference&)>& beforeShown);
+  // THORNSWOOD (Thornswood #9889). An actor of the base at this reference.
+  // A base this reference itself has makes the same NPC of it. A person
+  // cannot be placed: None, and the log says so.
+  VarValue PlaceActorAtMe(VarValue self,
+                          const std::vector<VarValue>& arguments);
+  VarValue GetAngleX(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetAngleY(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetAngleZ(VarValue self, const std::vector<VarValue>& arguments);
   VarValue SetAngle(VarValue self, const std::vector<VarValue>& arguments);
   VarValue Enable(VarValue self, const std::vector<VarValue>& arguments);
   VarValue Disable(VarValue self, const std::vector<VarValue>& arguments);
@@ -73,6 +82,22 @@ public:
 
   VarValue GetOpenState(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #9062). The game's lock natives, on the lock the
+  // server keeps (MpObjectReference::IsLocked).
+  VarValue Lock(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsLocked(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue GetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetLockLevel(VarValue self, const std::vector<VarValue>& arguments);
+  // THORNSWOOD (Thornswood #8493). See the definition.
+  VarValue CalculateEncounterLevel(VarValue self,
+                                   const std::vector<VarValue>& arguments);
+  // THORNSWOOD (Thornswood #8991). See the definition.
+  VarValue ProcessTrapHit(VarValue self,
+                          const std::vector<VarValue>& arguments);
+
+  VarValue GetTriggerObjectCount(VarValue self,
+                                 const std::vector<VarValue>& arguments);
+
   VarValue GetAllItemsCount(VarValue self,
                             const std::vector<VarValue>& arguments);
 
@@ -87,6 +112,33 @@ public:
                           const std::vector<VarValue>& arguments);
 
   VarValue GetDistance(VarValue self, const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #8582). Destruction, kept by the server
+  // (MpObjectReference::DamageObject).
+  VarValue DamageObject(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue ClearDestruction(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue GetCurrentDestructionStage(VarValue self,
+                                      const std::vector<VarValue>& arguments);
+  VarValue SetActorCause(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  VarValue GetActorCause(VarValue self,
+                         const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #8582). What the oil traps' scripts call once
+  // they run on the server: a falling lamp disables its link chain, an oil
+  // pool that is not used up resets itself after burning.
+  VarValue EnableLinkChain(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue DisableLinkChain(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue Reset(VarValue self, const std::vector<VarValue>& arguments);
+
+  // THORNSWOOD (Thornswood #9919). What a creature cries when a spell lands
+  // on it (sayOnHitByMagicEffectScript).
+  VarValue GetCurrentScene(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue Say(VarValue self, const std::vector<VarValue>& arguments);
 
   void Register(VirtualMachine& vm,
                 std::shared_ptr<IPapyrusCompatibilityPolicy> policy) override;

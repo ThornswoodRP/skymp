@@ -41,7 +41,14 @@ Napi::Value CustomPropertyBinding::Get(Napi::Env env, ScampServer& scampServer,
     return NapiHelper::ParseJson(
       env, refr.GetDynamicFields().GetValueDump(propertyName));
   } else {
-    EnsurePropertyExists(scampServer.GetGamemodeApiState(), propertyName);
+    auto it =
+      EnsurePropertyExists(scampServer.GetGamemodeApiState(), propertyName);
+    // THORNSWOOD PATCH (Thornswood #8157). A session property is never in
+    // the change form.
+    if (it->second.isSession) {
+      return NapiHelper::ParseJson(
+        env, refr.GetSessionPropertyValueDump(propertyName));
+    }
     return NapiHelper::ParseJson(
       env, refr.GetDynamicFields().GetValueDump(propertyName));
   }
@@ -67,6 +74,12 @@ void CustomPropertyBinding::Set(Napi::Env env, ScampServer& scampServer,
     return;
   }
   auto it = EnsurePropertyExists(state, propertyName);
+  if (it->second.isSession) {
+    refr.SetSessionPropertyValueDump(propertyName, newValueDump,
+                                     it->second.isVisibleByOwner,
+                                     it->second.isVisibleByNeighbors);
+    return;
+  }
   refr.SetPropertyValueDump(propertyName, newValueDump,
                             it->second.isVisibleByOwner,
                             it->second.isVisibleByNeighbors);

@@ -115,13 +115,15 @@ bool Inventory::Entry::EqualExceptCount(const Inventory::Entry& other) const
   return std::make_tuple(baseId, health, enchantmentId, maxCharge,
                          removeEnchantmentOnUnequip, chargePercent, name, soul,
                          poisonId, poisonCount, GetWorn(), made,
-                         madeEnchantment, npcEquipment.value_or(false)) ==
+                         madeEnchantment, npcEquipment.value_or(false),
+                         reference, owner) ==
     std::make_tuple(other.baseId, other.health, other.enchantmentId,
                     other.maxCharge, other.removeEnchantmentOnUnequip,
                     other.chargePercent, other.name, other.soul,
                     other.poisonId, other.poisonCount, other.GetWorn(),
                     other.made, other.madeEnchantment,
-                    other.npcEquipment.value_or(false));
+                    other.npcEquipment.value_or(false), other.reference,
+                    other.owner);
 }
 
 void Inventory::Round(Made& made)
@@ -261,7 +263,8 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
   auto left = entries;
   std::vector<Entry> taken;
 
-  auto take = [&](const Entry& e, uint32_t& remaining, bool byName) {
+  auto take = [&](const Entry& e, uint32_t& remaining, bool byName,
+                  bool byReference = false, bool byOwner = false) {
     for (auto& entry : left) {
       if (!remaining) {
         return;
@@ -274,6 +277,12 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
       Entry asWanted = entry;
       if (byName) {
         asWanted.name = e.name;
+      }
+      if (byReference) {
+        asWanted.reference = e.reference;
+      }
+      if (byOwner) {
+        asWanted.owner = e.owner;
       }
       if (!asWanted.EqualExceptCount(e)) {
         continue;
@@ -304,6 +313,24 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
       // Thornswood #4608: a wanted entry with a name takes its own stack.
       take(e, remaining, true);
     }
+    if (!e.reference) {
+      // Thornswood #8404: then an item with its own reference.
+      take(e, remaining, false, true);
+      if (!e.name) {
+        take(e, remaining, true, true);
+      }
+    }
+    if (!e.owner) {
+      // Thornswood #9080: then the holder's stolen goods. An apple taken
+      // from a shop is still eaten, and stolen iron still smelted.
+      for (int pass = 0; pass < 4 && remaining; ++pass) {
+        const bool byName = pass & 1, byReference = pass & 2;
+        if ((byName && e.name) || (byReference && e.reference)) {
+          continue;
+        }
+        take(e, remaining, byName, byReference, true);
+      }
+    }
     if (remaining) {
       throw std::runtime_error(
         fmt::format("Source inventory doesn't have enough {:#x} ({} is "
@@ -312,6 +339,220 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
     }
   }
   return taken;
+}
+
+Inventory::Entry Inventory::MatchClientOwner(const Entry& asked) const
+{
+  for (const auto& entry : entries) {
+    if (entry.EqualExceptCount(asked)) {
+      return asked;
+    }
+  }
+  // Marked as asked and holding enough first, then holding enough, then
+  // marked as asked, then any.
+  for (int pass = 0; pass < 4; ++pass) {
+    const bool sameMark = pass == 0 || pass == 2;
+    const bool enough = pass < 2;
+    for (const auto& entry : entries) {
+      Entry asWanted = entry;
+      asWanted.owner = asked.owner;
+      if (!asWanted.EqualExceptCount(asked)) {
+        continue;
+      }
+      if (sameMark && entry.owner.has_value() != asked.owner.has_value()) {
+        continue;
+      }
+      if (enough && entry.count < asked.count) {
+        continue;
+      }
+      Entry res = asked;
+      res.owner = entry.owner;
+      return res;
+    }
+  }
+  return asked;
+}
+
+std::vector<Inventory::Entry> Inventory::ResolveReferences(
+  const std::vector<Entry>& wanted) const
+{
+  auto left = entries;
+  std::vector<Entry> taken;
+  for (auto& e : wanted) {
+    if (!e.count) {
+      continue;
+    }
+    uint32_t remaining = e.count;
+    // Exact stacks first, then (for an entry naming no reference) the items
+    // that differ from it only in their reference.
+    for (int pass = 0; pass < (e.reference ? 1 : 2) && remaining; ++pass) {
+      for (auto& entry : left) {
+        if (!remaining) {
+          break;
+        }
+        if (!entry.count) {
+          continue;
+        }
+        Entry asWanted = entry;
+        if (pass == 1) {
+          asWanted.reference = e.reference;
+        }
+        if (!asWanted.EqualExceptCount(e)) {
+          continue;
+        }
+        const uint32_t part = std::min(entry.count, remaining);
+        Entry piece = entry;
+        piece.count = part;
+        // Pieces of one kind join into one taken entry only while the sum
+        // fits a count; two full stacks stay two entries.
+        auto it =
+          std::find_if(taken.begin(), taken.end(), [&](const Entry& t) {
+            return t.EqualExceptCount(piece) &&
+              t.count <= std::numeric_limits<uint32_t>::max() - part;
+          });
+        if (it == taken.end()) {
+          taken.push_back(piece);
+        } else {
+          it->count += part;
+        }
+        entry.count -= part;
+        remaining -= part;
+      }
+    }
+    if (remaining) {
+      throw std::runtime_error(
+        fmt::format("Source inventory doesn't have enough {:#x} ({} is "
+                    "required while {} present)",
+                    e.baseId, e.count, e.count - remaining));
+    }
+  }
+  return taken;
+}
+
+std::vector<Inventory::Entry> Inventory::StacksForScriptRemoval(
+  uint32_t baseId, uint64_t count, bool keepNpcEquipment) const
+{
+  const Entry plain(baseId, 0);
+  auto pass = [&](const Entry& entry) {
+    if (entry.EqualExceptCount(plain)) {
+      return 0;
+    }
+    return entry.GetWorn() == Worn::None ? 1 : 2;
+  };
+
+  std::vector<Entry> taken;
+  for (int now = 0; now < 3 && count; ++now) {
+    for (const auto& held : entries) {
+      if (!count) {
+        break;
+      }
+      if (held.baseId != baseId || !held.count || pass(held) != now) {
+        continue;
+      }
+      if (keepNpcEquipment && held.npcEquipment.value_or(false)) {
+        continue;
+      }
+      Entry piece = held;
+      piece.count =
+        static_cast<uint32_t>(std::min<uint64_t>(count, held.count));
+      taken.push_back(piece);
+      count -= piece.count;
+    }
+  }
+  return taken;
+}
+
+Inventory Inventory::WithoutReferences() const
+{
+  // An item with its own reference is shown in the stack of its kind, as the
+  // game shows it, so a pack reads the same whichever of its items has one.
+  Inventory res;
+  for (auto entry : entries) {
+    if (!entry.count) {
+      continue;
+    }
+    entry.reference.reset();
+    auto it = std::find_if(
+      res.entries.begin(), res.entries.end(), [&](const Entry& shown) {
+        return shown.EqualExceptCount(entry) &&
+          shown.count <= std::numeric_limits<uint32_t>::max() - entry.count;
+      });
+    if (it == res.entries.end()) {
+      res.entries.push_back(entry);
+    } else {
+      it->count += entry.count;
+    }
+  }
+  return res;
+}
+
+std::vector<uint32_t> Inventory::References() const
+{
+  std::vector<uint32_t> res;
+  for (auto& entry : entries) {
+    if (entry.reference && entry.count) {
+      res.push_back(*entry.reference);
+    }
+  }
+  return res;
+}
+
+Inventory Inventory::KeepReferences(const Inventory& before,
+                                   const Inventory& written)
+{
+  Inventory res = written;
+  const auto present = res.References();
+  for (auto& held : before.entries) {
+    if (!held.reference || !held.count ||
+        std::find(present.begin(), present.end(), *held.reference) !=
+          present.end()) {
+      continue;
+    }
+    Entry plain = held;
+    plain.reference.reset();
+    // The same item first, then the same item under another name (the
+    // gamemode renames a piece, Thornswood #4707).
+    bool kept = false;
+    for (int byName = 0; byName < 2 && !kept; ++byName) {
+      for (size_t i = 0; i < res.entries.size(); ++i) {
+        auto& entry = res.entries[i];
+        if (entry.reference || !entry.count) {
+          continue;
+        }
+        Entry asWritten = plain;
+        if (byName) {
+          asWritten.name = entry.name;
+        }
+        if (!entry.EqualExceptCount(asWritten)) {
+          continue;
+        }
+        Entry item = entry;
+        item.count = 1;
+        item.reference = held.reference;
+        if (--entry.count == 0) {
+          res.entries.erase(res.entries.begin() + i);
+        }
+        res.entries.push_back(item);
+        kept = true;
+        break;
+      }
+    }
+  }
+  return res;
+}
+
+Inventory Inventory::ReferencesGone(const Inventory& before,
+                                   const Inventory& after)
+{
+  const auto kept = after.References();
+  Inventory res;
+  for (auto& entry : before.entries) {
+    if (entry.reference && entry.count &&
+        std::find(kept.begin(), kept.end(), *entry.reference) == kept.end()) {
+      res.entries.push_back(entry);
+    }
+  }
+  return res;
 }
 
 bool Inventory::HasItem(uint32_t baseId) const
@@ -324,9 +565,9 @@ bool Inventory::HasItem(uint32_t baseId) const
   return false;
 }
 
-uint32_t Inventory::GetItemCount(uint32_t baseId) const
+uint64_t Inventory::GetItemCount(uint32_t baseId) const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     if (entry.baseId == baseId) {
       sum += entry.count;
@@ -335,9 +576,9 @@ uint32_t Inventory::GetItemCount(uint32_t baseId) const
   return sum;
 }
 
-uint32_t Inventory::GetTotalItemCount() const
+uint64_t Inventory::GetTotalItemCount() const
 {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
   for (auto& entry : entries) {
     sum += entry.count;
   }
@@ -366,8 +607,37 @@ Inventory Inventory::FromJson(const simdjson::dom::element& element)
 
 Inventory Inventory::FromJson(const nlohmann::json& j)
 {
-  JsonInputArchive ar(j);
-  Inventory res;
-  res.Serialize(ar);
+  // The archive names the key and the value it refused; this says it was an
+  // inventory that could not be read (Thornswood #5819).
+  try {
+    JsonInputArchive ar(j);
+    Inventory res;
+    res.Serialize(ar);
+    return res;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(
+      fmt::format("Inventory can't be read: {}", e.what()));
+  }
+}
+
+Inventory Inventory::FromGamemodeJson(const nlohmann::json& j)
+{
+  auto res = FromJson(j);
+  for (const auto& entry : res.entries) {
+    if (entry.baseId == 0 || entry.count == 0) {
+      throw std::runtime_error(fmt::format(
+        "Inventory entry {:#x} x {}: an entry must name an item and hold "
+        "from 1 to {} of it",
+        entry.baseId, entry.count, std::numeric_limits<uint32_t>::max()));
+    }
+    if (entry.reference) {
+      // Thornswood #8404: the gamemode is never shown one, see
+      // KeepReferences.
+      throw std::runtime_error(fmt::format(
+        "Inventory entry {:#x} names reference {:#x}: an item's reference is "
+        "the server's own",
+        entry.baseId, *entry.reference));
+    }
+  }
   return res;
 }

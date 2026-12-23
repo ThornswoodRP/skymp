@@ -2,6 +2,8 @@
 #include "JsonUtils.h"
 #include "archives/JsonInputArchive.h"
 #include "archives/JsonOutputArchive.h"
+#include <algorithm>
+#include <cctype>
 #include <spdlog/spdlog.h>
 
 namespace {
@@ -131,6 +133,25 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["droppedBy"] = changeForm.droppedBy;
   }
 
+  if (changeForm.owner.has_value()) {
+    res["owner"] = *changeForm.owner;
+  }
+
+  if (changeForm.destructionDamage > 0.f) {
+    res["destructionDamage"] = changeForm.destructionDamage;
+  }
+
+  // Written only when the server changed the lock (Thornswood #9062).
+  if (changeForm.isLocked.has_value()) {
+    res["isLocked"] = *changeForm.isLocked;
+  }
+  if (changeForm.lockLevel.has_value()) {
+    res["lockLevel"] = *changeForm.lockLevel;
+  }
+  if (changeForm.lockLatch) {
+    res["lockLatch"] = true;
+  }
+
   if (changeForm.factions.has_value()) {
     auto factionsJson = nlohmann::json::array();
     for (int i = 0; i < static_cast<int>(changeForm.factions.value().size());
@@ -142,6 +163,40 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
       factionsJson.push_back(obj);
     }
     res["factions"] = { { "entries", factionsJson } };
+  }
+
+  // THORNSWOOD (Thornswood #8377). Quest.h.
+  if (changeForm.quest.has_value()) {
+    const auto& quest = *changeForm.quest;
+    auto aliases = nlohmann::json::array();
+    for (const auto& [aliasId, filledBy] : quest.aliasFills) {
+      aliases.push_back(
+        { { "id", aliasId }, { "formDesc", filledBy.ToString() } });
+    }
+    res["quest"] = {
+      { "running", quest.running },
+      { "completed", quest.completed },
+      { "currentStage", quest.currentStage },
+      { "stagesDone", quest.stagesDone },
+      { "aliasFills", aliases }
+    };
+    // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+    if (quest.scripts.has_value()) {
+      res["quest"]["scripts"] = SavedScriptsToJson(*quest.scripts);
+    }
+    if (!quest.aliasScripts.empty()) {
+      auto aliasScripts = nlohmann::json::array();
+      for (const auto& [aliasId, saved] : quest.aliasScripts) {
+        aliasScripts.push_back(
+          { { "id", aliasId }, { "scripts", SavedScriptsToJson(saved) } });
+      }
+      res["quest"]["aliasScripts"] = aliasScripts;
+    }
+  }
+
+  // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+  if (changeForm.scripts.has_value()) {
+    res["scripts"] = SavedScriptsToJson(*changeForm.scripts);
   }
 
   return res;
@@ -195,6 +250,12 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer pickupExtra("pickupExtra");
   static const JsonPointer deleteDatetime("deleteDatetime");
   static const JsonPointer droppedBy("droppedBy");
+  static const JsonPointer owner("owner");
+  static const JsonPointer destructionDamage("destructionDamage");
+  static const JsonPointer isLocked("isLocked");
+  static const JsonPointer lockLevel("lockLevel");
+  static const JsonPointer lockLatch("lockLatch");
+  static const JsonPointer quest("quest");
 
   MpChangeForm res;
   ReadEx(element, recType, &res.recType);
@@ -447,6 +508,178 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
     ReadEx(element, droppedBy, &res.droppedBy);
   }
 
+  if (element.at_pointer(owner.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    uint32_t ownerId = 0;
+    ReadEx(element, owner, &ownerId);
+    res.owner = ownerId;
+  }
+
+  if (element.at_pointer(destructionDamage.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, destructionDamage, &res.destructionDamage);
+  }
+
+  if (element.at_pointer(isLocked.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    bool locked = false;
+    ReadEx(element, isLocked, &locked);
+    res.isLocked = locked;
+  }
+
+  if (element.at_pointer(lockLevel.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    int32_t level = 0;
+    ReadEx(element, lockLevel, &level);
+    res.lockLevel = level;
+  }
+
+  if (element.at_pointer(lockLatch.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, lockLatch, &res.lockLatch);
+  }
+
+  if (element.at_pointer(quest.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    static const JsonPointer running("running");
+    static const JsonPointer completed("completed");
+    static const JsonPointer currentStage("currentStage");
+    static const JsonPointer stagesDone("stagesDone");
+    static const JsonPointer aliasFills("aliasFills");
+    static const JsonPointer id("id");
+
+    simdjson::dom::element jQuest;
+    ReadEx(element, quest, &jQuest);
+    QuestState state;
+    ReadEx(jQuest, running, &state.running);
+    ReadEx(jQuest, completed, &state.completed);
+    ReadEx(jQuest, currentStage, &state.currentStage);
+
+    ReadVector(jQuest, stagesDone, &state.stagesDone);
+
+    std::vector<simdjson::dom::element> fills;
+    ReadVector(jQuest, aliasFills, &fills);
+    for (auto& jFill : fills) {
+      int32_t aliasId = 0;
+      ReadEx(jFill, id, &aliasId);
+      const char* filledBy = nullptr;
+      ReadEx(jFill, formDesc, &filledBy);
+      state.aliasFills.emplace_back(aliasId, FormDesc::FromString(filledBy));
+    }
+
+    // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+    static const JsonPointer scripts("scripts");
+    static const JsonPointer aliasScripts("aliasScripts");
+    if (jQuest.at_pointer(scripts.GetData()).error() ==
+        simdjson::error_code::SUCCESS) {
+      simdjson::dom::element jScripts;
+      ReadEx(jQuest, scripts, &jScripts);
+      state.scripts = SavedScriptsFromJson(jScripts);
+    }
+    if (jQuest.at_pointer(aliasScripts.GetData()).error() ==
+        simdjson::error_code::SUCCESS) {
+      std::vector<simdjson::dom::element> entries;
+      ReadVector(jQuest, aliasScripts, &entries);
+      for (auto& jEntry : entries) {
+        int32_t aliasId = 0;
+        ReadEx(jEntry, id, &aliasId);
+        simdjson::dom::element jScripts;
+        ReadEx(jEntry, scripts, &jScripts);
+        state.aliasScripts.emplace_back(aliasId,
+                                        SavedScriptsFromJson(jScripts));
+      }
+    }
+    res.quest = std::move(state);
+  }
+
+  // THORNSWOOD (Thornswood #8402). SavedScripts.h.
+  static const JsonPointer scripts("scripts");
+  if (element.at_pointer(scripts.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    simdjson::dom::element jScripts;
+    ReadEx(element, scripts, &jScripts);
+    res.scripts = SavedScriptsFromJson(jScripts);
+  }
+
+  return res;
+}
+
+const SavedScript* SavedScripts::Find(const std::string& name) const
+{
+  // Script names are told apart without case, as the game does.
+  auto same = [](const std::string& a, const std::string& b) {
+    return a.size() == b.size() &&
+      std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+             return std::tolower(static_cast<unsigned char>(x)) ==
+               std::tolower(static_cast<unsigned char>(y));
+           });
+  };
+  for (auto& script : scripts) {
+    if (same(script.name, name)) {
+      return &script;
+    }
+  }
+  return nullptr;
+}
+
+nlohmann::json SavedScriptsToJson(const SavedScripts& saved)
+{
+  auto list = nlohmann::json::array();
+  for (auto& script : saved.scripts) {
+    auto variables = nlohmann::json::array();
+    for (auto& [name, value] : script.variables) {
+      variables.push_back({ { "name", name }, { "value", value } });
+    }
+    list.push_back({ { "name", script.name },
+                     { "state", script.state },
+                     { "variables", variables } });
+  }
+  nlohmann::json res = { { "list", list } };
+  if (saved.updateDue) {
+    res["updateDue"] = saved.updateDue;
+  }
+  if (saved.updateInterval) {
+    res["updateInterval"] = saved.updateInterval;
+  }
+  return res;
+}
+
+SavedScripts SavedScriptsFromJson(const simdjson::dom::element& element)
+{
+  static const JsonPointer list("list");
+  static const JsonPointer updateDue("updateDue");
+  static const JsonPointer updateInterval("updateInterval");
+  static const JsonPointer name("name");
+  static const JsonPointer state("state");
+  static const JsonPointer variables("variables");
+  static const JsonPointer value("value");
+
+  SavedScripts res;
+  if (element.at_pointer(updateDue.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, updateDue, &res.updateDue);
+  }
+  if (element.at_pointer(updateInterval.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, updateInterval, &res.updateInterval);
+  }
+  std::vector<simdjson::dom::element> jScripts;
+  ReadVector(element, list, &jScripts);
+  for (auto& jScript : jScripts) {
+    SavedScript script;
+    ReadEx(jScript, name, &script.name);
+    ReadEx(jScript, state, &script.state);
+    std::vector<simdjson::dom::element> jVariables;
+    ReadVector(jScript, variables, &jVariables);
+    for (auto& jVariable : jVariables) {
+      std::string variableName, variableValue;
+      ReadEx(jVariable, name, &variableName);
+      ReadEx(jVariable, value, &variableValue);
+      script.variables.emplace_back(std::move(variableName),
+                                    std::move(variableValue));
+    }
+    res.scripts.push_back(std::move(script));
+  }
   return res;
 }
 

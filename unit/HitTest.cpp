@@ -246,6 +246,98 @@ TEST_CASE("checking weapon cooldown", "[Hit]")
   DoDisconnect(p, 0);
 }
 
+TEST_CASE("Each hand keeps its own swing clock (Thornswood #8647)", "[Hit]")
+{
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+
+  constexpr uint32_t kIronDagger = 0x1397e; // speed 1.3
+  constexpr uint32_t kIronSword = 0x12eb7;  // speed 1.0
+  Inventory::ExtraData wornLeft;
+  wornLeft.wornLeft = true;
+  ac.AddItem(kIronDagger, 2);
+  ac.AddItem(kIronSword, 1);
+
+  ActorValues full;
+  full.healthPercentage = 1.f;
+  full.magickaPercentage = 1.f;
+  full.staminaPercentage = 1.f;
+  ac.SetPercentages(full);
+
+  RawMessageData raw;
+  raw.userId = 0;
+  HitMessage hit;
+  hit.data.target = 0x14;
+  hit.data.aggressor = 0x14;
+
+  SECTION("A sword in the left hand is not paced by the dagger in the right")
+  {
+    Equipment eq;
+    eq.inv.entries.push_back(
+      Inventory::Entry(kIronDagger, 1, kExtraWornTrue));
+    eq.inv.entries.push_back(Inventory::Entry(kIronSword, 1, wornLeft));
+    ac.SetEquipment(eq);
+    // The dagger struck 300 ms ago, sooner than either weapon swings again.
+    ac.SetLastHitTime(0xff000000, std::chrono::steady_clock::now() - 300ms,
+                      1);
+
+    hit.data.source = kIronSword;
+    p.Messages().clear();
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 1);
+
+    // The left hand has just struck, so its next blow waits.
+    p.Messages().clear();
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 0);
+
+    // The dagger is still paced by its own last hit.
+    hit.data.source = kIronDagger;
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 0);
+  }
+
+  SECTION("Two daggers land a dual attack, and no third blow")
+  {
+    Equipment eq;
+    eq.inv.entries.push_back(
+      Inventory::Entry(kIronDagger, 1, kExtraWornTrue));
+    eq.inv.entries.push_back(Inventory::Entry(kIronDagger, 1, wornLeft));
+    ac.SetEquipment(eq);
+
+    hit.data.source = kIronDagger;
+    p.Messages().clear();
+    p.GetActionListener().OnHit(raw, hit);
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 2);
+    REQUIRE(ac.GetChangeForm().actorValues.healthPercentage == 0.5f);
+
+    p.Messages().clear();
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 0);
+  }
+
+  SECTION("One dagger keeps one clock")
+  {
+    Equipment eq;
+    eq.inv.entries.push_back(
+      Inventory::Entry(kIronDagger, 1, kExtraWornTrue));
+    ac.SetEquipment(eq);
+
+    hit.data.source = kIronDagger;
+    p.Messages().clear();
+    p.GetActionListener().OnHit(raw, hit);
+    p.GetActionListener().OnHit(raw, hit);
+    REQUIRE(p.Messages().size() == 1);
+  }
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
 TEST_CASE("An authoritative active list gates hits from stale equipped spells",
           "[authoritative-spells][espm]")
 {
@@ -288,4 +380,50 @@ TEST_CASE("An authoritative active list gates hits from stale equipped spells",
   p.DestroyActor(targetId);
   DoDisconnect(p, 0);
   REQUIRE((health < 1.f) == allowed);
+}
+
+TEST_CASE("A blow whose attack swings no hand holding its weapon is refused "
+          "(Thornswood #9063)",
+          "[Hit]")
+{
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+
+  constexpr uint32_t kHandIronDagger = 0x1397e;
+  ac.AddItem(kHandIronDagger, 1);
+  Equipment eq;
+  eq.inv.entries.push_back(
+    Inventory::Entry(kHandIronDagger, 1, kExtraWornTrue));
+  ac.SetEquipment(eq);
+
+  ActorValues full;
+  full.healthPercentage = 1.f;
+  full.magickaPercentage = 1.f;
+  full.staminaPercentage = 1.f;
+  ac.SetPercentages(full);
+
+  RawMessageData raw;
+  raw.userId = 0;
+  HitMessage hit;
+  hit.data.target = 0x14;
+  hit.data.aggressor = 0x14;
+  hit.data.source = kHandIronDagger;
+
+  // The dagger is in the right hand only: a left-hand swing with it is
+  // refused.
+  hit.data.attackEvent = "attackStartLeftHand";
+  p.Messages().clear();
+  p.GetActionListener().OnHit(raw, hit);
+  REQUIRE(p.Messages().size() == 0);
+
+  // The right hand's swing lands.
+  hit.data.attackEvent = "attackStart";
+  p.GetActionListener().OnHit(raw, hit);
+  REQUIRE(p.Messages().size() == 1);
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
 }

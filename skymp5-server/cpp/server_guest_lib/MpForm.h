@@ -74,9 +74,12 @@ public:
 protected:
   virtual void Init(WorldState* parent_, uint32_t formId_,
                     bool hasChangeForm); // See WorldState::AddForm
+  // eventActor (Thornswood #8192): the person the event happens for, when
+  // its arguments don't name one. See IPapyrusCompatibilityPolicy.
   virtual void SendPapyrusEvent(const char* eventName,
                                 const VarValue* arguments = nullptr,
-                                size_t argumentsCount = 0);
+                                size_t argumentsCount = 0,
+                                MpActor* eventActor = nullptr);
 
 private:
   using GameObjectPtr = std::shared_ptr<IGameObject>;

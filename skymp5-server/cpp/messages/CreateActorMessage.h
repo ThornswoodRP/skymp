@@ -92,7 +92,12 @@ struct CreateActorMessageAdditionalProps
       .Serialize("templateChain", templateChain)
       .Serialize("inventory", inventory)
       .Serialize("isDead", isDead)
-      .Serialize("droppedByMe", droppedByMe);
+      .Serialize("droppedByMe", droppedByMe)
+      .Serialize("destructionStage", destructionStage)
+      .Serialize("destructionDamage", destructionDamage)
+      .Serialize("isLocked", isLocked)
+      .Serialize("lockLatch", lockLatch)
+      .Serialize("lockLevel", lockLevel);
   }
 
   std::optional<bool> isOpen;
@@ -131,6 +136,29 @@ struct CreateActorMessageAdditionalProps
   // dropped this reference (MpObjectReference::GetDroppedBy), whose client
   // then owns it as the game's own drop would.
   std::optional<bool> droppedByMe;
+
+  // THORNSWOOD (Thornswood #8582). A damaged destructible reference's stage
+  // (as Papyrus numbers it) and the damage it has taken, which the client
+  // shows with the game's own destruction (MpObjectReference::DamageObject).
+  std::optional<uint32_t> destructionStage;
+  std::optional<float> destructionDamage;
+
+  // THORNSWOOD (Thornswood #9062). Whether the reference's lock is shut, as
+  // the server keeps it (MpObjectReference::IsLocked), for a reference that
+  // has a lock the server keeps. The client locks or opens its own copy to
+  // match. Absent for a reference with no lock.
+  std::optional<bool> isLocked;
+
+  // THORNSWOOD (Thornswood #9062). True on the half of a load door that
+  // opens from its side while the lock is shut (MpObjectReference::
+  // HasLockLatch), so the client sends that press to the server rather than
+  // running the lockpicking game. Absent otherwise.
+  std::optional<bool> lockLatch;
+
+  // THORNSWOOD (Thornswood #9672). The lock's level when a script on the
+  // server set it (MpObjectReference::SetLockLevel), which the client gives
+  // its own copy of the lock. Absent while the lock keeps the plugin's.
+  std::optional<int32_t> lockLevel;
 };
 
 struct CreateActorMessageMainProps

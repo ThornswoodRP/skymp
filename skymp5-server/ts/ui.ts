@@ -1,5 +1,4 @@
 const Koa = require("koa");
-const proxy = require("koa-proxy");
 const Router = require("koa-router");
 const auth = require("koa-basic-auth");
 import * as koaBody from "koa-body";
@@ -50,6 +49,35 @@ const rpcFromThisMachineOnly = (ctx: any, next: any) => {
   }
   return next();
 };
+
+// The headers that belong to one connection, not to the answer (RFC 9110,
+// section 7.6.1), so the proxy does not pass them on.
+const hopByHop = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer"]);
+
+// The UI dev server's proxy: each request goes on, with its method, its
+// headers, its query and its body as they came, to the address map gives for
+// its path, and the answer comes back with its status, headers and body.
+// Upstream used koa-proxy, which sends everything through the request
+// package: deprecated, with open advisories and no fixed release, and bundled
+// into the server with it (Thornswood #5015).
+const proxyTo = (map: (path: string) => string) => (ctx: any) =>
+  new Promise<void>((resolve, reject) => {
+    const target = new URL(map(ctx.path) + ctx.search);
+    const out = http.request(
+      target,
+      { method: ctx.method, headers: { ...ctx.headers, host: target.host } },
+      (res) => {
+        ctx.status = res.statusCode || 502;
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (value !== undefined && !hopByHop.has(name)) ctx.set(name, value as string | string[]);
+        }
+        ctx.body = res;
+        resolve();
+      }
+    );
+    out.on("error", reject);
+    ctx.req.pipe(out);
+  });
 
 const createApp = (getOriginPort: () => number) => {
   const app = new Koa();
@@ -148,15 +176,12 @@ export const main = (settings: Settings): void => {
         rpcGuard.post(rpcPath, rpcFromThisMachineOnly);
         appProxy.use(rpcGuard.routes());
         appProxy.use(
-          proxy({
-            host: `http://localhost:${devServerPort}`,
-            map: (path: string) => {
-              const resultPath = path.match(/^\/ui\/.*/)
-                ? `http://localhost:${devServerPort}` + path.substr(3)
-                : `http://localhost:${port}` + path;
-              console.log(`proxy ${path} => ${resultPath}`);
-              return resultPath;
-            },
+          proxyTo((path: string) => {
+            const resultPath = path.match(/^\/ui\/.*/)
+              ? `http://localhost:${devServerPort}` + path.substr(3)
+              : `http://localhost:${port}` + path;
+            console.log(`proxy ${path} => ${resultPath}`);
+            return resultPath;
           })
         );
         console.log(`Server resources folder is listening on ${uiPort}`);

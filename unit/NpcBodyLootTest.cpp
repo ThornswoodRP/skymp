@@ -1,3 +1,4 @@
+#include "AttackTimingsForTests.h"
 #include <chrono>
 #include "TestUtils.hpp"
 #include "ActionListener.h"
@@ -189,7 +190,8 @@ TEST_CASE("NPC equipment metadata does not change the inventory wire format",
   SLNet::BitStream expected, actual;
   BitStreamOutputArchive legacy(expected), current(actual);
   // The complete Entry layout without npcEquipment, including every optional
-  // field. made (Thornswood #1649) is on the wire; npcEquipment is not.
+  // field. made (Thornswood #1649) and owner (Thornswood #9080, the stolen
+  // mark) are on the wire; npcEquipment is not.
   legacy.Serialize("baseId", entry.baseId).Serialize("count", entry.count);
   legacy.Serialize("health", entry.health)
     .Serialize("enchantmentId", entry.enchantmentId)
@@ -200,7 +202,8 @@ TEST_CASE("NPC equipment metadata does not change the inventory wire format",
     .Serialize("poisonId", entry.poisonId).Serialize("poisonCount", entry.poisonCount)
     .Serialize("worn", entry.worn_).Serialize("wornLeft", entry.wornLeft)
     .Serialize("made", entry.made)
-    .Serialize("madeEnchantment", entry.madeEnchantment);
+    .Serialize("madeEnchantment", entry.madeEnchantment)
+    .Serialize("owner", entry.owner);
   entry.Serialize(current);
   REQUIRE(actual.GetNumberOfBitsUsed() == expected.GetNumberOfBitsUsed());
   REQUIRE(std::memcmp(actual.GetData(), expected.GetData(),
@@ -250,7 +253,12 @@ TEST_CASE("An NPC can fight with inherited gear after an attempted loot transfer
   REQUIRE(f.Human().GetInventory().IsEmpty());
   REQUIRE(f.Npc().GetEquipment() == gear);
   f.Npc().DrawServerWeapon(std::chrono::steady_clock::now() - std::chrono::seconds(10));
+  // Thornswood #8986: the blow lands at its attack's hit frame.
+  TestTimerClock clock(f.p.worldState);
+  TimeAttacksOf(f.Npc());
   REQUIRE(f.p.GetActionListener().ServerNpcAttack(kLootNpc, kLooter));
+  clock.Advance(std::chrono::milliseconds(600));
+  f.p.worldState.attackTimings.Replace(nlohmann::json::object());
   REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
 }
 

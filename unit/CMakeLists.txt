@@ -40,6 +40,10 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS unit)
   # THORNSWOOD: compiled in batches (Thornswood #7247, cmake/thornswood_unity_build.cmake says why)
   thornswood_unity_build(TARGETS unit)
+  # THORNSWOOD (Thornswood #9081): its relay's socket headers have to come
+  # before anything that includes windows.h, so it is not batched.
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/NetworkingPingTest.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
   list(APPEND VCPKG_DEPENDENT unit)
 
   if(SKYRIM_SE)
@@ -74,6 +78,31 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS camera-fov-test)
   add_test(NAME camera_fov COMMAND camera-fov-test)
 
+  # The Esc menu's portrait (Thornswood #9329): the camera that puts the
+  # character in the page's hole, and the picture kept of them there.
+  add_executable(portrait-frame-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_frame_test.cpp")
+  target_include_directories(portrait-frame-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS portrait-frame-test)
+  add_test(NAME portrait_frame COMMAND portrait-frame-test)
+
+  add_executable(portrait-picture-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_picture_test.cpp")
+  target_include_directories(portrait-picture-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/tilted/ui")
+  apply_default_settings(TARGETS portrait-picture-test)
+  add_test(NAME portrait_picture COMMAND portrait-picture-test)
+
+  # The whole days sp.setCalendarDaysPassed gives the game's Calendar
+  # (Thornswood #4661).
+  add_executable(calendar-days-test "${CMAKE_SOURCE_DIR}/misc/tests/calendar_days_test.cpp")
+  target_include_directories(calendar-days-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS calendar-days-test)
+  add_test(NAME calendar_days COMMAND calendar-days-test)
+
+  # The server's game clock, the clients' calendar (Thornswood #8449).
+  add_executable(game-clock-test "${CMAKE_SOURCE_DIR}/misc/tests/game_clock_test.cpp")
+  target_include_directories(game-clock-test PRIVATE "${CMAKE_SOURCE_DIR}/skymp5-server/cpp/server_guest_lib")
+  apply_default_settings(TARGETS game-clock-test)
+  add_test(NAME game_clock COMMAND game-clock-test)
+
   # Which plugins SkyrimPlatform preloads in SKSE's preload phase (Thornswood
   # #7524), on the real file system.
   add_executable(preload-list-test "${CMAKE_SOURCE_DIR}/misc/tests/preload_list_test.cpp")
@@ -86,6 +115,74 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(interaction-load-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS interaction-load-patch-test)
   add_test(NAME interaction_load_patch COMMAND interaction-load-patch-test)
+
+  # Clearing an actor's animation sets cancels its queued furniture load
+  # (Thornswood #8722), run on the game's own bytes.
+  add_executable(furniture-load-clear-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/furniture_load_clear_patch_test.cpp")
+  target_include_directories(furniture-load-clear-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS furniture-load-clear-patch-test)
+  add_test(NAME furniture_load_clear_patch COMMAND furniture-load-clear-patch-test)
+
+  # A door the server answers starts no fade of its own (Thornswood #8996),
+  # run on the game's own bytes.
+  add_executable(door-fade-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/door_fade_patch_test.cpp")
+  target_include_directories(door-fade-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS door-fade-patch-test)
+  add_test(NAME door_fade_patch COMMAND door-fade-patch-test)
+
+  # The draw group trace's bookkeeping (Thornswood #8967).
+  add_executable(draw-group-count-test "${CMAKE_SOURCE_DIR}/misc/tests/draw_group_count_test.cpp")
+  target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS draw-group-count-test)
+  add_test(NAME draw_group_count COMMAND draw-group-count-test)
+
+  # The snow and rain pass runs only when snow or rain can fall (Thornswood
+  # #8967), checked against the game's own sky test.
+  add_executable(precipitation-occlusion-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/precipitation_occlusion_patch_test.cpp")
+  target_include_directories(precipitation-occlusion-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS precipitation-occlusion-patch-test)
+  add_test(NAME precipitation_occlusion_patch COMMAND precipitation-occlusion-patch-test)
+
+  # Only a person's character offers Pickpocket (Thornswood #8331), run on
+  # the game's own bytes.
+  add_executable(pickpocket-prompt-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/pickpocket_prompt_patch_test.cpp")
+  target_include_directories(pickpocket-prompt-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS pickpocket-prompt-patch-test)
+  add_test(NAME pickpocket_prompt_patch COMMAND pickpocket-prompt-patch-test)
+
+  # A person's character never starts Skyrim's own combat (Thornswood
+  # #8574), run as the patched entry's machine code.
+  add_executable(person-combat-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/person_combat_patch_test.cpp")
+  target_include_directories(person-combat-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS person-combat-patch-test)
+  add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
+
+  # An NPC says each hello once while somebody stands near them (Thornswood
+  # #9537).
+  add_executable(greeting-lines-test "${CMAKE_SOURCE_DIR}/misc/tests/greeting_lines_test.cpp")
+  target_include_directories(greeting-lines-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS greeting-lines-test)
+  add_test(NAME greeting_lines COMMAND greeting-lines-test)
+
+  # Only a change of the person's own pack reaches the scripts as
+  # containerChanged (Thornswood #9069, upstream skymp issue 1314).
+  add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")
+  target_include_directories(person-container-changes-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS person-container-changes-test)
+  add_test(NAME person_container_changes COMMAND person-container-changes-test)
+
+  # A SpeedMult change moves the actor at once (Thornswood #4663), run on the
+  # game's own handler bytes.
+  add_executable(speed-mult-handler-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/speed_mult_handler_patch_test.cpp")
+  target_include_directories(speed-mult-handler-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS speed-mult-handler-patch-test)
+  add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
+
+  # A body out of sight makes no footstep (Thornswood #9533).
+  add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
+  target_include_directories(footfalls-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS footfalls-test)
+  add_test(NAME footfalls COMMAND footfalls-test)
 
   # The private ledger writer has no game-data dependency. Exercise the
   # actual platform file/rename barriers rather than a mocked acknowledgement.
@@ -101,6 +198,51 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS whole-file-write-test)
   add_test(NAME whole_file_write COMMAND whole-file-write-test "${CMAKE_BINARY_DIR}/whole-file-write-tests")
 
+  # sp.readFileInBackground's reads (Thornswood #8344), on the real file
+  # system: asked on one thread, read on another, each handed back once.
+  add_executable(background-file-reads-test "${CMAKE_SOURCE_DIR}/misc/tests/background_file_reads_test.cpp")
+  target_include_directories(background-file-reads-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  find_package(Threads REQUIRED)
+  target_link_libraries(background-file-reads-test PRIVATE Threads::Threads)
+  apply_default_settings(TARGETS background-file-reads-test)
+  add_test(NAME background_file_reads COMMAND background-file-reads-test "${CMAKE_BINARY_DIR}/background-file-reads-tests")
+  set_tests_properties(background_file_reads PROPERTIES TIMEOUT 60)
+
+  # SkyrimPlatform's HttpClient against a real server on this machine
+  # (Thornswood #9073): every request calls back once, with the reason when no
+  # answer came, and options.timeout ends a request in time. Not on MSVC:
+  # napi.h's inline error helpers name node's own functions, which only a
+  # link that drops unused sections leaves out. Built when the packages the
+  # client uses are there; the configure line says when they are not.
+  if(NOT MSVC)
+    find_package(httplib CONFIG QUIET)
+    find_package(OpenSSL QUIET)
+    find_package(unofficial-node-addon-api QUIET)
+    find_path(BS_THREAD_POOL_INCLUDE_DIR "BS_thread_pool.hpp")
+    if(httplib_FOUND AND OPENSSL_FOUND AND unofficial-node-addon-api_FOUND AND BS_THREAD_POOL_INCLUDE_DIR)
+      add_executable(http-client-test
+        "${CMAKE_SOURCE_DIR}/misc/tests/http_client_test.cpp"
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib/HttpClient.cpp")
+      target_include_directories(http-client-test PRIVATE
+        "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib"
+        "${CMAKE_SOURCE_DIR}/viet/include"
+        "${BS_THREAD_POOL_INCLUDE_DIR}")
+      find_package(Threads REQUIRED)
+      target_link_libraries(http-client-test PRIVATE httplib::httplib
+        OpenSSL::SSL OpenSSL::Crypto
+        unofficial::node-addon-api::node-addon-api Threads::Threads)
+      target_compile_definitions(http-client-test PRIVATE NAPI_DISABLE_CPP_EXCEPTIONS)
+      target_compile_features(http-client-test PRIVATE cxx_std_20)
+      target_compile_options(http-client-test PRIVATE -ffunction-sections -fdata-sections)
+      target_link_options(http-client-test PRIVATE -Wl,--gc-sections)
+      apply_default_settings(TARGETS http-client-test)
+      add_test(NAME http_client COMMAND http-client-test)
+      set_tests_properties(http_client PROPERTIES TIMEOUT 60)
+    else()
+      message(STATUS "http-client-test not built: httplib ${httplib_FOUND}, OpenSSL ${OPENSSL_FOUND}, node-addon-api ${unofficial-node-addon-api_FOUND}, thread pool ${BS_THREAD_POOL_INCLUDE_DIR}")
+    endif()
+  endif()
+
   # scam_native.node has Windows report a native crash of the server
   # (Thornswood #1267): two real crashes with LocalDumps armed, before and
   # after CrashReporting::Allow.
@@ -111,7 +253,63 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   endif()
   apply_default_settings(TARGETS crash-reporting-test)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
-  set_tests_properties(crash_reporting PROPERTIES TIMEOUT 120)
+  # The test looks for up to this many seconds after its crash for the
+  # report Windows Error Reporting keeps of it (Thornswood #8428), so its time
+  # limit is that window and a minute for the rest, which runs in under a
+  # second.
+  set(CRASH_REPORT_WINDOW_SECONDS 10)
+  target_compile_definitions(crash-reporting-test PRIVATE
+    CRASH_REPORT_WINDOW_SECONDS=${CRASH_REPORT_WINDOW_SECONDS})
+  math(EXPR CRASH_REPORTING_TIMEOUT "${CRASH_REPORT_WINDOW_SECONDS} + 60")
+  set_tests_properties(crash_reporting PROPERTIES TIMEOUT ${CRASH_REPORTING_TIMEOUT})
+
+  # Hook scripts on the game thread (Thornswood #9057): the same files the
+  # game's SkyrimPlatform is built from, with QuickJS, many threads at once.
+  find_package(qjs CONFIG REQUIRED)
+  set(hook_dir "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+  add_executable(hook-scripts-test
+    "${CMAKE_SOURCE_DIR}/misc/tests/hook_scripts_test.cpp"
+    "${hook_dir}/HookCore.cpp"
+    "${hook_dir}/QuickJSHookEngine.cpp"
+    "${hook_dir}/HooksStorage.cpp"
+    "${hook_dir}/HookFilter.cpp"
+    "${hook_dir}/HookPattern.cpp"
+  )
+  # The folder above the sources, not the sources' own: there ConsoleApi.h
+  # would stand in for the SDK's consoleapi.h that Windows.h reads (Windows
+  # file names ignore case), and it pulls in Node's headers.
+  target_include_directories(hook-scripts-test PRIVATE "${hook_dir}/..")
+  find_package(Threads REQUIRED)
+  target_link_libraries(hook-scripts-test PRIVATE qjs Threads::Threads)
+  apply_default_settings(TARGETS hook-scripts-test)
+  add_test(NAME hook_scripts COMMAND hook-scripts-test)
+  set_tests_properties(hook_scripts PROPERTIES TIMEOUT 120)
+
+  # The game server's goodbye runs once as the game's process ends, however it
+  # ends itself (Thornswood #8957), on Windows itself: each case is this test
+  # run again as a child that installs the real ExitProcess and
+  # TerminateProcess hooks and ends itself one way.
+  if(WIN32)
+    find_library(PROCESS_END_MHOOK_LIBRARY_DEBUG mhook)
+    string(REPLACE "/debug/lib/" "/lib/" PROCESS_END_MHOOK_LIBRARY_RELEASE ${PROCESS_END_MHOOK_LIBRARY_DEBUG})
+    find_path(PROCESS_END_MHOOK_INCLUDE_DIR NAMES mhook.h PATH_SUFFIXES mhook-lib REQUIRED)
+    add_executable(process-end-hook-test
+      "${CMAKE_SOURCE_DIR}/misc/tests/process_end_hook_test.cpp"
+      "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform/ProcessEndHook.cpp")
+    # mhook's header alone, copied into a folder of the test's own where
+    # <mhook-lib/mhook.h> finds it. The first build put the whole vcpkg include
+    # folder on this test's path (job 151281663221) and failed in napi.h,
+    # whose node_api.h is on the platform's own targets' path and not this
+    # one's. None of the other tests here names a vcpkg folder.
+    set(PROCESS_END_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/process-end-hook-include")
+    file(COPY "${PROCESS_END_MHOOK_INCLUDE_DIR}/mhook.h" DESTINATION "${PROCESS_END_INCLUDE}/mhook-lib")
+    target_include_directories(process-end-hook-test PRIVATE "${PROCESS_END_INCLUDE}")
+    target_link_libraries(process-end-hook-test PRIVATE
+      "$<IF:$<CONFIG:Debug>,${PROCESS_END_MHOOK_LIBRARY_DEBUG},${PROCESS_END_MHOOK_LIBRARY_RELEASE}>")
+    apply_default_settings(TARGETS process-end-hook-test)
+    add_test(NAME process_end_hook COMMAND process-end-hook-test "${CMAKE_BINARY_DIR}/process-end-hook-tests")
+    set_tests_properties(process_end_hook PROPERTIES TIMEOUT 240)
+  endif()
 
   # This contract runner must not use unit/main.cpp, which loads game plugins.
   add_executable(save-capability-test "${CMAKE_SOURCE_DIR}/misc/tests/save_capability_test.cpp")

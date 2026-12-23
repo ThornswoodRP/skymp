@@ -29,7 +29,9 @@ public:
     std::vector<Effect> effects;
   };
 
-  Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;
+  // THORNSWOOD PATCH (Thornswood #8378). Not noexcept: a bad effect list
+  // throws, and a throw out of a noexcept function ended the server.
+  Data GetData(CompressedFieldsCache& compressedFieldsCache) const;
 };
 
 }

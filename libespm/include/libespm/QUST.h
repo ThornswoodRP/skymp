@@ -1,4 +1,5 @@
 #pragma once
+#include "CTDA.h"
 #include "RecordHeader.h"
 #include "ScriptData.h"
 
@@ -81,8 +82,11 @@ public:
       };
 
       LogFlags logFlags;
-      // skip vector<CTDA>
-      const char* journalEntry;
+      // THORNSWOOD (Thornswood #8376). The entry's conditions. Setting the
+      // stage runs the fragment of every log entry whose conditions hold,
+      // in the record's order; an entry with none always holds.
+      std::vector<ConditionRecord> conditions;
+      const char* journalEntry = nullptr;
       // skip SCHR
     };
 
@@ -129,7 +133,9 @@ public:
       StoresText = 0x100,
       AllowReserved = 0x200,
       Protected = 0x400,
-      NoFillType = 0x800,
+      // THORNSWOOD (Thornswood #8375). Bit 11 is "Forced By Aliases" (an
+      // alias filled only by another alias's ALFI), not a missing fill type.
+      ForcedByAliases = 0x800,
       AllowDestroyed = 0x1000,
       Closest = 0x2000,
       UsesStoredText = 0x4000,
@@ -149,12 +155,29 @@ public:
 
     uint32_t aliasID;
     uint32_t locationID;
+    // THORNSWOOD (Thornswood #8191). Set for an alias that ALLS starts: its
+    // id is locationID, and it holds a location, not a reference.
+    bool isLocationAlias = false;
     const char* aliasName;
     AliasFlags flags;
     uint32_t forcedIntoAlias;
     uint32_t aliasCreatedObject;
     uint32_t createAt;
     Level createLevel;
+    // THORNSWOOD (Thornswood #8375). An alias id can be 0, so each field
+    // that names one says whether the record has it. ALCA is the alias the
+    // object is created at (or in, when createIn) and a create flag.
+    bool hasForcedIntoAlias = false;
+    bool hasCreateAt = false;
+    int16_t createAtAlias = -1;
+    bool createIn = false;
+    bool hasExternalAlias = false;
+    bool hasReferenceAliasLocation = false;
+    bool hasNearAlias = false;
+    // The alias's own conditions (Match Conditions), in record order, with
+    // their string parameters (Thornswood #8376: one condition type for a
+    // quest's aliases and its log entries).
+    std::vector<ConditionRecord> conditions;
     uint32_t externalAliasReference;
     uint32_t externalAlias;
     uint32_t referenceAliasLocation;
@@ -168,7 +191,6 @@ public:
     uint32_t nearAlias;
     uint32_t nearType;
     uint32_t aliasUniqueActor;
-    // skip vector<CTDA>
     uint32_t keywordsCount;
     std::vector<uint32_t> keywords;
     uint32_t containersCount;
@@ -190,7 +212,7 @@ public:
     const char* editorId = "";
     ScriptData scriptData;
     const char* questName = "";
-    const QuestData* questData;
+    const QuestData* questData = nullptr;
     const char* eventName = "";
     uint32_t displayGlobals = 0;
     const char* objectWindowFilter = "";
@@ -200,6 +222,32 @@ public:
     int32_t nextAliasId = 0;
     std::vector<Alias> aliases;
   };
+
+  // THORNSWOOD (Thornswood #8191). What a quest's VMAD holds after its own
+  // scripts: the stage fragments (the function of the quest's fragment
+  // script a stage runs when it is set) and each alias's own scripts.
+  struct StageFragment
+  {
+    uint16_t stage = 0;
+    int32_t logIndex = 0;
+    std::string scriptName;
+    std::string fragmentName;
+  };
+
+  struct AliasScripts
+  {
+    int16_t aliasId = -1;
+    ScriptData scriptData;
+  };
+
+  struct Fragments
+  {
+    std::vector<StageFragment> stages;
+    std::vector<AliasScripts> aliases;
+  };
+
+  Fragments GetFragments(
+    CompressedFieldsCache& compressedFieldsCache) const noexcept;
 
   std::vector<Alias> GetQuestAliases(
     CompressedFieldsCache& compressedFieldsCache) const noexcept;

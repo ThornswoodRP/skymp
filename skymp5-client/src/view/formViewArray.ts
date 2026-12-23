@@ -37,17 +37,42 @@ export class FormViewArray {
     this.formViews.length = newSize;
   }
 
-  updateAll(model: WorldModel, showMe: boolean, isCloneView: boolean) {
+  /*
+    THORNSWOOD (Thornswood #8987). peopleHidden is true while this game's
+    RaceSex Menu is open (WorldView.updateWorld): every other person is not
+    drawn, and is drawn again on the first frame after it shuts. Each new
+    character stands on the creation hall's one marker, so somebody else
+    being made at the same moment stood in the race menu's camera, their
+    hair filling the screen over the race list (13 Dec Main playtest). A
+    person is a form with an appearance; NPCs and objects stay, so an NPC
+    this game hosts is not dropped by a face change in the world.
+  */
+  updateAll(model: WorldModel, showMe: boolean, isCloneView: boolean, peopleHidden: boolean = false) {
     const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
     gamemodeUpdateService.setFormViewArray(this);
 
     const forms = model.forms;
     const n = forms.length;
+    const now = Date.now();
     for (let i = 0; i < n; ++i) {
       const form = forms[i];
 
       if (!form || (model.playerCharacterFormIdx === i && !showMe)) {
         this.destroyForm(i);
+        continue;
+      }
+
+      if (peopleHidden && model.playerCharacterFormIdx !== i && form.appearance) {
+        this.destroyForm(i);
+        continue;
+      }
+
+      // THORNSWOOD (Thornswood #6254). A view with nothing to do this frame
+      // is left alone (FormView.wants). Every view was updated every frame,
+      // changed or not.
+      const view = this.formViews[i];
+      if (view && view.getRemoteRefrId() === form.refrId && !view.wants(form, now)) {
+        view.drawEachFrame(form);
         continue;
       }
 
@@ -99,6 +124,15 @@ export class FormViewArray {
       return formView && formView.getLocalRefrId() === clientsideRefrId;
     });
     return formView ? formView.getRemoteRefrId() : 0;
+  }
+
+  // THORNSWOOD (Thornswood #8993). Whether the reference drawn here with
+  // this id is another person's character.
+  isPersonCopy(clientsideRefrId: number): boolean {
+    const formView = this.formViews.find((formView?: FormView) => {
+      return formView && formView.getLocalRefrId() === clientsideRefrId;
+    });
+    return formView ? formView.isPersonCopy() : false;
   }
 
   getLocalRefrId(remoteRefrId: number): number {

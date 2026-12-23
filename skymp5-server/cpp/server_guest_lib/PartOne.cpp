@@ -2,12 +2,15 @@
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include "CreateActorMessage.h"
 #include "CustomPacketMessage.h"
 #include "DestroyActorMessage.h"
+#include "GameClockMessage.h"
 #include "HostStopMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "UpdateGameModeDataMessage.h"
@@ -20,8 +23,8 @@
 #include "PacketParser.h"
 
 PartOneSendTargetWrapper::PartOneSendTargetWrapper(
-  Networking::ISendTarget& underlyingSendTarget_)
-  : underlyingSendTarget(underlyingSendTarget_)
+  Networking::ISendTarget& underlyingSendTarget_, std::function<bool(Networking::UserId)> blocked_)
+  : underlyingSendTarget(underlyingSendTarget_), blocked(std::move(blocked_))
 {
 }
 
@@ -29,6 +32,7 @@ void PartOneSendTargetWrapper::Send(Networking::UserId targetUserId,
                                     Networking::PacketData data, size_t length,
                                     bool reliable)
 {
+  if (blocked && blocked(targetUserId)) return;
   return underlyingSendTarget.Send(targetUserId, data, length, reliable);
 }
 
@@ -42,6 +46,20 @@ void PartOneSendTargetWrapper::Send(Networking::UserId targetUserId,
   Send(targetUserId,
        reinterpret_cast<Networking::PacketData>(stream.GetData()),
        stream.GetNumberOfBytesUsed(), reliable);
+}
+
+void PartOneSendTargetWrapper::SendObservation(Networking::UserId targetUserId,
+                                    const IMessageBase& message, bool reliable)
+{
+  SLNet::BitStream stream;
+  PartOne::GetMessageSerializerInstance().Serialize(message, stream);
+  underlyingSendTarget.Send(targetUserId,
+    reinterpret_cast<Networking::PacketData>(stream.GetData()),stream.GetNumberOfBytesUsed(),reliable);
+}
+
+void PartOneSendTargetWrapper::CloseObservationConnection(Networking::UserId userId)
+{
+  if (auto* server = dynamic_cast<Networking::IServer*>(&underlyingSendTarget)) server->CloseConnection(userId);
 }
 
 class FakeSendTarget : public Networking::ISendTarget
@@ -97,6 +115,23 @@ struct PartOne::Impl
   bool enableGamemodeDataUpdatesBroadcast = false;
 
   PartOne::OnActorStreamIn onActorStreamIn;
+
+  std::unique_ptr<MoveRelayBatch> moveRelays;
+  struct Observation
+  {
+    uint32_t owner = 0, target = 0;
+    uint64_t ownerRuntime = 0, targetRuntime = 0;
+    std::string session;
+    uint32_t frame = 0;
+    std::chrono::steady_clock::time_point expires, nextFrame;
+    FormDesc ownerWorld;
+    NiPoint3 ownerPos;
+    bool detached = false;
+    bool closing = false;
+    bool restoring = false;
+  };
+  std::map<Networking::UserId, Observation> observations;
+  uint64_t observationSerial = 0;
 };
 
 PartOne::PartOne(Networking::ISendTarget* sendTarget)
@@ -126,7 +161,8 @@ void PartOne::SetSendTarget(Networking::ISendTarget* sendTarget)
     sendTarget ? sendTarget : &pImpl->fakeSendTarget;
 
   pImpl->sendTarget.reset(
-    new PartOneSendTargetWrapper(*underlyingSendTargetToSet));
+    new PartOneSendTargetWrapper(*underlyingSendTargetToSet,
+      [this](Networking::UserId userId){return IsDetachedObserving(userId);}));
 }
 
 void PartOne::SetDamageFormula(std::unique_ptr<IDamageFormula> dmgFormula)
@@ -149,7 +185,9 @@ void PartOne::Tick()
   worldState.EnsureTickAllowed();
   TickPacketHistoryPlaybacks();
   TickDeferredMessages();
+  mounts.Tick(*this);
   worldState.Tick();
+  TickObservations();
 }
 
 uint32_t PartOne::CreateActor(uint32_t formId, const NiPoint3& pos,
@@ -174,9 +212,36 @@ uint32_t PartOne::CreateActor(uint32_t formId, const NiPoint3& pos,
   return formId;
 }
 
+// ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+size_t PartOne::ForgetSavedValuesOf(const std::string& propertyName)
+{
+  size_t n = 0;
+  for (auto& [profileId, actorIds] : worldState.actorIdByProfileId) {
+    for (auto actorId : actorIds) {
+      auto& form = worldState.LookupFormById(actorId);
+      auto actor = dynamic_cast<MpActor*>(form.get());
+      if (actor && actor->ForgetSavedPropertyValue(propertyName)) {
+        ++n;
+      }
+    }
+  }
+  if (n > 0) {
+    pImpl->logger->info("{} is a session property, so the copy of it saved "
+                        "on {} characters was taken out (Thornswood #8157)",
+                        propertyName, n);
+  }
+  return n;
+}
+
 void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
 {
   serverState.EnsureUserExists(userId);
+  if (auto it=pImpl->observations.find(userId); it!=pImpl->observations.end() && it->second.detached) {
+    EndObservation(userId);
+    pImpl->sendTarget->CloseObservationConnection(userId);
+    return;
+  }
+  EndObservation(userId);
 
   if (actorFormId > 0) {
     auto& actor = worldState.GetFormAt<MpActor>(actorFormId);
@@ -194,8 +259,14 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     // Revoke the outgoing human and its hosted NPCs before any callback from
     // the incoming actor can observe the previous session's authority.
     if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
       outgoing->HandOffHostedActors();
       outgoing->InvalidateRuntimeIdentity();
+      // THORNSWOOD PATCH (Thornswood #8157). Their session on that actor
+      // ends here, and its session properties with it.
+      if (outgoing != &actor) {
+        outgoing->ForgetSessionProperties();
+      }
     }
 
     // Clear actor's hoster if any.
@@ -238,6 +309,13 @@ void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
     actor.SetLastAnimEvent(std::nullopt);
 
   } else {
+    // THORNSWOOD PATCH (Thornswood #8157). As above: no actor, no session.
+    if (auto outgoing = serverState.ActorByUser(userId)) {
+      mounts.Release(*this, outgoing->GetFormId());
+      outgoing->SetAnimationVariableBool(
+        AnimationVariableBool::kVariable_IsSprinting, false);
+      outgoing->ForgetSessionProperties();
+    }
     serverState.actorsMap.Erase(userId);
   }
 }
@@ -307,6 +385,238 @@ void PartOne::SendCustomPacket(Networking::UserId userId,
   CustomPacketMessage message;
   message.contentJsonDump = jContent;
   pImpl->sendTarget->Send(userId, message, true);
+}
+
+namespace {
+constexpr auto kObservationLease = std::chrono::seconds(3);
+constexpr auto kObservationFrame = std::chrono::milliseconds(250);
+constexpr size_t kObservationActors = 48;
+constexpr size_t kObservationSessions = 8;
+
+bool PublicForObservation(const MpActor& actor)
+{
+  if (!actor.ShouldPublishToOtherClients() || actor.IsDisabled()) return false;
+  // Honor existing visual concealment even when its lease is stale; a false
+  // negative is safer than sending a concealed staff character in a frame.
+  const auto& raw=actor.GetDynamicFields().GetValueDump("thornswoodStaffVisible");
+  if(raw.empty()||raw=="null")return true;
+  const auto value=nlohmann::json::parse(raw,nullptr,false);
+  return value.is_object() && value.contains("invisible") && value["invisible"].is_boolean() && !value["invisible"].get<bool>();
+}
+
+bool CanObserve(const MpActor* owner, const MpActor* target, bool detached)
+{
+  return owner && target && owner != target && owner->GetProfileId() > 0 &&
+    target->GetProfileId() > 0 && !owner->IsDead() && !target->IsDead() &&
+    !owner->IsDisabled() && PublicForObservation(*target) &&
+    (detached || (owner->GetCellOrWorld() == target->GetCellOrWorld() &&
+    std::find(target->GetActorListeners().begin(), target->GetActorListeners().end(), owner) != target->GetActorListeners().end()));
+}
+}
+
+bool PartOne::BeginObservation(Networking::UserId userId, uint32_t targetActor, bool detached)
+{
+  if(targetActor<0xff000000u)return false;
+  if (!serverState.IsConnected(userId) || pImpl->observations.count(userId) ||
+      pImpl->observations.size() >= kObservationSessions) return false;
+  auto* owner = serverState.ActorByUser(userId);
+  auto targetRef = worldState.LookupFormById(targetActor);
+  auto* target = targetRef ? targetRef->AsActor() : nullptr;
+  if (!CanObserve(owner,target,detached) || !serverState.IsConnected(serverState.UserByActor(target))) return false;
+  const auto now = std::chrono::steady_clock::now();
+  const auto session = std::to_string(++pImpl->observationSerial);
+  pImpl->observations.emplace(userId, Impl::Observation{owner->GetFormId(),targetActor,
+    owner->GetRuntimeIdentity(),target->GetRuntimeIdentity(),session,0,now+kObservationLease,now,
+    owner->GetCellOrWorld(),owner->GetPos(),detached,false,false});
+  try {
+    SendObservationPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationStart"},
+      {"session",session},{"target",targetActor},{"detached",detached}},true);
+  } catch (const std::exception& error) {
+    pImpl->observations.erase(userId);
+    spdlog::warn("Observation start delivery failed for session {}: {}",userId,error.what());
+    return false;
+  }
+  return true;
+}
+
+bool PartOne::RenewObservation(Networking::UserId userId, uint32_t targetActor)
+{
+  auto it = pImpl->observations.find(userId);
+  if (it == pImpl->observations.end() || it->second.closing || it->second.target != targetActor) return false;
+  auto& row = it->second;
+  if (!serverState.IsConnected(userId) || std::chrono::steady_clock::now() >= row.expires) return false;
+  auto* owner = serverState.ActorByUser(userId);
+  auto targetRef = worldState.LookupFormById(targetActor);
+  auto* target = targetRef ? targetRef->AsActor() : nullptr;
+  if (!CanObserve(owner,target,row.detached) || owner->GetFormId()!=row.owner ||
+      owner->GetRuntimeIdentity()!=row.ownerRuntime || target->GetRuntimeIdentity()!=row.targetRuntime ||
+      !serverState.IsConnected(serverState.UserByActor(target)) || owner->GetCellOrWorld()!=row.ownerWorld || owner->GetPos()!=row.ownerPos) return false;
+  row.expires=std::chrono::steady_clock::now()+kObservationLease;
+  return true;
+}
+
+bool PartOne::EndObservation(Networking::UserId userId)
+{
+  auto it = pImpl->observations.find(userId);
+  if (it == pImpl->observations.end()) return false;
+  const auto session = it->second.session;
+  const bool detached = it->second.detached;
+  if (it->second.closing) return false;
+  if (detached && serverState.IsConnected(userId) && serverState.disconnectingUserId!=userId) {
+    // Keep the old connection fenced until it is destroyed. A renderer that
+    // lost its closing response can still reconnect without exposing gameplay.
+    it->second.closing = true;
+    it->second.expires = std::chrono::steady_clock::now()+std::chrono::seconds(45);
+  } else {
+    pImpl->observations.erase(it);
+  }
+  if (serverState.IsConnected(userId) && serverState.disconnectingUserId!=userId) {
+    try { SendObservationPacket(userId,nlohmann::json{{"customPacketType","thornswoodObservationEnd"},{"session",session},{"detached",detached}},true); }
+    catch(const std::exception& error) { spdlog::warn("Observation end delivery failed for session {}: {}",userId,error.what()); }
+  }
+  return true;
+}
+
+bool PartOne::IsObserving(Networking::UserId userId) const
+{
+  return pImpl->observations.count(userId) != 0;
+}
+
+bool PartOne::IsDetachedObserving(Networking::UserId userId) const
+{
+  auto it = pImpl->observations.find(userId);
+  return it != pImpl->observations.end() && it->second.detached && !it->second.restoring;
+}
+
+void PartOne::SendObservationPacket(Networking::UserId userId,const nlohmann::json& packet,bool reliable)
+{
+  CustomPacketMessage frame;
+  frame.contentJsonDump=packet.dump();
+  pImpl->sendTarget->SendObservation(userId,frame,reliable);
+}
+
+bool PartOne::CloseObservationFromClient(Networking::UserId userId, std::string_view session)
+{
+  auto it = pImpl->observations.find(userId);
+  if (it == pImpl->observations.end() || it->second.session != session) return false;
+  return EndObservation(userId);
+}
+
+bool PartOne::RestoreObservationFromClient(Networking::UserId userId, std::string_view session)
+{
+  auto it=pImpl->observations.find(userId);
+  if(it==pImpl->observations.end() || !it->second.detached || !it->second.closing || it->second.restoring || it->second.session!=session) return false;
+  auto& row=it->second;
+  auto* owner=serverState.ActorByUser(userId);
+  if(!owner || owner->GetFormId()!=row.owner || owner->GetRuntimeIdentity()!=row.ownerRuntime) return false;
+  row.restoring=true;
+  row.expires=std::chrono::steady_clock::now()+std::chrono::seconds(150);
+  // Reliable barrier. The original connection and subscriptions remain the
+  // same. Replay their current public views and the owner's full private view.
+  SendObservationPacket(userId,{{"customPacketType","thornswoodObservationRestore"},{"session",row.session}},true);
+  GameClockMessage clock;
+  clock.unixMs=static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  clock.rate=worldState.gameClock.Get().rate;
+  GetSendTarget().Send(userId,clock,true);
+  if(!pImpl->updateGamemodeDataMsg.empty())GetSendTarget().Send(userId,
+      reinterpret_cast<Networking::PacketData>(pImpl->updateGamemodeDataMsg.data()),
+      pImpl->updateGamemodeDataMsg.size(),true);
+  const auto emitters=owner->GetEmitters();
+  pImpl->onSubscribe(pImpl->sendTarget.get(),owner,owner);
+  for(auto* emitter:emitters)if(emitter!=owner)pImpl->onSubscribe(pImpl->sendTarget.get(),emitter,owner);
+  return true;
+}
+
+bool PartOne::FinishObservationRestore(Networking::UserId userId, std::string_view session)
+{
+  auto it=pImpl->observations.find(userId);
+  if(it==pImpl->observations.end() || !it->second.detached || !it->second.restoring || it->second.session!=session) return false;
+  auto* owner=serverState.ActorByUser(userId);
+  if(!owner || owner->GetFormId()!=it->second.owner || owner->GetRuntimeIdentity()!=it->second.ownerRuntime) return false;
+  pImpl->observations.erase(it);
+  SendObservationPacket(userId,{{"customPacketType","thornswoodObservationRestored"},{"session",session}},true);
+  return true;
+}
+
+void PartOne::TickObservations()
+{
+  const auto now = std::chrono::steady_clock::now();
+  std::vector<Networking::UserId> ended, timedOut;
+  for (auto& [userId,row] : pImpl->observations) {
+    try {
+    if (row.closing) {if(now>=row.expires)timedOut.push_back(userId);continue;}
+    if (!serverState.IsConnected(userId) || now>=row.expires) {ended.push_back(userId);continue;}
+    auto* owner=serverState.ActorByUser(userId);
+    auto targetRef=worldState.LookupFormById(row.target);
+    auto* target=targetRef?targetRef->AsActor():nullptr;
+    if (!CanObserve(owner,target,row.detached) || owner->GetFormId()!=row.owner || owner->GetRuntimeIdentity()!=row.ownerRuntime ||
+        target->GetRuntimeIdentity()!=row.targetRuntime || !serverState.IsConnected(serverState.UserByActor(target)) ||
+        owner->GetCellOrWorld()!=row.ownerWorld || owner->GetPos()!=row.ownerPos) {
+      ended.push_back(userId);continue;
+    }
+    if(now<row.nextFrame)continue;
+    row.nextFrame=now+kObservationFrame;
+    const auto& pos=target->GetPos();
+    auto cell=target->GetCellOrWorld().ToFormId(worldState.espmFiles);
+    if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z)||std::abs(pos.x)>1e7||std::abs(pos.y)>1e7){ended.push_back(userId);continue;}
+    const auto grid = worldState.GetGrids().find(cell);
+    if(grid==worldState.GetGrids().end()){ended.push_back(userId);continue;}
+    const auto& nearby=grid->second.grid->GetNeighboursByPosition(static_cast<int16_t>(pos.x/4096),static_cast<int16_t>(pos.y/4096));
+    const auto makeActor=[&](MpActor& actor){
+      const auto& p=actor.GetPos();const auto& r=actor.GetAngle();
+      nlohmann::json result={{"id",actor.GetFormId()},{"baseId",actor.GetBaseId()},{"pos",{p.x,p.y,p.z}},{"rot",{r.x,r.y,r.z}},{"dead",actor.IsDead()}};
+      if (row.detached) {
+        if (auto face=actor.GetAppearance()) {
+          auto appearance=nlohmann::json::parse(face->ToJson());
+          // Appearance is visual, but use a neutral anonymous name.
+          appearance["name"]="Stranger";
+          result["appearance"]=std::move(appearance);
+        }
+        auto outfit=nlohmann::json::array();
+        for (const auto& worn:actor.GetEquipment().inv.entries) {
+          if(worn.GetWorn()!=Inventory::Worn::None && worn.baseId>0 && worn.baseId<0xff000000u && outfit.size()<32)
+            outfit.push_back({{"baseId",worn.baseId},{"count",1},{"worn",worn.GetWorn()==Inventory::Worn::Right},{"wornLeft",worn.GetWorn()==Inventory::Worn::Left}});
+        }
+        result["outfit"]=std::move(outfit);
+        if(const auto animation=actor.GetLastAnimEvent();animation&&animation->animEventName.size()<=100)
+          result["animation"]={{"animEventName",animation->animEventName},{"numChanges",animation->numChanges}};
+      }
+      return result;
+    };
+    nlohmann::json actors=nlohmann::json::array();actors.push_back(makeActor(*target));
+    std::vector<MpActor*> candidates;
+    for(auto* ref:nearby){
+      auto* actor=ref->AsActor();
+      if(actor&&actor!=owner&&actor!=target&&PublicForObservation(*actor)&&
+         (row.detached || std::find(actor->GetActorListeners().begin(),actor->GetActorListeners().end(),owner)!=actor->GetActorListeners().end())){
+        const auto& at=actor->GetPos();
+        if(std::isfinite(at.x)&&std::isfinite(at.y)&&std::isfinite(at.z))candidates.push_back(actor);
+      }
+    }
+    const auto dist=[&](MpActor* a){const auto& p=a->GetPos();return std::hypot(p.x-pos.x,p.y-pos.y);};
+    std::sort(candidates.begin(),candidates.end(),[&](MpActor* a,MpActor* b){const auto x=dist(a),y=dist(b);return x==y?a->GetFormId()<b->GetFormId():x<y;});
+    for(auto* actor:candidates){if(actors.size()>=kObservationActors)break;actors.push_back(makeActor(*actor));}
+    // Only public poses, no private properties, inventories, equipment names,
+    // host assignments or Papyrus callbacks; the receiver doesn't join a grid.
+    nlohmann::json content={{"customPacketType","thornswoodObservationFrame"},{"session",row.session},{"sequence",++row.frame},{"target",row.target},{"world",cell},{"actors",actors}};
+    // Reliable delivery is reserved for start/end. These are independent
+    // frames; dropping one avoids accumulating a remote feed for a slow link.
+    if (content.dump().size()>32768) {
+      // Keep the target and as many of the nearest public actors as fit.
+      while(actors.size()>1 && content.dump().size()>32768){actors.erase(actors.end()-1);content["actors"]=actors;}
+      if(content.dump().size()>32768){ended.push_back(userId);continue;}
+    }
+    SendObservationPacket(userId,content,false);
+    } catch (const std::exception& error) {
+      spdlog::warn("Observation feed ended for session {}: {}",userId,error.what());
+      ended.push_back(userId);
+    }
+  }
+  for(auto id:ended)EndObservation(id);
+  for(auto id:timedOut) {
+    try {if(serverState.IsConnected(id))pImpl->sendTarget->CloseObservationConnection(id);}
+    catch(const std::exception& error){spdlog::warn("Observation timeout close failed for {}: {}",id,error.what());}
+  }
 }
 
 std::string PartOne::GetActorName(uint32_t actorFormId)
@@ -399,6 +709,11 @@ void PartOne::AttachSaveStorage(
     }
   });
 
+  // Every active sailing has a durable ticket. The simulation recreates
+  // its vessel when passengers return after a restart. Retire the saved
+  // transient decks before accepting connections, including empty voyages.
+  worldState.CleanupFerryDecks("");
+
   auto end = std::chrono::steady_clock::now();
   auto duration =
     std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
@@ -454,6 +769,12 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
 {
   auto this_ = reinterpret_cast<PartOne*>(partOneInstance);
 
+  // Moves queued in this pump go out before somebody joins or leaves
+  // (Thornswood #9058). A message is sorted by its type in PacketParser.
+  if (packetType != Networking::PacketType::Message) {
+    this_->GetMoveRelays().Flush();
+  }
+
   constexpr size_t kMaxSafeGuid = 1024;
 
   switch (packetType) {
@@ -477,13 +798,19 @@ void PartOne::HandlePacket(void* partOneInstance, Networking::UserId userId,
           // TODO: apply dependency inversion here: connection handling code
           // should not depend on animation system
           this_->animationSystem.ClearInfo(actor);
+          // THORNSWOOD PATCH (Thornswood #8157). After every OnDisconnect
+          // listener, so the gamemode's disconnect event still reads them.
+          actor->ForgetSessionProperties();
         }
         this_->serverState.Disconnect(userId);
         this_->serverState.disconnectingUserId = Networking::InvalidUserId;
       });
 
       this_->serverState.disconnectingUserId = userId;
+      this_->EndObservation(userId);
+      this_->pImpl->observations.erase(userId);
       if (auto actor = this_->serverState.ActorByUser(userId)) {
+        this_->mounts.Release(*this_, actor->GetFormId());
         actor->HandOffHostedActors();
         actor->InvalidateRuntimeIdentity();
       }
@@ -513,8 +840,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  return pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
+  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
     aggressor.GetNpcDamageMultiplier();
+  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
 }
 
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
@@ -523,8 +851,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  return pImpl->damageFormula->CalculateDamage(aggressor, target,
+  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target,
                                                spellCastData) * aggressor.GetNpcDamageMultiplier();
+  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
 }
 
 void PartOne::NotifyGamemodeApiStateChanged(
@@ -761,6 +1090,11 @@ FormCallbacks PartOne::CreateFormCallbacks()
   return { subscribe, unsubscribe, sendToUser, sendToUserDeferred, getUserId };
 }
 
+MoveRelayBatch& PartOne::GetMoveRelays()
+{
+  return *pImpl->moveRelays;
+}
+
 ActionListener& PartOne::GetActionListener()
 {
   InitActionListener();
@@ -782,6 +1116,7 @@ void PartOne::Init()
 {
   pImpl.reset(new Impl);
   pImpl->logger.reset(new spdlog::logger{ "empty logger" });
+  pImpl->moveRelays = std::make_unique<MoveRelayBatch>(*this);
 
   pImpl->onSubscribe = [this](PartOneSendTargetWrapper* sendTarget,
                               MpObjectReference* emitter,
@@ -812,6 +1147,42 @@ void PartOne::Init()
       return;
     }
 
+    auto& listenerInfo = serverState.userInfo[listenerUserId];
+
+    // THORNSWOOD PATCH (Thornswood #6253). A plugin reference nothing has
+    // changed is not sent.
+    //
+    // Upstream sent a CreateActor for every reference the server holds in
+    // the 3 by 3 cells around a person, whether or not it differed from what
+    // the person's own plugins had already put there: 316 at Whiterun's gate
+    // and up to 655 in Solitude, read from the five masters (Alduinak RP
+    // counted 569 on entering a city on the same code). For a plugin
+    // reference that is not an actor or a door the client makes no view
+    // (remoteServer.ts, skipFormViewCreation); it applied the message's
+    // flags, which for an unchanged reference are the plugin's own, and
+    // blocked presses on it (ObjectReferenceEx.dealWithRef). The client now
+    // does that blocking itself for every placed reference the server holds
+    // as each cell loads (ObjectReferenceEx.dealWithPlacedRefs), so the
+    // message carries nothing it lacks.
+    //
+    // A reference anything has written since it was loaded, or that loaded
+    // with a saved change form, is sent as before: its message is how a
+    // person arriving learns of the change. One that changes while the person
+    // is near reaches them as an UpdateProperty, as it always did, because
+    // the subscription itself is kept. A door is sent as before: the client
+    // makes a view of every door (formView.ts) and needs the message for it.
+    // So is one somebody hosts.
+    if (!emitterAsActor && emitter->IsAsThePluginsPlaceIt() &&
+        emitter->GetBaseType() != "DOOR") {
+      auto hoster = worldState.hosters.find(emitter->GetFormId());
+      if (hoster == worldState.hosters.end() || hoster->second == 0) {
+        if (listenerInfo) {
+          ++listenerInfo->placedAsPluginsNotSent;
+        }
+        return;
+      }
+    }
+
     CreateActorMessage message;
 
     std::string jAnimation;
@@ -840,8 +1211,11 @@ void PartOne::Init()
     }
     message.refrId = longFormId;
 
+    // Thornswood #9920: a copy of a person is drawn from the face it was
+    // given, as a person is, and a client told a base draws the base's.
     if (emitter->GetBaseId() != 0x00000000 &&
-        emitter->GetBaseId() != 0x00000007) {
+        emitter->GetBaseId() != 0x00000007 &&
+        !(emitterAsActor && emitterAsActor->GetCopiedPerson())) {
       message.baseId = emitter->GetBaseId();
     }
 
@@ -891,6 +1265,22 @@ void PartOne::Init()
                      message.customPropsJsonDumps.end(), isFilteredOut),
       message.customPropsJsonDumps.end());
 
+    if (emitterAsActor && emitterAsActor->IsServerControlled()) {
+      // Use the extensible property list so the binary layout stays compatible.
+      message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
+    }
+    if (isMe) {
+      if (const auto* robes = worldState.GetSpellcastingRobes()) {
+        auto forms = nlohmann::json::array();
+        for (const auto id : *robes) {
+          const auto desc = FormDesc::FromFormId(id, worldState.espmFiles);
+          forms.push_back({ desc.shortFormId, desc.file });
+        }
+        message.customPropsJsonDumps.push_back(
+          { "spellcastingRobes", forms.dump() });
+      }
+    }
+
     const bool hasUser = emitterAsActor &&
       serverState.UserByActor(emitterAsActor) != Networking::InvalidUserId;
     auto hosterIterator = worldState.hosters.find(emitter->GetFormId());
@@ -919,6 +1309,9 @@ void PartOne::Init()
     message.transform.worldOrCell = worldOrCell;
 
     sendTarget->Send(listenerUserId, message, true);
+    if (listenerInfo) {
+      ++listenerInfo->createsSent;
+    }
     if (emitterAsActor && emitterAsActor->IsServerControlled()) {
       sendTarget->Send(listenerUserId,
                        emitterAsActor->GetServerMovementMessage(), true);
@@ -940,20 +1333,63 @@ void PartOne::Init()
       return;
     }
 
+    // THORNSWOOD PATCH (Thornswood #6253). The client keeps no view of a
+    // plugin reference that is not an actor or a door (remoteServer.ts,
+    // skipFormViewCreation), so a DestroyActor for one names nothing it
+    // holds. Upstream sent one anyway, as many on leaving a city as there
+    // were creates on entering it, and each cost the client a pass over its
+    // views (onDestroyActorMessage) for an index it never had.
+    if (!emitterAsActor && emitter->IsEspmForm() &&
+        emitter->GetBaseType() != "DOOR") {
+      return;
+    }
+
     auto listenerUserId = serverState.UserByActor(listenerAsActor);
     if (listenerUserId != Networking::InvalidUserId &&
         listenerUserId != serverState.disconnectingUserId) {
       DestroyActorMessage message;
       message.idx = emitter->GetIdx();
+
+      uint64_t longFormId = emitter->GetFormId();
+      MpActor* emitterAsActor = emitter->AsActor();
+      if (emitterAsActor && longFormId < 0xff000000) {
+        longFormId += 0x100000000;
+      }
+      message.refrId = longFormId;
+
       sendTarget->Send(listenerUserId, message, true);
     }
   };
+}
+
+void PartOne::SetRealmClock(const GameClock::RealmClock::Settings& settings)
+{
+  worldState.gameClock.Set(settings);
+  GameClockMessage message;
+  message.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  message.rate = settings.rate;
+  for (size_t i = 0, n = serverState.maxConnectedId; i <= n; ++i) {
+    const auto user = static_cast<Networking::UserId>(i);
+    if (serverState.IsConnected(user)) {
+      GetSendTarget().Send(user, message, true);
+    }
+  }
 }
 
 void PartOne::AddUser(Networking::UserId userId, UserType type,
                       const std::string& guid)
 {
   serverState.Connect(userId, guid);
+
+  // THORNSWOOD PATCH (Thornswood #9083). The game's hour comes from the
+  // server's clock, not the person's PC clock: it is sent first, before
+  // anything that loads the world, and the game counts on from it by
+  // elapsed time only (timeService.ts in skymp5-client).
+  GameClockMessage clock;
+  clock.unixMs = static_cast<uint64_t>(worldState.gameClock.UnixMsNow());
+  clock.rate = worldState.gameClock.Get().rate;
+  GetSendTarget().Send(userId, clock, true);
+
   for (auto& listener : worldState.listeners)
     listener->OnConnect(userId);
 
@@ -1009,6 +1445,28 @@ void PartOne::HandleMessagePacket(Networking::UserId userId,
     return;
   }
 
+  // The authorized camera does not participate in gameplay. Only its own
+  // exact close receipt is processed until the server releases the lease.
+  if (IsObserving(userId)) {
+    // Malformed or overly large client packets cannot release the observer.
+    if (!length || length > 32768) return;
+    try {
+      auto decoded = GetMessageSerializerInstance().Deserialize(data, length);
+      if (decoded && decoded->msgType == MsgType::CustomPacket) {
+        auto* custom = static_cast<CustomPacketMessage*>(decoded->message.get());
+        auto packet = nlohmann::json::parse(custom->contentJsonDump, nullptr, false);
+        if (packet.is_object() && packet.contains("customPacketType") && packet["customPacketType"].is_string() &&
+            packet.contains("session") && packet["session"].is_string()) {
+          const auto type=packet["customPacketType"].get<std::string>();
+          const auto session=packet["session"].get<std::string>();
+          if(type=="thornswoodObservationClosed") CloseObservationFromClient(userId,session);
+          else if(type=="thornswoodObservationRestoreRequest") RestoreObservationFromClient(userId,session);
+          else if(type=="thornswoodObservationRestoreReady") FinishObservationRestore(userId,session);
+        }
+      }
+    } catch (const std::exception&) { /* the lease still owns this connection */ }
+    return;
+  }
   pImpl->packetParser->TransformPacketIntoAction(userId, data, length,
                                                  *pImpl->actionListener);
 }
@@ -1040,7 +1498,7 @@ void PartOne::TickPacketHistoryPlaybacks()
       if (packetHistory.buffer.size() < packet.offset + packet.length) {
         spdlog::error("Packet history buffer is corrupted");
       } else {
-        pImpl->packetParser->TransformPacketIntoAction(
+        if (!IsObserving(userId)) pImpl->packetParser->TransformPacketIntoAction(
           userId, &packetHistory.buffer[packet.offset], packet.length,
           *pImpl->actionListener);
       }

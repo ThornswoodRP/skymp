@@ -40,6 +40,7 @@ const RUNS = [
   { test: 'skymp5-server/tests/godMode.js', args: ['order', 'folder'] },
   { test: 'skymp5-server/tests/inventoryReceipt.js', args: ['order'] },
   { test: 'skymp5-server/tests/localizedNames.js', args: ['folder'] },
+  { test: 'skymp5-server/tests/manifestWhole.js', args: ['folder'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'all'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'disabled'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'interior'] },

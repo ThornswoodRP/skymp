@@ -26,6 +26,9 @@ public:
       std::make_shared<SweetHidePlayerNamesService>(partOne_);
   }
 
+  // Sends the moves queued in this network pump (Thornswood #9058).
+  void FlushMoveRelays();
+
   virtual void OnCustomPacket(const RawMessageData& rawMsgData,
                               const CustomPacketMessage& msg);
 
@@ -51,6 +54,26 @@ public:
 
   virtual void OnPlayerBowShot(const RawMessageData& rawMsgData,
                                const PlayerBowShotMessage& msg);
+
+  // THORNSWOOD (Thornswood #8993). The shooter's game says where its arrow
+  // came to rest; the server puts it there for everybody.
+  virtual void OnArrowLanded(const RawMessageData& rawMsgData,
+                             const ArrowLandedMessage& msg);
+
+  // THORNSWOOD (Thornswood #9062). A lock the server keeps shut opened in
+  // the person's game; the server opens it for everybody if they could have.
+  virtual void OnOpenLock(const RawMessageData& rawMsgData,
+                          const OpenLockMessage& msg);
+
+  // THORNSWOOD (Thornswood #9463). Lockpicks broke in the person's
+  // lockpicking game; the server takes them from its copy of the pack.
+  virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
+                               const BreakLockpickMessage& msg);
+
+  // THORNSWOOD (Thornswood #8991). A trap's moving part touched the person;
+  // the trap's scripts hear OnTrapHitStart, OnTrapHit or OnTrapHitStop.
+  virtual void OnTrapHit(const RawMessageData& rawMsgData,
+                         const TrapHitMessage& msg);
 
   virtual void OnFinishSpSnippet(const RawMessageData& rawMsgData,
                                  const FinishSpSnippetMessage& msg);
@@ -94,8 +117,15 @@ public:
 private:
   void OnSpellHit(MpActor* aggressor, MpObjectReference* targetRef,
                   const HitData& hitData);
+  // pacedByServer: a server NPC's blow, landed at its attack's hit frame
+  // (ServerNpcAttack), which the swing pacing a client's hit is held to
+  // does not apply to.
   void OnWeaponHit(MpActor* aggressor, MpObjectReference* targetRef,
-                   HitData hitData, bool isUnarmed);
+                   HitData hitData, bool isUnarmed, bool pacedByServer = false);
+  // Thornswood #8986. A server NPC's blow at its swing's hit frame.
+  void LandServerNpcBlow(uint32_t aggressorId, uint64_t aggressorRuntime,
+                         uint64_t swing, uint32_t targetId,
+                         uint64_t targetLife, const HitData& hit);
 
   void SendPapyrusOnHitEvent(MpActor* aggressor, MpObjectReference* target,
                              const HitData& hitData);

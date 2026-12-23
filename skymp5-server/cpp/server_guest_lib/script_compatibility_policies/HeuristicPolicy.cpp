@@ -19,6 +19,27 @@ void HeuristicPolicy::SetDefaultActor(int32_t stackId, MpActor* newActor)
   stackInfo[stackId].ac = newActor;
 }
 
+void HeuristicPolicy::SetRunningEffect(
+  int32_t stackId, std::weak_ptr<ActiveMagicEffectGameObject> effect)
+{
+  if (stackId < 0) {
+    throw std::runtime_error("Invalid stackId was passed to SetRunningEffect");
+  }
+  if (stackInfo.size() <= static_cast<size_t>(stackId)) {
+    stackInfo.resize(stackId + 1);
+  }
+  stackInfo[stackId].effect = std::move(effect);
+}
+
+std::shared_ptr<ActiveMagicEffectGameObject>
+HeuristicPolicy::FindRunningEffect(int32_t stackId) const
+{
+  if (stackId < 0 || static_cast<size_t>(stackId) >= stackInfo.size()) {
+    return nullptr;
+  }
+  return stackInfo[stackId].effect.lock();
+}
+
 MpActor* HeuristicPolicy::GetDefaultActor(const char* className,
                                           const char* funcName,
                                           int32_t stackId) const
@@ -41,6 +62,14 @@ MpActor* HeuristicPolicy::GetDefaultActor(const char* className,
   return actor;
 }
 
+MpActor* HeuristicPolicy::FindDefaultActor(int32_t stackId) const
+{
+  if (stackId < 0 || static_cast<size_t>(stackId) >= stackInfo.size()) {
+    return nullptr;
+  }
+  return stackInfo[stackId].ac;
+}
+
 WorldState* HeuristicPolicy::GetWorldState() const
 {
   return worldState;
@@ -50,7 +79,8 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
                                              const char* eventName,
                                              const VarValue* arguments,
                                              size_t argumentsCount,
-                                             int32_t stackId)
+                                             int32_t stackId,
+                                             MpActor* eventActor)
 {
   MpActor* actor = nullptr;
 
@@ -59,7 +89,7 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
   } else if (!Utils::stricmp(eventName, "OnObjectEquipped") ||
              !Utils::stricmp(eventName, "OnInit") ||
              !Utils::stricmp(eventName, "OnUpdate")) {
-    actor = form->AsActor();
+    actor = form ? form->AsActor() : nullptr;
   } else if ((!Utils::stricmp(eventName, "OnTriggerEnter") ||
               !Utils::stricmp(eventName, "OnTriggerLeave") ||
               !Utils::stricmp(eventName, "OnTrigger")) &&
@@ -69,8 +99,16 @@ void HeuristicPolicy::BeforeSendPapyrusEvent(MpForm* form,
     actor = GetFormPtr<MpActor>(arguments[0]);
   }
 
+  // THORNSWOOD (Thornswood #8192). An event whose own form and arguments
+  // name no actor happens for the person it was sent for: CritterSpawn's
+  // OnLoad asks Game.GetPlayer() for the person whose arrival loaded it.
+  if (!actor) {
+    actor = eventActor;
+  }
+
   if (stackInfo.size() <= stackId) {
     stackInfo.resize(stackId + 1);
   }
-  stackInfo[stackId] = { actor, eventName };
+  // A new event on this stack is no effect's until SetRunningEffect says so.
+  stackInfo[stackId] = { actor, eventName, {} };
 }

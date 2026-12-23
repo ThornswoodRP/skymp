@@ -1,5 +1,8 @@
 #pragma once
 #include "RecordHeader.h"
+#include <optional>
+#include <utility>
+#include <vector>
 
 #pragma pack(push, 1)
 
@@ -109,12 +112,35 @@ public:
     const LocationalData* loc = nullptr;
     const DoorTeleport* teleport = nullptr;
     const float* boundsDiv2 = nullptr;
+    // THORNSWOOD (Thornswood #9076). XPRM's shape, 1 (box) when absent.
+    uint32_t primitiveType = 1;
+    // THORNSWOOD (Thornswood #9077). XTRI, the collision layer (COLL BNAM)
+    // of the reference's primitive, when the record names one.
+    std::optional<uint32_t> collisionLayer;
     uint32_t count = 0;
     uint8_t isParentActivationOnly = 0;
     std::vector<ActivationParentInfo> activationParents;
+    // THORNSWOOD (Thornswood #8917). XESP: the reference this one is switched
+    // on and off with, or 0. Opposite: on when that one is off.
+    uint32_t enableParentId = 0;
+    bool enableParentOpposite = false;
+    // THORNSWOOD (Thornswood #8493). XEZN, the reference's own encounter
+    // zone, or 0: its cell's.
+    uint32_t encounterZoneId = 0;
     uint32_t linkedRefKeywordId = 0;
     uint32_t linkedRefId = 0;
     uint32_t ownerFaction = 0;
+    // THORNSWOOD (Thornswood #8376). XLCN, a persistent reference's own
+    // location, or 0: its editor location when it has one.
+    uint32_t persistentLocationId = 0;
+
+    // THORNSWOOD (Thornswood #8375). Every XLKR (keyword, reference) in
+    // record order: a reference can be linked under several keywords, and
+    // linkedRefKeywordId/linkedRefId above keep only the last.
+    std::vector<std::pair<uint32_t, uint32_t>> linkedRefs;
+
+    // XLRT: the location reference types (LCRT) the reference has.
+    std::vector<uint32_t> locationRefTypeIds;
 
     // FULL: in-game name of the map marker.
     lstring mapMarkerName = 0;
@@ -124,6 +150,19 @@ public:
 
     // TNAM: icon type for the map marker.
     MapMarkerType mapMarkerType = MapMarkerType::None;
+
+    // THORNSWOOD (Thornswood #9062). XLOC, the lock the plugin puts on the
+    // reference: present on every locked door and chest, and a reference
+    // with it starts locked. Measured over Skyrim.esm on 14 Dec 2026: 1,277
+    // references carry one, every one 20 bytes (level, three unused bytes,
+    // the key, flags), and none has a flag saying locked, so having the
+    // record is what makes it locked. The level is the game's: 1 Novice,
+    // 25 Apprentice, 50 Adept, 75 Expert, 100 Master, 255 Requires Key
+    // (278 locks say 0, which the game treats as the easiest). The key is a
+    // KEYM's form id as this plugin numbers it, or 0.
+    bool hasLock = false;
+    uint8_t lockLevel = 0;
+    uint32_t lockKeyId = 0;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

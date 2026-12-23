@@ -1,5 +1,5 @@
 import { Game, Utility, printConsole, createText, setTextSize } from "skyrimPlatform";
-import { getScreenResolution } from "../../view/formView";
+import { getScreenResolution } from "../../view/screenResolution";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { Mod } from "../messages_http/serverManifest";
 import { logTrace } from "../../logging";
@@ -7,6 +7,7 @@ import { SettingsService } from "./settingsService";
 import {
   ClientMods,
   evaluateLoadOrder,
+  isStorefrontPlugin,
   screenNoticeForEval,
 } from "./loadOrderCheck";
 
@@ -26,56 +27,48 @@ export class LoadOrderVerificationService extends ClientListener {
     this.verifyLoadOrder();
   }
 
-  private verifyLoadOrder() {
-    const settingsService = this.controller.lookupListener(SettingsService);
-
+  private async verifyLoadOrder() {
     this.resetText();
-    const clientMods = this.getClientMods();
-    this.printModOrder('Client load order:', clientMods.mods);
-    this.printModOrder('Client light plugins:', clientMods.light);
-    return settingsService.getServerMods()
-      .then((serverMods) => {
-        const result = evaluateLoadOrder(clientMods, serverMods);
+    try {
+      const settingsService = this.controller.lookupListener(SettingsService);
+      const clientMods = this.getClientMods();
+      this.printModOrder('Client load order:', clientMods.mods);
+      this.printModOrder('Client light plugins:', clientMods.light);
+      const serverMods = await settingsService.getServerMods();
+      const result = evaluateLoadOrder(clientMods, serverMods);
 
-        if (result.kind === 'unreachable' || serverMods === null) {
-          printConsole('Server mod list could not be fetched after retries.');
-          const notice = screenNoticeForEval({ kind: 'unreachable' }, false)!;
-          this.updateText(notice.text, notice.color, notice.clearDelay);
-          return;
-        }
-
-        this.printModOrder('Server load order:', serverMods.mods);
-        if (serverMods.light !== undefined) {
-          this.printModOrder('Server light plugins:', serverMods.light);
-        }
-
-        if (result.kind === 'tooFewClientMods') {
-          throw new Error(
-            `Missing some server mods. Server has ${result.serverCount} ${result.list} plugins, we have ${result.clientCount}`,
-          );
-        }
-        if (result.kind === 'tooManyClientMods') {
-          const notice = screenNoticeForEval(result, false)!;
-          this.updateText(notice.text, notice.color, notice.clearDelay);
-          return;
-        }
-        if (result.kind === 'mismatch') {
-          const server = result.list === 'light' ? serverMods.light! : serverMods.mods;
-          const client = result.list === 'light' ? clientMods.light : clientMods.mods;
-          for (const i of result.indices) {
-            printConsole(`${i}-th ${result.list} plugin (numbered from 0) does not match.`);
-            printConsole(`Server has ${JSON.stringify(server[i])}`);
-            printConsole(`We have ${JSON.stringify(client[i])}`);
-          }
-          throw new Error(`Load order check failed! ${result.list} plugin indices: ` + JSON.stringify(result.indices));
-        }
-      })
-      .catch((err) => {
-        printConsole(err);
-        const ignore = !!this.sp.settings['skymp5-client']['ignoreLoadOrderMismatch'];
-        const notice = screenNoticeForEval({ kind: 'mismatch', list: 'full', indices: [] }, ignore)!;
+      if (result.kind === 'unreachable' || serverMods === null) {
+        printConsole('Server mod list could not be fetched after retries.');
+        const notice = screenNoticeForEval({ kind: 'unreachable' }, false)!;
         this.updateText(notice.text, notice.color, notice.clearDelay);
-      });
+        return;
+      }
+
+      this.printModOrder('Server load order:', serverMods.mods);
+      if (serverMods.light !== undefined) {
+        this.printModOrder('Server light plugins:', serverMods.light);
+      }
+
+      if (result.kind === 'tooFewClientMods') {
+        printConsole(`Missing some server mods. Server has ${result.serverCount} ${result.list} plugins, we have ${result.clientCount}`);
+      }
+      if (result.kind === 'mismatch' || result.kind === 'unmeasured') {
+        const server = result.list === 'light' ? serverMods.light! : serverMods.mods;
+        const client = result.list === 'light' ? clientMods.light : clientMods.mods;
+        for (const i of result.indices) {
+          printConsole(`${i}-th ${result.list} plugin (numbered from 0) ${result.kind === 'mismatch' ? 'does not match' : 'could not be measured'}.`);
+          printConsole(`Server has ${JSON.stringify(server[i])}`);
+          printConsole(`We have ${JSON.stringify(client[i])}`);
+        }
+      }
+      const ignore = !!this.sp.settings['skymp5-client']?.['ignoreLoadOrderMismatch'];
+      const notice = screenNoticeForEval(result, ignore);
+      if (notice) this.updateText(notice.text, notice.color, notice.clearDelay);
+    } catch (err) {
+      printConsole(err);
+      const notice = screenNoticeForEval({ kind: 'unavailable' }, false)!;
+      this.updateText(notice.text, notice.color, notice.clearDelay);
+    }
   };
 
   private getState(): State {
@@ -116,7 +109,7 @@ export class LoadOrderVerificationService extends ClientListener {
     const result = [];
     for (let i = 0; i < getCount(); ++i) {
       const filename = getAt(i);
-      const { crc32, size } = this.getFileInfoSafe(filename);
+      const { crc32, size } = isStorefrontPlugin(filename) ? { crc32: 0, size: 0 } : this.getFileInfoSafe(filename);
       result.push({ filename, crc32, size });
     }
     return result;
@@ -142,14 +135,8 @@ export class LoadOrderVerificationService extends ClientListener {
     try {
       return this.sp.getFileInfo(filename);
     } catch (e) {
-      const message = (e as Record<string, unknown>).message;
-
-      if (typeof message === "string" && message.includes('is not a valid argument')) {
-        logTrace(this, `Failed to get file info for`, filename);
-        return { crc32: 0, size: 0 };
-      } else {
-        throw e;
-      }
+      logTrace(this, `Failed to get file info for`, filename, e);
+      return { crc32: 0, size: 0 };
     }
   }
 }

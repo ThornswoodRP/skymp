@@ -20,7 +20,7 @@ using StackID = int;
 struct FixedString { const char* value; const char* data() const { return value; } };
 namespace RE {
 enum class FormType { Armor, Light, Weapon, Ammo, ActorCharacter, Misc };
-enum class ExtraDataType { kHealth, kEnchantment, kCharge, kTextDisplayData, kSoul, kPoison };
+enum class ExtraDataType { kHealth, kEnchantment, kCharge, kTextDisplayData, kSoul, kPoison, kOwnership };
 enum class ITEM_REMOVE_REASON { kRemove };
 enum class SOUL_LEVEL { None };
 struct StaticFunctionTag {};
@@ -55,6 +55,8 @@ struct TESForm {
   template<class T> T* As() { return dynamic_cast<T*>(this); }
   template<class T = TESForm> static T* LookupByID(uint32_t id) { return dynamic_cast<T*>(forms[id]); }
 };
+// The stolen mark (Thornswood #9080): whose the item was.
+struct ExtraOwnership : BSExtraData { TESForm* owner; explicit ExtraOwnership(TESForm* who) : owner(who) {} };
 struct TESBoundObject : TESForm { using TESForm::TESForm; };
 struct TESObjectARMO : TESBoundObject {
   bool shield;
@@ -97,6 +99,9 @@ struct Queue {
 struct Requirements { Queue* gameThrQ = &queue; } g_nativeCallRequirements;
 namespace TESModPlatform {
 bool g_worn = false, g_wornLeft = false;
+uint32_t g_owner = 0;
+// The platform's OwnerFormOf: an owner of the load order is its own form.
+RE::TESForm* OwnerFormOf(uint32_t id) { return id ? RE::TESForm::LookupByID(id) : nullptr; }
 RE::ExtraDataList* CreateExtraDataList() { return new RE::ExtraDataList; }
 void AddItemEx(IVM*, StackID, RE::StaticFunctionTag*, RE::TESObjectREFR*, RE::TESForm*, int32_t, float, RE::EnchantmentItem*, int32_t, bool, float, FixedString, int32_t, RE::AlchemyItem*, int32_t);
 }
@@ -165,5 +170,19 @@ int main() {
   assert(!actor.bag.count(9) && !actor.worn.count(9));
   add(actor, hood, true); queue.flush();
   assert(actor.bag[9] == 1 && actor.worn.count(9)); // Adds after the load land.
-  std::cout << "PASS native worn clothing, exact extras, queue order, hands, ammunition, paused-call isolation and load epoch\n";
+  // The stolen mark (Thornswood #9080): an add after pushOwnerState carries
+  // the owner as ExtraOwnership, the push is spent by that one add, and
+  // arrows never carry one.
+  RE::TESForm keeper(0x1a67e, RE::FormType::Misc);
+  RE::TESObjectARMO ring(10), plainRing(11);
+  RE::TESBoundObject bolts(12, RE::FormType::Ammo);
+  TESModPlatform::g_owner = 0x1a67e; add(actor, ring, false); queue.flush();
+  assert(actor.bag[10] == 1 && actor.extras[10]);
+  auto mark = static_cast<RE::ExtraOwnership*>(actor.extras[10]->_extraData.value);
+  assert(mark && mark->owner == &keeper && !mark->next);
+  add(actor, plainRing, false); queue.flush();
+  assert(actor.bag[11] == 1 && !actor.extras[11]); // The push was spent.
+  TESModPlatform::g_owner = 0x1a67e; add(actor, bolts, false, false, "", 5); queue.flush();
+  assert(actor.bag[12] == 5 && !actor.extras[12]);
+  std::cout << "PASS native worn clothing, exact extras, queue order, hands, ammunition, paused-call isolation, load epoch and stolen marks\n";
 }

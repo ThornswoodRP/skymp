@@ -5,9 +5,23 @@
 
 using namespace std::chrono_literals;
 
+namespace {
+// The forms of the server that a script is on are all references, and the
+// update one waits for is kept with it (Thornswood #8402).
+class ScriptedForm : public MpObjectReference
+{
+public:
+  ScriptedForm()
+    : MpObjectReference(LocationalData(), FormCallbacks::DoNothing(), 0,
+                        "ACTI")
+  {
+  }
+};
+}
+
 TEST_CASE("RegisterForSingleUpdate", "[Papyrus][Form]")
 {
-  class CustomForm : public MpForm
+  class CustomForm : public ScriptedForm
   {
   public:
     void Update() override { counter++; }
@@ -48,11 +62,12 @@ TEST_CASE("RegisterForSingleUpdate", "[Papyrus][Form]")
 TEST_CASE("RegisterForSingleUpdate triggers Papyrus OnUpdate event",
           "[Papyrus][Form]")
 {
-  class CustomForm : public MpForm
+  class CustomForm : public ScriptedForm
   {
   public:
     void SendPapyrusEvent(const char* eventName, const VarValue* arguments,
-                          size_t argumentsCount)
+                          size_t argumentsCount,
+                          MpActor* eventActor = nullptr) override
     {
       if (!strcmp(eventName, "OnUpdate") && !argumentsCount)
         sent = true;
@@ -73,7 +88,7 @@ TEST_CASE("RegisterForSingleUpdate triggers Papyrus OnUpdate event",
 
 TEST_CASE("RegisterForSingleUpdate order", "[Papyrus][Form]")
 {
-  class OrderCountingForm : public MpForm
+  class OrderCountingForm : public ScriptedForm
   {
   public:
     void Update() override { Order().push_back(GetFormId()); }

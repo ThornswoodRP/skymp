@@ -3,8 +3,8 @@ import {
   ObjectReference,
   Debug,
   hooks,
+  hooksStorage,
   Actor,
-  printConsole,
   Utility,
   Game,
   storage,
@@ -29,9 +29,27 @@ export interface AnimationApplyState {
   useAnimOverrides: boolean;
 }
 
-const allowedIdles = new Array<[number, string]>();
-const refsWithDefaultAnimsDisabled = new Set<number>();
-const allowedAnims = new Set<string>();
+/*
+  THORNSWOOD PATCH (Thornswood #9057). The hook that decides which events the
+  game may play (setupHooks) is a hook script: it runs on the game thread that
+  sends the event, so the game no longer stops for this thread. It cannot see
+  this file's variables, so what it needs is kept in hooksStorage, under these
+  keys:
+    skymp.idleAllowed.<refrId>:<name>     idles from the network still to play
+    skymp.defaultAnimsDisabled.<refrId>   actors whose own attacks are blanked
+    skymp.attackAllowed.<refrId>:<name>   an attack from the network to play
+    skymp.staggersFromNetwork.<refrId>    staggers from the network to play
+  The hook script takes them with hooksStorage.take, which this thread's
+  adds cannot interleave with.
+*/
+const idleAllowedKey = (refrId: number, name: string) => "skymp.idleAllowed." + refrId + ":" + name;
+const defaultAnimsDisabledKey = (refrId: number) => "skymp.defaultAnimsDisabled." + refrId;
+const attackAllowedKey = (refrId: number, name: string) => "skymp.attackAllowed." + refrId + ":" + name;
+export const staggersFromNetworkKey = (refrId: number) => "skymp.staggersFromNetwork." + refrId;
+
+const addToCount = (key: string) => {
+  hooksStorage.add(key, 1);
+};
 
 /*
   THORNSWOOD PATCH (Thornswood #489). A stagger that came over the network is
@@ -48,30 +66,16 @@ const allowedAnims = new Set<string>();
   nobody else ever saw it.
 
   So applyAnimation counts each stagger it plays for an actor, and the hook
-  in deathService.ts lets one through for each, through
-  takeStaggerFromNetwork. Everything else it blanks as before.
+  in deathService.ts lets one through for each, taking one off the count
+  under staggersFromNetworkKey. Everything else it blanks as before.
 
   The count is taken by the hook, never cleared after the call: Skyrim
   Platform does not send the event inside Debug.sendAnimationEvent, it queues
   it for the game thread (CallNative.cpp, isSendAnimEvent, gameThrQ.AddTask)
   and the hook runs when the game sends it, after this returns. The attacks
-  in allowedAnims above work the same way, for the same reason.
+  allowed under skymp.attackAllowed work the same way, for the same reason.
 */
 export const StaggerEventName = "staggerStart";
-const staggersFromNetwork = new Map<number, number>();
-
-export const takeStaggerFromNetwork = (refrId: number): boolean => {
-  const n = staggersFromNetwork.get(refrId) ?? 0;
-  if (n <= 0) {
-    return false;
-  }
-  if (n === 1) {
-    staggersFromNetwork.delete(refrId);
-  } else {
-    staggersFromNetwork.set(refrId, n - 1);
-  }
-  return true;
-};
 
 const actorSitAnimsLowerCase = [
   'idlestoolenterplayer',
@@ -179,7 +183,7 @@ export const applyAnimation = (
   const animEventNameLowerCase = anim.animEventName.toLowerCase();
 
   if (isIdle(anim.animEventName)) {
-    allowedIdles.push([refr.getFormID(), anim.animEventName]);
+    addToCount(idleAllowedKey(refr.getFormID(), anim.animEventName));
   }
 
   const ac = Actor.from(refr);
@@ -211,16 +215,15 @@ export const applyAnimation = (
     return;
   }
 
-  if (refsWithDefaultAnimsDisabled.has(refr.getFormID())) {
+  if (hooksStorage.get(defaultAnimsDisabledKey(refr.getFormID())) === true) {
     if (animEventNameLowerCase.includes("attack")) {
-      allowedAnims.add(refr.getFormID() + ":" + anim.animEventName);
+      hooksStorage.set(attackAllowedKey(refr.getFormID(), anim.animEventName), true);
     }
   }
 
   // THORNSWOOD PATCH (Thornswood #489): see staggersFromNetwork above.
   if (anim.animEventName === StaggerEventName) {
-    const refrId = refr.getFormID();
-    staggersFromNetwork.set(refrId, (staggersFromNetwork.get(refrId) ?? 0) + 1);
+    addToCount(staggersFromNetworkKey(refr.getFormID()));
   }
 
   Debug.sendAnimationEvent(refr, anim.animEventName);
@@ -248,11 +251,7 @@ export const setDefaultAnimsDisabled = (
   refrId: number,
   disabled: boolean
 ): void => {
-  if (disabled) {
-    refsWithDefaultAnimsDisabled.add(refrId);
-  } else {
-    refsWithDefaultAnimsDisabled.delete(refrId);
-  }
+  hooksStorage.set(defaultAnimsDisabledKey(refrId), disabled ? true : undefined);
 };
 
 export class AnimationSource {
@@ -349,37 +348,41 @@ const ignoredAnims = new Set<string>([
   "TurnRight",
 ]);
 
-export const setupHooks = (): void => {
-  hooks.sendAnimationEvent.add({
-    enter: (ctx) => {
-      if (refsWithDefaultAnimsDisabled.has(ctx.selfId)) {
-        if (ctx.animEventName.toLowerCase().includes("attack")) {
-          const animKey = ctx.selfId + ":" + ctx.animEventName;
-          if (allowedAnims.has(animKey)) {
-            allowedAnims.delete(animKey);
-          } else {
-            printConsole("block anim " + ctx.animEventName);
-            return (ctx.animEventName = "");
-          }
-        }
-      }
-
-      // ShowRaceMenu forces this anim
-      if (ctx.animEventName === "OffsetBoundStandingPlayerInstant") {
-        return (ctx.animEventName = "");
-      }
-
-      // Disable idle animations for 0xff actors
-      if (ctx.selfId < 0xff000000) {
+// The keys above, as the hook script below reads them; isIdle as above.
+const gameThreadAnimsScript = `
+function isIdle(name) {
+  const lower = name.toLowerCase();
+  return lower === "motiondrivenidle" ||
+    (lower.startsWith("idle") && lower !== "idlestop" && lower !== "idleforcedefaultstate");
+}
+function enter(ctx) {
+  const id = ctx.selfId;
+  const name = ctx.animEventName;
+  if (hooksStorage.get("skymp.defaultAnimsDisabled." + id) === true) {
+    if (name.toLowerCase().includes("attack")) {
+      if (!hooksStorage.take("skymp.attackAllowed." + id + ":" + name)) {
+        ctx.animEventName = "";
         return;
       }
-      if (isIdle(ctx.animEventName)) {
-        const i = allowedIdles.findIndex((pair) => {
-          return pair[0] === ctx.selfId && pair[1] === ctx.animEventName;
-        });
-        i === -1 ? (ctx.animEventName = "") : allowedIdles.splice(i, 1);
-      }
-    },
-    leave: () => { },
-  });
+    }
+  }
+
+  // ShowRaceMenu forces this anim
+  if (name === "OffsetBoundStandingPlayerInstant") {
+    ctx.animEventName = "";
+    return;
+  }
+
+  // Disable idle animations for 0xff actors
+  if (id < 0xff000000) {
+    return;
+  }
+  if (isIdle(name) && !hooksStorage.take("skymp.idleAllowed." + id + ":" + name)) {
+    ctx.animEventName = "";
+  }
+}
+`;
+
+export const setupHooks = (): void => {
+  hooks.sendAnimationEvent.add(gameThreadAnimsScript);
 };

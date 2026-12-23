@@ -47,7 +47,14 @@ const getBsaNameByEspmName = (espmName: string): string | null => {
   return null;
 };
 
-export const generateManifest = (settings: Settings): void => {
+// Replaces the file at path with text, whole, or throws and leaves it as it
+// was: the addon's writeFileWhole (scampNative.ts), which index.ts passes.
+export type WriteWhole = (path: string, text: string) => void;
+
+export const generateManifest = (
+  settings: Pick<Settings, "dataDir" | "loadOrder">,
+  writeWhole: WriteWhole
+): void => {
   const manifest: Manifest = {
     mods: [],
     light: [],
@@ -106,6 +113,14 @@ export const generateManifest = (settings: Settings): void => {
     }
   });
 
+  // Written whole, never in place (Thornswood #4624). Other programs read
+  // this file from disk on their own while the server starts: the dev
+  // deploy's "What it is running" read and Check-Manifest.ps1 on the box.
+  // An in-place write empties the file first and then fills it, so a reader
+  // in that moment saw an empty or cut-short manifest, and a server stopped
+  // in it (the watchdog's restart, a full disk) left one behind for the next
+  // reader. writeWhole puts the new bytes in a file beside it and renames
+  // that over it: a reader gets the old manifest or the new one, whole.
   const manifestPath = path.join(settings.dataDir, "manifest.json");
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 4));
+  writeWhole(manifestPath, JSON.stringify(manifest, null, 4));
 };

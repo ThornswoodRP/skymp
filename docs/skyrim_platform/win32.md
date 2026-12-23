@@ -12,3 +12,8 @@ win32.loadUrl(url);
 import { win32 } from "skyrimPlatform";
 win32.exitProcess() // terminates the process gracefully
 ```
+
+```typescript
+import { win32 } from "skyrimPlatform";
+win32.flashWindow() // flashes the taskbar button until the game is in front; false when it already is
+```

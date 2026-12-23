@@ -22,6 +22,14 @@ interface MakePropertyOptions {
   // Body of functions that would be invoked on client every update.
   updateOwner: string; // For the PlayerCharacter
   updateNeighbor: string; // For each synchronized Actor/ObjectReference
+
+  // Thornswood: leave out for false. If true, the value is kept for the
+  // session of the person on the actor only: it is sent to games like any
+  // other property, is never saved, and is forgotten when that person
+  // disconnects or setUserActor moves them off the actor. For values built
+  // from what is live, such as what other people share with them right now.
+  // Needs isVisibleByOwner, and can be set on actors only.
+  isSession?: boolean;
 }
 
 interface Mp {
@@ -229,6 +237,14 @@ number): void` updates a server-controlled living, enabled NPC and streams the
 standard movement message. Coordinates must be finite, speed must be 0 to 300,
 and a single move cannot exceed 4096 units. The caller must supply navigation,
 activity and combat rules; acquiring authority alone supplies none of them.
+
+`mp.playNpcIdle(formId: number, animEventName: string): void` plays an
+animation event on a living, enabled, server-controlled NPC that stands still
+with its weapon away, in every game near it: an idle, or a furniture's enter
+and exit (for example `IdleChairFrontEnter` and `IdleChairFrontExit`). A game
+that loads the NPC later plays the last one at once. Stand the NPC at the
+furniture's seat before the enter, and play the exit before moving it. The
+name is 1 to 64 letters, digits or underscores.
 
 `mp.getNavmeshRecords(cellOrWorldId: number): number[]` returns winning,
 non-deleted NAVM identities belonging to that cell or world. Read each record's

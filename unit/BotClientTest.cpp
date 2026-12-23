@@ -1,10 +1,13 @@
 #include "BotClient.h"
+#include "MessageSerializerFactory.h"
 #include "Networking.h"
+#include "PacketBatch.h"
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <chrono>
 #include <functional>
 #include <prometheus/core.h>
+#include <slikenet/BitStream.h>
 #include <thread>
 
 /*
@@ -150,4 +153,65 @@ TEST_CASE("A bot client logs in and is sent its character over the network",
   auto& actor = rig.partOne->worldState.GetFormAt<MpActor>(0xff000ABC);
   REQUIRE(rig.Pump(
     bot, [&] { return actor.GetPos() == NiPoint3{ 1.f, -1.f, 1.f }; }));
+}
+
+TEST_CASE("A bot client reads each message of a packet batch as its own",
+          "[BotClient]")
+{
+  // Thornswood #9117: the server puts the moves one pump sends one person
+  // into one send. A bot, like the game, hands each on by itself, in order.
+  BotRig rig("pw");
+  BotClient bot("127.0.0.1", kBotTestPort, "pw", 4000);
+  // The bot hears it was accepted before the server has made it a user, so
+  // the send below waits for both.
+  REQUIRE(rig.Pump(bot, [&] {
+    return rig.Has(Networking::PacketType::ClientSideConnectionAccepted) &&
+      rig.partOne->IsConnected(0);
+  }));
+
+  auto serializer = MessageSerializerFactory::CreateMessageSerializer();
+  std::vector<std::vector<uint8_t>> parts;
+  for (int i = 0; i < 3; ++i) {
+    nlohmann::json j{ { "t", MsgType::CustomPacket },
+                      { "contentJsonDump",
+                        nlohmann::json{ { "n", i } }.dump() } };
+    SLNet::BitStream stream;
+    serializer->Serialize(j.dump().c_str(), stream);
+    const auto bytes = stream.GetData();
+    parts.emplace_back(bytes, bytes + stream.GetNumberOfBytesUsed());
+  }
+  std::vector<std::vector<uint8_t>> sends;
+  PacketBatch::Writer writer;
+  const auto keep = [&](const uint8_t* data, size_t n) {
+    sends.emplace_back(data, data + n);
+  };
+  for (auto& p : parts) {
+    writer.Add(p.data(), p.size(), keep);
+  }
+  writer.Finish(keep);
+  REQUIRE(sends.size() == 1);
+  REQUIRE(PacketBatch::Is(sends[0].data(), sends[0].size()));
+
+  rig.events.clear();
+  rig.server->Send(0, sends[0].data(), sends[0].size(), true);
+  std::vector<int> got;
+  REQUIRE(rig.Pump(bot, [&] {
+    got.clear();
+    for (auto& e : rig.events) {
+      if (e.type != Networking::PacketType::Message) {
+        continue;
+      }
+      REQUIRE(e.deserialized);
+      auto j = nlohmann::json::parse(e.content);
+      // The server's own messages, such as the game clock it sends on
+      // connect, can arrive here too; only the batch's parts are counted.
+      if (j.value("t", -1) != static_cast<int>(MsgType::CustomPacket)) {
+        continue;
+      }
+      got.push_back(
+        nlohmann::json::parse(j["contentJsonDump"].get<std::string>())["n"]);
+    }
+    return got.size() >= 3;
+  }));
+  REQUIRE(got == std::vector<int>{ 0, 1, 2 });
 }

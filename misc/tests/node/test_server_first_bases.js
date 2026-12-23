@@ -124,15 +124,18 @@ const Game = {
 const ObjectReference = { from: function (f) { return f && f.blockActivation ? f : null; } };
 const sp = {
   getWorkbenchType: function (baseId) { return BENCH_TYPE[baseId] || 0; },
-  Game: Game, ObjectReference: ObjectReference,
+  Game: Game, ObjectReference: ObjectReference, storage: {},
 };
 const FormTypeEx = { isItem: function (t) { return t === FormType.Misc; } };
 
 const skyrimPlatform = Object.assign({}, sp, {
   Flora: { from: function () { return null; } }, Form: {}, FormType: FormType, MotionType: MotionType,
 });
+// The client's record of the server's locks (Thornswood #9062), the real one.
+const Locks = load(path.join(ROOT, 'skymp5-client', 'src', 'view', 'serverLocks.ts'), { skyrimPlatform: skyrimPlatform });
 const Ex = load(EX, {
   skyrimPlatform: skyrimPlatform,
+  '../view/serverLocks': Locks,
   '../sync/movement': {},
   './formTypeEx': { FormTypeEx: FormTypeEx },
 }).ObjectReferenceEx;
@@ -157,6 +160,7 @@ const Act = load(ACT, {
   './lastInvService': { LastInvService: function () { } },
   '../../logging': { logError: (_source, ...args) => errors.push(args), logTrace: function () { } },
   '../../extensions/objectReferenceEx': { ObjectReferenceEx: Ex },
+  '../../view/serverLocks': Locks,
 }).ActivationService;
 new Act(sp, controller);
 
@@ -256,6 +260,24 @@ handlers['on:activate']({
 });
 yes('7. a press on a blocked chopping block is still sent to the server',
   sent.length === 1 && sent[0].t === 'Activate' && sent[0].data.target === 0xb3949);
+
+const puzzleSibling = ref(0xa010, LEVER);
+const lockedPuzzle = ref(0xa011, LEVER, true);
+Ex.dealWithRef(puzzleSibling, LEVER);
+Ex.dealWithRef(lockedPuzzle, LEVER);
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a], references: [lever.id, lockedPuzzle.id, 0xa012] });
+yes('the two levers sharing a base are admitted separately', lever.blocked === true && puzzleSibling.blocked === false);
+yes('the front uses the same exact reference list', sp.storage.thornswoodServerFirstReferences instanceof Set &&
+  sp.storage.thornswoodServerFirstReferences.has(lever.id) && !sp.storage.thornswoodServerFirstReferences.has(puzzleSibling.id));
+yes('the reference rule preserves the local locked behavior', lockedPuzzle.blocked === false);
+const streamedPuzzle = ref(0xa012, LEVER);
+Ex.dealWithRef(streamedPuzzle, LEVER);
+yes('a reference named before streaming still waits for the server', streamedPuzzle.blocked === true);
+packet({ customPacketType: 'serverFirstBases', bases: [], references: [0x100000000] });
+yes('a malformed reference list preserves both the base and reference rules', vein1.blocked && lever.blocked);
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
+yes('an older packet without references releases the exact references', !lever.blocked && !streamedPuzzle.blocked && vein1.blocked);
+yes('releasing references also clears the front’s rules', sp.storage.thornswoodServerFirstReferences?.size === 0);
 
 const netStorage = {};
 let connections = 0;

@@ -1,7 +1,10 @@
 #include "TestUtils.hpp"
+#include "libespm/CELL.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/IDLE.h"
 #include "libespm/Loader.h"
+#include "libespm/QUST.h"
+#include "libespm/REFR.h"
 #include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <cctype>
@@ -754,4 +757,210 @@ TEST_CASE("IDLE parsing: the idle tree and a killmove's conditions",
   REQUIRE(frontSideData.conditions[1].firstStringParameter == "IsEquipping");
   REQUIRE(frontSideData.conditions[1].ctda.GetOperator() ==
           espm::CTDA::Operator::NotEqualTo);
+}
+
+// THORNSWOOD (Thornswood #8191). A quest's VMAD holds its stage fragments and
+// its aliases' scripts after its own scripts, and a property can name one of
+// a quest's aliases. Neither was read.
+TEST_CASE("Reads a quest's stage fragments, its aliases' scripts and alias "
+          "properties",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  auto gateStop = br.LookupById(0xd1984); // DialogueWhiterunGuardGateStop
+  REQUIRE(gateStop.rec->GetType() == "QUST");
+  auto quest = reinterpret_cast<const espm::QUST*>(gateStop.rec);
+  auto fragments = quest->GetFragments(cache);
+  REQUIRE(fragments.stages.size() == 1);
+  REQUIRE(fragments.stages[0].stage == 10);
+  REQUIRE(fragments.stages[0].logIndex == 0);
+  REQUIRE(fragments.stages[0].scriptName ==
+          "QF_DialogueWhiterunGuardGateS_000D1984");
+  REQUIRE(fragments.stages[0].fragmentName == "Fragment_2");
+  REQUIRE(fragments.aliases.size() == 1);
+  REQUIRE(fragments.aliases[0].aliasId == 6);
+  REQUIRE(fragments.aliases[0].scriptData.scripts.size() == 1);
+  REQUIRE(fragments.aliases[0].scriptData.scripts[0].scriptName ==
+          "defaultsetstagealiasscript");
+
+  auto aliases = quest->GetQuestAliases(cache);
+  REQUIRE(aliases.size() == 1);
+  REQUIRE(aliases[0].aliasID == 6);
+  REQUIRE_FALSE(aliases[0].isLocationAlias);
+
+  // DA06PreRitualSceneTrigger's Atub property is DA06's alias 0.
+  auto trigger = br.LookupById(0xeab2a);
+  espm::ScriptData scriptData;
+  trigger.rec->GetScriptData(&scriptData, cache);
+  REQUIRE(scriptData.scripts.size() == 1);
+  bool found = false;
+  for (auto& property : scriptData.scripts[0].properties) {
+    if (property.name == "Atub") {
+      found = true;
+      REQUIRE(property.value.formId == 0x3b681);
+      REQUIRE(property.value.aliasId == 0);
+    }
+    if (property.name == "DA06PreRitualScene") {
+      REQUIRE(property.value.aliasId == -1);
+    }
+  }
+  REQUIRE(found);
+}
+
+// THORNSWOOD (Thornswood #8375). What a quest alias is filled from: its
+// fill fields and its own conditions, and a placed reference's and a cell's
+// location, location ref types and linked references.
+TEST_CASE("Reads a quest alias's fill and conditions, and the locations of "
+          "references and cells",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  auto aliasesOf = [&](uint32_t questId) {
+    auto lookup = br.LookupById(questId);
+    REQUIRE(lookup.rec->GetType() == "QUST");
+    return reinterpret_cast<const espm::QUST*>(lookup.rec)
+      ->GetQuestAliases(cache);
+  };
+
+  // DA06's DA06ShagrolHammerAlias (alias 20) is an object created in
+  // alias 6's reference.
+  auto da06 = aliasesOf(0x3b681);
+  REQUIRE(da06.size() == 21);
+  REQUIRE(da06[17].aliasID == 20);
+  REQUIRE(da06[17].aliasCreatedObject == 0x223fb);
+  REQUIRE(da06[17].hasCreateAt);
+  REQUIRE(da06[17].createAtAlias == 6);
+  REQUIRE(da06[17].createIn);
+  REQUIRE(da06[17].conditions.empty());
+
+  // MS14's Innkeeper is whoever its three conditions hold for; the quest's
+  // other CTDA (its own, its stages') are not the alias's.
+  auto ms14 = aliasesOf(0x25f3e);
+  REQUIRE(ms14[5].aliasID == 8);
+  REQUIRE(ms14[5].conditions.size() == 3);
+  REQUIRE(ms14[5].conditions[0].ctda.functionIndex == 565);
+  REQUIRE(ms14[5].conditions[1].ctda.functionIndex == 71);
+  REQUIRE(ms14[5].conditions[2].ctda.functionIndex == 72);
+
+  // CW's ExiledImperialMarker is location alias 9's reference of the
+  // location ref type 0x1bdf1.
+  auto cw = aliasesOf(0x19e53);
+  REQUIRE(cw[9].isLocationAlias);
+  REQUIRE(cw[9].locationID == 9);
+  REQUIRE(cw[10].aliasID == 10);
+  REQUIRE(cw[10].hasReferenceAliasLocation);
+  REQUIRE(cw[10].referenceAliasLocation == 9);
+  REQUIRE(cw[10].aliasReferenceType == 0x1bdf1);
+
+  // A placed reference is a REFR, or an ACHR for an actor; the REFR reader
+  // reads the fields both have (QuestAliasAsRefr).
+  auto refData = [&](uint32_t refId) {
+    auto lookup = br.LookupById(refId);
+    REQUIRE(lookup.rec);
+    const auto type = lookup.rec->GetType();
+    REQUIRE((type == "REFR" || type == "ACHR"));
+    return reinterpret_cast<const espm::REFR*>(lookup.rec)->GetData(cache);
+  };
+
+  // The marker has the type and no location of its own: its cell's is its.
+  auto marker = refData(0x72142);
+  REQUIRE(marker.persistentLocationId == 0);
+  REQUIRE(marker.locationRefTypeIds == std::vector<uint32_t>{ 0x1bdf1 });
+  REQUIRE(marker.linkedRefs.empty());
+
+  // 0x38045, the actor CWObj's alias 5 takes in CWFieldCOImperialRiftCamp
+  // (an ACHR): a persistent location and two linked references.
+  auto riftCamp = refData(0x38045);
+  REQUIRE(riftCamp.persistentLocationId == 0x1926e);
+  REQUIRE(riftCamp.locationRefTypeIds == std::vector<uint32_t>{ 0x205cc });
+  REQUIRE(riftCamp.linkedRefs.size() == 2);
+  REQUIRE(riftCamp.linkedRefs[0] ==
+          std::pair<uint32_t, uint32_t>(0xc4a96, 0x9698b));
+  REQUIRE(riftCamp.linkedRefs[1] ==
+          std::pair<uint32_t, uint32_t>(0xc4a95, 0xc4abb));
+
+  auto cellData = [&](uint32_t cellId) {
+    auto lookup = br.LookupById(cellId);
+    REQUIRE(lookup.rec->GetType() == "CELL");
+    return reinterpret_cast<const espm::CELL*>(lookup.rec)->GetData(cache);
+  };
+  // SolitudeJusticiarsHeadquarters is in SolitudeBluePalaceLocation.
+  auto headquarters = cellData(0x71ffe);
+  REQUIRE(headquarters.locationId == 0x20086);
+  REQUIRE_FALSE(headquarters.hasGrid);
+}
+
+// THORNSWOOD (Thornswood #8376). A quest stage's log entries carry
+// conditions (CTDA, with CIS2 for GetVMQuestVariable's variable name), which
+// the server reads to pick the entries whose fragments run.
+TEST_CASE("Reads the conditions of a quest stage's log entries", "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  espm::CompressedFieldsCache cache;
+
+  const auto stageOf = [&](uint32_t questId, int32_t index) {
+    auto lookup = br.LookupById(questId);
+    REQUIRE(lookup.rec);
+    REQUIRE(lookup.rec->GetType() == "QUST");
+    auto quest = reinterpret_cast<const espm::QUST*>(lookup.rec);
+    for (auto& stage : quest->GetQuestStages(cache)) {
+      if (stage.journalIndex && stage.journalIndex->index == index) {
+        return stage;
+      }
+    }
+    FAIL("no such stage");
+    return espm::QUST::QuestStage();
+  };
+
+  // MQ204 stage 200: the second entry asks whether the player carries the
+  // Elder Scroll (0x2d513).
+  auto mq204 = stageOf(0x2d515, 200);
+  REQUIRE(mq204.logEntries.size() == 2);
+  REQUIRE(mq204.logEntries[0].conditions.empty());
+  REQUIRE(mq204.logEntries[0].logFlags &
+          espm::QUST::QuestStage::QuestLogEntry::CompleteQuest);
+  REQUIRE(mq204.logEntries[1].conditions.size() == 1);
+  const auto& itemCount = mq204.logEntries[1].conditions[0].ctda;
+  REQUIRE(itemCount.functionIndex == 47); // GetItemCount
+  REQUIRE(itemCount.GetOperator() ==
+          espm::CTDA::Operator::GreaterThenOrEqualTo);
+  REQUIRE(itemCount.comparisonValue == 1.f);
+  REQUIRE(itemCount.GetDefaultData().firstParameter == 0x2d513);
+  REQUIRE(itemCount.runOnType == espm::CTDA::RunOnTypeFlags::Reference);
+  REQUIRE(itemCount.reference == 0x14);
+
+  // MQ101 stage 250: one entry for each faction path, by a variable of the
+  // quest's script.
+  auto mq101 = stageOf(0x3372b, 250);
+  REQUIRE(mq101.logEntries.size() == 3);
+  REQUIRE(mq101.logEntries[0].conditions.empty());
+  for (size_t i = 1; i <= 2; ++i) {
+    REQUIRE(mq101.logEntries[i].conditions.size() == 1);
+    const auto& condition = mq101.logEntries[i].conditions[0];
+    REQUIRE(condition.ctda.functionIndex == 629); // GetVMQuestVariable
+    REQUIRE(condition.ctda.GetDefaultData().firstParameter == 0x3372b);
+    REQUIRE(condition.ctda.comparisonValue == static_cast<float>(i));
+    REQUIRE(condition.secondStringParameter == "::FactionPath_var");
+  }
+
+  // Across the five masters, as measured for the issue.
+  size_t manyEntries = 0, conditioned = 0;
+  for (auto& lookup : br.GetDistinctRecordsByType("QUST")) {
+    auto quest = reinterpret_cast<const espm::QUST*>(lookup.rec);
+    for (auto& stage : quest->GetQuestStages(cache)) {
+      if (stage.logEntries.size() > 1) {
+        ++manyEntries;
+      }
+      if (std::any_of(stage.logEntries.begin(), stage.logEntries.end(),
+                      [](auto& entry) { return !entry.conditions.empty(); })) {
+        ++conditioned;
+      }
+    }
+  }
+  REQUIRE(manyEntries == 172);
+  REQUIRE(conditioned == 114);
 }

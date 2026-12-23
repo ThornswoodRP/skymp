@@ -346,3 +346,65 @@ TEST_CASE("Thornswood #6746: the outfit log line names only what is worn",
   REQUIRE(eq.WornList() == "[13961,12eb6L] right=12fcd");
   REQUIRE(Equipment().WornList() == "[]");
 }
+
+extern espm::Loader& GetEspmLoader();
+
+TEST_CASE("Worn armour does not interrupt the dual-wield equipment update",
+          "[PartOne][espm][9364]")
+{
+  PartOne server;
+  server.AttachEspm(&GetEspmLoader());
+  server.worldState.equipmentSlotCheckEnabled = false;
+  constexpr uint32_t id = 0xff000abc;
+  constexpr uint32_t tunic = 0x1be1a;
+  constexpr uint32_t shield = 0x12eb6;
+  DoConnect(server, 0);
+  server.CreateActor(id, {1, 1, 1}, 0, 0x3c, 42);
+  server.SetUserActor(0, id);
+  auto& actor = server.worldState.GetFormAt<MpActor>(id);
+  GiveStoredAppearance(actor);
+  actor.AddItem(tunic, 1);
+  actor.AddItem(shield, 1);
+  actor.AddItem(kSword, 1);
+  actor.AddItem(kIronDagger, 2);
+  actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})",
+                             false, false);
+  REQUIRE_FALSE(actor.HasSkillUnlock("dual"));
+
+  auto report = [&](Inventory equipment) {
+    auto update = jEquipment;
+    update["data"]["inv"] = equipment.ToJson();
+    const auto before = actor.GetEquipment().numChanges;
+    DoMessage(server, 0, update);
+    REQUIRE(actor.GetEquipment().numChanges == before + 1);
+  };
+  auto worn = [](uint32_t item, Inventory::Worn hand) {
+    Inventory::Entry entry(item, 1);
+    entry.SetWorn(hand);
+    return entry;
+  };
+  Inventory outfit;
+  outfit.entries = { worn(tunic, Inventory::Worn::Right) };
+  report(outfit);
+  REQUIRE(WornOf(actor, tunic) == Inventory::Worn::Right);
+
+  outfit.entries.push_back(worn(kSword, Inventory::Worn::Right));
+  outfit.entries.push_back(worn(shield, Inventory::Worn::Left));
+  report(outfit);
+  REQUIRE(WornOf(actor, shield) == Inventory::Worn::Left);
+  REQUIRE(WornOf(actor, kSword) == Inventory::Worn::Right);
+
+  outfit.entries.back() = worn(kIronDagger, Inventory::Worn::Left);
+  report(outfit);
+  REQUIRE(WornOf(actor, tunic) == Inventory::Worn::Right);
+  REQUIRE(WornOf(actor, kSword) == Inventory::Worn::Right);
+  REQUIRE(WornOf(actor, kIronDagger) == Inventory::Worn::None);
+
+  actor.SetPropertyValueDump("thornswoodCharacter",
+                             R"({"unlocks":{"dual":1}})", false, false);
+  REQUIRE(actor.HasSkillUnlock("dual"));
+  report(outfit);
+  REQUIRE(WornOf(actor, tunic) == Inventory::Worn::Right);
+  REQUIRE(WornOf(actor, kSword) == Inventory::Worn::Right);
+  REQUIRE(WornOf(actor, kIronDagger) == Inventory::Worn::Left);
+}

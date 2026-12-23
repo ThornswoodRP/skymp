@@ -5,8 +5,7 @@
 
 namespace espm {
 
-INGR::Data INGR::GetData(
-  CompressedFieldsCache& compressedFieldsCache) const noexcept
+INGR::Data INGR::GetData(CompressedFieldsCache& compressedFieldsCache) const
 {
   Data result;
   result.effects = Effects(this).GetData(compressedFieldsCache).effects;

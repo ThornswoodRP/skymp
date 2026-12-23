@@ -5,10 +5,12 @@
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
 #include "libespm/espm.h"
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 
 #include "DeathStateContainerMessage.h"
 
@@ -73,8 +75,26 @@ public:
   static constexpr int kMaxNpcDifficultyTier = 5;
   void SetNpcDifficultyTier(int tier);
   int GetNpcDifficultyTier() const;
-  float GetNpcHealthMultiplier() const;
+  // The whole health of this NPC, from what its record gives it: its own
+  // number where the combat stats hold one, or the record's times the tier's
+  // multiplier and the stats'.
+  float GetNpcHealthFrom(float recordHealth) const;
   float GetNpcDamageMultiplier() const;
+  // THORNSWOOD (the Server Mechanics package's dungeon combat stats, for the
+  // dungeon port of Thornswood #9179). A spawn's own health and damage, as
+  // multipliers over its record and on top of its tier:
+  // {"healthMultiplier": 0.1..100, "damageMultiplier": 0.1..100}, or null to
+  // take them off. Server owned NPCs only, as the tier. "health" (1..100000)
+  // in place of healthMultiplier is the whole health itself, whatever the
+  // record and the tier say (Thornswood #8615): a leveled list draws bases of
+  // 50 to 710 health for one spot, and no one multiplier makes those even.
+  static constexpr float kMinNpcCombatMultiplier = 0.1f;
+  static constexpr float kMaxNpcCombatMultiplier = 100.f;
+  static constexpr float kMinNpcOwnHealth = 1.f;
+  static constexpr float kMaxNpcOwnHealth = 100000.f;
+  void SetNpcCombatStats(const nlohmann::json& stats);
+  std::optional<float> GetNpcOwnHealth() const;
+  std::pair<float, float> GetNpcCombatStats() const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
   // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,
@@ -91,6 +111,10 @@ public:
                             float speed);
   void StopServerMovement();
   UpdateMovementMessage GetServerMovementMessage() const;
+  // Thornswood #9920. Who this actor is in a fight with: the one it last
+  // fought or was struck by, for 30 seconds. A person has one as an NPC does;
+  // only an NPC the server runs acts on it (GetServerCombatTarget).
+  uint32_t GetFightTarget() const;
   uint32_t GetServerCombatTarget() const;
   void RecordServerCombatTarget(uint32_t targetId);
   // Thornswood #6720. Draws a server NPC's weapon in every game, ahead of
@@ -102,6 +126,20 @@ public:
   // its fight is over. Nothing when it is already away.
   void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
+  bool StaggerServerNpc();
+  bool IsServerNpcStaggered() const;
+  // Thornswood #8986. A server NPC's swing: begun now and over at end, on
+  // the world's timer clock, its blows landing at their hit frames on
+  // timers. A later swing or a stagger ends it, and so does death or being
+  // disabled, so a blow still waiting for its hit frame does not land.
+  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
+  bool IsServerSwingCurrent(uint64_t swing) const;
+  std::chrono::system_clock::time_point GetServerSwingEnd() const;
+  // Thornswood #9034. Plays an animation event on a server NPC in every
+  // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
+  // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
+  // living, enabled server NPC standing still with its weapon away.
+  void PlayServerIdle(const std::string& animEventName);
 
   bool IsSpellLearned(uint32_t spellId) const; // including from base
   bool IsSpellLearnedFromBase(uint32_t spellId) const;
@@ -120,9 +158,24 @@ public:
   // world. An NPC is never a mark and never a thief.
   static constexpr float kPickpocketReach = 256.f;
   static bool MayPickpocket(const MpActor& thief, const MpActor& mark);
+  // THORNSWOOD (Thornswood #9546). Patrick, 20 Dec 2026: "Anyone can open
+  // their pack" when a person is down. True while the gamemode's
+  // thornswoodDown record on this actor says down (injury-and-disease.ts,
+  // goDown and standUp write it).
+  bool IsHeldDown() const;
+  // Whether `taker` may open `mark`'s pack because the mark is down: two
+  // different people, the taker alive and in the world, the mark held down,
+  // within kPickpocketReach in the same cell or world. No sneak and no rob
+  // unlock: anybody may.
+  static bool MaySearchDowned(const MpActor& taker, const MpActor& mark);
+  // MayPickpocket or MaySearchDowned: whether `taker` may open or take from
+  // `mark`'s pack at all.
+  static bool MayOpenPack(const MpActor& taker, const MpActor& mark);
+  bool HasSkillUnlock(const char* name) const;
   // How many of `baseId` this actor carries and does not wear: what a
-  // pickpocket can take. A worn piece stays on its wearer.
-  uint32_t GetUnwornCount(uint32_t baseId) const;
+  // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
+  // Inventory::GetItemCount is (Thornswood #8355).
+  uint64_t GetUnwornCount(uint32_t baseId) const;
 
   std::unique_ptr<const Appearance> GetAppearance() const;
   const std::string& GetAppearanceAsJson();
@@ -139,6 +192,20 @@ public:
   bool IsWeaponDrawn() const;
   espm::ObjectBounds GetBounds() const;
   const std::vector<FormDesc>& GetTemplateChain() const;
+  // THORNSWOOD (Thornswood #9889). The NPC of a leveled base another actor
+  // of that base became, for a copy of it. Before the actor joins a world:
+  // what it wears and its values are read through the chain as it joins.
+  void SetTemplateChain(const std::vector<FormDesc>& templateChain);
+  // THORNSWOOD (Thornswood #9920). Makes this actor a copy of a person: their
+  // face, name and what they wear, which nobody can take off it. Its own base
+  // is an NPC's (kPersonCopyBase), since the person's says it is somebody's
+  // character, and its values are a person's. Before the actor joins a world.
+  void CopyPerson(const MpActor& person);
+  // The form id of the person this actor is a copy of, or 0.
+  uint32_t GetCopiedPerson() const;
+  // Skyrim.esm DB02PlayerFriend: a person of the starting skills who wears,
+  // carries and does nothing of their own.
+  static constexpr uint32_t kPersonCopyBase = 0x2001f;
   bool IsCreatedAsPlayer() const;
   const ActorValues& GetActorValues() const;
   const ActiveMagicEffectsMap& GetActiveMagicEffects() const;
@@ -150,6 +217,63 @@ public:
 
   bool ShouldSkipRestoration() const noexcept;
   void UpdateNextRestorationTime(std::chrono::seconds duration) noexcept;
+  void BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
+                        float magickaPerSecond,
+                        std::chrono::system_clock::time_point now);
+  void EndSelfHealing(size_t hand, uint32_t spell,
+                      std::chrono::system_clock::time_point now);
+  float ReconcileSelfHealing(float requested, float naturallyAllowed,
+                             std::optional<float> magicka,
+                             std::chrono::system_clock::time_point now);
+
+  void StartBoundWeapon(size_t hand, uint32_t formId,
+                        std::chrono::system_clock::time_point until);
+  [[nodiscard]] bool MatchesBoundWeapon(
+    const Inventory::Entry& entry,
+    std::chrono::system_clock::time_point now) const;
+  void ReadBoundWeaponEquipment(const Inventory& equipment,
+                               std::chrono::system_clock::time_point now);
+  [[nodiscard]] bool HasActiveBoundWeapon(
+    uint32_t formId, std::chrono::system_clock::time_point now) const;
+
+  // THORNSWOOD (Thornswood #9672). A spell's effect gives its caster a perk
+  // while it lasts (MGEF DATA's perk to apply), as Odin's Ondusi's Opening
+  // and Unhinging do: their perk's Activate entry opens a lock. The server
+  // keeps which until when, from the cast it checked (ActionListener::
+  // OnSpellCast), and MpObjectReference::OpenLock asks it.
+  void GiveSpellPerk(uint32_t perkId,
+                     std::chrono::system_clock::time_point until);
+  [[nodiscard]] std::vector<uint32_t> GetSpellPerks(
+    std::chrono::system_clock::time_point now) const;
+
+  // THORNSWOOD (Thornswood #9889). A spell this actor cast, checked by the
+  // server (ActionListener::OnSpellCast), whose effects the server starts on
+  // whoever it hits. A hit is the client's word; TakeSpellLanding holds it to
+  // a cast: each cast lands once on an actor, the oldest first, and gives how
+  // many times their usual time its effects hold. A cast lands until
+  // flightEnds, when its projectile has flown its whole range, or until the
+  // spell is cast again when that is later. Nothing: no cast of the spell is
+  // left that has not landed on that actor.
+  void RecordSpellInFlight(
+    uint32_t spellId, float durationMult,
+    std::chrono::system_clock::time_point flightEnds,
+    std::chrono::system_clock::time_point now);
+  // THORNSWOOD (Thornswood #9919). A stream (a concentration spell) lands on
+  // whoever it hits for as long as the hand that casts it holds it, and for
+  // as long again as its projectile flies.
+  void BeginSpellStream(size_t hand, uint32_t spellId, float durationMult,
+                        std::chrono::milliseconds flight);
+  void EndSpellStream(size_t hand,
+                             std::chrono::system_clock::time_point now);
+  [[nodiscard]] std::optional<float> TakeSpellLanding(
+    uint32_t spellId, uint32_t targetId,
+    std::chrono::system_clock::time_point now);
+
+  // THORNSWOOD (Thornswood #9889). Actor.SetGhost: nothing hurts a ghost,
+  // and it can hurt others. It lasts as long as this actor is in the world's
+  // memory, as the effect that makes one does.
+  void SetGhost(bool ghost);
+  [[nodiscard]] bool IsGhost() const noexcept;
 
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
@@ -234,15 +358,20 @@ public:
     const std::optional<std::vector<espm::ActorValue>>& avFilter);
 
   std::chrono::steady_clock::time_point GetLastAttributesPercentagesUpdate();
+  // Thornswood #8647. A weapon hit is remembered with the hand that struck
+  // it (0 left, 1 right). With no hand given, the latest hit by either hand.
   std::chrono::steady_clock::time_point GetLastHitTime(
-    std::optional<uint32_t> targetId) const;
-  size_t CountRecentHits(std::chrono::duration<float> timeWindow) const;
+    std::optional<uint32_t> targetId,
+    std::optional<size_t> hand = std::nullopt) const;
+  size_t CountRecentHits(std::chrono::duration<float> timeWindow,
+                         std::optional<size_t> hand = std::nullopt) const;
 
   void SetLastAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point timePoint =
       std::chrono::steady_clock::now());
   void SetLastHitTime(uint32_t targetId,
-                      std::chrono::steady_clock::time_point timePoint);
+                      std::chrono::steady_clock::time_point timePoint,
+                      size_t hand = 1);
 
   std::chrono::duration<float> GetDurationOfAttributesPercentagesUpdate(
     std::chrono::steady_clock::time_point now);
@@ -258,6 +387,8 @@ public:
   void Respawn(bool shouldTeleport = true);
   void RespawnWithDelay(bool shouldTeleport = true);
   void Teleport(const LocationalData& position);
+  // A bounded translation on the same exterior world does not reload the player.
+  void CarryWithFerry(const NiPoint3& position);
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it
@@ -312,17 +443,38 @@ public:
   void SetIsDead(bool isDead);
 
   void RestoreActorValue(espm::ActorValue av, float value);
-  void DamageActorValue(espm::ActorValue av, float value);
+  // aggressor: whose doing it is, who a death by it is put down to.
+  void DamageActorValue(espm::ActorValue av, float value,
+                        MpActor* aggressor = nullptr);
   void SetActorValue(espm::ActorValue actorValue, float value);
 
   // TODO: only used in legacy MGEF implementation, remove when MGEF is
   // rewritten
   void SetActorValues(const ActorValues& actorValues);
 
+  // What this actor's records and race give it, before what staff set for it.
+  BaseActorValues GetRecordValues() const;
   BaseActorValues GetBaseValues();
+  void RefreshPlayerBase();
+  void RefreshPlayerBase(const BaseActorValues& base);
   BaseActorValues GetMaximumValues();
 
-  void DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+  // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
+  // false when it was refused, a throw when the engine refused it with an
+  // error. ActionListener answers the dropper (AnswerMove).
+  bool DropItem(const uint32_t baseId, const Inventory::Entry& entry);
+
+  // THORNSWOOD (Thornswood #8993). An arrow of this ammo left the bow and is
+  // in the air. Bow shots and landings are counted per ammo, so a landing is
+  // placed only for an arrow that was really shot.
+  void NoteArrowShot(uint32_t ammoId);
+  // Puts the arrow down where the shooter's game says it came to rest, in
+  // the shooter's own cell or world, as an item anybody can pick up; false
+  // (with the reason in the log) when no arrow of that ammo is in the air.
+  bool PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
+                        const NiPoint3& rot);
+  // How many arrows of this ammo are in the air.
+  uint32_t ArrowsInFlight(uint32_t ammoId) const;
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
   NiPoint3 GetViewDirection() const;
@@ -331,13 +483,74 @@ public:
   uint32_t GetBlockCount() const noexcept;
   void ApplyMagicEffect(espm::Effects::Effect& effect,
                         bool hasSweetpie = false,
-                        bool durationOverriden = false);
+                        bool durationOverriden = false, uint32_t causeId = 0);
   void ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
                          bool hasSweetpie = false,
                          bool durationOverriden = false);
   void RemoveMagicEffect(const espm::ActorValue actorValue);
   void RemoveAllMagicEffects();
   void ReapplyMagicEffects();
+
+  /*
+    THORNSWOOD PATCH (Thornswood #8416). What the gamemode puts on the
+    actor's values, by value, on top of everything the server reads itself
+    (ActorCombatValues): Thornswood's skill tree, needs and injuries, the
+    same totals its client sets in the game. The valueAdds property writes
+    the whole of it at once. In memory only: the gamemode writes it again
+    for each character it puts in the world, and a new change form clears
+    it, as it ends the timed effects.
+  */
+  void SetGamemodeValueAdds(std::map<espm::ActorValue, float> adds);
+  const std::map<espm::ActorValue, float>& GetGamemodeValueAdds() const;
+
+  /*
+    THORNSWOOD PATCH (Thornswood #9823). What the skill tree's perks do to a
+    hit this actor deals or takes (HitMods.h): the hitMods property, written
+    whole, in memory only like valueAdds. And when this actor last blocked a
+    hit, by the world's timer clock, which Riposte reads on its next blow.
+  */
+  void SetGamemodeHitMods(std::map<std::string, float> mods);
+  const std::map<std::string, float>& GetGamemodeHitMods() const;
+  void SetLastBlockedHitAt(
+    std::optional<std::chrono::system_clock::time_point> at);
+  std::optional<std::chrono::system_clock::time_point> GetLastBlockedHitAt()
+    const;
+
+  // THORNSWOOD PATCH (Thornswood #8416). What the timed effects of eaten and
+  // drunk items hold on a value other than health, stamina and magicka
+  // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
+  float GetHeldValueDelta(espm::ActorValue av) const;
+
+  /*
+    THORNSWOOD (Thornswood #9919). Actor.ModActorValue: a script adds to a
+    value, and takes it off again when it is done (a frost spell's slow holds
+    -50 on SpeedMult for its seconds). The sum by value is kept here, in
+    memory like the effects whose scripts it comes from, and the server's own
+    reads count it: ActorCombatValues, GetMaximumValues, and an NPC's walk
+    and run. A person's own game moves them, so it is told the whole of it
+    each time it changes and when it makes their character ("valueMods"), and
+    puts the difference on them.
+  */
+  void ModActorValue(espm::ActorValue av, float delta);
+  // [[name, sum], ...] in ActorValue's order: Skyrim looks at SpeedMult again
+  // only when CarryWeight changes, so CarryWeight comes after it.
+  std::string GetValueModsDump() const;
+
+  // THORNSWOOD (Thornswood #9919). Actor.SetCriticalStage: how far the body
+  // has come apart (0 not at all, 1 and 2 to goo, 3 and 4 to ash, begun and
+  // done). Every game near shows it, and one that comes near later
+  // ("criticalStage"). It ends when the actor stands up again.
+  void SetCriticalStage(int stage);
+
+  // THORNSWOOD (Thornswood #9919). Actor.AttachAshPile: a pile (an activator
+  // record) where the dead actor lies, which stands for the body: a press on
+  // it is a press on the body (MpObjectReference::Activate), whose pack
+  // stays its own. One pile a death; it goes when the body does or stands up.
+  void AttachAshPile(uint32_t activatorId);
+  void RemoveAshPile();
+
+  // Actor.TrapSoul takes a soul once a death. False: it is gone already.
+  bool TakeSoul();
 
   bool GetConsoleCommandsAllowedFlag() const;
   void SetConsoleCommandsAllowedFlag(bool newValue);
@@ -444,11 +657,43 @@ private:
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
 
+  // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
+  // stamina or magicka with a duration changes the value by its magnitude
+  // every second of that duration, as the game does, on the world's effect
+  // timers. EndValuesOverTime ends the running ones: at death all but those
+  // whose effect has the No Death Dispel flag, at a new change form all.
+  // causeId: whose doing it is, who a death by it is put down to, or 0.
+  void StartValueOverTime(espm::ActorValue av, float perSecond,
+                          bool detrimental, uint32_t seconds,
+                          bool noDeathDispel, uint32_t causeId = 0);
+  void QueueValueOverTimeTick(uint64_t id);
+  void TickValueOverTime(uint64_t id);
+  void EndValuesOverTime(bool death);
+
+  // THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier or Recover
+  // effect on health, stamina or magicka: moves the maximum by maxDelta and
+  // the value by currentDelta for the duration, then gives them back.
+  // EndValuesOverTime ends these too, giving nothing back.
+  //
+  // THORNSWOOD PATCH (Thornswood #8416). On any other value the change is
+  // held as it is for the duration, for the server's own reads of the value
+  // (ActorCombatValues), and nothing is sent: the server keeps no current
+  // value of it. effectId names the magic effect: a second one of the same
+  // effect on the same value takes the first one's place, as a second potion
+  // of the same kind does in the game.
+  void StartHeldValueChange(espm::ActorValue av, float maxDelta,
+                            float currentDelta, uint32_t seconds,
+                            bool noDeathDispel, uint32_t effectId = 0);
+  void EndHeldValueChange(uint64_t id);
+
   // Thornswood #1626. Fires onDying for a death a health write is about to
   // make. std::nullopt lets the death go ahead; a value is the health share
   // a listener's refusal keeps the actor alive at. The caller checks the
   // actor (and the killer) are still the same lives afterwards.
   std::optional<float> AskBeforeDeath(MpActor* killer);
+
+  // Thornswood #9919. See AttachAshPile.
+  MpObjectReference* FindAshPile() const;
   void SendPendingKillMove(MpActor& killer);
   void SendServerStateToObservers(const IMessageBase& message,
                                   bool reliable) const;
@@ -461,7 +706,8 @@ private:
 
   bool ReadBook(uint32_t baseId);
 
-  void ModifyActorValuePercentage(espm::ActorValue av, float percentageDelta);
+  void ModifyActorValuePercentage(espm::ActorValue av, float percentageDelta,
+                                  MpActor* aggressor = nullptr);
 
   void EnsureTemplateChainEvaluated(
     espm::Loader& loader,
@@ -469,6 +715,7 @@ private:
 
   std::map<uint32_t, uint32_t> EvaluateDeathItem();
   void AddDeathItem(uint64_t expectedRuntimeIdentity);
+  void SendDeathToScripts(MpForm* killer, uint64_t killerLife);
   void LoadFactions();
 
 protected:

@@ -3,12 +3,14 @@
 
 class MpForm;
 class VarValue;
+class MpActor;
 
 class PapyrusEventEvent : public GameModeEvent
 {
 public:
   PapyrusEventEvent(MpForm* form_, const char* papyrusEventName_,
-                    const VarValue* arguments_, size_t numArguments_);
+                    const VarValue* arguments_, size_t numArguments_,
+                    MpActor* eventActor_ = nullptr);
 
   const char* GetName() const override;
 
@@ -25,5 +27,6 @@ private:
   const char* papyrusEventName = "";
   const VarValue* arguments = nullptr;
   size_t numArguments = 0;
+  MpActor* eventActor = nullptr;
   std::string eventNameFull;
 };

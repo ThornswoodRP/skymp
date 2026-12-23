@@ -1,7 +1,12 @@
 #include "Hooks.h"
+#include "ArrowLandedHook.h"
+#include "CompassDotsHook.h"
 #include "EventHandler.h"
+#include "FootfallHook.h"
 #include "ItemNameStackHook.h"
+#include "MagicApi.h"
 #include "MenuOpenKeyBlockHook.h"
+#include "ValueModifierEffectHook.h"
 #include <mutex>
 
 namespace hook::internal {
@@ -129,8 +134,17 @@ void Hooks::Install()
   HookVirtualMachineBind();
   // THORNSWOOD PATCH (Thornswood #1016)
   MenuOpenKeyBlockHook::Install();
+  MagicApi::InstallSpellcastingRobeCheck();
   // THORNSWOOD PATCH (Thornswood #7169)
   ItemNameStackHook::Install();
+  // THORNSWOOD PATCH (Thornswood #8410)
+  ValueModifierEffectHook::Install();
+  // THORNSWOOD PATCH (Thornswood #8993)
+  ArrowLandedHook::Install();
+  // THORNSWOOD PATCH (Thornswood #9533)
+  FootfallHook::Install();
+  // THORNSWOOD PATCH (Thornswood #9816)
+  CompassDotsHook::Install();
 
   logger::info("CommonLib hooks installed.");
 }

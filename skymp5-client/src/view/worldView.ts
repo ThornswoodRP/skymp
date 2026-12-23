@@ -1,7 +1,9 @@
-import { Form } from "skyrimPlatform";
+import { Form, Menu } from "skyrimPlatform";
 
 import { WorldModel } from './model';
+import { FormView } from './formView';
 import { FormViewArray } from './formViewArray';
+import { OwnNameTag } from './ownNameTag';
 import { PlayerCharacterDataHolder } from './playerCharacterDataHolder';
 import { ClientListener, CombinedController, Sp } from '../services/services/clientListener';
 import { logTrace } from "../logging";
@@ -14,6 +16,17 @@ export class WorldView extends ClientListener {
 
     controller.on("update", () => this.onUpdate());
     controller.once("update", () => this.onceUpdate());
+    // Names are drawn over whatever is on screen. While one of these is, your
+    // character is not, and nothing updates at the main menu or in a load, so
+    // your own name goes as it opens.
+    const notTheWorld: string[] = [Menu.Main, Menu.Loading, Menu.Map];
+    controller.on("menuOpen", (e) => {
+      if (notTheWorld.includes(e.name)) {
+        this.worldCoveredBy.add(e.name);
+        this.state.ownNameTag.remove();
+      }
+    });
+    controller.on("menuClose", (e) => this.worldCoveredBy.delete(e.name));
 
     this.state = this.makeEmptyState();
 
@@ -29,6 +42,10 @@ export class WorldView extends ClientListener {
     return this.state.formViews.getRemoteRefrId(clientsideRefrId);
   }
 
+  isPersonCopy(clientsideRefrId: number): boolean {
+    return this.state.formViews.isPersonCopy(clientsideRefrId);
+  }
+
   getLocalRefrId(remoteRefrId: number): number {
     return this.state.formViews.getLocalRefrId(remoteRefrId);
   }
@@ -41,6 +58,7 @@ export class WorldView extends ClientListener {
 
   destroy() {
     this.state.formViews.resize(0);
+    this.state.ownNameTag.remove();
     this.state.cloneFormViews.resize(0); // Recenrly added, not tested if it's needed
     this.state = this.makeEmptyState();
   }
@@ -50,6 +68,8 @@ export class WorldView extends ClientListener {
   }
 
   private onUpdate() {
+    const observation = (globalThis as any).__thornswoodObservationStage;
+    if (observation && observation !== 'restoring') return;
     this.resetAllFormViewsIfPlayerChangedWorld();
 
     const singlePlayerService = this.controller.lookupListener(SinglePlayerService);
@@ -135,10 +155,20 @@ export class WorldView extends ClientListener {
 
     PlayerCharacterDataHolder.updateData();
 
-    state.formViews.updateAll(model, !!showMe, false);
+    // THORNSWOOD (Thornswood #8987): nobody else in the race menu's view.
+    const peopleHidden = !!this.sp.Ui.isMenuOpen('RaceSex Menu');
+    state.formViews.updateAll(model, !!showMe, false, peopleHidden);
+
+    // THORNSWOOD (Thornswood #9832): and your own name over your own head,
+    // but not while you change your face.
+    if (FormView.isDisplayingNicknames && !peopleHidden && this.worldCoveredBy.size === 0) {
+      state.ownNameTag.update(model.forms[model.playerCharacterFormIdx]);
+    } else {
+      state.ownNameTag.remove();
+    }
 
     if (showClones) {
-      state.cloneFormViews.updateAll(model, false, true);
+      state.cloneFormViews.updateAll(model, false, true, peopleHidden);
     } else {
       state.cloneFormViews.resize(0);
     }
@@ -148,6 +178,7 @@ export class WorldView extends ClientListener {
     return {
       formViews: new FormViewArray(),
       cloneFormViews: new FormViewArray(),
+      ownNameTag: new OwnNameTag(),
       allowUpdate: false,
       pcWorldOrCell: 0,
       counter: false,
@@ -157,10 +188,14 @@ export class WorldView extends ClientListener {
   private state: {
     formViews: FormViewArray;
     cloneFormViews: FormViewArray;
+    ownNameTag: OwnNameTag;
     allowUpdate: boolean;
     pcWorldOrCell: number;
     counter: boolean;
   };
+
+  // The menus of notTheWorld that are open.
+  private worldCoveredBy = new Set<string>();
 
   private oldView?: WorldView;
 }

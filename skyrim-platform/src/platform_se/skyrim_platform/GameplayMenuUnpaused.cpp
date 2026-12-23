@@ -6,6 +6,7 @@
 #include "InventoryShortcut.h"
 #include "PageFocusMenu.h"
 #include "SleepWaitChoice.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <map>
@@ -24,12 +25,17 @@ void* (*g_console)() = nullptr;
 void (*g_commands)(void*) = nullptr;
 void (*g_originalHeapCall)(void*) = nullptr;
 std::atomic_bool g_installed{ false };
+std::atomic_bool g_consoleBlocked{ false };
 std::atomic<std::uint32_t> g_enabled{ 0 };
 std::atomic<std::uint32_t> g_inventoryLifetime{ 0 };
 std::atomic<std::uint32_t> g_inventoryReady{ 0 };
 std::atomic<std::uint32_t> g_inventoryRequest{ 0 };
 static_assert(decltype(g_enabled)::is_always_lock_free && sizeof(g_enabled) == 4);
 GameplayMenuPolicy::World g_world;
+// Thornswood #9545: the first is the main UI owner's alone, the second is what
+// the character's controls read on the next input pass.
+GameplayMenuPolicy::MenusTakingKeys g_menusTakingKeys;
+std::atomic<std::uint32_t> g_menuTakesKeys{ 0 };
 thread_local bool g_insideOwner = false;
 std::array<std::atomic<std::uint32_t>, 3> g_passes{};
 std::atomic<std::uint32_t> g_outside{ 0 };
@@ -231,6 +237,10 @@ RE::UI_MESSAGE_RESULTS Show(RE::IMenu* menu, RE::UIMessage* message)
   }
   const char* raw = message->menu.c_str();
   const std::string_view name{ raw ? raw : "" };
+  if (GameplayMenuPolicy::BlocksConsole(g_consoleBlocked.load(), name)) {
+    // Refuse the show before the menu can process it or present a frame.
+    return RE::UI_MESSAGE_RESULTS::kIgnore;
+  }
   return GameplayMenuPolicy::Show(GameplayMenuPolicy::Unpauses(
       g_enabled.load(std::memory_order_acquire) != 0, name),
     [&] {
@@ -242,7 +252,10 @@ RE::UI_MESSAGE_RESULTS Show(RE::IMenu* menu, RE::UIMessage* message)
       return result;
     },
     [&] { return menu->menuFlags.underlying(); },
-    [&](std::uint32_t flags) { menu->menuFlags = static_cast<RE::IMenu::Flag>(flags); });
+    [&](std::uint32_t flags) {
+      g_menusTakingKeys.Shown(menu, menu->menuFlags.underlying(), flags);
+      menu->menuFlags = static_cast<RE::IMenu::Flag>(flags);
+    });
 }
 
 void Owner(void* heap)
@@ -257,6 +270,10 @@ void Owner(void* heap)
       ExplainRealTime();
     });
   g_messages(ui);
+  g_menuTakesKeys.store(g_menusTakingKeys.Update([&](const void* menu) {
+    return std::any_of(ui->menuStack.begin(), ui->menuStack.end(),
+      [&](const auto& open) { return open.get() == menu; });
+  }), std::memory_order_release);
   const bool handoffBlocked = !g_sleepHandoff.AllowMovies(ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME));
   static std::uint64_t refusedMovies = 0;
   if (!handoffBlocked) {
@@ -386,6 +403,101 @@ void InstallBedPress(std::uintptr_t enabled)
   }
   logger::info("bed press: in a live world a bed takes the character like any furniture");
 }
+
+// Thornswood #8997: in a live world a movement key gets the character up
+// out of a bed as it does off a chair, as E does. Why, and the bytes:
+// platform_lib/GameplayMenuPatches.h, kGetUpWindow. Its own checked write,
+// so a site that differs leaves beds to E alone and everything else
+// installed.
+void InstallGetUpOnMove(std::uintptr_t enabled)
+{
+  const auto window = REL::ID(40447).address() + P::kGetUpOffset;
+  if (!P::GetUpWindowMatches(reinterpret_cast<const std::uint8_t*>(window)) ||
+      P::GetUpMountCallTarget(window) != REL::ID(17965).address()) {
+    logger::error("get up on move: native bytes differ at {:X}; a bed is left by E alone",
+                  window - REL::Module::get().base());
+    return;
+  }
+  const auto site = window + P::kGetUpSite;
+  const P::Bytes before(P::kGetUpWindow + P::kGetUpSite,
+                        P::kGetUpWindow + P::kGetUpSite + P::kGetUpSiteSize);
+  const auto stub = Store(P::GetUpOnMove(enabled, window + P::kGetUpResume));
+  if (!Commit({ { site, before, P::Branch(0xe9, site, stub, P::kGetUpSiteSize) } })) {
+    logger::error("get up on move: not installed; a bed is left by E alone");
+    return;
+  }
+  logger::info("get up on move: in a live world a movement key gets the character out of a bed");
+}
+
+// Thornswood #9545: the mouse wheel scrolled the inventory and zoomed the
+// camera. The menus' pause was what shut the character's controls, and a live
+// world has no pause. Why, and the bytes: platform_lib/GameplayMenuPatches.h,
+// kControlsWindow. Its own checked write, so a site that differs leaves the
+// menus installed and the controls as the game has them.
+void InstallControlsUnderMenu()
+{
+  const auto window = REL::ID(42338).address() + P::kControlsOffset;
+  if (!P::ControlsWindowMatches(reinterpret_cast<const std::uint8_t*>(window))) {
+    logger::error("controls under a menu: native bytes differ at {:X}; keys a menu does not use still reach the character",
+                  window - REL::Module::get().base());
+    return;
+  }
+  const auto site = window + P::kControlsSite;
+  const P::Bytes before(P::kControlsWindow + P::kControlsSite,
+                        P::kControlsWindow + P::kControlsSite + P::kControlsSiteSize);
+  const auto stub = Store(P::ControlsUnderMenu(reinterpret_cast<std::uintptr_t>(&g_menuTakesKeys),
+                                               window + P::kControlsAsk, window + P::kControlsPassOver));
+  if (!Commit({ { site, before, P::Branch(0xe9, site, stub, P::kControlsSiteSize) } })) {
+    logger::error("controls under a menu: not installed; keys a menu does not use still reach the character");
+    return;
+  }
+  logger::info("controls under a menu: a menu that takes the keys keeps them from the character");
+}
+
+using CloudUpdate = void (*)(RE::NiAVObject*, RE::NiUpdateData*);
+CloudUpdate g_updateCloudScene = nullptr;
+std::uint32_t* g_cloudBuffer = nullptr;
+
+void UpdateMapClouds(RE::NiAVObject* clouds, RE::NiUpdateData* update)
+{
+  g_updateCloudScene(clouds, update);
+  const auto* ui = RE::UI::GetSingleton();
+  const auto* main = RE::Main::GetSingleton();
+  if (g_enabled.load(std::memory_order_acquire) && ui && !ui->numPausesGame &&
+      main && !main->freezeTime) {
+    // Skyrim Souls RE 2.4.0, src/Menus/MapMenuEx.cpp at c252e34.
+    // Cancel the map's immediate post-call flip while the live main
+    // update is also advancing this renderer buffer.
+    *g_cloudBuffer ^= 1;
+  }
+}
+
+void InstallMapCloudUpdate()
+{
+  const auto site = REL::ID(53148).address() + 0x10e;
+  const auto update = REL::ID(70251).address();
+  const auto buffer = REL::ID(391006).address();
+  constexpr std::uint8_t callAndFlip[] = {
+    0xe8, 0x5d, 0x2e, 0x39, 0x00, 0x83, 0x35, 0x66, 0xa0, 0x6a, 0x01, 0x01
+  };
+  constexpr std::uint8_t updateEntry[] = {
+    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x45, 0x33, 0xc0
+  };
+  if (update != site + 5 + 0x392e5d || buffer != site + 12 + 0x16aa066 ||
+      std::memcmp(reinterpret_cast<const void*>(site), callAndFlip, sizeof(callAndFlip)) ||
+      std::memcmp(reinterpret_cast<const void*>(update), updateEntry, sizeof(updateEntry))) {
+    logger::error("map clouds: native call or buffer flip differed");
+    return;
+  }
+  g_updateCloudScene = reinterpret_cast<CloudUpdate>(update);
+  g_cloudBuffer = reinterpret_cast<std::uint32_t*>(buffer);
+  P::Bytes thunk;
+  P::Jump(thunk, reinterpret_cast<std::uintptr_t>(&UpdateMapClouds));
+  const Patch patch{ site, P::Bytes(callAndFlip, callAndFlip + 5),
+    P::Branch(0xe8, site, Store(thunk), 5) };
+  if (Commit({ patch }))
+    logger::info("map clouds: guarded update installed");
+}
 }
 
 void GameplayMenuUnpaused::InventoryChanged(bool opened)
@@ -415,6 +527,15 @@ void GameplayMenuUnpaused::InventoryKey(const RE::ButtonEvent& button)
 void GameplayMenuUnpaused::RequestClient(bool requested)
 {
   g_world.Request(requested);
+}
+
+bool GameplayMenuUnpaused::BlockConsole()
+{
+  if (!Installed()) {
+    return false;
+  }
+  g_consoleBlocked.store(true);
+  return true;
 }
 void GameplayMenuUnpaused::WorldLoading()
 {
@@ -488,6 +609,9 @@ bool GameplayMenuUnpaused::Install()
   g_installed.store(true, std::memory_order_release);
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
   InstallBedPress(enabled);
+  InstallGetUpOnMove(enabled);
+  InstallControlsUnderMenu();
+  InstallMapCloudUpdate();
   return true;
 }
 

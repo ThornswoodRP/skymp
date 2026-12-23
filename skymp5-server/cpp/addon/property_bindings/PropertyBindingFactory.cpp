@@ -12,27 +12,35 @@
 #include "DyingHealthBinding.h"
 #include "EatItemScaleBinding.h"
 #include "EquipmentBinding.h"
+#include "HitModsBinding.h"
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
 #include "IsDeadBinding.h"
+#include "IsDeletedBinding.h"
 #include "IsDisabledBinding.h"
-#include "IsHarvestedBinding.h"
 #include "IsGodModeBinding.h"
+#include "IsHarvestedBinding.h"
+#include "IsLockedBinding.h"
+#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
 #include "LocationalDataBinding.h"
 #include "NeighborsBinding.h"
 #include "OnlinePlayersBinding.h"
+#include "OwnerBinding.h"
 #include "PercentagesBinding.h"
+#include "PickupNameBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
 #include "RespawnPercentagesBinding.h"
+#include "RelootTimeBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
 #include "TemplateChainBinding.h"
 #include "TypeBinding.h"
+#include "ValueAddsBinding.h"
 #include "WorldOrCellDescBinding.h"
 
 std::map<std::string, std::shared_ptr<PropertyBinding>>
@@ -54,13 +62,20 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["isDead"] = std::make_shared<IsDeadBinding>();
   result["isGodMode"] = std::make_shared<IsGodModeBinding>();
   result["isDisabled"] = std::make_shared<IsDisabledBinding>();
+  result["isDeleted"] = std::make_shared<IsDeletedBinding>();
   result["isHarvested"] = std::make_shared<IsHarvestedBinding>();
   result["isOnline"] = std::make_shared<IsOnlineBinding>();
   result["isOpen"] = std::make_shared<IsOpenBinding>();
+  // Thornswood #9062. See MpObjectReference::HasLock.
+  result["isLocked"] = std::make_shared<IsLockedBinding>();
+  result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
+  result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();
+  // Thornswood #9215. See PickupNameBinding.cpp.
+  result["pickupName"] = std::make_shared<PickupNameBinding>();
   result["pos"] = std::make_shared<PosBinding>();
   result["profileId"] = std::make_shared<ProfileIdBinding>();
   result["spawnPoint"] = std::make_shared<SpawnPointBinding>();
@@ -71,10 +86,13 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["idx"] = std::make_shared<IdxBinding>();
   result["consoleCommandsAllowed"] =
     std::make_shared<ConsoleCommandsAllowedBinding>();
+  result["relootTime"] = std::make_shared<RelootTimeBinding>();
   result["spawnDelay"] = std::make_shared<SpawnDelayBinding>();
   result["templateChain"] = std::make_shared<TemplateChainBinding>();
   result["lastAnimEvent"] = std::make_shared<LastAnimEventBinding>();
   result["respawnPercentages"] = std::make_shared<RespawnPercentagesBinding>();
+  result["valueAdds"] = std::make_shared<ValueAddsBinding>();
+  result["hitMods"] = std::make_shared<HitModsBinding>();
   return result;
 }
 

@@ -1,4 +1,8 @@
 #include "ActionListener.h"
+#include "SpellLanding.h"
+#include <functional>
+#include "SpellcastingRobes.h"
+#include "ActorCombatValues.h"
 #include "AnimationSystem.h"
 #include "ConditionsEvaluator.h"
 #include "ConsoleCommands.h"
@@ -6,13 +10,17 @@
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
 #include "HitData.h"
+#include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
+#include "MagicEffectScripts.h"
 #include "MathUtils.h"
 #include "MovementValidation.h"
 #include "MpObjectReference.h"
 #include "MsgType.h"
 #include "Overloaded.h"
+#include "PerkEntryPoints.h"
 #include "WorldState.h"
+#include "gamemode_events/EffectBanishEvent.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
 #include "gamemode_events/SpellCastEvent.h"
@@ -20,12 +28,18 @@
 #include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
 #include "script_objects/EspmGameObject.h"
+#include "libespm/MGEF.h"
+#include "libespm/PROJ.h"
+#include "libespm/espm.h"
 #include "libespm/RACE.h"
+#include "libespm/SPEL.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <unordered_set>
@@ -38,6 +52,10 @@
 #include "SpSnippet.h"
 #include "UpdateAnimVariablesMessage.h"
 #include "UpdateEquipmentMessage.h"
+
+namespace {
+constexpr uint32_t kBoundArrow = 0x10b0a7; // Skyrim.esm
+}
 
 namespace FormIdCasts {
 uint32_t LongToNormal(uint64_t longFormId)
@@ -159,6 +177,15 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   // from a bench: its menu closed. The crafts still being worked for them
   // stop. See CraftService::OnCraftItem.
   auto packetType = content["customPacketType"].get_string();
+  if (!packetType.error() && packetType.value() == "mountState") {
+    auto horse = content["horseId"].get_uint64();
+    if (!horse.error() && horse.value() <= std::numeric_limits<uint32_t>::max()) {
+      if (auto* rider = partOne.serverState.ActorByUser(rawMsgData.userId)) {
+        partOne.mounts.Confirm(partOne, *rider, static_cast<uint32_t>(horse.value()));
+      }
+    }
+    return;
+  }
   if (!packetType.error() && packetType.value() == "craftLeave") {
     craftService->StopWork(rawMsgData.userId);
     return;
@@ -188,6 +215,11 @@ void ActionListener::OnCustomPacket(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::FlushMoveRelays()
+{
+  partOne.GetMoveRelays().Flush();
+}
+
 void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
                                       const UpdateMovementMessage& msg)
 {
@@ -215,9 +247,6 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     return;
   }
   if (actor) {
-    RelayMove(*actor, msg, rawMsgData.userId);
-  }
-  if (actor) {
     bool teleportFlag = actor->GetTeleportFlag();
     actor->SetTeleportFlag(false);
 
@@ -233,14 +262,29 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     const auto& currentRot = actor->GetAngle();
     const auto& currentCellOrWorld = actor->GetCellOrWorld();
 
+    const NiPoint3 nextPos{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] };
+    const NiPoint3 nextRot{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] };
+    const bool validNumbers = MovementValidation::FinitePose(nextPos, nextRot) &&
+      std::isfinite(msg.data.direction) && std::isfinite(msg.data.speed) &&
+      std::isfinite(msg.data.healthPercentage) &&
+      (!msg.data.lookAt || std::all_of(msg.data.lookAt->begin(), msg.data.lookAt->end(),
+                                      [](float value) { return std::isfinite(value); }));
     if (!MovementValidation::Validate(
           partOne, currentPos, currentRot, currentCellOrWorld,
-          teleportFlag
-            ? kInfinityPos
-            : NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+          teleportFlag || !validNumbers ? kInfinityPos : nextPos,
           FormDesc::FromFormId(msg.data.worldOrCell, espmFiles),
           rawMsgData.userId, actor, espmFiles)) {
       return;
+    }
+
+    // Only admitted poses reach observers, mount authority and saved state.
+    // Relaying before the distance/world checks let refused client samples
+    // displace the remote view despite the server correcting the sender.
+    RelayMove(*actor, msg, rawMsgData.userId);
+    if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
+    if (actor == myActor) {
+      HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
+        NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});
     }
 
     if (!msg.data.isBlocking) {
@@ -249,12 +293,8 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       actor->ResetBlockCount();
     }
 
-    actor->SetPos(
-      NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
-      SetPosMode::CalledByUpdateMovement);
-    actor->SetAngle(
-      NiPoint3{ msg.data.rot[0], msg.data.rot[1], msg.data.rot[2] },
-      SetAngleMode::CalledByUpdateMovement);
+    actor->SetPos(nextPos, SetPosMode::CalledByUpdateMovement);
+    actor->SetAngle(nextRot, SetAngleMode::CalledByUpdateMovement);
     actor->SetAnimationVariableBool(
       AnimationVariableBool::kVariable_bInJumpState, msg.data.isInJumpState);
     actor->SetAnimationVariableBool(
@@ -264,6 +304,14 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
       AnimationVariableBool::kVariable_IsBlocking, msg.data.isBlocking);
     actor->SetAnimationVariableBool(
       AnimationVariableBool::kVariable_IsSneaking, msg.data.isSneaking);
+    // Use a sample that passed ordering and, for its own character, the
+    // teleport fence. Legacy packets can still update the other variables.
+    if (msg.data.moveSeq && (actor != myActor || msg.data.teleportSeq)) {
+      actor->SetAnimationVariableBool(
+        AnimationVariableBool::kVariable_IsSprinting,
+        msg.data.runMode == "Sprinting" && !actor->IsDead() &&
+          !actor->IsDisabled());
+    }
 
     if (actor->GetBlockCount() == 5) {
       actor->SetIsBlockActive(false);
@@ -299,16 +347,13 @@ void ActionListener::RelayMove(MpActor& actor,
     reinterpret_cast<Networking::PacketData>(stream.GetData());
   const auto length = stream.GetNumberOfBytesUsed();
 
-  // Never back to the game that sent it (Thornswood #6251): it knows where
-  // its own character and its own NPCs are, and every move it sent came back
-  // to it once.
-  for (auto listener : actor.GetActorListeners()) {
-    auto targetUserId = partOne.serverState.UserByActor(listener);
-    if (targetUserId != Networking::InvalidUserId &&
-        targetUserId != senderUserId) {
-      partOne.GetSendTarget().Send(targetUserId, data, length, reliable);
-    }
-  }
+  // To whom, and from which thread, is MoveRelayBatch's: a person far from
+  // the mover is sent fewer of its moves (MoveInterest, Thornswood #9058),
+  // never the settled one, never back to the sender (#6251).
+  partOne.GetMoveRelays().Relay(
+    actor, senderUserId, reliable, msg.data.isWeapDrawn,
+    NiPoint3{ msg.data.pos[0], msg.data.pos[1], msg.data.pos[2] },
+    *forwarded.data.moveSeq, data, length);
 }
 
 void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
@@ -342,6 +387,7 @@ float ClampAppearanceWeight(float weight)
   }
   return std::clamp(weight, 0.f, 100.f);
 }
+
 }
 
 void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
@@ -355,7 +401,14 @@ void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
     return;
   }
 
-  const bool isAllowed = actor->IsRaceMenuOpen();
+  const bool menuOpen = actor->IsRaceMenuOpen();
+  const bool isAllowed = menuOpen &&
+    (!partOne.worldState.HasEspm() ||
+     partOne.worldState.IsLoadedRace(msg.data->raceId));
+  if (menuOpen && !isAllowed) {
+    spdlog::warn("Appearance for {:x} names an unavailable race {:x}",
+                 actor->GetFormId(), msg.data->raceId);
+  }
 
   if (isAllowed) {
     // Neighbours get the parsed and checked appearance, never the client's
@@ -500,6 +553,18 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   // one this fork makes for everybody.
   const bool tsInventoryCheck =
     !actor->GetParent() || actor->GetParent()->equipmentInventoryCheckEnabled;
+
+  const auto now = partOne.worldState.GetTimerNow();
+  // Bound gear is an effect, not a persistent pack entry. The active cast
+  // proves the exact form and hand before a held weapon can be reported.
+  equipmentInv.entries.erase(std::remove_if(equipmentInv.entries.begin(),
+    equipmentInv.entries.end(), [&](const auto& entry) {
+      if (actor->MatchesBoundWeapon(entry, now)) {
+        return true;
+      }
+      // The spell owns Skyrim's nonpersistent bound arrows, too.
+      return entry.baseId == kBoundArrow;
+    }), equipmentInv.entries.end());
 
   const auto& inventory = actor->GetInventory();
   std::unordered_set<uint32_t> unknownItemIds;
@@ -646,6 +711,7 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   // what the game put back on, and the server's record of a refused item says
   // not worn. Off unless the server setting equipItemAttemptEnabled is on.
   std::vector<uint32_t> refusedItemIds;
+  std::vector<uint32_t> refusedLeftWeaponIds;
   if (isAllowed && actor->GetParent() &&
       actor->GetParent()->equipItemAttemptEnabled) {
     std::unordered_set<uint32_t> alreadyWornIds;
@@ -682,7 +748,43 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     }
   }
 
+  if (isAllowed && actor->GetParent() && HeavyArmourSwimming::IsDeepWaterForUntrained(
+        *actor, actor->GetCellOrWorld().ToFormId(actor->GetParent()->espmFiles), actor->GetPos())) {
+    const auto refused = HeavyArmourSwimming::UnwearHeavyArmour(*actor->GetParent(), equipmentInv);
+    refusedItemIds.insert(refusedItemIds.end(), refused.begin(), refused.end());
+    if (!refused.empty()) HeavyArmourSwimming::Notify(*actor);
+  }
+
+  // Both weapon slots, not two distinct base ids: identical daggers may be
+  // equipped in opposite hands. Shields and spell hands are independent.
+  if (isAllowed && actor->GetParent() && actor->GetParent()->HasEspm() &&
+      !actor->HasSkillUnlock("dual")) {
+    const auto isWeapon = [&](const auto& entry) {
+      if (entry.GetWorn() == Inventory::Worn::None) return false;
+      const auto world = actor->GetParent();
+      const auto weapon = espm::Convert<espm::WEAP>(
+        world->GetEspm().GetBrowser().LookupById(entry.baseId).rec);
+      if (!weapon) return false;
+      const auto dnam = weapon->GetData(world->GetEspmCache()).weapDNAM;
+      if (!dnam) return false;
+      return dnam->animType >= espm::WEAP::AnimType::OneHandSword &&
+        dnam->animType <= espm::WEAP::AnimType::OneHandMace;
+    };
+    const bool right = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Right && isWeapon(e); });
+    const bool left = std::any_of(equipmentInv.entries.begin(), equipmentInv.entries.end(),
+      [&](const auto& e) { return e.GetWorn() == Inventory::Worn::Left && isWeapon(e); });
+    if (right && left) {
+      for (auto& entry : equipmentInv.entries) {
+        if (entry.GetWorn() != Inventory::Worn::Left || !isWeapon(entry)) continue;
+        refusedLeftWeaponIds.push_back(entry.baseId);
+        entry.SetWorn(Inventory::Worn::None);
+      }
+    }
+  }
+
   if (isAllowed) {
+    actor->ReadBoundWeaponEquipment(msg.data.inv, now);
     // THORNSWOOD #6746. The change number is the record's own, like every
     // other change the server makes to an outfit (ReplaceEquipment,
     // EquipBestWeapon, DropWornPiecesThePackLacks): this one is the next.
@@ -707,6 +809,17 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                  "worn {}",
                  actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
+    for (uint32_t itemId : refusedLeftWeaponIds) {
+      SpSnippetObjectArgument itemArg;
+      itemArg.formId = itemId;
+      itemArg.type = "Form";
+      std::vector<std::optional<std::variant<bool, double, std::string, SpSnippetObjectArgument>>> args;
+      args.push_back(itemArg);
+      args.push_back(2.0);
+      args.push_back(false);
+      SpSnippet("Actor", "UnequipItemEx", args, actor->GetFormId())
+        .Execute(actor, SpSnippetMode::kNoReturnResult);
+    }
     for (uint32_t itemId : refusedItemIds) {
       SpSnippetObjectArgument itemArg;
       itemArg.formId = itemId;
@@ -824,6 +937,38 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  if (msg.data.caster == 0x14 && !msg.data.isSecondActivation &&
+      !msg.data.robbery.value_or(false)) {
+    if (auto* horse = targetPtr->AsActor(); horse && partOne.mounts.EnabledHorse(*horse)) {
+      partOne.mounts.Begin(partOne, *ac, *horse);
+      return;
+    }
+  }
+  // Ordinary activation and deliberate robbery are distinct actions.
+  // Absent preserves the older client's activation protocol. A requested
+  // robbery can only come from the connected person's own character and
+  // target another player; Activate still enforces the full theft policy.
+  const auto* mark = targetPtr->AsActor();
+  const bool playerTarget = mark && mark->IsCreatedAsPlayer();
+  if (msg.data.robbery.has_value()) {
+    if (msg.data.robbery.value() &&
+        (msg.data.caster != 0x14 || !playerTarget)) {
+      return;
+    }
+    if (!msg.data.robbery.value() && playerTarget) {
+      return;
+    }
+  }
+
+  // THORNSWOOD (Thornswood #9062). The lock first, when the person's game
+  // says it opened there, so the press below finds it open if it may. A
+  // refusal is told by the OpenLock message the game sent for the same
+  // opening, and by the press when the lock refuses it.
+  if (msg.data.caster == 0x14 && msg.data.openedLock.value_or(false)) {
+    constexpr bool kTellRefused = false;
+    targetPtr->OpenLock(*ac, kTellRefused);
+  }
+
   constexpr bool kDefaultProcessingOnlyFalse = false;
   targetPtr->Activate(
     msg.data.caster == 0x14 ? *ac
@@ -840,6 +985,35 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   }
 }
 
+namespace {
+// THORNSWOOD PATCH (Thornswood #8348, #8300, #4916). The client moves an item
+// on its own screen first and asks after (containersService.ts, the drop
+// service). A put, take or drop the server does not make, whoever refuses
+// it, is answered with the mover's pack as the server has it, so the item is
+// back where it was: the gamemode's onPutItem, onTakeItem or onDropItem
+// (move returns false), or the engine itself (SweetCantDrop, a target that
+// is not there, a mover who does not occupy the container, a pickpocket who
+// can no longer pickpocket or takes a worn piece, gold, the drop limits, a
+// count the giver does not hold, a stack past its limit). A move that goes
+// through sends the pack already (MpObjectReference::RemoveItems). Every
+// client move passes through here, so this is the one place that answers
+// one; an engine refusal still throws on, so it is logged as before.
+template <class Move>
+void AnswerMove(MpActor& mover, Move&& move)
+{
+  bool moved = false;
+  try {
+    moved = move();
+  } catch (...) {
+    mover.SendInventoryUpdate();
+    throw;
+  }
+  if (!moved) {
+    mover.SendInventoryUpdate();
+  }
+}
+}
+
 void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
                                const PutItemMessage& msg)
 {
@@ -848,26 +1022,32 @@ void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
     return;
   }
 
-  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
+  AnswerMove(*actor, [&] {
+    auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
 
-  auto worldState = actor->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+    auto worldState = actor->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to put SweetCantDrop item {:x}",
-                         actor->GetFormId());
-  }
+    if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to put SweetCantDrop item {:x}",
+                    actor->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry;
-  entry.baseId = msg.baseId;
-  entry.count = msg.count;
-  static_cast<Inventory::ExtraData&>(entry) =
-    static_cast<const Inventory::ExtraData&>(msg);
-  entry.SetWorn(Inventory::Worn::None);
+    Inventory::Entry entry;
+    entry.baseId = msg.baseId;
+    entry.count = msg.count;
+    static_cast<Inventory::ExtraData&>(entry) =
+      static_cast<const Inventory::ExtraData&>(msg);
+    entry.SetWorn(Inventory::Worn::None);
+    // Thornswood #9080: the stack the client means, by the owner it holds.
+    entry = actor->GetInventory().MatchClientOwner(entry);
 
-  ref.PutItem(*actor, entry);
+    return ref.PutItem(*actor, entry);
+  });
 }
 
 void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
@@ -878,25 +1058,31 @@ void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
     return;
   }
 
-  auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
+  AnswerMove(*actor, [&] {
+    auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(msg.target);
 
-  auto worldState = actor->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+    auto worldState = actor->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to take SweetCantDrop item {:x}",
-                         actor->GetFormId());
-  }
+    if (worldState->HasKeyword(msg.baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to take SweetCantDrop item {:x}",
+                    actor->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry;
-  entry.baseId = msg.baseId;
-  entry.count = msg.count;
-  static_cast<Inventory::ExtraData&>(entry) =
-    static_cast<const Inventory::ExtraData&>(msg);
+    Inventory::Entry entry;
+    entry.baseId = msg.baseId;
+    entry.count = msg.count;
+    static_cast<Inventory::ExtraData&>(entry) =
+      static_cast<const Inventory::ExtraData&>(msg);
+    // Thornswood #9080: the stack the client means, by the owner it holds.
+    entry = ref.GetInventory().MatchClientOwner(entry);
 
-  ref.TakeItem(*actor, entry);
+    return ref.TakeItem(*actor, entry);
+  });
 }
 
 namespace {
@@ -939,20 +1125,32 @@ void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
                          rawMsgData.userId);
   }
 
-  auto worldState = ac->GetParent();
-  if (!worldState) {
-    return spdlog::error("No WorldState attached");
-  }
+  AnswerMove(*ac, [&] {
+    auto worldState = ac->GetParent();
+    if (!worldState) {
+      spdlog::error("No WorldState attached");
+      return false;
+    }
 
-  if (worldState->HasKeyword(baseId, "SweetCantDrop")) {
-    return spdlog::error("Attempt to drop SweetCantDrop item {:x}",
-                         ac->GetFormId());
-  }
+    if (worldState->HasKeyword(baseId, "SweetCantDrop")) {
+      spdlog::error("Attempt to drop SweetCantDrop item {:x}",
+                    ac->GetFormId());
+      return false;
+    }
 
-  Inventory::Entry entry =
-    ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
+    Inventory::Entry entry =
+      ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
 
-  ac->DropItem(baseId, entry);
+    // THORNSWOOD (Thornswood #8404). A drop that takes an item with its own
+    // reference along with a plain stack puts each down as what it is: the
+    // item as its reference, the rest as before.
+    bool moved = true;
+    for (const auto& piece :
+         ac->GetInventory().ResolveReferences({ entry })) {
+      moved = ac->DropItem(baseId, piece) && moved;
+    }
+    return moved;
+  });
 }
 
 void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
@@ -963,6 +1161,8 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
     return spdlog::error("Unable to shot from user with id: {}.",
                          rawMsgData.userId);
   }
+
+  if (!partOne.mounts.CanAttack(*ac)) return;
 
   auto worldState = ac->GetParent();
   if (!worldState) {
@@ -983,7 +1183,123 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
       ac->GetFormId(), msg.ammoId);
   }
 
+  if (msg.ammoId == kBoundArrow) {
+    return; // The active bound bow owns that arrow count on the caster.
+  }
   ac->RemoveItem(msg.ammoId, 1, nullptr);
+  // THORNSWOOD (Thornswood #8993). The arrow is in the air until its game
+  // says where it came to rest (OnArrowLanded).
+  ac->NoteArrowShot(msg.ammoId);
+}
+
+void ActionListener::OnArrowLanded(const RawMessageData& rawMsgData,
+                                   const ArrowLandedMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnArrowLanded - no actor for user "
+                         "{}",
+                         rawMsgData.userId);
+  }
+  const NiPoint3 pos = { msg.pos[0], msg.pos[1], msg.pos[2] };
+  const NiPoint3 rot = { msg.rot[0], msg.rot[1], msg.rot[2] };
+  ac->PlaceLandedArrow(msg.ammoId, pos, rot);
+}
+
+void ActionListener::OnOpenLock(const RawMessageData& rawMsgData,
+                                const OpenLockMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnOpenLock - no actor for user {}",
+                         rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnOpenLock {:x} - no reference "
+                        "{:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->OpenLock(*ac);
+}
+
+void ActionListener::OnBreakLockpick(const RawMessageData& rawMsgData,
+                                     const BreakLockpickMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error(
+      "ActionListener::OnBreakLockpick - no actor for user {}",
+      rawMsgData.userId);
+  }
+  auto target = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.refrId));
+  if (!target) {
+    return spdlog::warn("ActionListener::OnBreakLockpick {:x} - no "
+                        "reference {:x}",
+                        ac->GetFormId(), msg.refrId);
+  }
+  target->BreakLockpicks(*ac, msg.count);
+}
+
+void ActionListener::OnTrapHit(const RawMessageData& rawMsgData,
+                               const TrapHitMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnTrapHit - no actor for user {}",
+                         rawMsgData.userId);
+  }
+  auto trap = std::dynamic_pointer_cast<MpObjectReference>(
+    partOne.worldState.LookupFormById(msg.trapId));
+  if (!trap || trap->AsActor()) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - no trap {:x}",
+                        ac->GetFormId(), msg.trapId);
+  }
+  // A game reports only what touches its own person, and only a trap near
+  // them can: one the server does not count them near is refused.
+  // (Not named "near": Windows headers make that word a macro.)
+  const auto& listeners = trap->GetActorListeners();
+  if (std::find(listeners.begin(), listeners.end(), ac) == listeners.end()) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - trap {:x} is not "
+                        "near them",
+                        ac->GetFormId(), msg.trapId);
+  }
+  if (ac->IsDead()) {
+    return;
+  }
+
+  // The game's TESTrapHitEvent flag (game/Events.h in the platform): 2 when
+  // the touch starts, 0 while it goes on, 1 when it ends. The event's speed
+  // and place of the touch are not read by the platform yet; the scripts
+  // get 0 for them (TrapHitBase passes them on to ProcessTrapHit only, for
+  // the push).
+  spdlog::info("ActionListener::OnTrapHit {:x} - trap {:x} kind {}",
+               ac->GetFormId(), msg.trapId, msg.kind);
+  if (msg.kind == 1) {
+    VarValue args[1] = { VarValue(ac->ToGameObject()) };
+    return trap->SendPapyrusEvent("OnTrapHitStop", args, 1);
+  }
+  if (msg.kind != 0 && msg.kind != 2) {
+    return spdlog::warn("ActionListener::OnTrapHit {:x} - kind {} is not "
+                        "a trap hit",
+                        ac->GetFormId(), msg.kind);
+  }
+  const bool start = msg.kind == 2;
+  VarValue args[10] = {
+    VarValue(ac->ToGameObject()),      // akTarget
+    VarValue(0.0),                     // afXVel
+    VarValue(0.0),                     // afYVel
+    VarValue(0.0),                     // afZVel
+    VarValue(0.0),                     // afXPos
+    VarValue(0.0),                     // afYPos
+    VarValue(0.0),                     // afZPos
+    VarValue(static_cast<int32_t>(0)), // aeMaterial
+    VarValue(start),                   // abInitialHit
+    VarValue(static_cast<int32_t>(0))  // aeMotionType
+  };
+  trap->SendPapyrusEvent(start ? "OnTrapHitStart" : "OnTrapHit", args, 10);
 }
 
 void ActionListener::OnFinishSpSnippet(const RawMessageData& rawMsgData,
@@ -1095,8 +1411,6 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     if (remoteAsActor) {
       // The new hoster counts its moves from 1.
       remoteAsActor->ForgetClientMoves();
-    }
-    if (remoteAsActor) {
       remoteAsActor->EquipBestWeapon();
     }
 
@@ -1105,27 +1419,40 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
       longFormId += 0x100000000;
     }
 
+    if (remoteAsActor) {
+      // The client needs the NPC's current values even if it has not been hit.
+      auto* part = &partOne;
+      const auto runtime = remoteAsActor->GetRuntimeIdentity();
+      const auto hosterId = me->GetFormId();
+      const auto userId = rawMsgData.userId;
+      partOne.worldState.SetTimer(std::chrono::seconds(1))
+        .Then([part, remoteId, runtime, hosterId, userId](Viet::Void) {
+          auto& world = part->worldState;
+          const auto hosted = world.hosters.find(remoteId);
+          if (hosted == world.hosters.end() || hosted->second != hosterId) {
+            return;
+          }
+          const auto form = world.LookupFormByIdNoLoad(remoteId);
+          auto* actor = form ? form->AsActor() : nullptr;
+          auto* owner = part->serverState.ActorByUser(userId);
+          if (!actor || !runtime || actor->GetRuntimeIdentity() != runtime ||
+              !owner || owner->GetFormId() != hosterId) {
+            return;
+          }
+
+          const auto& values = actor->GetActorValues();
+          ChangeValuesMessage message;
+          message.idx = actor->GetIdx();
+          message.data.health = values.healthPercentage;
+          message.data.magicka = values.magickaPercentage;
+          message.data.stamina = values.staminaPercentage;
+          owner->SendToUser(message, true);
+        });
+    }
+
     HostStartMessage message;
     message.target = longFormId;
     partOne.GetSendTarget().Send(rawMsgData.userId, message, true);
-
-    // Otherwise, health percentage would remain unsynced until someone hits
-    // npc
-    auto formId = remote.GetFormId();
-    partOne.worldState.SetTimer(std::chrono::seconds(1))
-      .Then([this, formId](Viet::Void) {
-        // Check if form is still here
-        auto& remote = partOne.worldState.GetFormAt<MpActor>(formId);
-
-        auto changeForm = remote.GetChangeForm();
-
-        ChangeValuesMessage msg;
-        msg.idx = remote.GetIdx();
-        msg.data.health = changeForm.actorValues.healthPercentage;
-        msg.data.magicka = changeForm.actorValues.magickaPercentage;
-        msg.data.stamina = changeForm.actorValues.staminaPercentage;
-        remote.GetActorToSendTo().SendToUser(msg, true);
-      });
 
     auto& prevHosterForm = partOne.worldState.LookupFormById(prevHoster);
     if (MpActor* prevHosterActor =
@@ -1210,11 +1537,12 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
 
   auto process = [&](espm::ActorValue av, std::optional<float> inputVal,
                      float currentVal, std::optional<float>& outVal) {
-    if (!inputVal.has_value()) {
+    if (!inputVal || !std::isfinite(*inputVal)) {
       return;
     }
 
-    if (MathUtils::IsNearlyEqual(currentVal, *inputVal)) {
+    const bool unchanged = MathUtils::IsNearlyEqual(currentVal, *inputVal);
+    if (unchanged && av != espm::ActorValue::Health) {
       return;
     }
 
@@ -1222,13 +1550,29 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
 
     if (av == espm::ActorValue::Health) {
       newVal = CropHealthRegeneration(newVal, timeAfterRegeneration, actor);
+      newVal = actor->ReconcileSelfHealing(*inputVal, newVal, msg.data.magicka,
+                                          partOne.worldState.GetTimerNow());
     } else if (av == espm::ActorValue::Magicka) {
       newVal = CropMagickaRegeneration(newVal, timeAfterRegeneration, actor);
+    }
+
+    if (unchanged) {
+      return;
     }
 
     if (!MathUtils::IsNearlyEqual(newVal, *inputVal)) {
       outVal = newVal;
       sendOutMsg = true;
+    }
+
+    // Thornswood #8550, #9553. Health a person's own game took away, which
+    // the server dealt no blow or spell for: a fall, or what that game drew
+    // landing on them (another's spell stream). Said so each such loss can be
+    // told from the server's own "weapon hit" and spell lines.
+    if (av == espm::ActorValue::Health && newVal < currentVal &&
+        !MathUtils::IsNearlyEqual(newVal, currentVal)) {
+      spdlog::info("health from {:x}'s own game: {:.1f}% -> {:.1f}%",
+                   actor->GetFormId(), currentVal * 100.f, newVal * 100.f);
     }
 
     actor->SetPercentage(av, newVal);
@@ -1253,17 +1597,14 @@ bool IsUnarmedAttack(const uint32_t sourceFormId)
   return sourceFormId == 0x1f4;
 }
 
-float CalculateCurrentHealthPercentage(const MpActor& actor, float damage,
+float CalculateCurrentHealthPercentage(MpActor& actor, float damage,
                                        float healthPercentage,
                                        float* outBaseHealth)
 {
-  const uint32_t baseId = actor.GetBaseId();
-  const uint32_t raceId = actor.GetRaceId();
-  WorldState* espmProvider = actor.GetParent();
-
-  const float baseHealth =
-    GetBaseActorValues(espmProvider, baseId, raceId, actor.GetTemplateChain())
-      .health * actor.GetNpcHealthMultiplier();
+  // THORNSWOOD PATCH (Thornswood #8408). The hit takes its share of the
+  // actor's maximum health, Fortify Health and Ravage Health included
+  // (MpActor::GetMaximumValues), not of the record's base alone.
+  const float baseHealth = actor.GetMaximumValues().health;
 
   if (outBaseHealth) {
     *outBaseHealth = baseHealth;
@@ -1276,122 +1617,56 @@ float CalculateCurrentHealthPercentage(const MpActor& actor, float damage,
   return currentHealthPercentage <= 0.f ? 0.f : currentHealthPercentage;
 }
 
-float GetReach(const MpActor& actor, const uint32_t source,
-               float reachHotfixMult)
+// THORNSWOOD (Thornswood #9063, upstream skymp #491). How far a blow
+// reaches, as the game works it out (Actor::GetReach): a bash
+// fCombatBashReach, a blow with no weapon the race's unarmed reach, any
+// other the weapon's reach times fCombatDistance; each times how big the
+// striker is (ActorCombatValues::Scale: the reference's scale, the race's
+// height and the record's). The scale was the "missing reach component"
+// upstream patched with 15 units on a hit's distance to the target's bounds,
+// a check no hit ran any more.
+float GetReach(const MpActor& actor, const HitData& hitData)
 {
   auto espmProvider = actor.GetParent();
-  if (IsUnarmedAttack(source)) {
-    uint32_t raceId = actor.GetRaceId();
-    return reachHotfixMult *
-      espm::GetData<espm::RACE>(raceId, espmProvider).unarmedReach;
-  }
-  auto weapDNAM = espm::GetData<espm::WEAP>(source, espmProvider).weapDNAM;
-  float fCombatDistance =
-    espm::GetData<espm::GMST>(espm::GMST::kFCombatDistance, espmProvider)
-      .value;
-  float weaponReach = weapDNAM ? weapDNAM->reach : 0;
-  return reachHotfixMult * weaponReach * fCombatDistance;
-}
-
-NiPoint3 RotateZ(const NiPoint3& point, float angle)
-{
-  static const float kPi = std::acos(-1.f);
-  static const float kAngleToRadians = kPi / 180.f;
-  float cos = std::cos(angle * kAngleToRadians);
-  float sin = std::sin(angle * kAngleToRadians);
-
-  return { point.x * cos - point.y * sin, point.x * sin + point.y * cos,
-           point.z };
-}
-
-float GetSqrDistanceToBounds(const MpActor& actor, const MpActor& target)
-{
-  // TODO(#491): Figure out where to take the missing reach component
-  constexpr float kPatch = 15.f;
-
-  auto bounds = actor.GetBounds();
-  auto targetBounds = target.GetBounds();
-
-  // "Y" is "face" of character
-  const float angleZ = 90.f - target.GetAngle().z;
-  float direction = actor.GetAngle().z;
-
-  // vector from target to the actor
-  NiPoint3 position = actor.GetPos() - target.GetPos();
-  position += RotateZ(
-    NiPoint3(kPatch + bounds.pos2[1], 0.f, 0.f + bounds.pos2[2]), direction);
-
-  NiPoint3 pos = RotateZ(position, angleZ);
-
-  bool isProjectionInside[3] = {
-    (targetBounds.pos1[0] <= pos.x && pos.x <= targetBounds.pos2[0]),
-    (targetBounds.pos1[1] <= pos.y && pos.y <= targetBounds.pos2[1]),
-    (targetBounds.pos1[2] <= pos.z && pos.z <= targetBounds.pos2[2])
-  };
-
-  NiPoint3 nearestCorner = {
-    pos[0] > 0 ? 0.f + targetBounds.pos2[0] : 0.f + targetBounds.pos1[0],
-    pos[1] > 0 ? 0.f + targetBounds.pos2[1] : 0.f + targetBounds.pos1[1],
-    pos[2] > 0 ? 0.f + targetBounds.pos2[2] : 0.f + targetBounds.pos1[2],
-  };
-
-  return NiPoint3(isProjectionInside[0] ? 0.f : pos.x - nearestCorner.x,
-                  isProjectionInside[1] ? 0.f : pos.y - nearestCorner.y,
-                  isProjectionInside[2] ? 0.f : pos.z - nearestCorner.z)
-    .SqrLength();
-}
-
-bool IsBowOrCrossbowShot(const HitData& hitData, WorldState* worldState)
-{
-  if (!worldState || !worldState->HasEspm()) {
-    return false;
-  }
-
+  float reach = 0.f;
   if (hitData.isBashAttack) {
-    return false;
+    reach = espmProvider->GetGameSetting("fCombatBashReach", 141.f);
+  } else if (IsUnarmedAttack(hitData.source)) {
+    reach =
+      espm::GetData<espm::RACE>(actor.GetRaceId(), espmProvider).unarmedReach;
+  } else {
+    auto weapDNAM =
+      espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
+    reach = (weapDNAM ? weapDNAM->reach : 0.f) *
+      espmProvider->GetGameSetting("fCombatDistance", 141.f);
   }
-
-  auto sourceLookupRes =
-    worldState->GetEspm().GetBrowser().LookupById(hitData.source);
-  if (!sourceLookupRes.rec) {
-    return false;
-  }
-
-  auto source = espm::Convert<espm::WEAP>(sourceLookupRes.rec);
-  if (!source) {
-    return false;
-  }
-
-  auto weapDNAM = source->GetData(worldState->GetEspmCache()).weapDNAM;
-
-  if (weapDNAM->animType != espm::WEAP::AnimType::Bow &&
-      weapDNAM->animType != espm::WEAP::AnimType::Crossbow) {
-    return false;
-  }
-
-  return true;
+  return reach * ActorCombatValues::Scale(actor);
 }
 
-bool IsDistanceValid(const MpActor& actor, const MpActor& targetActor,
-                     const HitData& hitData)
+// THORNSWOOD (Thornswood #8582). The damage a weapon hit does to a
+// destructible object, as the game deals it: the weapon's own damage, and a
+// shot's arrow or bolt's on top.
+float DestructionDamageOfHit(MpActor& aggressor, const HitData& hitData,
+                             WorldState* worldState)
 {
-  float sqrDistance = GetSqrDistanceToBounds(actor, targetActor);
-
-  // TODO: fix bounding boxes for creatures such as chicken, mudcrab, etc
-  float reachPveHotfixMult =
-    (actor.GetBaseId() <= 0x7 && targetActor.GetBaseId() <= 0x7)
-    ? 1.f
-    : std::numeric_limits<float>::infinity();
-
-  float reach = GetReach(actor, hitData.source, reachPveHotfixMult);
-
-  // For bow/crossbow shots we don't want to check melee radius
-  if (IsBowOrCrossbowShot(hitData, actor.GetParent())) {
-    constexpr float kExteriorCellWidthUnits = 4096.f;
-    reach = kExteriorCellWidthUnits * 2;
+  auto& browser = worldState->GetEspm().GetBrowser();
+  float damage = 0.f;
+  const auto weapon = espm::Convert<espm::WEAP>(
+    browser.LookupById(hitData.source).rec);
+  if (weapon) {
+    const auto data = weapon->GetData(worldState->GetEspmCache());
+    if (data.weapData) {
+      damage += static_cast<float>(data.weapData->damage);
+    }
   }
-
-  return reach * reach > sqrDistance;
+  const auto ammoLookup = ActorCombatValues::ShotAmmo(aggressor, hitData);
+  if (const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec)) {
+    const float ammoDamage = ammo->GetData(worldState->GetEspmCache()).damage;
+    if (std::isfinite(ammoDamage)) {
+      damage += ammoDamage;
+    }
+  }
+  return damage > 0.f ? damage : 0.f;
 }
 
 bool CanHit(const MpActor& actor, const HitData& hitData,
@@ -1409,6 +1684,35 @@ bool CanHit(const MpActor& actor, const HitData& hitData,
 
   throw std::runtime_error(
     fmt::format("Cannot get weapon speed from source: {0:x}", hitData.source));
+}
+
+// Thornswood #8647. Each hand swings on its own clock, so a dual wielder's
+// strike is paced by that hand's last hit and never thrown away because the
+// other hand struck a moment before. Of the hands holding the hit's weapon
+// that its attack swings (Thornswood #9063), the one whose last hit is
+// oldest struck. Unarmed attacks keep one clock, as a creature has one
+// attack.
+size_t PickHitHand(const MpActor& actor, const HitData& hitData)
+{
+  constexpr size_t kRightHand = 1;
+  if (IsUnarmedAttack(hitData.source)) {
+    return kRightHand;
+  }
+  const auto attack = ActorCombatValues::AttackOf(actor, hitData);
+  const auto weapons = actor.GetEquippedWeapon();
+  std::optional<size_t> picked;
+  for (size_t hand = 0; hand < weapons.size(); ++hand) {
+    if (!weapons[hand] || weapons[hand]->baseId != hitData.source ||
+        (attack && !ActorCombatValues::AttackSwingsHand(*attack, hand))) {
+      continue;
+    }
+    if (!picked ||
+        actor.GetLastHitTime(std::nullopt, hand) <
+          actor.GetLastHitTime(std::nullopt, *picked)) {
+      picked = hand;
+    }
+  }
+  return picked.value_or(kRightHand);
 }
 
 bool ShouldBeBlocked(const MpActor& aggressor, const MpActor& target)
@@ -1520,36 +1824,56 @@ namespace {
 // event their behavior does not have and showed no swing while the damage
 // landed (measured from the five masters on ThornswoodRP/skymp#223's CI).
 //
-// The swing is a standard attack of the race: not a bash, a power attack, a
-// left hand or a rotating one. The event the playable races use stays when
+// The swing is a standard attack of the race: not a bash nor a power attack.
+// With a weapon it is also one that swings the hand holding the weapon
+// (ActorCombatValues::AttackSwingsHand, the rule OnHit refuses a blow by,
+// Thornswood #9063): a left attack swings the left hand. Unarmed, every hand
+// strikes, so a left attack is a blow too. Until 23 Dec 2026 left and
+// rotating attacks were never swung, and every attack of the flame and storm
+// atronach (left) and the dwarven spider (rotating) is one, so those never
+// attacked at all (Thornswood #10007, read from the five masters on One). A
+// rotating attack turns the attacker as it strikes; nothing in the game
+// keeps it from an NPC.
+//
+// Only an attack the NPC's behaviour graph plays a blow for is a swing: one
+// the attack timing table times for this hand (timed). A race's records list
+// attacks its graph strikes nothing with (an elk lists 12 and its graph
+// times one, a wolf 9 and its graph 4; the trial content build on the box,
+// 23 Dec 2026). Until then the engine picked
+// among them all, and an NPC that drew an untimed one never swung again,
+// since the turn only moves on with a swing. The event the playable races use stays when
 // the race lists it. Otherwise, with a weapon whose family the race names
 // its attacks by (1HM, 2HM, GS, H2H), only those; then the attacks take
 // turns. A race with no standard attack has no swing to show: empty.
+//
+// Thornswood #8986. With a bow or a crossbow in melee the blow is a bash
+// (hit.isBashAttack), and the game swings it as the race's bash, not as a
+// standard attack: the people's attackStart with a bow in hand draws the
+// bow and plays no blow at all (Skyrim - Animations.bsa, read on the box on
+// 22 Dec 2026). So a bash is one of the race's bashes that is not a power
+// bash, taking turns the same way.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
-                                     uint32_t source, bool unarmed,
-                                     uint32_t turn)
+                                     uint32_t source, bool unarmed, bool bash,
+                                     uint32_t turn, size_t hand,
+                                     const std::function<bool(const std::string&)>& timed)
 {
-  auto& browser = worldState.GetEspm().GetBrowser();
-  auto& cache = worldState.GetEspmCache();
-  const auto lookup = browser.LookupById(raceId);
-  const auto race = espm::Convert<espm::RACE>(lookup.rec);
-  if (!race) return {};
-  auto data = race->GetData(cache);
-  if (data.attacks.empty() && data.attackRace) {
-    const auto attackLookup =
-      browser.LookupById(lookup.ToGlobalId(data.attackRace));
-    const auto attackRace = espm::Convert<espm::RACE>(attackLookup.rec);
-    if (!attackRace) return {};
-    data = attackRace->GetData(cache);
-  }
   using Race = espm::RACE::Data;
-  constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower |
-    Race::kAttackLeft | Race::kAttackRotating;
-  std::vector<std::string> standard;
-  for (const auto& attack : data.attacks) {
-    if (!(attack.flags & kNotStandard) && !attack.event.empty()) {
-      standard.push_back(attack.event);
+  constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower;
+  std::vector<std::string> standard, bashes;
+  for (const auto& attack :
+       ActorCombatValues::RaceAttacks(worldState, raceId)) {
+    if (attack.event.empty() || !timed(attack.event)) continue;
+    if (!(attack.flags & kNotStandard)) {
+      if (unarmed || ActorCombatValues::AttackSwingsHand(attack, hand)) {
+        standard.push_back(attack.event);
+      }
+    } else if ((attack.flags & Race::kAttackBash) &&
+               !(attack.flags & Race::kAttackPower)) {
+      bashes.push_back(attack.event);
     }
+  }
+  if (bash) {
+    return bashes.empty() ? std::string() : bashes[turn % bashes.size()];
   }
   const auto lower = [](std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -1595,6 +1919,23 @@ std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
 }
 }
 
+namespace {
+// Whether target is within the aggressor's reach for hit: the weapon's or
+// the race's reach, and a little of the target's own size, up to 300 units.
+bool InServerNpcReach(const MpActor& aggressor, const MpActor& target,
+                      const HitData& hit)
+{
+  const auto reach = GetReach(aggressor, hit);
+  const auto distance = (target.GetPos() - aggressor.GetPos()).Length();
+  // Keep creature bounds finite, instead of the old unlimited PvE reach.
+  const auto bounds = target.GetBounds();
+  const auto allowance = std::min(96.f, std::max(16.f,
+    std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1]))));
+  return std::isfinite(reach) && reach > 0 && std::isfinite(distance) &&
+    distance <= std::min(300.f, reach + allowance);
+}
+}
+
 bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
 {
   auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
@@ -1602,7 +1943,7 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
   auto target = targetForm ? targetForm->AsActor() : nullptr;
   if (!aggressor || !target || aggressor == target ||
-      !aggressor->IsServerControlled() || aggressor->IsCreatedAsPlayer() ||
+      !aggressor->IsServerControlled() || aggressor->IsServerNpcStaggered() || aggressor->IsCreatedAsPlayer() ||
       aggressor->GetProfileId() >= 0 ||
       aggressor->GetUserId() != Networking::InvalidUserId ||
       ((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
@@ -1615,7 +1956,12 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   hit.aggressor = aggressorId;
   hit.target = targetId;
   hit.source = 0x1f4;
-  for (const auto& equipped : aggressor->GetEquippedWeapon()) {
+  // The hand holding the weapon swung, as GetEquippedWeapon numbers them (0
+  // left, 1 right); unarmed, the right, as PickHitHand takes it.
+  size_t weaponHand = 1;
+  const auto equippedWeapons = aggressor->GetEquippedWeapon();
+  for (size_t h = 0; h < equippedWeapons.size(); ++h) {
+    const auto& equipped = equippedWeapons[h];
     if (!equipped) continue;
     if (!aggressor->GetInventory().HasItem(equipped->baseId)) return false;
     const auto record = partOne.GetEspm().GetBrowser().LookupById(equipped->baseId);
@@ -1628,24 +1974,46 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
     hit.isBashAttack = data->animType == espm::WEAP::AnimType::Bow ||
       data->animType == espm::WEAP::AnimType::Crossbow;
     hit.source = equipped->baseId;
+    weaponHand = h;
     break;
   }
   const auto weapon = espm::GetData<espm::WEAP>(hit.source, &partOne.worldState).weapDNAM;
   if (!weapon || !std::isfinite(weapon->speed) || weapon->speed <= 0) return false;
-  const auto reach = GetReach(*aggressor, hit.source, 1.f);
-  const auto distance = (target->GetPos() - aggressor->GetPos()).Length();
-  // Keep creature bounds finite, instead of the old unlimited PvE reach.
-  const auto bounds = target->GetBounds();
-  const auto allowance = std::min(96.f, std::max(16.f,
-    std::hypot(float(bounds.pos2[0]), float(bounds.pos2[1]))));
-  if (!std::isfinite(reach) || reach <= 0 || !std::isfinite(distance) ||
-      distance > std::min(300.f, reach + allowance)) return false;
+  if (!InServerNpcReach(*aggressor, *target, hit)) return false;
+  // The graph the NPC's race plays for its sex, and the row of the attack
+  // timing table for the weapon in hand (Thornswood #8986).
+  const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
+  const auto animType = static_cast<size_t>(weapon->animType);
+  const char* hand = animType < std::size(AttackTimings::kHands)
+    ? AttackTimings::kHands[animType]
+    : AttackTimings::kAnyHand;
+  const auto timed = [&](const std::string& event) {
+    return partOne.worldState.attackTimings.Find(graph, event, hand) !=
+      nullptr;
+  };
   const auto lastAnimation = aggressor->GetLastAnimEvent();
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
   const std::string swingEvent = PickServerNpcAttackEvent(
     partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), swingNumber);
-  if (swingEvent.empty()) return false;
+    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber, weaponHand,
+    timed);
+  if (swingEvent.empty()) {
+    static std::unordered_set<std::string> said;
+    if (said.insert(AttackTimings::Key(graph + " " +
+                                       std::to_string(aggressor->GetRaceId()) +
+                                       " " + hand))
+          .second) {
+      spdlog::error("ServerNpcAttack - race {:x} has no attack '{}' times "
+                    "with {} (attack timings: {}); {:x} does not swing",
+                    aggressor->GetRaceId(), graph, hand,
+                    partOne.worldState.attackTimings.Empty() ? "none set"
+                                                             : "set",
+                    aggressorId);
+    }
+    return false;
+  }
+  // Thornswood #9063. The blow is struck with the attack it is played with.
+  hit.attackEvent = swingEvent;
   // Thornswood #6720. A sheathed weapon is drawn first, and that is this
   // step's action; the swing comes on a later step. The draw is paced like a
   // swing: the first one waits the weapon's swing time after it.
@@ -1657,23 +2025,109 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const std::chrono::duration<float> sinceDraw =
     now - aggressor->GetServerWeaponDrawnAt();
   if (!CanHit(*aggressor, hit, sinceDraw)) return false;
-  const std::chrono::duration<float> elapsed =
-    now - aggressor->GetLastHitTime(std::nullopt);
-  if (!CanHit(*aggressor, hit, elapsed)) return false;
-  const auto previous = aggressor->GetLastHitTime(targetId);
-  const HitActorLease lease(*aggressor, *target);
-  OnWeaponHit(aggressor, target, hit, IsUnarmedAttack(hit.source));
-  if (!lease.Current()) return false;
-  if (aggressor->GetLastHitTime(targetId) == previous) return false;
+  // Thornswood #8986. The swing runs as long as the attack its race's
+  // behaviour graph plays for the event with this weapon in hand, and its
+  // blows land at that clip's hit frames. Until 22 Dec 2026 the next swing
+  // came as soon as the weapon speed floor allowed (CanHit, 0.77 s for a
+  // bite) and the blow landed as the swing started, so a frostbite spider,
+  // whose bites run 1.17 to 1.5 s and strike at 0.53 to 0.9 s, bit about
+  // half again as often as anybody saw, each bite before it showed.
+  const AttackTiming* timing =
+    partOne.worldState.attackTimings.Find(graph, swingEvent, hand);
+  // The pick took a timed attack, so it has its row.
+  if (!timing) return false;
+  // The people's swings play at the weapon's speed, the graph's
+  // weaponSpeedMult: the weapon's own speed (WEAP DNAM), times the actor's
+  // WeaponSpeedMult when an effect has set it (0, its default, is none).
+  const float speedMult = ActorCombatValues::Get(
+    *aggressor, espm::ActorValue::WeaponSpeedMult);
+  const float speed = timing->atWeaponSpeed
+    ? weapon->speed * (speedMult > 0.f ? speedMult : 1.f)
+    : 1.f;
+  const auto swingNow = partOne.worldState.GetTimerNow();
+  if (swingNow < aggressor->GetServerSwingEnd()) return false;
   UpdateAnimationMessage animation;
   animation.idx = aggressor->GetIdx();
   animation.data.animEventName = swingEvent;
   const auto last = aggressor->GetLastAnimEvent();
   animation.data.numChanges = last ? last->numChanges + 1 : 1;
+  const HitActorLease lease(*aggressor, *target);
   partOne.animationSystem.Process(aggressor, animation.data);
   if (!lease.Current()) return false;
   aggressor->PublishServerAttackAnimation(animation.data);
+  const auto toMs = [](float seconds) {
+    return std::chrono::milliseconds(std::lround(seconds * 1000.f));
+  };
+  const uint64_t swing =
+    aggressor->BeginServerSwing(swingNow + toMs(timing->length / speed));
+  const uint64_t aggressorRuntime = aggressor->GetRuntimeIdentity();
+  const uint64_t targetLife = target->GetRuntimeLifeIdentity();
+  auto* listener = this;
+  for (const float at : timing->hits) {
+    partOne.worldState.SetTimer(toMs(at / speed)).Then(
+      [listener, aggressorId, aggressorRuntime, swing, targetId, targetLife,
+       hit](Viet::Void) {
+        listener->LandServerNpcBlow(aggressorId, aggressorRuntime, swing,
+                                    targetId, targetLife, hit);
+      });
+  }
   return true;
+}
+
+// Thornswood #8986. The blow of a server NPC's swing, at its hit frame: only
+// while that swing is still the NPC's (no later swing, no stagger, not dead),
+// the target is the same life and still within reach in the same cell.
+void ActionListener::LandServerNpcBlow(uint32_t aggressorId,
+                                       uint64_t aggressorRuntime,
+                                       uint64_t swing, uint32_t targetId,
+                                       uint64_t targetLife, const HitData& hit)
+{
+  auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
+  auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
+  auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!aggressor || !target || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      !aggressor->IsServerSwingCurrent(swing) || !targetLife ||
+      target->GetRuntimeLifeIdentity() != targetLife || target->IsDead() ||
+      target->IsDisabled() ||
+      aggressor->GetCellOrWorld() != target->GetCellOrWorld() ||
+      !InServerNpcReach(*aggressor, *target, hit)) {
+    return;
+  }
+  OnWeaponHit(aggressor, target, hit, IsUnarmedAttack(hit.source), true);
+}
+
+namespace {
+// THORNSWOOD PATCH (Thornswood #9538, #9591). Whether `lookup` is what the
+// staff held in `hand` (0 left, 1 right) casts: the enchantment the staff's
+// own record carries (EITM). Only a staff casts its enchantment; a sword's
+// is cast by its hits.
+bool IsHeldStaffEnchantment(MpActor& caster, size_t hand,
+                            const espm::LookupResult& lookup)
+{
+  if (!lookup.rec || lookup.rec->GetType() != espm::ENCH::kType) {
+    return false;
+  }
+  auto& world = *caster.GetParent();
+  const auto held = caster.GetEquippedWeapon()[hand];
+  if (!held) {
+    return false;
+  }
+  const auto weapon =
+    world.GetEspm().GetBrowser().LookupById(held->baseId);
+  const auto* record = espm::Convert<espm::WEAP>(weapon.rec);
+  if (!record) {
+    return false;
+  }
+  const auto data = record->GetData(world.GetEspmCache());
+  if (!data.weapDNAM ||
+      data.weapDNAM->animType != espm::WEAP::AnimType::Staff ||
+      !data.enchantmentFormId) {
+    return false;
+  }
+  return weapon.ToGlobalId(data.enchantmentFormId) ==
+    lookup.ToGlobalId(lookup.rec->GetId());
+}
 }
 
 void ActionListener::OnHit(const RawMessageData& rawMsgData,
@@ -1709,6 +2163,8 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     }
   }
 
+  if (!partOne.mounts.CanAttack(*aggressor)) return;
+
   if (hitData.target == 0x14) {
     hitData.target = myActor->GetFormId();
   }
@@ -1737,8 +2193,9 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     return;
   }
 
-  // TODO: repair IsDistanceValid instead
-  if (!IsBowOrCrossbowShot(hitData, &partOne.worldState)) {
+  // A client's melee hit is not held to its reach (GetReach) here; one from
+  // further than two exterior cells is refused.
+  if (!ActorCombatValues::IsBowOrCrossbowShot(partOne.worldState, hitData)) {
     const NiPoint3& aggressorPos = aggressor->GetPos();
     const NiPoint3& targetPos = targetRef->GetPos();
     constexpr float kExteriorCellWidthUnits = 4096.f;
@@ -1762,6 +2219,16 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   auto sourceInEspm =
     partOne.GetEspm().GetBrowser().LookupById(hitData.source);
 
+  // THORNSWOOD (Thornswood #8582). A client's game reports what an explosion
+  // it set off reached. The server sets off its own explosions and deals
+  // what they do (Explosions::Detonate), so these are not hits to deal.
+  if (sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::EXPL::kType) {
+    spdlog::debug("ActionListener::OnHit {:x} - explosion {:x} on {:x} is "
+                  "the server's to deal",
+                  hitData.aggressor, hitData.source, hitData.target);
+    return;
+  }
+
   const bool isSourceSpell =
     sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::SPEL::kType;
 
@@ -1774,13 +2241,56 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
                    aggressor->GetFormId(), hitData.source);
       return;
     }
+    if (aggressor == myActor &&
+        !SpellcastingRobes::CanCast(sourceInEspm, equipment,
+          partOne.worldState.GetSpellcastingRobes(),
+          equipment.leftSpell == hitData.source || equipment.rightSpell == hitData.source)) {
+      return;
+    }
+    OnSpellHit(aggressor, targetRef, hitData);
+    return;
+  }
+
+  // THORNSWOOD PATCH (Thornswood #9591). A staff's bolt names the staff's
+  // enchantment, which is what the game casts from it, never the staff. It
+  // is a spell hit, checked against the staffs in the aggressor's hands as
+  // OnSpellCast checks the cast, and not against the spell list, the spell
+  // slots or the robe. Before this it fell through to the weapons below,
+  // was in no equipment record, and did no damage.
+  if (IsHeldStaffEnchantment(*aggressor, 0, sourceInEspm) ||
+      IsHeldStaffEnchantment(*aggressor, 1, sourceInEspm)) {
     OnSpellHit(aggressor, targetRef, hitData);
     return;
   }
 
   const bool isUnarmed = IsUnarmedAttack(hitData.source);
 
-  if (equipment.inv.HasItem(hitData.source) || isUnarmed) {
+  const bool boundWeapon = aggressor == myActor &&
+    aggressor->HasActiveBoundWeapon(hitData.source,
+                                    partOne.worldState.GetTimerNow());
+  if (equipment.inv.HasItem(hitData.source) || isUnarmed || boundWeapon) {
+    // Thornswood #9063 (upstream skymp #1151). A weapon swings only from a
+    // hand that holds it: a blow whose attack swings a hand holding another
+    // weapon or none is refused. A bow or crossbow shot names no attack.
+    if (!isUnarmed && !boundWeapon) {
+      if (const auto attack =
+            ActorCombatValues::AttackOf(*aggressor, hitData)) {
+        const auto weapons = aggressor->GetEquippedWeapon();
+        bool held = false;
+        for (size_t hand = 0; hand < weapons.size(); ++hand) {
+          held = held ||
+            (weapons[hand] && weapons[hand]->baseId == hitData.source &&
+             ActorCombatValues::AttackSwingsHand(*attack, hand));
+        }
+        if (!held) {
+          spdlog::info("ActionListener::OnHit {:x} - attack {} swings no "
+                       "hand that holds {:x}; no damage",
+                       aggressor->GetFormId(), attack->event,
+                       hitData.source);
+          return;
+        }
+      }
+    }
     OnWeaponHit(aggressor, targetRef, hitData, isUnarmed);
     return;
   }
@@ -1817,6 +2327,447 @@ void ActionListener::OnUpdateAnimVariables(
     return;
   }
   SendToNeighbours(actor->GetIdx(), rawMsgData);
+}
+
+namespace {
+constexpr uint32_t kHealingSpell = 0x12fcc; // Healing, Skyrim.esm
+
+struct SelfHealingRate
+{
+  float health = 0.f;
+  float magicka = 0.f;
+};
+
+bool IsRestorationRefused(const MpActor& caster)
+{
+  const auto& adds = caster.GetGamemodeValueAdds();
+  const auto strain = adds.find(espm::ActorValue::RestorationMod);
+  // College strain contributes -1,000,000 to the combined actor value.
+  // Fortify bonuses such as Font of Magic still contribute to that total.
+  constexpr float kRefusalCeiling = -990000.f;
+  return strain != adds.end() && strain->second <= kRefusalCeiling;
+}
+
+SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
+                                  const MpActor& caster)
+{
+  auto* world = caster.GetParent();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return {};
+  }
+  const auto spellData = spell->GetData(world->GetEspmCache());
+  if (!spellData.spellItem ||
+      spellData.spellItem->type != espm::SPEL::SpellType::Spell ||
+      spellData.spellItem->delivery != espm::SPEL::Delivery::Self ||
+      spellData.spellItem->castType != espm::SPEL::CastType::Concentration) {
+    return {};
+  }
+
+  float rate = 0.f;
+  for (const auto& effect : lookup.GetGlobalEffects(world->GetEspmCache())) {
+    const auto record = world->GetEspm().GetBrowser().LookupById(effect.effectId);
+    const auto* magic = espm::Convert<espm::MGEF>(record.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto data = magic->GetData(world->GetEspmCache()).data;
+    if (data.primaryAV != espm::ActorValue::Health ||
+        data.magicSkill != espm::ActorValue::Restoration ||
+        data.effectType != espm::MGEF::EffectType::ValueMod ||
+        data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+        data.IsFlagSet(espm::MGEF::Flags::Detrimental)) {
+      continue;
+    }
+    const float magnitude = PerkEntryPoints::Apply(
+      PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
+      { PerkEntryPoints::Subject::Actor(caster),
+        PerkEntryPoints::Subject::Effect(effect.effectId),
+        PerkEntryPoints::Subject::Actor(caster) }, effect.magnitude);
+    if (std::isfinite(magnitude) && magnitude > 0.f) {
+      rate += magnitude;
+    }
+  }
+  const auto school = espm::ActorValue::Restoration;
+  const auto fortify = espm::ActorValue::RestorationMod;
+  const float skill =
+    std::clamp(ActorCombatValues::Get(caster, school), 0.f, 400.f);
+  const float skillCost = 1.f - std::pow(skill / 400.f, 0.65f);
+  const float fortifyCost =
+    std::max(0.f, 1.f - ActorCombatValues::Get(caster, fortify) * 0.01f);
+  return { std::isfinite(rate) ? rate : 0.f,
+           spellData.spellItem->spellCost * skillCost * fortifyCost };
+}
+
+void StartBoundWeapon(MpActor& caster, size_t hand,
+                      const espm::LookupResult& lookup, float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto magicLookup =
+      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto magicData = magic->GetData(cache);
+    if (magicData.data.effectType != espm::MGEF::EffectType::BoundWeapon ||
+        !magicData.associatedFormId ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                  effect.conditions)) {
+      continue;
+    }
+    const auto weaponId = magicLookup.ToGlobalId(magicData.associatedFormId);
+    const auto* weapon =
+      espm::Convert<espm::WEAP>(browser.LookupById(weaponId).rec);
+    if (!weapon) {
+      continue;
+    }
+    const auto* weaponData = weapon->GetData(cache).weapDNAM;
+    if (!weaponData) {
+      continue;
+    }
+    const auto duration = std::chrono::milliseconds(static_cast<int64_t>(
+      durationMult * static_cast<double>(item->duration) * 1000));
+    // Skyrim equips two-handed weapons and bows in the right hand.
+    if (weaponData->animType == espm::WEAP::AnimType::TwoHandSword ||
+        weaponData->animType == espm::WEAP::AnimType::TwoHandAxe ||
+        weaponData->animType == espm::WEAP::AnimType::Bow) {
+      hand = 1;
+    }
+    if (world.equipItemAttemptEnabled) {
+      const auto held = world.LookupFormByIdNoLoad(caster.GetFormId());
+      const auto identity = caster.GetRuntimeIdentity();
+      EquipItemAttemptEvent attempt(&caster, weaponId);
+      if (held.get() != &caster || !attempt.Fire(&world) ||
+          !caster.HasRuntimeIdentity(identity)) {
+        return;
+      }
+    }
+    caster.StartBoundWeapon(hand, weaponId, world.GetTimerNow() + duration);
+    return;
+  }
+}
+
+// THORNSWOOD (Thornswood #9672). The perks a self-cast spell's effects give
+// the caster while they last (MGEF DATA's perk to apply), kept on the caster
+// from this cast the server checked, so the server can do what the perk does
+// where it decides: Odin's Ondusi's Opening and Unhinging give a perk whose
+// Activate entry opens a lock of Apprentice or Adept level or lower, and
+// MpObjectReference::OpenLock asks for it. Before this the server heard only
+// that the lock opened in the person's game, and refused it for want of a
+// lockpick.
+void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
+                    float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto magicLookup =
+      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto perkToApply = magic->GetData(cache).perkToApply;
+    if (!perkToApply ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                   effect.conditions)) {
+      continue;
+    }
+    const auto duration = std::chrono::milliseconds(static_cast<int64_t>(
+      durationMult * static_cast<double>(item->duration) * 1000));
+    caster.GiveSpellPerk(magicLookup.ToGlobalId(perkToApply),
+                         world.GetTimerNow() + duration);
+  }
+}
+
+// THORNSWOOD (Thornswood #9672). A spell cast on oneself starts its effects'
+// scripts on the server, as an aimed spell's start when it lands on someone
+// (StartLandedEffectScripts). Nobody's own game runs them: the client blocks
+// every script event there, so what a script does happens here or nowhere.
+// Odin's Latch Crack lowers the locks around its caster through a quest its
+// effect's script starts, and the server's run of it keeps the lowered level
+// for everybody (Patrick's answer B on q-9672-lowered-lock-shared). An
+// effect with no script of its own starts nothing here.
+void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
+                            float durationMult)
+{
+  auto& world = *caster.GetParent();
+  if (!world.HasEspm()) {
+    return;
+  }
+  auto& cache = world.GetEspmCache();
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType != espm::SPEL::CastType::FireAndForget ||
+      cast->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  for (const auto& effect : cast->effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !effect.validConditions ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                   effect.conditions)) {
+      continue;
+    }
+    const auto duration = static_cast<uint32_t>(std::clamp(
+      std::round(static_cast<double>(item->duration) * durationMult), 0.0,
+      static_cast<double>(std::numeric_limits<uint32_t>::max())));
+    // Thornswood #9919. A harmful effect with an area on a spell cast on
+    // oneself is for those around (Blizzard's slow): each of them is hit
+    // (StartLandedEffectScripts), and the caster is not.
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    if (item->areaOfEffect &&
+        espm::GetData<espm::MGEF>(effectId, &world)
+          .data.IsFlagSet(espm::MGEF::Flags::Hostile)) {
+      continue;
+    }
+    const espm::Effects::Effect applied{ effectId, item->magnitude,
+                                         item->areaOfEffect, duration };
+    world.GetMagicEffectScripts().OnEffectApplied(caster, &caster, applied);
+  }
+}
+
+// The effects the server starts the scripts of when their spell lands: those
+// that are nothing but a script and, since Thornswood #9919, a Soul Trap,
+// whose script takes the soul, and a Banish, whose script shows it.
+bool RunsScriptsWhenItLands(espm::MGEF::EffectType effectType)
+{
+  using EffectType = espm::MGEF::EffectType;
+  return effectType == EffectType::Script ||
+    effectType == EffectType::SoulTrap || effectType == EffectType::Banish;
+}
+
+// THORNSWOOD (Thornswood #9889). A spell cast at somebody else is kept until
+// it lands (MpActor::RecordSpellInFlight), when one of its effects is a
+// script of its own. It is in the air for as long as the slowest of its
+// effects' projectiles needs to fly its whole range.
+void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
+                       float durationMult, size_t hand)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType == espm::SPEL::CastType::ConstantEffect) {
+    return;
+  }
+  const bool onSelf = cast->delivery == espm::SPEL::Delivery::Self;
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  bool startsScripts = false;
+  float flightSeconds = 0.f;
+  for (const auto& effect : cast->effects) {
+    const auto magicLookup =
+      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
+    if (!magic) {
+      continue;
+    }
+    const auto magicData = magic->GetData(cache);
+    // One cast on oneself reaches others only with an area (Blizzard).
+    startsScripts = startsScripts ||
+      (RunsScriptsWhenItLands(magicData.data.effectType) &&
+       (!onSelf || (effect.effectItem && effect.effectItem->areaOfEffect)));
+    if (!magicData.projectile) {
+      continue;
+    }
+    const auto* projectile = espm::Convert<espm::PROJ>(
+      browser.LookupById(magicLookup.ToGlobalId(magicData.projectile)).rec);
+    if (!projectile) {
+      continue;
+    }
+    const auto flight = projectile->GetData(cache);
+    if (flight.speed > 0.f && std::isfinite(flight.range / flight.speed)) {
+      flightSeconds = std::max(flightSeconds, flight.range / flight.speed);
+    }
+  }
+  if (!startsScripts) {
+    return;
+  }
+  const auto now = world.GetTimerNow();
+  const auto spellId = lookup.ToGlobalId(lookup.rec->GetId());
+  const std::chrono::milliseconds flight(
+    static_cast<int64_t>(flightSeconds * 1000.f));
+  if (cast->castType == espm::SPEL::CastType::Concentration) {
+    caster.BeginSpellStream(hand, spellId, durationMult, flight);
+  } else {
+    caster.RecordSpellInFlight(spellId, durationMult, now + flight, now);
+  }
+}
+
+// THORNSWOOD (Thornswood #9889). A spell that hit an actor starts the
+// scripts of its effects that are nothing but a script, on that actor, as
+// one cast on oneself does (StartSelfEffectScripts): Odin's Simulacrum
+// places its copy of whoever it hits from its effect's script. Until this
+// nobody ran them, since every client blocks script events.
+//
+// Which effects land is the server's answer, not the client's: each one's
+// conditions, the spell's and the magic effect's own, and the level of the
+// one it hits. They land in the spell's order, because a later one may ask
+// what an earlier one did (Simulacrum's asks for the keyword of the effect
+// that tried the level). An effect whose scripts call something the server
+// lacks does not start (MagicEffectScripts::CanRunWhole).
+//
+// THORNSWOOD (Thornswood #9919). The conditions also say what lands on the
+// dead: Odin's Accelerated Decay asks for a body. A Banish that lands on a
+// summoned creature is told to the gamemode, which sends it back.
+void StartLandedEffectScripts(MpActor& caster, MpActor& target,
+                              uint32_t spellId,
+                              const std::function<bool()>& bothStillHere)
+{
+  auto& world = *caster.GetParent();
+  if (!world.HasEspm()) {
+    return;
+  }
+  const auto durationMult =
+    caster.TakeSpellLanding(spellId, target.GetFormId(), world.GetTimerNow());
+  if (!durationMult) {
+    return;
+  }
+  const auto& browser = world.GetEspm().GetBrowser();
+  auto& cache = world.GetEspmCache();
+  const auto lookup = browser.LookupById(spellId);
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast) {
+    return;
+  }
+  const bool streamed =
+    cast->castType == espm::SPEL::CastType::Concentration;
+
+  std::vector<uint32_t> landedKeywords;
+  for (const auto& effect : cast->effects) {
+    if (!SpellLanding::Lands(caster, target, lookup, effect,
+                             landedKeywords)) {
+      continue;
+    }
+    const auto* item = effect.effectItem;
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    const auto magicLookup = browser.LookupById(effectId);
+    const auto magicData =
+      espm::Convert<espm::MGEF>(magicLookup.rec)->GetData(cache);
+    const auto keywords = magicLookup.GetGlobalKeywordIds(cache);
+    landedKeywords.insert(landedKeywords.end(), keywords.begin(),
+                          keywords.end());
+
+    const auto effectType = magicData.data.effectType;
+    const bool banishes = effectType == espm::MGEF::EffectType::Banish;
+    if (!RunsScriptsWhenItLands(effectType) ||
+        (banishes && !PerkEntryPoints::IsCommanded(target))) {
+      continue; // Only what somebody summoned goes home.
+    }
+    if (magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile) &&
+        !target.IsDead()) {
+      target.RecordServerCombatTarget(caster.GetFormId());
+    }
+    if (world.GetMagicEffectScripts().CanRunWhole(effectId)) {
+      const auto duration = static_cast<uint32_t>(std::clamp(
+        std::round(static_cast<double>(item->duration) * *durationMult), 0.0,
+        static_cast<double>(std::numeric_limits<uint32_t>::max())));
+      world.GetMagicEffectScripts().OnEffectApplied(
+        target, &caster,
+        { effectId, item->magnitude, item->areaOfEffect, duration }, streamed);
+      // The script may have taken either out of the world.
+      if (!bothStillHere()) {
+        return;
+      }
+    }
+    if (banishes) {
+      EffectBanishEvent(target.GetFormId(), caster.GetFormId(), effectId)
+        .Fire(&world);
+      return; // Whoever listens sends it back.
+    }
+  }
+}
+
+void ApplyOakflesh(MpActor& caster, const espm::LookupResult& lookup,
+                   float durationMult)
+{
+  auto& world = *caster.GetParent();
+  auto& cache = world.GetEspmCache();
+  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
+  if (!spell) {
+    return;
+  }
+  const auto data = spell->GetData(cache);
+  const auto* settings = data.spellItem;
+  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
+      settings->castType != espm::SPEL::CastType::FireAndForget ||
+      settings->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+
+  const auto& browser = world.GetEspm().GetBrowser();
+  for (const auto& effect : data.effects) {
+    const auto* item = effect.effectItem;
+    if (!item || !item->duration || !effect.validConditions) {
+      continue;
+    }
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    const auto* magic = espm::Convert<espm::MGEF>(
+      browser.LookupById(effectId).rec);
+    if (!magic) {
+      continue;
+    }
+    const auto magicData = magic->GetData(cache).data;
+    if (magicData.primaryAV != espm::ActorValue::DamageResist ||
+        magicData.effectType != espm::MGEF::EffectType::PeakValueMod ||
+        magicData.IsFlagSet(espm::MGEF::Flags::Detrimental) ||
+        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
+                                                  effect.conditions)) {
+      continue;
+    }
+    const float magnitude = PerkEntryPoints::Apply(
+      PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
+      { PerkEntryPoints::Subject::Actor(caster),
+        PerkEntryPoints::Subject::Effect(effectId),
+        PerkEntryPoints::Subject::Actor(caster) }, item->magnitude);
+    if (!std::isfinite(magnitude) || magnitude <= 0.f) {
+      continue;
+    }
+    const auto duration = static_cast<uint32_t>(std::clamp(
+      std::round(static_cast<double>(item->duration) * durationMult), 1.0,
+      static_cast<double>(std::numeric_limits<uint32_t>::max())));
+    espm::Effects::Effect armor{ effectId, magnitude, item->areaOfEffect,
+                                duration };
+    caster.ApplyMagicEffect(armor, false);
+  }
+}
 }
 
 void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
@@ -1858,6 +2809,34 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     spellCastData.target = myActor->GetFormId();
   }
 
+  SpellCastMessage forwarded;
+  forwarded.data = msg.data;
+  forwarded.data.durationMult.reset();
+  const bool ownHand = caster == myActor &&
+    (spellCastData.castingSource == SpellType::Left ||
+     spellCastData.castingSource == SpellType::Right);
+  // The sender has already been checked against this caster. A stop should
+  // still reach neighbours if the spell was unequipped or the caster died.
+  if (spellCastData.interruptCast) {
+    if (spellCastData.castingSource < 0 || spellCastData.castingSource > 3) {
+      return;
+    }
+    if (ownHand) {
+      caster->EndSelfHealing(spellCastData.castingSource, spellCastData.spell,
+                             partOne.worldState.GetTimerNow());
+      caster->EndSpellStream(spellCastData.castingSource,
+                             partOne.worldState.GetTimerNow());
+    }
+    // Thornswood #8550. Sent once and never again, so it goes reliable and
+    // in order behind its cast: relayed unreliably, a dropped stop left a
+    // concentration stream (Flames, Frostbite) running on that screen after
+    // the caster let go, and a stop could overtake its own start.
+    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, true);
+    return;
+  }
+
+  if (!partOne.mounts.CanAttack(*caster)) return;
+
   if (caster->IsDead()) {
     spdlog::info(fmt::format("{:x} actor is dead and can't spell cast. "
                              "requesting respawn in order to fix death state",
@@ -1868,20 +2847,39 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
 
   const auto equipment = caster->GetEquipment();
 
+  const auto spell =
+    partOne.worldState.GetEspm().GetBrowser().LookupById(spellCastData.spell);
+
+  // THORNSWOOD PATCH (Thornswood #9538). A staff casts the enchantment of
+  // the staff in the hand that casts it, never a spell of the caster's own,
+  // so it is checked against that hand and not the spell list, the spell
+  // slots or the robe. Before this no staff cast reached the server at all
+  // (the platform dropped it), so nothing a cast does, a summon among them,
+  // followed one.
+  const bool staffCast = ownHand &&
+    IsHeldStaffEnchantment(
+      *caster, spellCastData.castingSource == SpellType::Left ? 0 : 1, spell);
+
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
-  // An interruption stops an old cast and applies no new spell effects.
-  if (!spellCastData.interruptCast && caster->HasAuthoritativeSpellList() &&
+  if (!staffCast && caster->HasAuthoritativeSpellList() &&
       !caster->IsSpellLearned(spellCastData.spell)) {
     spdlog::warn("ActionListener::OnSpellCast {:x} - spell {:x} is not active",
                  caster->GetFormId(), spellCastData.spell);
     return;
   }
 
-  if (equipment.IsSpellEquipped(spellCastData.spell) == false) {
+  if (!staffCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
     spdlog::info("ActionListener::OnSpellCast - spell {0:x} not "
                  "found in equipment",
                  spellCastData.spell);
+    return;
+  }
+
+  if (!staffCast && caster == myActor &&
+      !SpellcastingRobes::CanCast(spell, equipment,
+                                  partOne.worldState.GetSpellcastingRobes(),
+                                  ownHand)) {
     return;
   }
 
@@ -1889,30 +2887,69 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // client sent it, but with how long its effects hold decided here: the
   // onSpellCast listeners' answer, the game's own unless one agrees to more
   // (SpellCastEvent.h). The caster's own machine already gave its own
-  // effects what it asked for. An interrupt has no effects to hold.
-  SpellCastMessage forwarded;
-  forwarded.data = msg.data;
-  forwarded.data.durationMult.reset();
-
-  if (spellCastData.interruptCast) {
-    SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
-    return;
-  }
+  // effects what it asked for.
 
   SpellCastEvent spellCastEvent(caster, spellCastData.spell,
                                 msg.data.durationMult.value_or(1.f));
   spellCastEvent.Fire(&partOne.worldState);
 
   forwarded.data.durationMult = spellCastEvent.GetDurationMult();
-  SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, false);
+  // Thornswood #8550. Reliable and ordered, like its stop above.
+  SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, true);
 
-  auto& browser = partOne.worldState.GetEspm().GetBrowser();
+  if (ownHand) {
+    // What the hand streamed ends as it casts anew.
+    caster->EndSpellStream(spellCastData.castingSource,
+                           partOne.worldState.GetTimerNow());
+  }
 
-  const std::array<VarValue, 1> args{ VarValue(
-    std::make_shared<EspmGameObject>(
-      browser.LookupById(spellCastData.spell))) };
+  const auto equipped = spellCastData.castingSource == SpellType::Left
+    ? equipment.leftSpell
+    : equipment.rightSpell;
+  if (ownHand && equipped == spellCastData.spell &&
+      caster->IsSpellLearned(spellCastData.spell)) {
+    StartBoundWeapon(*caster, spellCastData.castingSource, spell,
+                     spellCastEvent.GetDurationMult());
+    GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
+  }
+  // A staff's enchantment runs its scripts as a spell does.
+  if (staffCast ||
+      (ownHand && equipped == spellCastData.spell &&
+       caster->IsSpellLearned(spellCastData.spell))) {
+    StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
+    KeepSpellInFlight(*caster, spell, spellCastEvent.GetDurationMult(),
+                      spellCastData.castingSource);
+  }
+  // The current cast began on the client before its strain price was updated.
+  const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
+    equipped == spellCastData.spell && !IsRestorationRefused(*caster);
+  const auto healing = canHeal ? GetSelfHealingRate(spell, *caster)
+                              : SelfHealingRate{};
+  constexpr uint32_t kOakflesh = 0x5ad5c; // Skyrim.esm
+  const bool handCast = spellCastData.castingSource == SpellType::Left ||
+    spellCastData.castingSource == SpellType::Right;
+  if (handCast && spellCastData.spell == kOakflesh &&
+      equipped == kOakflesh && caster->IsSpellLearned(kOakflesh)) {
+    ApplyOakflesh(*caster, spell, spellCastEvent.GetDurationMult());
+  }
 
+  const std::array<VarValue, 1> args{
+    VarValue(std::make_shared<EspmGameObject>(spell))
+  };
   caster->SendPapyrusEvent("OnSpellCast", args.data(), args.size());
+
+  if (ownHand) {
+    const auto now = partOne.worldState.GetTimerNow();
+    if (healing.health > 0.f &&
+        !IsRestorationRefused(*caster) &&
+        (healing.magicka == 0.f ||
+         caster->GetActorValues().magickaPercentage > 0.f)) {
+      caster->BeginSelfHealing(spellCastData.castingSource, spellCastData.spell,
+                              healing.health, healing.magicka, now);
+    } else {
+      caster->EndSelfHealing(spellCastData.castingSource, 0, now);
+    }
+  }
 
   const auto targetRef = std::dynamic_pointer_cast<MpObjectReference>(
     partOne.worldState.LookupFormById(spellCastData.target));
@@ -1983,17 +3020,42 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
                "damage. By caster: {3:x})",
                spellCastData.target, spellCastData.spell, damage,
                spellCastData.caster);
+
+  StartLandedEffectScripts(*aggressor, *targetActorPtr, hitData.source,
+                           [&] { return lease.Current(); });
 }
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,
                                  MpObjectReference* targetRef, HitData hitData,
-                                 [[maybe_unused]] bool isUnarmed)
+                                 [[maybe_unused]] bool isUnarmed,
+                                 bool pacedByServer)
 {
   const auto currentHitTime = std::chrono::steady_clock::now();
   auto* targetActorPtr = targetRef ? targetRef->AsActor() : nullptr;
   if (!targetActorPtr) {
+    if (!aggressor || !targetRef) return;
+    // THORNSWOOD (Thornswood #8582). A destructible object takes the hit's
+    // damage (a hanging oil lamp an arrow breaks). Both are held: the OnHit
+    // event runs scripts, which may delete either.
+    const auto heldAggressor =
+      partOne.worldState.LookupFormById(aggressor->GetFormId());
+    const auto heldTarget =
+      partOne.worldState.LookupFormById(targetRef->GetFormId());
+    if (heldAggressor.get() != aggressor || heldTarget.get() != targetRef) {
+      return;
+    }
     SendPapyrusOnHitEvent(aggressor, targetRef, hitData);
-    return; // Not an actor, damage calculation is not needed
+    if (partOne.worldState.LookupFormById(targetRef->GetFormId()).get() !=
+        targetRef) {
+      return;
+    }
+    const float damage =
+      DestructionDamageOfHit(*aggressor, hitData, &partOne.worldState);
+    if (damage > 0.f) {
+      targetRef->SetActorCause(aggressor->GetFormId());
+      targetRef->DamageObject(damage, Destruction::DamageKind::External);
+    }
+    return;
   }
   const HitActorLease lease(*aggressor, *targetActorPtr);
   if (!lease.Current()) return;
@@ -2005,7 +3067,9 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
 
   auto& targetActor = *targetActorPtr;
 
-  const auto lastHitTimeAnyTarget = aggressor->GetLastHitTime(std::nullopt);
+  const size_t hand = PickHitHand(*aggressor, hitData);
+  const auto lastHitTimeAnyTarget =
+    aggressor->GetLastHitTime(std::nullopt, hand);
   const std::chrono::duration<float> timePassedAnyTarget =
     currentHitTime - lastHitTimeAnyTarget;
 
@@ -2016,12 +3080,17 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   // issues
   const bool isSplash = timePassedAnyTarget.count() < kSplashTimeWindow;
 
-  if (isSplash) {
+  // Thornswood #8986. A server NPC's blow is timed by the server from the
+  // attack its race plays: no client claims it, and a combo's second blow
+  // (a frostbite spider's Attack_ComboChop strikes at 0.6 s and 0.97 s) is
+  // closer to the first than a client's swing may be.
+  if (!pacedByServer && isSplash) {
     spdlog::info("Splash attack detected from aggressor {:x} to target {:x}",
                  aggressor->GetFormId(), targetActor.GetFormId());
 
     // Check if THIS specific target was hit recently
-    auto lastHitSpecific = aggressor->GetLastHitTime(targetActor.GetFormId());
+    auto lastHitSpecific =
+      aggressor->GetLastHitTime(targetActor.GetFormId(), hand);
     std::chrono::duration<float> timeSinceSpecific =
       currentHitTime - lastHitSpecific;
 
@@ -2033,14 +3102,16 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
       return;
     }
 
-    if (aggressor->CountRecentHits(std::chrono::duration<float>(
-          kSplashTimeWindow)) >= kMaxSplashTargets) {
+    if (aggressor->CountRecentHits(
+          std::chrono::duration<float>(kSplashTimeWindow), hand) >=
+        kMaxSplashTargets) {
       spdlog::warn("Splash attack from {:x} to {:x} ignored, too many "
                    "targets hit recently",
                    aggressor->GetFormId(), targetActor.GetFormId());
       return;
     }
-  } else if (!CanHit(*aggressor, hitData, timePassedAnyTarget)) {
+  } else if (!pacedByServer &&
+             !CanHit(*aggressor, hitData, timePassedAnyTarget)) {
     WorldState* espmProvider = targetActor.GetParent();
     auto weapDNAM =
       espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
@@ -2054,27 +3125,6 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
       expectedAttackTime);
     return;
   }
-
-  // if (IsDistanceValid(*aggressor, targetActor, hitData) == false) {
-  //   float distance =
-  //     std::sqrt(GetSqrDistanceToBounds(*aggressor, targetActor));
-
-  //   // TODO: fix bounding boxes for creatures such as chicken, mudcrab, etc
-  //   float reachPveHotfixMult =
-  //     (aggressor->GetBaseId() <= 0x7 && targetActor.GetBaseId() <= 0x7)
-  //     ? 1.f
-  //     : std::numeric_limits<float>::infinity();
-
-  //   float reach = GetReach(*aggressor, hitData.source, reachPveHotfixMult);
-  //   uint32_t aggressorId = aggressor->GetFormId();
-  //   uint32_t targetId = targetActor.GetFormId();
-  //   spdlog::debug(
-  //     fmt::format("{:x} actor can't reach {:x} target because distance {} is
-  //     "
-  //                 "greater then first actor attack radius {}",
-  //                 aggressorId, targetId, distance, reach));
-  //   return;
-  // }
 
   ActorValues currentActorValues = targetActor.GetChangeForm().actorValues;
 
@@ -2120,13 +3170,34 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   if (damage > 0 && currentActorValues.healthPercentage < healthPercentage) {
     targetActor.RecordServerCombatTarget(aggressor->GetFormId());
   }
-  aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime);
+  aggressor->SetLastHitTime(targetActor.GetFormId(), currentHitTime, hand);
+  // THORNSWOOD PATCH (Thornswood #9823): Riposte. This blow was the
+  // aggressor's next one, so a block before it counts for no other; and a
+  // hit the target blocked starts the target's own (HitMods.h).
+  aggressor->SetLastBlockedHitAt(std::nullopt);
+  if (hitData.isHitBlocked) {
+    targetActor.SetLastBlockedHitAt(partOne.worldState.GetTimerNow());
+  }
 
-  spdlog::debug(
-    "OnWeaponHit - Target {0:x} is hit by {1} damage. Percentage was: {3}, "
-    "percentage now: {2}, base health: {4})",
-    hitData.target, damage, currentActorValues.healthPercentage,
-    healthPercentage, outBaseHealth);
+  // Thornswood #8615 and #8619: testers reported a draugr that took about
+  // twenty greatsword swings, and one already nearly dead when first met,
+  // and no log said what a swing did. This was a debug line, which the
+  // servers do not keep, so each accepted weapon hit on an actor is now one
+  // line of the server log: who hit whom (with the target's base, so the
+  // variant a leveled placement became is known), with what, and what it
+  // did to the target's health. "was" on the first hit of a fight is the
+  // health the target met it with.
+  // Thornswood #9063: and the attack the blow was struck with.
+  spdlog::info(
+    "weapon hit: {:x} hit {:x} (base {:x}) with {:x}{}{}{}{}{}: {:.2f} "
+    "damage, health {:.1f}% -> {:.1f}% of {:.1f}",
+    aggressor->GetFormId(), hitData.target, targetActor.GetBaseId(),
+    hitData.source, hitData.attackEvent ? ", attack " : "",
+    hitData.attackEvent ? *hitData.attackEvent : std::string(),
+    hitData.isPowerAttack ? ", power" : "",
+    hitData.isBashAttack ? ", bash" : "",
+    hitData.isHitBlocked ? ", blocked" : "", damage, healthPercentage * 100.f,
+    currentActorValues.healthPercentage * 100.f, outBaseHealth);
 }
 
 void ActionListener::SendPapyrusOnHitEvent(MpActor* aggressor,
@@ -2144,7 +3215,21 @@ void ActionListener::SendPapyrusOnHitEvent(MpActor* aggressor,
   args[0] = VarValue(aggressor->ToGameObject()); // akAggressor
   args[1] = VarValue(std::make_shared<EspmGameObject>(
     browser.LookupById(hitData.source)));    // akSource
-  args[2] = VarValue::None();                // akProjectile
+  // THORNSWOOD (Thornswood #8582). A shot's projectile, its arrow or
+  // bolt's: oil pools are set off by fire arrows' (TrapExplosiveGas).
+  args[2] = VarValue::None(); // akProjectile
+  const auto ammoLookup = ActorCombatValues::ShotAmmo(*aggressor, hitData);
+  if (const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec)) {
+    const uint32_t projectile =
+      ammo->GetData(partOne.worldState.GetEspmCache()).projectile;
+    if (projectile) {
+      const auto projectileLookup =
+        browser.LookupById(ammoLookup.ToGlobalId(projectile));
+      if (projectileLookup.rec) {
+        args[2] = VarValue(std::make_shared<EspmGameObject>(projectileLookup));
+      }
+    }
+  }
   args[3] = VarValue(hitData.isPowerAttack); // abPowerAttack
   args[4] = VarValue(hitData.isSneakAttack); // abSneakAttack
   args[5] = VarValue(hitData.isBashAttack);  // abBashAttack

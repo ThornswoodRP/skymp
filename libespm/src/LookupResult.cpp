@@ -22,4 +22,19 @@ std::vector<uint32_t> LookupResult::GetGlobalKeywordIds(
   return res;
 }
 
+std::vector<Effects::Effect> LookupResult::GetGlobalEffects(
+  CompressedFieldsCache& compressedFieldsCache) const
+{
+  if (!rec) {
+    return {};
+  }
+  auto effects = Effects(rec).GetData(compressedFieldsCache).effects;
+  for (auto& effect : effects) {
+    // 0 names no effect; mapped, it would name the record's own plugin.
+    if (effect.effectId) {
+      effect.effectId = ToGlobalId(effect.effectId);
+    }
+  }
+  return effects;
+}
 }

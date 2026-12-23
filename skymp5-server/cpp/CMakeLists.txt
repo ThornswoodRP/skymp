@@ -90,17 +90,6 @@ if(WIN32)
 endif()
 
 #
-# geo
-#
-
-# https://www.codeproject.com/Articles/1065730/Point-Inside-Convex-Polygon-in-Cplusplus
-file(GLOB_RECURSE src "${CMAKE_CURRENT_SOURCE_DIR}/geo/*")
-list(APPEND src "${CMAKE_SOURCE_DIR}/.clang-format")
-add_library(geo STATIC ${src})
-target_include_directories(geo PUBLIC "${CMAKE_CURRENT_LIST_DIR}/geo")
-apply_default_settings(TARGETS geo)
-
-#
 # server_guest_lib
 #
 
@@ -121,7 +110,7 @@ apply_default_settings(TARGETS server_guest_lib)
 # THORNSWOOD: compiled in batches (Thornswood #7247, cmake/thornswood_unity_build.cmake says why)
 thornswood_unity_build(TARGETS server_guest_lib)
 list(APPEND VCPKG_DEPENDENT server_guest_lib)
-target_link_libraries(server_guest_lib PUBLIC viet mp_common espm papyrus-vm-lib geo serialization)
+target_link_libraries(server_guest_lib PUBLIC viet mp_common espm papyrus-vm-lib serialization)
 
 #
 # localization-provider

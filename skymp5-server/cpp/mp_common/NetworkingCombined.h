@@ -49,6 +49,17 @@ public:
     childs[serverIdx]->Send(userId, data, length, reliable);
   }
 
+  // realIdByCombined is written only by Tick (Thornswood #9058).
+  bool IsSendThreadSafe() const override
+  {
+    for (auto& child : childs) {
+      if (!child->IsSendThreadSafe()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void Tick(OnPacket onPacket, void* state) override
   {
     st.onPacket = onPacket;

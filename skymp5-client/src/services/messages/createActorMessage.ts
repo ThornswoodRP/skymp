@@ -42,7 +42,19 @@ export interface CreateActorMessageMainProps {
 
 export interface CreateActorMessageAdditionalProps {
     isOpen?: boolean;
+    // Thornswood #9062: the lock as the server keeps it. Absent, or null in
+    // an update, when the reference has no lock.
+    isLocked?: boolean | null;
+    // Thornswood #9062: this half of a load door opens from its side while
+    // the lock is shut (a latch), so its press goes to the server.
+    lockLatch?: boolean;
+    // Thornswood #9672: the lock's level when a script on the server set it
+    // (a spell that lowers the locks around its caster), for everybody.
+    lockLevel?: number;
     isHarvested?: boolean;
+    // Thornswood #8582: a damaged destructible reference's stage and damage.
+    destructionStage?: number;
+    destructionDamage?: number;
     setNodeTextureSet?: SetNodeTextureSetEntry[];
     setNodeScale?: SetNodeScaleEntry[];
     // THORNSWOOD PATCH (#495): the server sends "isDisabled"

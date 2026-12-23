@@ -55,11 +55,18 @@ public:
     this->Catch([=](const char* err) { promise.Reject(err); });
   }
 
+  // THORNSWOOD (Thornswood #8379). A promise answers once, so it lets go of
+  // its callbacks when it does: what they hold (a waiting script and the
+  // object it runs on) is freed then, not when the last copy of the promise
+  // goes.
   void Resolve(const T& value) const
   {
     if (pImpl->pending) {
       pImpl->pending = false;
-      pImpl->thenCb(value);
+      auto cb = std::move(pImpl->thenCb);
+      pImpl->thenCb = [](const T&) {};
+      pImpl->errorCb = [](const char*) {};
+      cb(value);
     }
   }
 
@@ -67,7 +74,10 @@ public:
   {
     if (pImpl->pending) {
       pImpl->pending = false;
-      pImpl->errorCb(error);
+      auto cb = std::move(pImpl->errorCb);
+      pImpl->thenCb = [](const T&) {};
+      pImpl->errorCb = [](const char*) {};
+      cb(error);
     }
   }
 

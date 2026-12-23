@@ -1,6 +1,8 @@
 #pragma once
 #include "ActorValue.h"
+#include "CTDA.h"
 #include "RecordHeader.h"
+#include <vector>
 
 #pragma pack(push, 1)
 
@@ -90,6 +92,11 @@ public:
     Flags flags;
     ActorValue primaryAV = espm::ActorValue::None;
     EffectType effectType;
+    // THORNSWOOD PATCH (Thornswood #8416). The effect's school (Destruction
+    // for Fire Damage) and the value that resists it (FireResist), None for
+    // none. DATA at 0x0C and 0x10.
+    ActorValue magicSkill = espm::ActorValue::None;
+    ActorValue resistValue = espm::ActorValue::None;
 
     [[nodiscard]] inline bool IsFlagSet(Flags flag) const
     {
@@ -100,7 +107,24 @@ public:
 
   struct Data
   {
-    DATA data;
+    DATA data{};
+    uint32_t associatedFormId = 0;
+    // THORNSWOOD (Thornswood #9672). The perk the effect gives its target
+    // while it lasts (DATA at 0x88), by the plugin's own form id, or 0.
+    // Odin's Ondusi's Opening and Unhinging open a lock through the Activate
+    // entry of the perk their effect gives.
+    uint32_t perkToApply = 0;
+    // Thornswood #9889: what carries the effect to its target (DATA at
+    // 0x48), by the plugin's own form id, or 0.
+    uint32_t projectile = 0;
+    // Thornswood #9919: what goes off where it lands (DATA at 0x4C), the
+    // same way.
+    uint32_t explosion = 0;
+    // THORNSWOOD (Thornswood #9889). The effect's own conditions, asked of
+    // whoever it lands on besides those its spell lists beside it. False in
+    // validConditions: one of them is too short to read.
+    std::vector<ConditionRecord> conditions;
+    bool validConditions = true;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;

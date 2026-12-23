@@ -1,4 +1,4 @@
-import { Actor, ActorBase, Cell, WorldSpace, createText, destroyText, Form, FormType, Game, Keyword, NetImmerse, ObjectReference, once, printConsole, setTextPos, setTextSize, setTextString, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
+import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
 import { setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
 import { isBadMenuShown, applyEquipment, wornList, Equipment } from "../sync/equipment";
@@ -7,6 +7,7 @@ import { logTrace } from "../logging";
 import { RespawnNeededError } from "../lib/errors";
 import { FormModel } from "./model";
 import { applyMovement } from "../sync/movementApply";
+import { setActorValuePercentage } from "../sync/actorvalues";
 import { SpawnProcess } from "./spawnProcess";
 import { traceRespawnNeeded, traceSpawnChosen } from "./spawnTrace";
 import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
@@ -14,31 +15,132 @@ import { PlayerCharacterDataHolder } from "./playerCharacterDataHolder";
 import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
+import { NameTag } from "./nameTag";
 import { localIdToRemoteId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
+import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
-export interface ScreenResolution {
-  width: number;
-  height: number;
-}
+/*
+  THORNSWOOD (Thornswood #8486). WHAT THE GAME CHANGED THAT THE SERVER OWNS.
 
-let _screenResolution: ScreenResolution | undefined;
-export const getScreenResolution = (): ScreenResolution => {
-  if (!_screenResolution) {
-    _screenResolution = {
-      width: Utility.getINIInt("iSize W:Display"),
-      height: Utility.getINIInt("iSize H:Display"),
+  A view puts the server's state back over the game's own on three clocks
+  (FormView.openEveryMs, harvestedEveryMs, moveEveryMs): upstream added them
+  in 2020 as "attempts to fix the problem with displaying harvested/open
+  state" (skymp #15), and nobody ever measured what the game changes that
+  they put back. Until that is known they cannot be taken out at a cause.
+
+  So each clock, when it finds the game's state different from what this
+  view last set, leaves a note: what it was (open, enabled, harvested,
+  moved), the reference and its base, what the game had and what the server
+  has, the cell, whether it is under the crosshair and the nearest other
+  actor. Nothing is noted for the first time a state is set, or after the
+  server changed it. Every correction adds to the count in storage, and a
+  note is left once a view, reference and kind. The notes are kept in storage (the last
+  VIEW_CORRECTIONS_KEPT, each with its count n from the start of the game),
+  and the front plugin writes each new one to its log, which a session sends.
+
+  It only reads, and a read that throws is noted as such; it never throws
+  into the update.
+*/
+export const VIEW_CORRECTIONS_KEY = "viewStateCorrections";
+export const VIEW_CORRECTIONS_COUNT_KEY = "viewStateCorrectionCount";
+export const VIEW_CORRECTIONS_KEPT = 20;
+
+export function noteViewCorrection(what: string, refr: ObjectReference, remote: number, had: unknown, server: unknown,
+  extra?: Record<string, unknown>): void {
+  try {
+    const n = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
+    storage[VIEW_CORRECTIONS_COUNT_KEY] = n;
+    const note: Record<string, unknown> = { n, what, id: refr.getFormID().toString(16), remote: remote.toString(16) };
+    try {
+      note.base = (refr.getBaseObject()?.getFormID() || 0).toString(16);
+      note.cell = (refr.getParentCell()?.getFormID() || 0).toString(16);
+      note.loaded = refr.is3DLoaded();
+      note.crosshair = PlayerCharacterDataHolder.getCrosshairRefId() === refr.getFormID();
+      const near = Game.findClosestActor(refr.getPositionX(), refr.getPositionY(), refr.getPositionZ(), 300);
+      if (near && near.getFormID() !== refr.getFormID()) {
+        note.near = near.getFormID().toString(16);
+        note.nearBase = (near.getBaseObject()?.getFormID() || 0).toString(16);
+      }
+    } catch (e) {
+      note.readFailed = String(e);
     }
+    note.had = had;
+    note.server = server;
+    if (extra) {
+      Object.assign(note, extra);
+    }
+    const kept = storage[VIEW_CORRECTIONS_KEY];
+    const list: string[] = Array.isArray(kept) ? (kept as string[]).slice() : [];
+    list.push(JSON.stringify(note));
+    while (list.length > VIEW_CORRECTIONS_KEPT) {
+      list.shift();
+    }
+    storage[VIEW_CORRECTIONS_KEY] = list;
+  } catch (e) {
+    // A note is a measurement; it never stops the view.
   }
-  return _screenResolution;
 }
 
 export class FormView {
   constructor(private remoteRefrId?: number) { }
 
+  /*
+    THORNSWOOD (Thornswood #6254). Whether this view has anything to do this
+    frame. FormViewArray asked every view on every frame, changed or not, and
+    an unchanged NPC cost a dozen calls into the game a frame for nothing
+    (test-6254-form-view-visits.js counts them). A view is now updated when:
+
+    - the server said something about the form since its last update
+      (FormModel.numChanges, written by RemoteServer.changed);
+    - its last update left something to finish: not spawned or not ready
+      yet, its reference not loaded, a door not dealt with, an outfit or an
+      animation not put on yet, or a return before the end;
+    - it moves with this game rather than the server: the reference under
+      the crosshair, a form the gamemode's neighbour scripts read (they are
+      written to run every frame), or this game starting or stopping
+      hosting it;
+    - one of its own clocks is due: the open state every 133 ms (only for
+      what has one), harvested and enabled every 666 ms, and a move every
+      2 s. These were already that often; they are kept as they were.
+
+    A person's face and name over the head follow the camera, so those are
+    drawn every frame on their own (drawEachFrame).
+  */
+  wants(model: FormModel, now: number): boolean {
+    if (!this.settled || (model.numChanges || 0) !== this.seenChanges) {
+      return true;
+    }
+    if (this.refrId && PlayerCharacterDataHolder.getCrosshairRefId() === this.refrId) {
+      return true;
+    }
+    if (this.isHostedHere() !== this.wasHostedHere) {
+      return true;
+    }
+    const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
+    if (gamemodeUpdateService.hasNeighborWork(model)) {
+      return true;
+    }
+    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
+      return true;
+    }
+    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
+      return true;
+    }
+    if (model.movement && !model.placedTransform && now - this.movState.lastApply > FormView.moveEveryMs) {
+      return true;
+    }
+    return false;
+  }
+
   update(model: FormModel): void {
+    // THORNSWOOD (Thornswood #6254). See wants(). Settled again only by an
+    // update that runs to the end with nothing left over (applyAll).
+    this.settled = false;
+    this.seenChanges = model.numChanges || 0;
+
     // Other players mutate into PC clones when moving to another location
     if (model.movement) {
       if (!this.lastWorldOrCell)
@@ -68,7 +170,10 @@ export class FormView {
 
     // Players with different worldOrCell should be invisible
     if (model.movement) {
-      const worldOrCell = ObjectReferenceEx.getWorldOrCell(Game.getPlayer() as Actor);
+      // THORNSWOOD (Thornswood #6254). Read once a frame for every view
+      // (PlayerCharacterDataHolder.updateData, before WorldView updates
+      // them), not three calls into the game for each view.
+      const worldOrCell = PlayerCharacterDataHolder.getWorldOrCell();
       if (
         worldOrCell !== 0 &&
         model.movement.worldOrCell !== worldOrCell
@@ -97,15 +202,19 @@ export class FormView {
           if (equalWithoutNames) {
             // Change name inplace
             const refr = ObjectReference.from(Game.getFormEx(this.refrId));
-            refr?.getBaseObject()?.setName(model.appearance.name);
+            // THORNSWOOD (Thornswood #8933): the name goes on the reference
+            // only, which is what the game shows for them. Their base carries
+            // the local character's base id once their tints are applied
+            // (applyTints, setFormIdUnsafe), and a script call reaches a form
+            // by its id, so getBaseObject().setName here renamed the local
+            // character: a tester's own skills page and container tab read
+            // the name of the other person in their party.
             refr?.setDisplayName(model.appearance.name, true);
             // THORNSWOOD (Thornswood #7476): the tag over their head was
             // written with the old name when it was made. The server sends
             // a name alone when this game may now see a different one (a
             // stranger became a friend), so the tag says it where they stand.
-            if (this.textNameId) {
-              setTextString(this.textNameId, model.appearance.name);
-            }
+            this.nameTag?.setName(model.appearance.name);
             //printConsole("Appearance updated, changing name inplace");
           } else {
             // Force re-apply appearance on the next getAppearanceBasedBase call
@@ -221,7 +330,8 @@ export class FormView {
         // the world cleaner picked it at random, so for a moment every kept
         // trader or animal stood twice. Take the placed one when it is there
         // and usable; spawn only when it is not (unloaded, already cleaned, or
-        // a different base, e.g. leveled).
+        // a different base, e.g. leveled). It is switched off in its plugin
+        // until it is taken (Thornswood #8886).
         const adopted = FormView.findKeptPlacedRef(model.refrId, base);
         let adoptedNow = false;
         if (adopted) {
@@ -386,10 +496,14 @@ export class FormView {
         actor.setActorValue("magicka", 1000000);
         this.localImmortal = true;
       }
-      this.applyAll(refr, model);
+      const leftOver = this.applyAll(refr, model);
 
       const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
       gamemodeUpdateService.updateNeighbor(refr, model, this.state);
+
+      // THORNSWOOD (Thornswood #6254). Nothing left for a later frame unless
+      // the form changes or a clock is due (wants()).
+      this.settled = !leftOver && (!refId || this.dealtWith);
     }
   }
 
@@ -423,6 +537,7 @@ export class FormView {
     // it off next frame unless this view has taken it again by then, so the
     // plugin's copy never stands uncontrolled after the server lets it go.
     const adoptedId = this.adoptedRefrId;
+    const localHealRate = this.npcLocalHealRate;
     if (adoptedId) {
       this.adoptedRefrId = 0;
       SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService).modWcProtection(adoptedId, -1);
@@ -432,6 +547,9 @@ export class FormView {
         }
         const ac = Actor.from(Game.getFormEx(adoptedId));
         if (ac) {
+          if (localHealRate !== undefined) {
+            ac.setActorValue("healRate", localHealRate);
+          }
           TESModPlatform.setWeaponDrawnMode(ac, -1);
           ac.disableNoWait(false);
         }
@@ -439,7 +557,9 @@ export class FormView {
     }
 
     this.localImmortal = false;
-    this.removeNickname();
+    this.appliedServerNpcHealth = undefined;
+    this.npcLocalHealRate = undefined;
+    this.nameTag?.remove();
   }
 
   // THORNSWOOD PATCH (Thornswood #2483). The placed reference a kept NPC
@@ -452,8 +572,15 @@ export class FormView {
     if (placedId <= 0 || placedId >= 0xff000000 || placedId === 0x14) {
       return null;
     }
+    // THORNSWOOD PATCH (Thornswood #8886). A disabled placed reference is
+    // taken too: Thornswood's last plugin switches every kept actor off, so
+    // that this game never draws or runs the plugin's copy on its own (it
+    // stood for a moment until the world cleaner deleted it, and walked its
+    // own schedule into rooms). SpawnProcess moves the taken reference to the
+    // server's position and then switches it on, as it does a spawned one.
+    // A deleted one is gone and is never taken.
     const ac = Actor.from(Game.getFormEx(placedId));
-    if (!ac || ac.getFormID() !== placedId || ac.isDeleted() || ac.isDisabled()) {
+    if (!ac || ac.getFormID() !== placedId || ac.isDeleted()) {
       return null;
     }
     const placedBase = ac.getBaseObject();
@@ -468,7 +595,8 @@ export class FormView {
   private isSetNodeTextureSetApplied = false;
   private isSetNodeScaleApplied = false;
 
-  private applyAll(refr: ObjectReference, model: FormModel) {
+  // Whether something is left to do on a later frame (see wants()).
+  private applyAll(refr: ObjectReference, model: FormModel): boolean {
     let forcedWeapDrawn: boolean | null = null;
 
     if (PlayerCharacterDataHolder.getCrosshairRefId() === this.refrId) {
@@ -476,14 +604,51 @@ export class FormView {
       this.lastOpenApply = 0;
     }
     const now = Date.now();
-    if (now - this.lastHarvestedApply > 666) {
+    // THORNSWOOD (Thornswood #6254). Only a door, a container, an activator
+    // or furniture has an open state: SetOpen does nothing on an actor or an
+    // item, and asking it of every NPC and dropped item every 133 ms made
+    // their views due that often (wants()). Read once for each reference.
+    this.isActorView = !!Actor.from(refr);
+    if (this.kindOf !== this.refrId) {
+      this.kindOf = this.refrId;
+      const type = this.isActorView ? FormType.NPC : refr.getBaseObject()?.getType();
+      this.baseType = type || 0;
+      this.opens = type === FormType.Door || type === FormType.Container ||
+        type === FormType.Activator || type === FormType.Furniture;
+    }
+    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
       this.lastHarvestedApply = now;
-      ModelApplyUtils.applyModelIsHarvested(refr, !!model.isHarvested);
+      const harvested = !!model.isHarvested;
+      // THORNSWOOD (Thornswood #8486). Whether the game changed it since this
+      // view set it (noteViewCorrection).
+      if (this.harvestedSet === harvested && this.harvestedSetOn === this.refrId) {
+        this.noteHarvested(refr, harvested);
+      }
+      ModelApplyUtils.applyModelIsHarvested(refr, harvested);
+      this.harvestedSet = harvested;
+      this.harvestedSetOn = this.refrId;
     }
-    if (now - this.lastOpenApply > 133) {
+    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
       this.lastOpenApply = now;
-      ModelApplyUtils.applyModelIsOpen(refr, !!model.isOpen);
+      const open = !!model.isOpen;
+      if (this.openSet === open && this.openSetOn === this.refrId) {
+        this.noteOpen(refr, open);
+      }
+      ModelApplyUtils.applyModelIsOpen(refr, open);
+      this.openSet = open;
+      this.openSetOn = this.refrId;
     }
+    // THORNSWOOD (Thornswood #9062). The lock as the server keeps it, when
+    // this view takes a reference and each time the server says it.
+    const lockNews = model.numLockChanges || 0;
+    if (this.opens && (this.lockSetOn !== this.refrId || this.lockSeen !== lockNews)) {
+      this.lockSetOn = this.refrId;
+      this.lockSeen = lockNews;
+      ModelApplyUtils.applyModelIsLocked(refr, model.refrId || 0, model.isLocked);
+      ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
+      ModelApplyUtils.applyModelLockLevel(refr, model.lockLevel);
+    }
+    this.applyCriticalStage(refr, model.criticalStage || 0);
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -515,16 +680,8 @@ export class FormView {
       }
     }
 
-    // TODO: make host service
-    const hosted = storage['hosted'];
-    let alreadyHosted = false;
-    if (Array.isArray(hosted)) {
-      const remoteId = localIdToRemoteId(this.refrId);
-
-      if (hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000)) {
-        alreadyHosted = true;
-      }
-    }
+    const alreadyHosted = this.isHostedHere();
+    this.wasHostedHere = alreadyHosted;
     setDefaultAnimsDisabled(this.refrId, alreadyHosted ? false : true);
 
     if (alreadyHosted) {
@@ -561,16 +718,33 @@ export class FormView {
       if (
         +(model.numMovementChanges as number) !==
         this.movState.lastNumChanges ||
-        Date.now() - this.movState.lastApply > 2000
+        Date.now() - this.movState.lastApply > FormView.moveEveryMs
       ) {
+        // THORNSWOOD (Thornswood #8486). The 2 s clock, with no move from the
+        // server since the last one put on: how far the game took it.
+        const byClock = +(model.numMovementChanges as number) === this.movState.lastNumChanges;
         this.movState.lastApply = Date.now();
+        if (byClock && model.isHostedByOther && this.movState.everApplied) {
+          this.noteMoved(refr, model.movement.pos);
+        }
         if (model.isHostedByOther || !this.movState.everApplied) {
           const backup = model.movement.isWeapDrawn;
           if (forcedWeapDrawn === true || forcedWeapDrawn === false) {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            applyMovement(refr, model.movement, !!model.isMyClone);
+            // A rider attached to a horse already has an engine transform,
+            // and the owner's game drives its own mounted horse locally.
+            let mountedLocally = false;
+            if (model.thornswoodMount || model.thornswoodRider) {
+              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
+              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
+                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
+            }
+            if (!mountedLocally) {
+              applyMovement(refr, model.movement, !!model.isMyClone,
+                !model.serverNpcHealth, !!model.serverNpcHealth);
+            }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
               traceRespawnNeeded("cell", model.refrId, this.refrId);
@@ -578,7 +752,7 @@ export class FormView {
               this.destroy();
               this.refrId = 0;
               this.appearanceBasedBaseId = 0;
-              return;
+              return true;
             } else {
               throw e;
             }
@@ -615,7 +789,29 @@ export class FormView {
       }
     }
 
-    if (refr.is3DLoaded()) {
+    const loaded3D = refr.is3DLoaded();
+    if (!model.serverNpcHealth && this.npcLocalHealRate !== undefined) {
+      const actor = Actor.from(refr);
+      if (actor) {
+        actor.setActorValue("healRate", this.npcLocalHealRate);
+        this.npcLocalHealRate = undefined;
+        this.appliedServerNpcHealth = undefined;
+      }
+    }
+    if (model.serverNpcHealth && typeof model.healthPercentage === "number" &&
+        model.healthPercentage !== this.appliedServerNpcHealth) {
+      const actor = Actor.from(refr);
+      if (actor && !actor.isDead()) {
+        if (this.npcLocalHealRate === undefined) {
+          // Skyrim's local regeneration would change only this copy.
+          this.npcLocalHealRate = actor.getBaseActorValue("healRate");
+          actor.setActorValue("healRate", 0);
+        }
+        setActorValuePercentage(actor, "health", model.healthPercentage);
+        this.appliedServerNpcHealth = model.healthPercentage;
+      }
+    }
+    if (loaded3D) {
       if (model.animation) {
         applyAnimation(refr, model.animation, this.animState);
       }
@@ -624,6 +820,63 @@ export class FormView {
     }
 
 
+    if (model.equipment) {
+      if (this.eqState.lastNumChanges !== model.equipment.numChanges) {
+        const ac = Actor.from(refr);
+        // If we do not block inventory here, we will be able to reproduce the bug:
+        // 1. Place ~90 bots and force them to reequip iron swords to the left hand (rate should be ~50ms)
+        // 2. Open your inventory and reequip different items fast
+        // 3. After 1-2 minutes close your inventory and see that HUD disappeared
+        if (
+          ac &&
+          !isBadMenuShown() &&
+          Date.now() - this.eqState.lastEqMoment > 500 &&
+          Date.now() - this.spawnMoment > -1 &&
+          this.spawnMoment > 0
+        ) {
+          //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
+          if (applyEquipment(ac, model.equipment)) {
+            this.eqState.lastNumChanges = model.equipment.numChanges;
+            if (model.appearance) {
+              this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
+            }
+          }
+          this.eqState.lastEqMoment = Date.now();
+          //}
+          //const res: boolean = applyEquipment(ac, model.equipment);
+          //if (res) this.eqState.lastNumChanges = model.equipment.numChanges;
+        }
+      }
+    }
+
+    this.drawOverHead(refr, model);
+
+    return (!!model.animation && !loaded3D)
+      || (!!model.equipment && this.isActorView && this.eqState.lastNumChanges !== model.equipment.numChanges)
+      || (!!model.movement && !model.placedTransform && !this.movState.everApplied);
+  }
+
+  /*
+    THORNSWOOD (Thornswood #6254). What follows the camera rather than the
+    server: a person's face is tinted again when it comes on screen, and
+    their name over the head moves with them on the screen. FormViewArray
+    runs this alone, every frame, for a view with nothing else to do
+    (drawEachFrame), and applyAll runs it as part of a whole update.
+  */
+  drawEachFrame(model: FormModel): void {
+    if (!model.appearance || !this.refrId) {
+      return;
+    }
+    const refr = ObjectReference.from(Game.getFormEx(this.refrId));
+    if (!refr) {
+      // Gone: a whole update on the next frame finds out why.
+      this.settled = false;
+      return;
+    }
+    this.drawOverHead(refr, model);
+  }
+
+  private drawOverHead(refr: ObjectReference, model: FormModel): void {
     if (model.appearance) {
       const actor = Actor.from(refr);
       if (actor && !PlayerCharacterDataHolder.isInJumpState()) {
@@ -661,95 +914,105 @@ export class FormView {
       }
     }
 
-    if (model.equipment) {
-      if (this.eqState.lastNumChanges !== model.equipment.numChanges) {
-        const ac = Actor.from(refr);
-        // If we do not block inventory here, we will be able to reproduce the bug:
-        // 1. Place ~90 bots and force them to reequip iron swords to the left hand (rate should be ~50ms)
-        // 2. Open your inventory and reequip different items fast
-        // 3. After 1-2 minutes close your inventory and see that HUD disappeared
-        if (
-          ac &&
-          !isBadMenuShown() &&
-          Date.now() - this.eqState.lastEqMoment > 500 &&
-          Date.now() - this.spawnMoment > -1 &&
-          this.spawnMoment > 0
-        ) {
-          //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
-          if (applyEquipment(ac, model.equipment)) {
-            this.eqState.lastNumChanges = model.equipment.numChanges;
-            if (model.appearance) {
-              this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
-            }
-          }
-          this.eqState.lastEqMoment = Date.now();
-          //}
-          //const res: boolean = applyEquipment(ac, model.equipment);
-          //if (res) this.eqState.lastNumChanges = model.equipment.numChanges;
-        }
-      }
-    }
-
     if (FormView.isDisplayingNicknames && this.refrId && model.appearance?.name) {
-      const headPart = "NPC Head [Head]";
-      const maxNicknameDrawDistance = 1000;
       const playerActor = Game.getPlayer()!;
+      const distance = playerActor.getDistance(refr);
       const isVisibleByPlayer = !model.movement?.isSneaking
-        && playerActor.getDistance(refr) <= maxNicknameDrawDistance
+        && distance <= NameTag.maxDrawDistance
         && playerActor.hasLOS(refr)
-        && !this.isSweetHidePerson(refr);
+        && !NameTag.isHiddenByOutfit(refr);
       if (isVisibleByPlayer) {
-        const headScreenPos = worldPointToScreenPoint([
-          NetImmerse.getNodeWorldPositionX(refr, headPart, false),
-          NetImmerse.getNodeWorldPositionY(refr, headPart, false),
-          NetImmerse.getNodeWorldPositionZ(refr, headPart, false) + 32
-        ])[0];
-        const resolution = getScreenResolution();
-        const textXPos = Math.round(headScreenPos[0] * resolution.width);
-        const textYPos = Math.round((1 - headScreenPos[1]) * resolution.height);
-
-        if (!this.textNameId && headScreenPos[2] > 0) {
-          this.textNameId = createText(textXPos, textYPos, refr.getDisplayName(), [1, 1, 1, 0.8]);
-          setTextSize(this.textNameId, 0.5);
-          SpApiInteractor.getControllerInstance().emitter.emit("nicknameCreate", {
-            remoteRefrId: this.getRemoteRefrId(),
-            textId: this.textNameId
-          });
-        } else {
-          const deleteNickname = headScreenPos[2] < 0;
-          if (deleteNickname) {
-            this.removeNickname();
-          }
-          if (this.textNameId) {
-            setTextPos(this.textNameId, textXPos, textYPos);
-          }
+        if (!this.nameTag) {
+          const emitter = SpApiInteractor.getControllerInstance().emitter;
+          this.nameTag = new NameTag(
+            (textId) => emitter.emit("nicknameCreate", { remoteRefrId: this.getRemoteRefrId(), textId }),
+            (textId) => emitter.emit("nicknameDestroy", { remoteRefrId: this.getRemoteRefrId(), textId })
+          );
         }
+        this.nameTag.draw(refr, distance, () => refr.getDisplayName());
       } else {
-        this.removeNickname();
+        this.nameTag?.remove();
       }
     } else {
-      this.removeNickname();
+      this.nameTag?.remove();
     }
   }
 
-  private isSweetHidePerson(refr: ObjectReference): boolean {
-    const actor = Actor.from(refr)
-    if (!actor) {
+  // THORNSWOOD (Thornswood #8486). The three notes, each only when the game's
+  // state is not what this view last set.
+  // Every correction counts in storage; the note itself is left once a view,
+  // reference and kind, so one fight the game keeps up does not crowd out the
+  // others in the kept list.
+  private note(what: string, refr: ObjectReference, had: unknown, server: unknown, extra?: Record<string, unknown>): void {
+    const key = what + ":" + this.refrId;
+    if (this.noted.has(key)) {
+      try {
+        storage[VIEW_CORRECTIONS_COUNT_KEY] = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
+      } catch (e) {
+        // A note is a measurement; it never stops the view.
+      }
+      return;
+    }
+    this.noted.add(key);
+    noteViewCorrection(what, refr, this.remoteRefrId || 0, had, server, extra);
+  }
+
+  private noteHarvested(refr: ObjectReference, harvested: boolean): void {
+    try {
+      const type = this.baseType;
+      if (type === FormType.Tree || type === FormType.Flora) {
+        if (refr.isHarvested() !== harvested) {
+          this.note("harvested", refr, !harvested, harvested);
+        }
+      } else if (refr.isDisabled() !== harvested) {
+        this.note("enabled", refr, harvested ? "enabled" : "disabled",
+          harvested ? "disabled (harvested)" : "enabled", { kind: this.isActorView ? "actor" : String(type) });
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
+  private noteOpen(refr: ObjectReference, open: boolean): void {
+    try {
+      if (this.baseType !== FormType.Door) {
+        return;
+      }
+      // 1 open, 2 opening, 3 closed, 4 closing (ObjectReference.GetOpenState).
+      const state = refr.getOpenState();
+      const wrong = open ? state === 3 || state === 4 : state === 1 || state === 2;
+      if (wrong) {
+        this.note("open", refr, state, open);
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
+  private noteMoved(refr: ObjectReference, server: number[]): void {
+    try {
+      const had = [refr.getPositionX(), refr.getPositionY(), refr.getPositionZ()];
+      const dist = Math.hypot(had[0] - server[0], had[1] - server[1], had[2] - server[2]);
+      // Under 8 units is the float and the ground settling, not a move.
+      if (dist >= 8) {
+        this.note("moved", refr, had.map(Math.round), server.map(Math.round),
+          { dist: Math.round(dist) });
+      }
+    } catch (e) {
+      // A note is a measurement; it never stops the view.
+    }
+  }
+
+  // Whether this game hosts the form (storage['hosted'], which RemoteServer
+  // writes when the server hands hosting over or takes it back).
+  private isHostedHere(): boolean {
+    // TODO: make host service
+    const hosted = storage['hosted'];
+    if (!Array.isArray(hosted) || !this.refrId) {
       return false;
     }
-    const keyword = Keyword.getKeyword('SweetHidePerson');
-    return actor.wornHasKeyword(keyword);
-  }
-
-  private removeNickname() {
-    if (this.textNameId) {
-      SpApiInteractor.getControllerInstance().emitter.emit("nicknameDestroy", {
-        remoteRefrId: this.getRemoteRefrId(),
-        textId: this.textNameId
-      });
-      destroyText(this.textNameId);
-      this.textNameId = undefined;
-    }
+    const remoteId = localIdToRemoteId(this.refrId);
+    return hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000);
   }
 
   private getAppearanceBasedBase(): number {
@@ -842,6 +1105,12 @@ export class FormView {
     return false;
   };
 
+  // THORNSWOOD (Thornswood #8993). Whether this is another person's
+  // character, drawn here with their appearance, and not an NPC.
+  isPersonCopy(): boolean {
+    return !!this.appearanceState.appearance;
+  }
+
   getLocalRefrId(): number {
     return this.refrId;
   }
@@ -876,7 +1145,57 @@ export class FormView {
   private wasHostedByOther: boolean | undefined = undefined;
   private state = {};
   private localImmortal = false;
-  private textNameId: number | undefined = undefined;
+  private appliedServerNpcHealth?: number;
+
+  // THORNSWOOD (Thornswood #9919). A body that comes apart (Destroy Living
+  // leaves ash) does so in every game near, and is gone in one that comes
+  // near later: at the last stage of either kind only the pile is left. It
+  // is whole again when the server says so.
+  private applyCriticalStage(refr: ObjectReference, stage: number): void {
+    const shown = this.criticalStageOn === this.refrId ? this.criticalStage : 0;
+    if (shown === stage) {
+      return;
+    }
+    const actor = Actor.from(refr);
+    if (!actor) {
+      return;
+    }
+    this.criticalStageOn = this.refrId;
+    this.criticalStage = stage;
+    actor.setCriticalStage(stage);
+    if (stage === 2 || stage === 4) {
+      actor.setAlpha(0, false);
+    } else if (stage === 0) {
+      actor.setAlpha(1, false);
+    }
+  }
+  private criticalStage = 0;
+  private criticalStageOn = 0;
+  private npcLocalHealRate?: number;
+  // Made the first time their name is drawn: most forms never have one.
+  private nameTag: NameTag | undefined = undefined;
+  // THORNSWOOD (Thornswood #6254). See wants().
+  private settled = false;
+  private seenChanges = -1;
+  private isActorView = false;
+  private opens = false;
+  private kindOf = 0;
+  private baseType = 0;
+  // THORNSWOOD (Thornswood #8486). What this view last set, and on which
+  // reference, for noteViewCorrection.
+  private harvestedSet: boolean | undefined = undefined;
+  private harvestedSetOn = 0;
+  private openSet: boolean | undefined = undefined;
+  private openSetOn = 0;
+  // THORNSWOOD (Thornswood #9062). The reference and FormModel.numLockChanges
+  // the lock was last set for.
+  private lockSetOn = 0;
+  private lockSeen = -1;
+  private noted = new Set<string>();
+  private wasHostedHere = false;
+  private static readonly openEveryMs = 133;
+  private static readonly harvestedEveryMs = 666;
+  private static readonly moveEveryMs = 2000;
 
 
   public static isDisplayingNicknames: boolean = true;

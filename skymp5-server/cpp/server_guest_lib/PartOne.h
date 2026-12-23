@@ -4,7 +4,9 @@
 #include "GamemodeApi.h"
 #include "HitData.h"
 #include "KnownNames.h"
+#include "MountAuthority.h"
 #include "MpActor.h"
+#include "MoveRelayBatch.h"
 #include "MpChangeForms.h"
 #include "NiPoint3.h"
 #include "PartOneListener.h"
@@ -18,6 +20,7 @@
 #include <nlohmann/json.hpp>
 #include <save_storages/ISaveStorage.h>
 #include <set>
+#include <string_view>
 #include <simdjson.h>
 #include <spdlog/logger.h>
 
@@ -29,16 +32,25 @@ class PartOneSendTargetWrapper : public Networking::ISendTarget
 {
 public:
   explicit PartOneSendTargetWrapper(
-    Networking::ISendTarget& underlyingSendTarget_);
+    Networking::ISendTarget& underlyingSendTarget_,
+    std::function<bool(Networking::UserId)> blocked_ = {});
 
   void Send(Networking::UserId targetUserId, Networking::PacketData data,
             size_t length, bool reliable) override;
 
   void Send(Networking::UserId targetUserId, const IMessageBase& message,
             bool reliable);
+  void SendObservation(Networking::UserId targetUserId, const IMessageBase& message, bool reliable);
+  void CloseObservationConnection(Networking::UserId targetUserId);
+
+  bool IsSendThreadSafe() const override
+  {
+    return underlyingSendTarget.IsSendThreadSafe();
+  }
 
 private:
   Networking::ISendTarget& underlyingSendTarget;
+  std::function<bool(Networking::UserId)> blocked;
 };
 
 class PartOne
@@ -66,6 +78,10 @@ public:
   void Tick();
   FormCallbacks CreateFormCallbacks();
   ActionListener& GetActionListener();
+
+  // THORNSWOOD (Thornswood #9058): moves relayed per network pump, spread
+  // over the cores when a batch is big enough (MoveRelayBatch.h).
+  MoveRelayBatch& GetMoveRelays();
   const std::vector<std::shared_ptr<Listener>>& GetListeners() const;
   std::vector<Message>& Messages();
 
@@ -73,6 +89,16 @@ public:
   uint32_t CreateActor(uint32_t formId, const NiPoint3& pos, float angleZ,
                        uint32_t cellOrWorld, ProfileId profileId = -1);
   void SetUserActor(Networking::UserId userId, uint32_t actorFormId);
+  // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+  // Before session properties every gamemode property was saved, so a
+  // character saved before then can still hold a value under a name that is
+  // a session property now, and that saved copy was sent to its owner's
+  // game at every login. The gamemode's makeProperty calls this once for
+  // each session property it makes, at server start: every character's
+  // saved value of that name is taken out and the character saved without
+  // it. Answers how many characters held one.
+  size_t ForgetSavedValuesOf(const std::string& propertyName);
+  void SetRealmClock(const GameClock::RealmClock::Settings& settings);
   uint32_t GetUserActor(Networking::UserId userId);
   std::string GetUserGuid(Networking::UserId userId);
   Networking::UserId GetUserByActor(uint32_t formId);
@@ -80,6 +106,15 @@ public:
   void SetRaceMenuOpen(uint32_t formId, bool open);
   void SendCustomPacket(Networking::UserId userId,
                         const std::string& jContent);
+  // Server-only, read-only observer data channel; never attaches an actor as
+  // a listener, moves the owner's character, or starts a cell load.
+  bool BeginObservation(Networking::UserId userId, uint32_t targetActor, bool detached = false);
+  bool RenewObservation(Networking::UserId userId, uint32_t targetActor);
+  bool EndObservation(Networking::UserId userId);
+  bool IsObserving(Networking::UserId userId) const;
+  bool IsDetachedObserving(Networking::UserId userId) const;
+  bool CloseObservationFromClient(Networking::UserId userId, std::string_view session);
+
   std::string GetActorName(uint32_t actorFormId);
   NiPoint3 GetActorPos(uint32_t actorFormId);
   uint32_t GetActorCellOrWorld(uint32_t actorFormId);
@@ -110,6 +145,7 @@ public:
   AnimationSystem animationSystem;
   // THORNSWOOD (Thornswood #7476): whose name each person's game is told.
   KnownNames knownNames;
+  MountAuthority mounts;
 
   PartOneSendTargetWrapper& GetSendTarget() const;
 
@@ -156,6 +192,10 @@ private:
 
   void TickPacketHistoryPlaybacks();
   void TickDeferredMessages();
+  void TickObservations();
+  bool RestoreObservationFromClient(Networking::UserId userId, std::string_view session);
+  bool FinishObservationRestore(Networking::UserId userId, std::string_view session);
+  void SendObservationPacket(Networking::UserId userId, const nlohmann::json& packet, bool reliable);
 
   std::string SignJavaScriptSources(const std::string& src) const;
 

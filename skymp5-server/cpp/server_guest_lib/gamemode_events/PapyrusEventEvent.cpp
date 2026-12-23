@@ -9,11 +9,13 @@
 PapyrusEventEvent::PapyrusEventEvent(MpForm* form_,
                                      const char* papyrusEventName_,
                                      const VarValue* arguments_,
-                                     size_t numArguments_)
+                                     size_t numArguments_,
+                                     MpActor* eventActor_)
   : form(form_)
   , papyrusEventName(papyrusEventName_)
   , arguments(arguments_)
   , numArguments(numArguments_)
+  , eventActor(eventActor_)
 {
   eventNameFull += "onPapyrusEvent:";
   eventNameFull += papyrusEventName;
@@ -47,5 +49,5 @@ std::string PapyrusEventEvent::GetDetailedNameForLogging() const
 void PapyrusEventEvent::OnFireSuccess(WorldState* worldState)
 {
   worldState->SendPapyrusEvent(form, papyrusEventName, arguments,
-                               numArguments);
+                               numArguments, eventActor);
 }

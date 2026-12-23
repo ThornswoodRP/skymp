@@ -17,11 +17,14 @@ These properties can be modified by a script with `mp.set`.
 - appearance
 - isOpen
 - isDisabled
+- isLocked (whether a door's or a container's lock is shut, kept and saved by the server for everybody; setting it shuts or opens the lock, as Papyrus `Lock` does)
+- lockLatch (a latch on one half of a load door: a press on it goes through while the lock is shut and leaves the lock shut, so a lock keeps people out without shutting them in; kept and saved by the server; a door that does not teleport takes none)
 
 ### Readonly properties
 
 These properties can NOT be modified by a script with `mp.set`.
 
+- isDeleted (whether a script deleted the reference; it is off the grid, and in memory until `mp.destroyActor`)
 - type (`"MpActor"/"MpObjectReference"`)
 - baseDesc (`"12eb7:Skyrim.esm"`)
 - formDesc (`"0"`, `"1"`, `"14:Skyrim.esm"`)

@@ -1,19 +1,27 @@
 #include "SkyrimPlatform.h"
 #include "BrowserApi.h"    // APIs for register in CommonExecutionListener
 #include "CallNativeApi.h" // CallNativeApi::NativeCallRequirements
+#include "CalendarApi.h"
 #include "CameraApi.h"
+#include "CompassDotsApi.h"
 #include "ConsoleApi.h" // CommonExecutionListener
 #include "ConstEnumApi.h"
 #include "DevApi.h"
 #include "DirectoryMonitor.h"
 #include "EncodingApi.h"
+#include "ArrowLandedHook.h"
 #include "EventsApi.h"
 #include "ExceptionPrinter.h"
 #include "FileInfoApi.h"
+#include "FileReadApi.h"
 #include "FileUtils.h"
 #include "HttpClient.h"
 #include "HttpClientApi.h"
 #include "InventoryApi.h"
+#include "MountApi.h"
+#include "CraftingEditorApi.h"
+#include "DungeonGeometryApi.h"
+#include "MapCenterApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
 #include "ScriptCallApi.h"
@@ -203,6 +211,9 @@ private:
     }
 
     HttpClientApi::GetHttpClient().ExecuteQueuedCallbacks(env);
+    // On tick, which fires at the main menu as well as in the world
+    // (Thornswood #8344).
+    FileReadApi::DeliverFinished(env);
 
     EventsApi::SendEvent("tick", {});
   }
@@ -213,7 +224,11 @@ private:
     nativeCallRequirements.jsThrQ->Update(env);
     jsPromiseTaskQueue.Update(env);
     TextApi::OnUpdate();
+    CameraApi::CheckCharacterPortrait();
+    CameraApi::CheckLoadedObservation();
     playerWoodChopSink.Update();
+    // THORNSWOOD PATCH (Thornswood #8993)
+    ArrowLandedHook::SendLandings(env);
     EventsApi::SendEvent("update", {});
   }
 
@@ -354,6 +369,7 @@ private:
       auto engine = GetJsEngine();
       EncodingApi::Register(env, e);
       LoadGameApi::Register(env, e);
+      CalendarApi::Register(env, e);
       CameraApi::Register(env, e);
       MpClientPluginApi::Register(env, e);
       ObjectReferenceApi::Register(env, e);
@@ -364,8 +380,16 @@ private:
       BrowserApi::Register(env, e);
       Win32Api::Register(env, e);
       FileInfoApi::Register(env, e);
+      FileReadApi::Register(env, e);
       TextApi::Register(env, e);
       InventoryApi::Register(env, e);
+      MountApi::Register(env, e);
+      // THORNSWOOD: the Server Mechanics package's recipe editor and dungeon
+      // walkthrough check.
+      CraftingEditorApi::Register(env, e);
+      DungeonGeometryApi::Register(env, e);
+      MapCenterApi::Register(env, e);
+      CompassDotsApi::Register(env, e);
       BookTextApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
@@ -428,6 +452,9 @@ private:
 
   void ClearState()
   {
+    CameraApi::ClearRoomCamera();
+    CameraApi::ClearCharacterPortrait();
+    CameraApi::ClearLoadedObservation();
     playerWoodChopSink.Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();

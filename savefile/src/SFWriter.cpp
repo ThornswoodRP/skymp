@@ -1,9 +1,22 @@
 #include "savefile/SFWriter.h"
 
+#include <cerrno>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <zlib.h>
+
+namespace {
+// What failed and the system's reason, from errno as the open or the write
+// left it (Thornswood #9064).
+std::string Failed(const char* what, int code)
+{
+  return std::string(what) + ": " +
+    (code ? std::generic_category().message(code)
+          : std::string("the system gave no reason"));
+}
+}
 
 SaveFile_::Writer::Writer(std::shared_ptr<SaveFile> saveStructure)
 {
@@ -12,7 +25,13 @@ SaveFile_::Writer::Writer(std::shared_ptr<SaveFile> saveStructure)
 
 bool SaveFile_::Writer::CreateSaveFile(const std::filesystem::path& p)
 {
+  error.clear();
+  errno = 0;
   std::ofstream file(p, std::ios::binary);
+  if (!file.is_open()) {
+    error = Failed("could not open it", errno);
+    return false;
+  }
   writer = &file;
   currentWritePositionInFile = 0;
 
@@ -164,9 +183,15 @@ bool SaveFile_::Writer::CreateSaveFile(const std::filesystem::path& p)
   }
 
   writer = nullptr;
+  // A write the disk refused leaves its bytes in the stream's buffer, and
+  // close writes them again, so errno after close holds the reason.
+  errno = 0;
   file.close();
-
-  return !file.fail();
+  if (file.fail()) {
+    error = Failed("could not write all of it", errno);
+    return false;
+  }
+  return true;
 }
 
 void SaveFile_::Writer::WriteGlobalDataTable(GlobalData& globalData)

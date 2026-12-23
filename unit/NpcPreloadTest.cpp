@@ -721,3 +721,65 @@ TEST_CASE("Placement exclusions protect deferred saved profile identities atomic
   REQUIRE_FALSE(restored.IsDisabled());
   REQUIRE_FALSE(restored.IsServerControlled());
 }
+
+// Thornswood #8886. A kept NPC's placed actor is switched off in its plugin so
+// that no person's own game draws the plugin's copy; the server still makes it.
+TEST_CASE("A server-made placement is made although its record starts disabled",
+          "[NpcPreload][WorldState][espm]")
+{
+  const auto& browser = GetEspmLoader().GetBrowser();
+  std::vector<uint32_t> switchedOff;
+  for (const auto id : PlacedActorIds()) {
+    const auto lookup = browser.LookupById(id);
+    const auto achr = reinterpret_cast<const espm::ACHR*>(lookup.rec);
+    if ((lookup.rec->GetFlags() & 0x800) && !(lookup.rec->GetFlags() & 0x20) &&
+        !achr->StartsDead() && id != 0x14) {
+      switchedOff.push_back(id);
+    }
+    if (switchedOff.size() == 200) {
+      break;
+    }
+  }
+  REQUIRE_FALSE(switchedOff.empty());
+
+  WorldState world;
+  AttachFixture(world);
+  world.SetServerMadeNpcPlacements(switchedOff);
+
+  uint32_t made = 0;
+  for (const auto id : switchedOff) {
+    const auto batch = world.LoadNpcBatch(CursorFor(id), 1);
+    if (!batch.actorIds.empty()) {
+      REQUIRE(batch.actorIds == std::vector<uint32_t>{ id });
+      made = id;
+      break;
+    }
+  }
+  REQUIRE(made != 0);
+  const auto form = world.LookupFormByIdNoLoad(made);
+  REQUIRE(form);
+  REQUIRE(form->AsActor());
+  REQUIRE_FALSE(form->AsActor()->IsDisabled());
+
+  // Without the list the same record is still never made.
+  WorldState plain;
+  AttachFixture(plain);
+  REQUIRE(plain.LoadNpcBatch(CursorFor(made), 1).actorIds.empty());
+  REQUIRE_FALSE(plain.LookupFormByIdNoLoad(made));
+}
+
+TEST_CASE("Server-made placements refuse what is not a placed NPC or is excluded",
+          "[NpcPreload][WorldState][espm]")
+{
+  WorldState world;
+  AttachFixture(world);
+  REQUIRE_THROWS(world.SetServerMadeNpcPlacements({ 0xff000001 }));
+  REQUIRE_THROWS(world.SetServerMadeNpcPlacements({ 0x14 }));
+  world.SetNpcPlacementExclusions({ kCowId });
+  REQUIRE_THROWS(world.SetServerMadeNpcPlacements({ kCowId }));
+
+  WorldState other;
+  AttachFixture(other);
+  other.SetServerMadeNpcPlacements({ kCowId });
+  REQUIRE_THROWS(other.SetNpcPlacementExclusions({ kCowId }));
+}

@@ -3,8 +3,11 @@ import { ClientListener, Sp, CombinedController } from "./clientListener";
 import { WeaponType } from "skyrimPlatform";
 
 // TODO: move to service
-let playerLastStaminaValue = 0;
-let playerLastIsSprintingValue = false;
+// Thornswood #9057: the player's stamina and sprinting, as the update below
+// last read them, are kept in hooksStorage for the hook scripts that read
+// them on the game thread.
+const playerStaminaKey = "skymp.playerStamina";
+const playerSprintingKey = "skymp.playerSprinting";
 let blockPlayerControlTimeStamp = 0;
 let isPlayerControlDisabled = true;
 let playerAttackTimeout = 0;
@@ -62,86 +65,45 @@ export class SweetTaffyPlayerCombatService extends ClientListener {
 
     this.controller.on("update", () => {
       const player = this.sp.Game.getPlayer()!;
-      playerLastStaminaValue = player.getActorValue("Stamina");
-      playerLastIsSprintingValue = player.isSprinting();
+      this.sp.hooksStorage.set(playerStaminaKey, player.getActorValue("Stamina"));
+      this.sp.hooksStorage.set(playerSprintingKey, player.isSprinting());
     });
 
+    // Thornswood #9057: hook scripts, run on the game thread that sends the
+    // event, so the game does not wait for this thread.
+    const blankBelowStamina = (min: number) => `
+      function enter(ctx) {
+        const stamina = hooksStorage.get("${playerStaminaKey}");
+        if ((typeof stamina === "number" ? stamina : 0) < ${min}) {
+          ctx.animEventName = "";
+        }
+      }`;
+
     for (const pattern of ['SprintStart']) {
-      const sp = this.sp;
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < 7.5) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
+      this.sp.hooks.sendAnimationEvent.add(blankBelowStamina(7.5), 0x14, 0x14, pattern);
     }
 
     for (const pattern of ['blockStart']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastIsSprintingValue) {
+      this.sp.hooks.sendAnimationEvent.add(`
+        function enter(ctx) {
+          if (hooksStorage.get("${playerSprintingKey}") === true) {
             ctx.animEventName = "";
           }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
+        }`, 0x14, 0x14, pattern);
     }
 
-    for (const pattern of ['attackStart*', 'AttackStart*']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < (staminaAttackMap.get("Std") ?? 0)) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
-    }
-
-    for (const pattern of ['attackPowerStart*', 'AttackPowerStart*']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < (staminaAttackMap.get("Power") ?? 0)) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
-    }
-
-    for (const pattern of ['JumpDirectionalStart*', 'JumpStandingStart*']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < (staminaAttackMap.get("Jump") ?? 0)) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
-    }
-
-    for (const pattern of ['bowAttackStart*']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < (staminaAttackMap.get("Bow") ?? 0)) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
-    }
-
-    for (const pattern of ['crossbowAttackStart*']) {
-      this.sp.hooks.sendAnimationEvent.add({
-        enter: ((ctx) => {
-          if (playerLastStaminaValue < (staminaAttackMap.get("Crossbow") ?? 0)) {
-            ctx.animEventName = "";
-          }
-        }),
-        leave: (() => { }),
-      }, 0x14, 0x14, pattern);
+    const byAttack: [AttackType, string[]][] = [
+      ["Std", ['attackStart*', 'AttackStart*']],
+      ["Power", ['attackPowerStart*', 'AttackPowerStart*']],
+      ["Jump", ['JumpDirectionalStart*', 'JumpStandingStart*']],
+      ["Bow", ['bowAttackStart*']],
+      ["Crossbow", ['crossbowAttackStart*']],
+    ];
+    for (const [attackType, patterns] of byAttack) {
+      for (const pattern of patterns) {
+        this.sp.hooks.sendAnimationEvent.add(
+          blankBelowStamina(staminaAttackMap.get(attackType) ?? 0), 0x14, 0x14, pattern);
+      }
     }
   }
 

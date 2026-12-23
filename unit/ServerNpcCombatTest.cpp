@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include "AttackTimingsForTests.h"
 #include "ChangeValuesMessage.h"
 #include "CreateActorMessage.h"
 #include "DeathStateContainerMessage.h"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -58,12 +60,14 @@ public:
   {
     ++calls;
     last = hit;
-    return TES5DamageFormula().CalculateDamage(aggressor, target, hit);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           hit);
   }
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const SpellCastData& spell) const override
   {
-    return TES5DamageFormula().CalculateDamage(aggressor, target, spell);
+    return DamageFormulaWithoutCriticals().CalculateDamage(aggressor, target,
+                                                           spell);
   }
   mutable size_t calls = 0;
   mutable HitData last;
@@ -111,8 +115,11 @@ struct CombatFixture
     Arm(Npc());
     // Drawn long enough ago that the first swing is not held for the draw.
     Npc().DrawServerWeapon(std::chrono::steady_clock::now() - std::chrono::seconds(10));
+    // Thornswood #8986: every attack of its race 1 s long, its blow at 0.5 s.
+    TimeAttacksOf(Npc());
     p.Messages().clear();
   }
+  ~CombatFixture() { p.worldState.attackTimings.Replace(nlohmann::json::object()); }
   MpActor& Npc() { return p.worldState.GetFormAt<MpActor>(kCombatNpc); }
   MpActor& Human() { return p.worldState.GetFormAt<MpActor>(kCombatHuman); }
   void Arm(MpActor& actor)
@@ -120,7 +127,24 @@ struct CombatFixture
     actor.AddItem(kDagger, 1);
     actor.SetEquipment(DaggerEquipment());
   }
-  bool Attack() { return p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman); }
+  // A swing, and when it is accepted, the time to just past its blow at
+  // 0.5 s, still within the swing (Thornswood #8986: the blow lands at its
+  // hit frame, on a timer).
+  bool Attack()
+  {
+    const bool swung =
+      p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman);
+    if (swung) Clock().Advance(std::chrono::milliseconds(600));
+    return swung;
+  }
+  // Past the end of the swing begun last, so the next may start.
+  void SwingOver() { Clock().Advance(std::chrono::milliseconds(500)); }
+  TestTimerClock& Clock()
+  {
+    if (!clock) clock.emplace(p.worldState);
+    return *clock;
+  }
+  std::optional<TestTimerClock> clock;
 };
 }
 
@@ -173,6 +197,34 @@ TEST_CASE("Server NPC attacks use owned equipped weapons or unarmed damage",
   }
 }
 
+TEST_CASE("A server NPC stagger stops movement and attacks and broadcasts reliably",
+          "[ServerNpcCombat][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto pos = f.Npc().GetPos();
+  REQUIRE(f.Npc().StaggerServerNpc());
+  REQUIRE(f.Npc().IsServerNpcStaggered());
+  REQUIRE_FALSE(f.Attack());
+  REQUIRE(f.damage->calls == 0);
+  f.Npc().UpdateServerMovement({ pos.x + 5, pos.y, pos.z }, f.Npc().GetAngle(), 1);
+  REQUIRE(f.Npc().GetPos() == pos);
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "staggerStart");
+  if (f.p.IsConnected(0)) {
+    bool received = false;
+    for (const auto& sent : f.p.Messages()) {
+      auto animation = dynamic_cast<UpdateAnimationMessage*>(sent.message.get());
+      received |= sent.userId == 0 && animation &&
+        animation->idx == f.Npc().GetIdx() &&
+        animation->data.animEventName == "staggerStart";
+    }
+    REQUIRE(received);
+  }
+  REQUIRE_FALSE(f.Human().StaggerServerNpc());
+  f.Npc().SetIsDead(true);
+  REQUIRE_FALSE(f.Npc().StaggerServerNpc());
+  REQUIRE_FALSE(f.Npc().IsServerNpcStaggered());
+}
+
 namespace {
 // The swing event the last accepted server attack sent, or empty.
 std::string SentSwing(CombatFixture& f)
@@ -194,6 +246,20 @@ void GiveRace(MpActor& actor, uint32_t raceId)
 }
 }
 
+TEST_CASE("A stale target race does not stop a server NPC from fighting",
+          "[ServerNpcCombat][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto original = f.Human().GetRaceId();
+  // Simulate an appearance already present in memory before validation.
+  GiveRace(f.Human(), 0x040099b8);
+  REQUIRE(f.Human().GetAppearance()->raceId == 0x040099b8);
+  REQUIRE(f.Human().GetRaceId() == original);
+  REQUIRE(f.Attack());
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
+}
+
 // Thornswood #6720: creatures, draugr and skeletons were sent "attackStart"
 // or "AttackStartH2HRight", which their races do not list, so no swing
 // showed while the damage landed.
@@ -210,12 +276,12 @@ TEST_CASE("A server NPC swings with an attack its own race lists",
     const std::set<std::string> skeever = { "attackStart_Attack1",
       "attackStart_Attack2", "attackStart_SkeeverLungeMedium",
       "attackStart_SkeeverLungeShort", "attackStart_SkeeverLungeLong" };
+    TimeAttacksOf(f.Npc());
     REQUIRE(f.Attack());
     const auto first = SentSwing(f);
     REQUIRE(skeever.count(first));
     f.p.Messages().clear();
-    f.Npc().SetLastHitTime(kCombatHuman,
-      std::chrono::steady_clock::now() - std::chrono::seconds(10));
+    f.SwingOver();
     REQUIRE(f.Attack());
     const auto second = SentSwing(f);
     REQUIRE(skeever.count(second));
@@ -224,6 +290,7 @@ TEST_CASE("A server NPC swings with an attack its own race lists",
   SECTION("A draugr with a dagger swings a one-handed draugr attack")
   {
     GiveRace(f.Npc(), 0xd53); // DraugrRace
+    TimeAttacksOf(f.Npc());
     REQUIRE(f.Attack());
     const std::set<std::string> oneHanded = { "attackStart1HMSwipe",
       "attackStart1HMX2", "attackStart1HMBackSlash" };
@@ -233,14 +300,60 @@ TEST_CASE("A server NPC swings with an attack its own race lists",
   {
     GiveRace(f.Npc(), 0xd53);
     f.Npc().SetEquipment(Equipment());
+    TimeAttacksOf(f.Npc());
     REQUIRE(f.Attack());
     REQUIRE(SentSwing(f) == "AttackStartH2HRight");
   }
   SECTION("A Nord keeps the playable races' events")
   {
     GiveRace(f.Npc(), 0x13746); // NordRace
+    TimeAttacksOf(f.Npc());
     REQUIRE(f.Attack());
     REQUIRE(SentSwing(f) == "attackStart");
+  }
+  SECTION("A flame atronach swings its attacks, every one flagged left")
+  {
+    // Thornswood #10007. Unarmed every hand strikes, so a left attack is a
+    // blow; until 23 Dec 2026 none was swung and the atronach never attacked.
+    GiveRace(f.Npc(), 0x131f5); // AtronachFlameRace
+    f.Npc().SetEquipment(Equipment());
+    const std::set<std::string> flame = { "attackStart_R1", "attackStart_L1",
+      "attackStart_PowerAttackForward1", "attackStart_PowerAttackForward2" };
+    TimeAttacksOf(f.Npc());
+    REQUIRE(f.Attack());
+    const auto first = SentSwing(f);
+    REQUIRE(flame.count(first));
+    f.p.Messages().clear();
+    f.SwingOver();
+    REQUIRE(f.Attack());
+    const auto second = SentSwing(f);
+    REQUIRE(flame.count(second));
+    REQUIRE(second != first);
+  }
+  SECTION("A dwarven spider swings its rotating attacks, not a power one")
+  {
+    GiveRace(f.Npc(), 0x131f3); // DwarvenSpiderRace
+    f.Npc().SetEquipment(Equipment());
+    const std::set<std::string> spider = { "AttackStart_RightState",
+      "AttackStart_LeftState", "AttackStart_RightStab", "AttackStart_LeftStab",
+      "attackStart_ComboHigh", "attackStart_ComboLow" };
+    TimeAttacksOf(f.Npc());
+    REQUIRE(f.Attack());
+    REQUIRE(spider.count(SentSwing(f)));
+  }
+  SECTION("An unarmed draugr still punches with its right, which it prefers")
+  {
+    // Its left punch, AttackStartH2HLeft, is a standard attack unarmed now,
+    // but the race lists the people's right punch, which comes first.
+    GiveRace(f.Npc(), 0xd53);
+    f.Npc().SetEquipment(Equipment());
+    TimeAttacksOf(f.Npc());
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(f.Attack());
+      REQUIRE(SentSwing(f) == "AttackStartH2HRight");
+      f.p.Messages().clear();
+      f.SwingOver();
+    }
   }
   SECTION("A race with no standard attack has no swing, so no blow")
   {
@@ -322,6 +435,7 @@ TEST_CASE("Server combat between NPCs needs no connected humans and protects off
   f.p.Messages().clear();
   const auto health = npcTarget.GetActorValues().healthPercentage;
   REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, targetId) == accepted);
+  f.Clock().Advance(std::chrono::milliseconds(600));
   if (accepted) {
     REQUIRE(f.damage->calls == 1);
     REQUIRE(f.damage->last.target == targetId);
@@ -333,7 +447,7 @@ TEST_CASE("Server combat between NPCs needs no connected humans and protects off
   REQUIRE(f.Human().GetActorValues().healthPercentage == 1.f);
 }
 
-TEST_CASE("Server NPC attacks reject immediate repeats and recover after cooldown",
+TEST_CASE("Server NPC attacks reject immediate repeats and recover once the swing is over",
           "[ServerNpcCombat][PartOne][espm]")
 {
   CombatFixture f;
@@ -344,8 +458,9 @@ TEST_CASE("Server NPC attacks reject immediate repeats and recover after cooldow
   REQUIRE(f.Human().GetActorValues().healthPercentage == afterFirst);
   REQUIRE(f.Npc().GetLastHitTime(kCombatHuman) == lastHit);
   REQUIRE(f.damage->calls == 1);
-  f.Npc().SetLastHitTime(kCombatHuman,
-    std::chrono::steady_clock::now() - std::chrono::seconds(10));
+  // Thornswood #8986: the next swing waits for this one's end, not for the
+  // weapon speed floor.
+  f.SwingOver();
   REQUIRE(f.Attack());
   REQUIRE(f.Human().GetActorValues().healthPercentage < afterFirst);
   REQUIRE(f.damage->calls == 2);
@@ -387,7 +502,14 @@ TEST_CASE("Server NPC attacks enter the normal directional block pipeline",
   REQUIRE(listener->blocked == facingAttacker);
   REQUIRE(f.damage->calls == 1);
   REQUIRE(f.damage->last.isHitBlocked == facingAttacker);
-  const float expectedDamage = facingAttacker ? 0.4f : 4.f;
+  // The dagger's 4 times Hulda's One-Handed 22 (an NPC's 1 + 2 x 0.22,
+  // Thornswood #8432). Thornswood #9063: the game's block, not a tenth
+  // through: the person blocks with Block 20 and no shield, k = 1.3, so
+  // 1.3 x the dagger's 4 x 0.2% + 0.3 = 0.3104 of it is blocked. What lands
+  // on a person is times Expert's 1.5.
+  constexpr float kHuldaOneHandedMult = 1.44f;
+  const float expectedDamage = (facingAttacker ? 4.f * (1.f - 0.3104f) : 4.f) *
+    kHuldaOneHandedMult * 1.5f;
   const float expectedHealth = 1.f -
     expectedDamage / GetBaseActorValues(&f.p.worldState, f.Human().GetBaseId(),
       f.Human().GetRaceId(), f.Human().GetTemplateChain()).health;
@@ -954,6 +1076,99 @@ TEST_CASE("A server NPC puts its weapon away in every game when its fight ends",
   REQUIRE_THROWS_AS(f.Npc().SheatheServerWeapon(), std::invalid_argument);
 }
 
+// Thornswood #9034: a server NPC's state reached each game only as its
+// movement message, so nothing could show it sitting, sleeping or working at
+// a station.
+TEST_CASE("A server NPC sits down and gets up again in every game, and a "
+          "later one sees it seated",
+          "[ServerNpcCombat][NpcIdle][NpcDelivery][PartOne][espm]")
+{
+  DeliveryFixture f;
+  f.Npc().SheatheServerWeapon();
+  f.Npc().StopServerMovement();
+  f.p.Messages().clear();
+  f.Npc().PlayServerIdle("IdleChairFrontEnter");
+  REQUIRE(f.Npc().GetLastAnimEvent());
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "IdleChairFrontEnter");
+  const auto seated = f.Npc().GetLastAnimEvent()->numChanges;
+  CheckDirectDelivery<UpdateAnimationMessage>(
+    f.p,
+    [&](const auto& message) {
+      if (message.idx != f.Npc().GetIdx())
+        return false;
+      CHECK(message.data.animEventName == "IdleChairFrontEnter");
+      CHECK(message.data.numChanges == seated);
+      return true;
+    },
+    true, { 0, 1 });
+
+  // Somebody who comes near after gets the NPC already seated.
+  DoConnect(f.p, 3);
+  f.p.CreateActor(0xff000003, f.Npc().GetPos(), 0, 0x3c);
+  f.p.Messages().clear();
+  f.p.SetUserActor(3, 0xff000003);
+  bool created = false;
+  for (const auto& sent : f.p.Messages()) {
+    auto create = dynamic_cast<CreateActorMessage*>(sent.message.get());
+    if (!create || create->idx != f.Npc().GetIdx())
+      continue;
+    REQUIRE(sent.userId == 3);
+    REQUIRE(create->animation);
+    REQUIRE(create->animation->animEventName == "IdleChairFrontEnter");
+    REQUIRE(create->animation->numChanges == seated);
+    created = true;
+  }
+  REQUIRE(created);
+
+  // Getting up is the next change, so every game plays it.
+  f.p.Messages().clear();
+  f.Npc().PlayServerIdle("IdleChairFrontExit");
+  CheckDirectDelivery<UpdateAnimationMessage>(
+    f.p,
+    [&](const auto& message) {
+      if (message.idx != f.Npc().GetIdx())
+        return false;
+      CHECK(message.data.animEventName == "IdleChairFrontExit");
+      CHECK(message.data.numChanges == seated + 1);
+      return true;
+    },
+    true, { 0, 1, 3 });
+}
+
+TEST_CASE(
+  "A server NPC idle is refused while it moves, fights or is not the server's",
+  "[ServerNpcCombat][NpcIdle][PartOne][espm]")
+{
+  DeliveryFixture f;
+  const auto before = f.Npc().GetLastAnimEvent();
+  const auto refused = [&](const std::string& name) {
+    f.p.Messages().clear();
+    REQUIRE_THROWS_AS(f.Npc().PlayServerIdle(name), std::invalid_argument);
+    REQUIRE(f.p.Messages().empty());
+    REQUIRE(f.Npc().GetLastAnimEvent().has_value() == before.has_value());
+  };
+
+  // Its weapon is out.
+  REQUIRE(f.Npc().IsWeaponDrawn());
+  refused("IdleChairFrontEnter");
+
+  // It is walking.
+  f.Npc().SheatheServerWeapon();
+  f.Npc().UpdateServerMovement({ 1, 0, 0 }, { 0, 0, 90 },
+                               f.Npc().GetServerMovementSpeeds().walk);
+  refused("IdleChairFrontEnter");
+  f.Npc().StopServerMovement();
+
+  // Not an animation event's name.
+  refused("");
+  refused("Idle Chair");
+  refused(std::string(65, 'a'));
+
+  // Not the server's.
+  f.Npc().SetServerControlled(false);
+  refused("IdleChairFrontEnter");
+}
+
 TEST_CASE("A disconnected observer receives no later server NPC movement or health events",
           "[ServerNpcCombat][NpcDelivery][PartOne][espm]")
 {
@@ -1422,6 +1637,12 @@ TEST_CASE("Late NPC observers receive tier maximum health with the current healt
     const auto create = dynamic_cast<CreateActorMessage*>(sent.message.get());
     if (sent.userId != 1 || !create || create->idx != f.Npc().GetIdx()) continue;
     received = true;
+    REQUIRE(std::any_of(create->customPropsJsonDumps.begin(),
+                        create->customPropsJsonDumps.end(),
+                        [](const CustomPropsEntry& prop) {
+                          return prop.propName == "serverNpcHealth" &&
+                            prop.propValueJsonDump == "true";
+                        }));
     REQUIRE(create->props.health.has_value());
     REQUIRE(create->props.healthPercentage.has_value());
     REQUIRE_THAT(*create->props.health, Catch::Matchers::WithinAbs(baseline * 2.f, 0.001));
@@ -1563,4 +1784,372 @@ TEST_CASE("The server's own NPC movement never asks for a save on a timer",
           false, SetPosMode::CalledByUpdateMovement) == Mode::NoRequestSave);
   CHECK(MpObjectReference::SaveModeFor(false, SetPosMode::Other) ==
         Mode::RequestSave);
+}
+
+// THORNSWOOD (Thornswood #9179, the dungeon port): a dungeon's own health
+// and damage multipliers on one of its NPCs, on top of its difficulty tier.
+TEST_CASE("NPC combat stats multiply the tier's health and damage and clear "
+          "with null",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage][espm]")
+{
+  CombatFixture f;
+  HitData weapon;
+  weapon.aggressor = kCombatNpc;
+  weapon.target = kCombatHuman;
+  weapon.source = kDagger;
+  f.Npc().SetNpcDifficultyTier(3);
+  const auto health = f.Npc().GetBaseValues().health;
+  const auto blow = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  REQUIRE(blow > 0);
+  f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "healthMultiplier", 2 }, { "damageMultiplier", 0.5 } });
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 2.f, 0.5f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health * 2, 0.001));
+  REQUIRE_THAT(f.p.CalculateDamage(f.Npc(), f.Human(), weapon),
+               Catch::Matchers::WithinAbs(blow * 0.5, 0.001));
+  f.Npc().SetNpcCombatStats(nullptr);
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 1.f, 1.f });
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health, 0.001));
+  f.Npc().SetNpcDifficultyTier(0);
+}
+
+TEST_CASE("NPC combat stats refuse people, unknown keys and values out of "
+          "range without a change",
+          "[NpcCombatStats][ServerNpcCombat][MechanicsPackage]")
+{
+  CombatFixture f;
+  f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 3 } });
+  const auto saved =
+    f.Npc().GetDynamicFields().GetValueDump("_skympNpcCombatStats");
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json{ { "speed", 2 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 1000 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "damageMultiplier", 0 } }));
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json::array()));
+  REQUIRE(f.Npc().GetDynamicFields().GetValueDump(
+            "_skympNpcCombatStats") == saved);
+  REQUIRE_THROWS(
+    f.Human().SetNpcCombatStats(nlohmann::json{ { "healthMultiplier", 2 } }));
+  f.Npc().SetNpcCombatStats(nullptr);
+}
+
+TEST_CASE("An NPC's own health takes the place of its record's and its "
+          "tier's (Thornswood #8615)",
+          "[NpcCombatStats][ServerNpcCombat][8615]")
+{
+  CombatFixture f;
+  const auto health = f.Npc().GetBaseValues().health;
+  f.Npc().SetNpcDifficultyTier(4);
+  f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "health", 24 }, { "damageMultiplier", 2 } });
+  REQUIRE(f.Npc().GetBaseValues().health == 24.f);
+  REQUIRE(f.Npc().GetMaximumValues().health == 24.f);
+  REQUIRE(f.Npc().GetNpcCombatStats() == std::pair<float, float>{ 1.f, 2.f });
+
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(nlohmann::json{ { "health", 0 } }));
+  REQUIRE_THROWS(
+    f.Npc().SetNpcCombatStats(nlohmann::json{ { "health", "24" } }));
+  REQUIRE_THROWS(f.Npc().SetNpcCombatStats(
+    nlohmann::json{ { "health", 24 }, { "healthMultiplier", 2 } }));
+  REQUIRE(f.Npc().GetBaseValues().health == 24.f);
+
+  f.Npc().SetNpcCombatStats(nullptr);
+  REQUIRE_THAT(f.Npc().GetBaseValues().health,
+               Catch::Matchers::WithinAbs(health * 2, 0.001));
+  f.Npc().SetNpcDifficultyTier(0);
+}
+
+TEST_CASE("Realm combat rules scale both native damage paths without changing healing or NPC tiers",
+          "[CombatRules][ServerNpcCombat][espm]")
+{
+  CombatFixture f;
+  auto& world = f.p.worldState;
+  const auto previous = world.GetCombatRuleOverrides();
+  struct RestoreRules {
+    WorldState& world;
+    WorldState::CombatRuleOverrides previous;
+    ~RestoreRules() { world.SetCombatRuleOverrides(previous); }
+  } restore{world, previous};
+  world.SetCombatRuleOverrides({});
+  HitData weapon;
+  weapon.source = kDagger;
+  SpellCastData attack;
+  attack.spell = 0x12fcd; // Flames
+  SpellCastData healing;
+  healing.spell = 0x12fcc;
+  const auto pvp = f.p.CalculateDamage(f.Human(), f.Human(), weapon);
+  const auto pvn = f.p.CalculateDamage(f.Human(), f.Npc(), weapon);
+  const auto nvp = f.p.CalculateDamage(f.Npc(), f.Human(), weapon);
+  const auto nvn = f.p.CalculateDamage(f.Npc(), f.Npc(), weapon);
+  const auto pvpSpell = f.p.CalculateDamage(f.Human(), f.Human(), attack);
+  const auto pvnSpell = f.p.CalculateDamage(f.Human(), f.Npc(), attack);
+  const auto nvpSpell = f.p.CalculateDamage(f.Npc(), f.Human(), attack);
+  REQUIRE(pvp > 0.f);
+  REQUIRE(pvn > 0.f);
+  REQUIRE(nvp > 0.f);
+  REQUIRE(pvpSpell > 0.f);
+  REQUIRE(pvnSpell > 0.f);
+  REQUIRE(nvpSpell > 0.f);
+  REQUIRE(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  world.SetCombatRuleOverrides({50.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Npc(), weapon) == Catch::Approx(nvn));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell * 0.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), attack) == Catch::Approx(pvnSpell * 1.25f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), healing) == 0.f);
+  f.Npc().SetNpcDifficultyTier(5);
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), weapon) == Catch::Approx(nvp * 1.5f * 1.5f));
+  CHECK(f.p.CalculateDamage(f.Npc(), f.Human(), attack) == Catch::Approx(nvpSpell * 1.5f * 1.5f));
+  REQUIRE_THROWS(world.SetCombatRuleOverrides({0.f, 100.f, 100.f, -1.f}));
+  CHECK(world.GetCombatRuleOverrides().playerToPlayer == 50.f);
+  world.SetCombatRuleOverrides({0.f, 125.f, 150.f, 100.f});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == 0.f);
+  CHECK(f.p.CalculateDamage(f.Human(), f.Npc(), weapon) == Catch::Approx(pvn * 1.25f));
+  world.SetCombatRuleOverrides({});
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), weapon) == Catch::Approx(pvp));
+  CHECK(f.p.CalculateDamage(f.Human(), f.Human(), attack) == Catch::Approx(pvpSpell));
+}
+
+// Thornswood #8986, #9000, #9553. A server NPC swung again as soon as the
+// weapon speed floor allowed and its blow landed as the swing started; a
+// frostbite spider's bites run 1.17 to 1.5 s and strike at 0.53 to 0.9 s
+// (Skyrim - Animations.bsa, read on the box on 22 Dec 2026).
+TEST_CASE("A race names its behaviour graphs for each sex",
+          "[ServerNpcCombat][AttackTimings][espm]")
+{
+  auto& p = GetPartOne();
+  const auto race = espm::Convert<espm::RACE>(
+    p.GetEspm().GetBrowser().LookupById(0x13746).rec); // NordRace
+  REQUIRE(race);
+  const auto data = race->GetData(p.worldState.GetEspmCache());
+  REQUIRE(data.maleBehaviorGraph == "Actors\\Character\\DefaultMale.hkx");
+  REQUIRE(data.femaleBehaviorGraph == "Actors\\Character\\DefaultFemale.hkx");
+  // Hulda is a Nord woman.
+  CombatFixture f;
+  REQUIRE(ActorCombatValues::IsFemale(f.Npc()));
+  REQUIRE(ActorCombatValues::BehaviorGraph(f.Npc()) ==
+          "Actors\\Character\\DefaultFemale.hkx");
+}
+
+TEST_CASE("An attack timing table is read whole or not at all",
+          "[ServerNpcCombat][AttackTimings]")
+{
+  AttackTimings timings;
+  timings.Replace(nlohmann::json::parse(R"({
+    "Actors/FrostbiteSpider/FrostbiteSpiderProject.hkx": {
+      "attackStart_Bite1": { "any": { "length": 1.1667, "hits": [0.6333], "speed": "clip" } },
+      "AttackStart_ComboChop": { "any": { "length": 1.6667, "hits": [0.6, 0.9667], "speed": "clip" } }
+    },
+    "Actors/Character/DefaultMale.hkx": {
+      "attackStart": {
+        "fists": { "length": 1.0833, "hits": [0.533], "speed": "weapon" },
+        "sword": { "length": 1.287, "hits": [0.367], "speed": "weapon" },
+        "greatsword": { "length": 2.0, "hits": [0.8], "speed": "weapon" }
+      }
+    }
+  })"));
+  const auto bite =
+    timings.Find("actors\\frostbitespider\\frostbitespiderproject.hkx",
+                 "ATTACKSTART_BITE1", "dagger");
+  REQUIRE(bite);
+  REQUIRE(bite->length == Catch::Approx(1.1667f));
+  REQUIRE(bite->hits == std::vector<float>{ 0.6333f });
+  REQUIRE_FALSE(bite->atWeaponSpeed);
+  REQUIRE(timings.Find("Actors\\FrostbiteSpider\\FrostbiteSpiderProject.hkx",
+                       "attackStart_ComboChop", "fists")->hits.size() == 2);
+  REQUIRE_FALSE(
+    timings.Find("Actors\\Troll\\TrollProject.hkx", "attackStart", "fists"));
+  // The people's graph swings each weapon its own way, at the weapon's
+  // speed; a hand it has no row for has no swing.
+  const auto sword = timings.Find("Actors\\Character\\DefaultMale.hkx",
+                                  "attackStart", "sword");
+  REQUIRE(sword);
+  REQUIRE(sword->length == Catch::Approx(1.287f));
+  REQUIRE(sword->atWeaponSpeed);
+  REQUIRE(timings.Find("Actors\\Character\\DefaultMale.hkx", "attackStart",
+                       "greatsword")->hits == std::vector<float>{ 0.8f });
+  REQUIRE_FALSE(
+    timings.Find("Actors\\Character\\DefaultMale.hkx", "attackStart", "bow"));
+  const char* bad = GENERATE(
+    R"([])", R"({"p": []})", R"({"p": {"e": {}}})",
+    R"({"p": {"e": {"length": 1, "hits": [], "speed": "clip"}}})",
+    R"({"p": {"e": {"any": {"length": 0, "hits": [], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [1.5], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [0.6, 0.3], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": []}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [], "speed": "fast"}}}})",
+    R"({"p": {"e": {"claws": {"length": 1, "hits": [], "speed": "clip"}}}})",
+    R"({"p": {"e": {"any": {"length": 1, "hits": [], "speed": "clip"}},
+              "E": {"any": {"length": 1, "hits": [], "speed": "clip"}}}})");
+  CAPTURE(bad);
+  REQUIRE_THROWS(timings.Replace(nlohmann::json::parse(bad)));
+  // The table before is kept.
+  REQUIRE(timings.Find("actors\\frostbitespider\\frostbitespiderproject.hkx",
+                       "attackstart_bite1", "fists"));
+}
+
+TEST_CASE("A server NPC's blow lands at its attack's hit frame and the next "
+          "swing waits for the attack's end",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  TimeAttacksOf(f.Npc(), 1.1667f, 0.6333f);
+  auto& clock = f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  // The swing shows at once; its blow has not landed.
+  REQUIRE(SentSwing(f) == "attackStart");
+  REQUIRE(f.damage->calls == 0);
+  REQUIRE(f.Human().GetActorValues().healthPercentage == 1.f);
+  clock.Advance(std::chrono::milliseconds(620));
+  REQUIRE(f.damage->calls == 0);
+  clock.Advance(std::chrono::milliseconds(20));
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
+  // Until the attack is over no other swing starts, however long the weapon
+  // speed floor (0.59 s for an iron dagger) has passed.
+  clock.Advance(std::chrono::milliseconds(500));
+  REQUIRE_FALSE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(30));
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(640));
+  REQUIRE(f.damage->calls == 2);
+}
+
+TEST_CASE("Every blow of a server NPC's attack lands, each at its hit frame",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  // Two blows 0.37 s apart, as a frostbite spider's Attack_ComboChop: closer
+  // than the weapon speed floor a client's hits are held to.
+  const auto graph = ActorCombatValues::BehaviorGraph(f.Npc());
+  nlohmann::json table;
+  table[graph]["attackStart"]["any"] = { { "length", 1.6667 },
+                                         { "hits", { 0.6, 0.9667 } },
+                                         { "speed", "clip" } };
+  f.p.worldState.attackTimings.Replace(table);
+  auto& clock = f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(610));
+  REQUIRE(f.damage->calls == 1);
+  const auto afterFirst = f.Human().GetActorValues().healthPercentage;
+  clock.Advance(std::chrono::milliseconds(370));
+  REQUIRE(f.damage->calls == 2);
+  REQUIRE(f.Human().GetActorValues().healthPercentage < afterFirst);
+}
+
+TEST_CASE("A server NPC's blow does not land when its swing is broken or its "
+          "target is gone",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  auto& clock = f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  SECTION("Staggered before the hit frame") { REQUIRE(f.Npc().StaggerServerNpc()); }
+  SECTION("Killed before the hit frame") { f.Npc().SetIsDead(true); }
+  SECTION("The target stepped out of reach") { f.Human().SetPos({ 0, 1000, 0 }); }
+  SECTION("The target went to another cell")
+  {
+    f.Human().SetCellOrWorld(FormDesc{ 0x1a26f, "Skyrim.esm" });
+  }
+  SECTION("The target died first") { f.Human().SetIsDead(true); }
+  clock.Advance(std::chrono::milliseconds(600));
+  REQUIRE(f.damage->calls == 0);
+}
+
+TEST_CASE("A server NPC swings the row for the weapon in its hand, at the "
+          "weapon's speed",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  // The people's attackStart as the game plays it: a dagger's swing is the
+  // one-handed swing, 1.287 s with its blow at 0.367 s at speed 1. An iron
+  // dagger's speed is 1.3, so it swings that in 0.99 s, its blow at 0.282 s.
+  const auto graph = ActorCombatValues::BehaviorGraph(f.Npc());
+  nlohmann::json table;
+  table[graph]["attackStart"]["dagger"] = {
+    { "length", 1.287 }, { "hits", { 0.367 } }, { "speed", "weapon" }
+  };
+  table[graph]["attackStart"]["greatsword"] = {
+    { "length", 2.0 }, { "hits", { 0.8 } }, { "speed", "weapon" }
+  };
+  f.p.worldState.attackTimings.Replace(table);
+  const auto dagger = espm::GetData<espm::WEAP>(kDagger, &f.p.worldState).weapDNAM;
+  REQUIRE(dagger);
+  REQUIRE(dagger->speed == Catch::Approx(1.3f));
+  auto& clock = f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(270));
+  REQUIRE(f.damage->calls == 0);
+  clock.Advance(std::chrono::milliseconds(20));
+  REQUIRE(f.damage->calls == 1);
+  clock.Advance(std::chrono::milliseconds(680));
+  REQUIRE_FALSE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  clock.Advance(std::chrono::milliseconds(30));
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+}
+
+TEST_CASE("A server NPC with a bow in melee bashes",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  constexpr uint32_t kHuntingBow = 0x13985;
+  f.Npc().AddItem(kHuntingBow, 1);
+  Inventory::ExtraData extra;
+  extra.worn_ = true;
+  Equipment equipment;
+  equipment.inv.entries.emplace_back(kHuntingBow, 1, extra);
+  f.Npc().SetEquipment(equipment);
+  TimeAttacksOf(f.Npc());
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  // The people's bash, not their attackStart, which with a bow in hand
+  // draws the bow and strikes nothing.
+  REQUIRE(SentSwing(f) == "bashStart");
+  f.Clock().Advance(std::chrono::milliseconds(600));
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.damage->last.isBashAttack);
+}
+
+TEST_CASE("A server NPC swings only the attacks its graph times",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  // Thornswood #10007. A skeever lists five attacks; with only one of them
+  // timed it swings that one every time, instead of drawing an untimed one
+  // and never swinging again.
+  CombatFixture f;
+  f.Human().SetPos({ 0, 10, 0 });
+  GiveRace(f.Npc(), 0x13201); // SkeeverRace
+  f.Npc().SetEquipment(Equipment());
+  nlohmann::json events = nlohmann::json::object();
+  events[AttackTimings::Key("attackStart_SkeeverLungeShort")]
+        [AttackTimings::kAnyHand] = { { "length", 1.0 },
+                                      { "hits", nlohmann::json::array({ 0.5 }) },
+                                      { "speed", "clip" } };
+  nlohmann::json table = nlohmann::json::object();
+  table[ActorCombatValues::BehaviorGraph(f.Npc())] = events;
+  f.p.worldState.attackTimings.Replace(table);
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(f.Attack());
+    REQUIRE(SentSwing(f) == "attackStart_SkeeverLungeShort");
+    f.p.Messages().clear();
+    f.SwingOver();
+  }
+}
+
+TEST_CASE("A server NPC with no timing for its attack does not swing",
+          "[ServerNpcCombat][AttackTimings][PartOne][espm]")
+{
+  CombatFixture f;
+  f.p.worldState.attackTimings.Replace(nlohmann::json::object());
+  REQUIRE_FALSE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  REQUIRE(SentSwing(f).empty());
+  f.Clock().Advance(std::chrono::milliseconds(2000));
+  REQUIRE(f.damage->calls == 0);
 }

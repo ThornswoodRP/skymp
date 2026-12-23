@@ -19,6 +19,7 @@ import { ChangeValuesMessage } from "../messages/changeValuesMessage";
 import { CreateActorMessage } from "../messages/createActorMessage";
 import { DestroyActorMessage } from "../messages/destroyActorMessage";
 import { KillMoveMessage } from "../messages/killMoveMessage";
+import { GameClockMessage } from "../messages/gameClockMessage";
 import { SetRaceMenuOpenMessage } from "../messages/setRaceMenuOpenMessage";
 import { SpSnippetMessage } from "../messages/spSnippetMessage";
 import { TeleportMessage } from "../messages/teleportMessage";
@@ -50,6 +51,7 @@ type EventTypes = {
     'sendMessage': [SendMessageEvent<AnyMessage>],
     'sendRawMessage': [SendRawMessageEvent],
     'sendMessageWithRefrId': [SendMessageWithRefrIdEvent<AnyMessage>],
+    'flushPlayerEquipment': [],
 
     'applyDeathStateEvent': [ApplyDeathStateEvent],
     'applyKillMoveEvent': [ApplyKillMoveEvent],
@@ -80,7 +82,8 @@ type EventTypes = {
     'deathStateContainerMessage': [ConnectionMessage<DeathStateContainerMessage>],
     'teleportMessage2': [ConnectionMessage<TeleportMessage2>],
     'customPacketMessage': [ConnectionMessage<CustomPacketMessage>],
-    'killMoveMessage': [ConnectionMessage<KillMoveMessage>]
+    'killMoveMessage': [ConnectionMessage<KillMoveMessage>],
+    'gameClockMessage': [ConnectionMessage<GameClockMessage>]
 
     'browserWindowLoaded': [BrowserWindowLoadedEvent],
     'authAttempt': [AuthAttemptEvent],

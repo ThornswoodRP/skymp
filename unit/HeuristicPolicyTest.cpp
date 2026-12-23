@@ -25,7 +25,36 @@ TEST_CASE("HeuristicPolicy", "[HeuristicPolicy]")
   REQUIRE(policy.GetDefaultActor("", "", 0) == nullptr);
 
   policy.BeforeSendPapyrusEvent(nullptr, "OnACTivatE", args.data(),
-                                args.size(), 0);
+                                args.size(), 0, nullptr);
 
   REQUIRE(policy.GetDefaultActor("", "", 0) == &actor);
+}
+
+// THORNSWOOD (Thornswood #8192). OnLoad names no actor, so Game.GetPlayer()
+// in a CritterSpawn's OnLoad had nobody to answer. The person whose arrival
+// loaded the object is the event's actor when the form and the arguments
+// name none, and an actor they do name still comes first.
+TEST_CASE("HeuristicPolicy falls back to the event's own actor",
+          "[HeuristicPolicy]")
+{
+  WorldState wst;
+  HeuristicPolicy policy(&wst);
+
+  MpActor visitor(LocationalData(), FormCallbacks::DoNothing());
+  MpActor activator(LocationalData(), FormCallbacks::DoNothing());
+  MpFormGameObject activatorGameObject(&activator);
+  std::vector<VarValue> args = { VarValue(&activatorGameObject) };
+
+  policy.BeforeSendPapyrusEvent(nullptr, "OnLoad", nullptr, 0, 1, &visitor);
+  REQUIRE(policy.GetDefaultActor("Game", "GetPlayer", 1) == &visitor);
+  REQUIRE(policy.FindDefaultActor(1) == &visitor);
+
+  policy.BeforeSendPapyrusEvent(nullptr, "OnActivate", args.data(),
+                                args.size(), 2, &visitor);
+  REQUIRE(policy.GetDefaultActor("Game", "GetPlayer", 2) == &activator);
+
+  // OnInit on no form (a quest's) with nobody given has no actor.
+  policy.BeforeSendPapyrusEvent(nullptr, "OnInit", nullptr, 0, 3, nullptr);
+  REQUIRE(policy.FindDefaultActor(3) == nullptr);
+  REQUIRE(policy.FindDefaultActor(99) == nullptr);
 }

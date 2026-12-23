@@ -19,9 +19,14 @@ import { HostStopMessage } from "./hostStopMessage";
 import { OnEquipMessage } from "./onEquipMessage";
 import { OpenContainerMessage } from "./openContainerMessage";
 import { PlayerBowShotMessage } from "./playerBowShotMessage";
+import { ArrowLandedMessage } from "./arrowLandedMessage";
+import { OpenLockMessage } from "./openLockMessage";
+import { BreakLockpickMessage } from "./breakLockpickMessage";
+import { TrapHitMessage } from "./trapHitMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
 import { KillMoveMessage } from "./killMoveMessage";
+import { GameClockMessage } from "./gameClockMessage";
 import { SetRaceMenuOpenMessage } from "./setRaceMenuOpenMessage";
 import { SpSnippetMessage } from "./spSnippetMessage";
 import { TakeItemMessage } from "./takeItemMessage";
@@ -62,9 +67,14 @@ export type AnyMessage = ActivateMessage
     | DestroyActorMessage
     | SetRaceMenuOpenMessage
     | KillMoveMessage
+    | GameClockMessage
     | SpSnippetMessage
     | UpdateGamemodeDataMessage
     | UpdatePropertyMessage
     | DeathStateContainerMessage
     | TeleportMessage2
     | PlayerBowShotMessage
+    | ArrowLandedMessage
+    | OpenLockMessage
+    | BreakLockpickMessage
+    | TrapHitMessage

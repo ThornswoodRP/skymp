@@ -25,6 +25,21 @@ private:
   std::shared_ptr<IGameObject> owningObject;
   int32_t stackId = -1;
 
+  // THORNSWOOD (Thornswood #8379). The object this value names, watched: the
+  // script machine lets go of removed objects, so a value naming one that
+  // has gone reads as None instead of pointing at freed memory. Unwatched
+  // for an object no shared_ptr owns.
+  std::weak_ptr<IGameObject> objectWatch;
+  bool objectWatched = false;
+
+  IGameObject* GetObjectPtr() const
+  {
+    if (objectWatched && objectWatch.expired()) {
+      return nullptr;
+    }
+    return data.id;
+  }
+
 public:
   std::string objectType;
 
@@ -70,7 +85,7 @@ public:
 
   explicit operator bool() const { return CastToBool().data.b; }
 
-  explicit operator IGameObject*() const { return data.id; }
+  explicit operator IGameObject*() const { return GetObjectPtr(); }
 
   explicit operator int() const { return CastToInt().data.i; }
 
@@ -85,6 +100,8 @@ public:
   std::shared_ptr<std::string> stringHolder;
 
   int32_t GetMetaStackId() const;
+  // Whether this is the self of a native a script called, which has one.
+  bool HasMetaStackId() const noexcept { return stackId >= 0; }
   void SetMetaStackIdHolder(const StackIdHolder& stackIdHolder);
   static VarValue AttachTestStackId(VarValue original = VarValue::None(),
                                     int32_t stackId = 108);

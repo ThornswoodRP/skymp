@@ -9,6 +9,10 @@ import { CreateActorMessageMainProps, CreateActorMessageAdditionalProps } from "
 export interface FormModel extends CreateActorMessageAdditionalProps, CreateActorMessageMainProps{
   idx?: number;
   movement?: Movement;
+  // Set by the server for NPCs whose health arrives on the reliable channel.
+  serverNpcHealth?: boolean;
+  thornswoodMount?: number | null;
+  thornswoodRider?: number | null;
   placedTransform?: Transform;
   numMovementChanges?: number;
   // THORNSWOOD (Thornswood #6247). The highest moveSeq the server numbered a
@@ -19,7 +23,22 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // time it is freed, however quickly the news came.
   numHostedByOtherChanges?: number;
   numAppearanceChanges?: number;
+  // THORNSWOOD (Thornswood #9062). One more each time the server says this
+  // reference's lock or its latch, so FormView sets it again even when the server says
+  // the same as before (a lock this game opened that the server keeps shut).
+  numLockChanges?: number;
   isMyClone?: boolean;
+  // THORNSWOOD (Thornswood #9919). What scripts on the server hold on this
+  // person's own values, [name, sum] each (ValueModsService). Only on one's
+  // own form.
+  valueMods?: Array<[string, number]> | null;
+  // THORNSWOOD (Thornswood #9919). How far a body has come apart, as
+  // Actor.SetCriticalStage numbers it: 1 and 2 to goo, 3 and 4 to ash.
+  criticalStage?: number | null;
+  // THORNSWOOD (Thornswood #6254). One more each time the server says
+  // anything about this form (RemoteServer.changed). FormView looks at a
+  // form again when this moves, rather than every frame.
+  numChanges?: number;
 }
 
 export interface WorldModel {

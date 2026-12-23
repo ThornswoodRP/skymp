@@ -37,6 +37,12 @@ for(const entry of [{baseId:15,count:1e300},{baseId:1e300,count:1},
   {baseId:15,count:1,health:1e300}])
   assert.throws(()=>compare(human,before,'null',{entries:[entry]},1),/Inventory.*range/);
 assert.deepEqual(server.get(human,'inventory'),before,'invalid boundary values never mutate inventory');
+// Thornswood #5819: mp.set(id,'inventory',...) refuses a count its stack cannot hold, a count of 0
+// and an entry with no item, instead of writing the count wrapped (2**32 was written as 0).
+for(const entry of [{baseId:15,count:2**32},{baseId:15,count:2**32+4},{baseId:15,count:-1},
+  {baseId:15,count:2.5},{baseId:15,count:0},{baseId:0,count:1}])
+  assert.throws(()=>server.set(human,'inventory',{entries:[entry]}),/Inventory/,JSON.stringify(entry));
+assert.deepEqual(server.get(human,'inventory'),before,'a refused inventory write changes nothing');
 assert.equal(compare(human,{entries:[]},'null',after,1),false);
 assert.equal(compare(human,before,'null',after,1),true);
 const receipt=server.getInventoryReceipt(human);
@@ -94,13 +100,23 @@ assert.deepEqual(server.get(human,property),next);
 assert.deepEqual(server.get(human,'inventory'),before);
 const questReceipt=server.getInventoryReceipt(human);
 assert.equal(JSON.parse(questReceipt).sequence,2);
-const deadline=Date.now()+10000;
+// Thornswood #9692: the test waits on the save itself, not on a clock. The
+// first save after attachSaveStorage also writes the state of every quest
+// the server started (Thornswood #8377), each file flushed to disk, which on
+// a Windows runner took most of the 10 s this once allowed. The saved
+// receipt changes only when that save is acknowledged; a save that fails is
+// logged and retried, and misc/thornswood/test-server-addon.js bounds the
+// whole test.
+const changeForms=path.join(fixture,'world','changeForms');
+const started=Date.now();
+let ticks=0;
 (async()=>{
-  while(server.getSavedInventoryReceipt(human)!==questReceipt && Date.now()<deadline) {
-    server.tick();await new Promise(resolve=>setTimeout(resolve,20));
+  while(server.getSavedInventoryReceipt(human)!==questReceipt) {
+    server.tick();ticks++;await new Promise(resolve=>setTimeout(resolve,20));
   }
-  assert.equal(server.getSavedInventoryReceipt(human),questReceipt,'real FileDatabase completion acknowledges the exact receipt');
+  const files=fs.readdirSync(changeForms).filter(name=>name.endsWith('.json')).length;
   assert.deepEqual(server.get(human,property),next);
-  console.log(JSON.stringify({passed:true,plugins:installed.loadOrder.length,profile:42,sequence:2,metadataPreserved:true,replayRefused:true,saved:true,privateQuest:true}));
+  console.log(JSON.stringify({passed:true,plugins:installed.loadOrder.length,profile:42,sequence:2,metadataPreserved:true,replayRefused:true,saved:true,privateQuest:true,
+    savedMs:Date.now()-started,ticks,files}));
   process.exit(0);
 })().catch(error=>{console.error(error);process.exit(1);});

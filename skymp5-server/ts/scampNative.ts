@@ -49,6 +49,11 @@ export interface ConnectionStats {
   messagesToResend: number;
   packetLoss: number;
   limitedByCongestion: boolean;
+  // Thornswood #6253. Since the connection opened: CreateActor messages sent,
+  // and plugin references left out because the client's own plugins already
+  // place them so.
+  createsSent: number;
+  placedAsPluginsNotSent: number;
 }
 
 export interface ScampServer {
@@ -67,6 +72,7 @@ export interface ScampServer {
    */
   completeSavesForShutdown(timeoutMs: number): SaveCompletionResult;
   tick(): void;
+  validateInventoryAdmission(formId: number, replacement: InventorySnapshot): boolean;
   compareAndSetInventory(formId: number, expected: InventorySnapshot,
     expectedReceipt: string, replacement: InventorySnapshot, sequence: number,
     expectedProfileId: number): boolean;
@@ -81,6 +87,8 @@ export interface ScampServer {
       expectedRuntimeIdentity?: string}): boolean;
   /** Process-local actor/session revision; never persisted or supplied by clients. */
   getActorRuntimeIdentity(formId: number): string;
+  supportsMountAuthority(): boolean;
+  supportsHeavyArmourSwimming(): boolean;
   /** Queues one hidden custom property's full character snapshot without
    * editing inventory, equipment or its receipt. Native underscore-prefixed
    * fields are forbidden. Both values are limited to 16 KiB serialized JSON.
@@ -129,10 +137,26 @@ export interface ScampServer {
    * it refuses. A failure to tell an owner afterwards is logged, not thrown.
    */
   setInventoriesTogether(firstFormId: number, firstInventory: InventorySnapshot,
-    secondFormId: number, secondInventory: InventorySnapshot): boolean;
+    secondFormId: number, secondInventory: InventorySnapshot,
+    saleKind?: 0 | 1 | 2 | 3): boolean;
   /** Finds or queues a disabled furniture reference with its hidden marker
    * set. Bind the returned reference durably before positioning and enabling. */
   placeDisabledFurniture(baseId: number, placementMarker: string): number;
+  /** Server-owned exterior ferry transport. */
+  placeFerryDeck(baseId: number, marker: string, world: string,
+    position: [number, number, number], yaw: number): number;
+  canPlaceFerryDeck(baseId: number): boolean;
+  moveFerryDeck(deckId: number, marker: string,
+    position: [number, number, number], yaw: number): void;
+  carryFerryPassengers(deckId: number, marker: string,
+    position: [number, number, number], yaw: number,
+    minLocal: [number, number, number], maxLocal: [number, number, number],
+    passengers: { actorId: number; runtimeIdentity: string }[]): number[];
+  retireFerryDeck(deckId: number, marker: string): void;
+  cleanupFerryDecks(markerPrefix: string): void;
+  projectFerryPassenger(deckId: number, marker: string, actorId: number,
+    runtimeIdentity: string, position: [number, number, number], yaw: number,
+    minLocal: [number, number, number], maxLocal: [number, number, number]): [number, number, number] | null;
   prepareNpcLoad(): number;
   loadNpcBatch(cursor: number, limit: number): {
     nextCursor: number;
@@ -141,6 +165,31 @@ export interface ScampServer {
   };
   setNpcServerControlled(formId: number, controlled: boolean): void;
   setNpcDifficultyTier(formId: number, tier: number): void;
+  getRealmClock(): { realMs: number; gameMs: number; rate: number };
+  setRealmClock(realMs: number, gameMs: number, rate: number): void;
+  // Thornswood: the Server Mechanics package's natives (cpp/addon/MechanicsApi.cpp,
+  // cpp/addon/CraftingEditorApi.cpp).
+  getCombatRuleOverrides(): { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number };
+  setCombatRuleOverrides(rules: { playerToPlayer: number; playerToNpc: number; npcToPlayer: number; sneakAttack: number }): void;
+  supportsPlayerBaseMovement(): boolean;
+  getPlayerBaseCatalog(): { global: Record<string, number>; races: { id: number; desc: string; editorId?: string; name?: string; original: Record<string, number | null>; value: Record<string, number | null>; overrides: Record<string, number> }[] };
+  setPlayerBaseOverrides(overrides: { desc: string; value: Record<string, number> }[]): void;
+  getPlayerBaseValues(actorId: number): { original: Record<string, number | null>; value: Record<string, number | null>; overrides: Record<string, number> } | null;
+  getSpellDamageCatalog(): { id: number; desc: string; editorId?: string; name?: string; original: number }[];
+  setSpellDamageOverrides(overrides: { id: number; value: number }[]): void;
+  getEquipmentBaseCatalog(): { id: number; desc: string; kind: "WEAP" | "AMMO"; editorId?: string; name?: string; original: number }[];
+  setEquipmentBaseOverrides(overrides: { id: number; kind: "WEAP" | "AMMO"; value: number }[]): void;
+  getCraftingEditorCatalog(): string;
+  setCraftingEditorOverrides(snapshotJson: string): void;
+  configureDungeonReward(refrId: number, commandJson: string): void;
+  setNpcCombatStats(actorId: number, statsJson: string | null): void;
+  getPersistenceCapabilities(): {
+    version: number; durableFences: boolean; dungeonRewards: boolean; dungeonRuntimeVersion: number;
+    cellDesignOriginalMovementVersion: number; cellDesignObjectIdentityVersion: number; npcCombatStats: boolean;
+  };
+  beginPersistenceFence(formIds: number[]): number;
+  pollPersistenceFence(ticket: number): boolean;
+  cancelPersistenceFence(ticket: number): void;
   /** Thornswood #7312. A speed above the NPC's walkSpeed is a run, played as
    * one in every game; none above its runSpeed. */
   updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number): void;
@@ -150,7 +199,7 @@ export interface ScampServer {
     pos: number[]; rot: number[]; cellOrWorld: number;
     isDead: boolean; isDisabled: boolean; isHuman: boolean; isConnected: boolean;
     profileId: number;
-    isServerControlled: boolean; lifeGeneration: number; difficultyTier: number;
+    isServerControlled: boolean; isStaggered: boolean; lifeGeneration: number; difficultyTier: number;
     isEssential: boolean; isProtected: boolean; isUnique: boolean;
     /** Process-local body revision, stable at death; revoked by revival, reload or ownership changes. */
     runtimeLifeIdentity: string;
@@ -168,10 +217,22 @@ export interface ScampServer {
     source: number; target: number; reaction: number;
   }[];
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #8986. How long each attack runs and when its blows land,
+   *  by behaviour project and event, as JSON text: the content build's
+   *  table, set whole. A server NPC swings only an attack it names. */
+  setAttackTimings(timingsJson: string): void;
+  /** Interrupt a living server NPC and replicate the stagger to observers. */
+  staggerNpc(formId: number): boolean;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
   sheatheNpcWeapon(formId: number): void;
+  /** Thornswood #9034. Plays an idle or a furniture's enter or exit on a
+   * living server NPC, standing still with its weapon away, in every game. */
+  playNpcIdle(formId: number, animEventName: string): void;
   getLoadedFormCount(): number;
   setNpcPlacementExclusions(formIds: number[]): void;
+  // Thornswood #8886. Kept placed actors the last plugin switches off in each
+  // person's game; the server makes them all the same.
+  setServerMadeNpcPlacements(formIds: number[]): void;
   /** Thornswood #7476. On: a character's name reaches only the games of
    * people who know them (setKnownNames); every other game is told Stranger.
    * Actors with no profile keep their names. Off is upstream: every name. */
@@ -207,6 +268,11 @@ export interface ScampServer {
   getUnreadableChangeForms(profileId: number): number[];
   createBot(): Bot;
   getUserByActor(formId: number): number;
+  supportsDetachedObservation?(): boolean;
+  isObservationActive?(ownerActor: number): boolean;
+  beginObservation(ownerActor: number, targetActor: number, detached?: boolean): boolean;
+  renewObservation(ownerActor: number, targetActor: number): boolean;
+  endObservation(ownerActor: number): boolean;
   getUserIp(userId: number): string;
   /** Thornswood #5053: what one connection did, as the transport saw it. */
   getConnectionStats(userId: number): ConnectionStats;
@@ -231,6 +297,12 @@ export const createScampServer = (serverSettings: Record<string, unknown>) => {
   res._setSelf(res);
   return res;
 }
+
+/** Thornswood #4624: the same whole write as ScampServer.writeFileWhole, for
+ * a file the server writes before it makes a ScampServer (the manifest). */
+export const writeFileWhole = (path: string, text: string): void => {
+  scampNativeNode.writeFileWhole(path, text);
+};
 
 export const getScampNative = () => {
   return scampNativeNode;

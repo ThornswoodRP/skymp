@@ -20,11 +20,10 @@ export class Spawn implements System {
       if (actorId) {
         this.log("Loading character", actorId.toString(16));
         ctx.svr.setEnabled(actorId, true);
-        // Thornswood #1651. The gamemode's last word on the character before
-        // its owner's game is sent it: the durability block names each worn
-        // piece in the equipment record by its name in the pack, since the
-        // owner's game dresses from the record and matches it to the pack by
-        // name.
+        // Thornswood #6487. The gamemode's last word on the character before
+        // its owner's game is sent it: the season block writes today's sky
+        // for where the character stands, so the owner's game loads with the
+        // shared roll and not the one stored at logout.
         const loading = (globalThis as typeof globalThis & {
           __thornswoodSpawn?: { loading?: (id: number) => void };
         }).__thornswoodSpawn;

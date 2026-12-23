@@ -1,8 +1,10 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 // The portable part of the native show hook. Skyrim owns its pause counter;
 // this policy runs after ProcessMessage(Show), before Skyrim counts the menu.
@@ -82,6 +84,41 @@ inline std::uint32_t Flags(std::uint32_t flags, bool worldInSession)
 inline bool KeepsPause(std::string_view menu)
 {
   return menu == "RaceSex Menu";
+}
+
+// THE MENUS THAT TAKE THE KEYS (Thornswood #9545). The pause this policy takes
+// off was also what kept the character's controls shut while a menu was up
+// (GameplayMenuPatches.h, kControls). This names the menus that would have
+// paused the game, for as long as they stand open, so the controls can stay
+// shut for exactly those and no others.
+//
+// A menu gets on the stack only through Show, so every Show writes its menu's
+// answer again and an address the game uses twice never keeps an old one. A
+// Show the menu refused, and a menu that has closed, are on no stack and drop
+// out on the next Update. Only the main UI owner touches this.
+class MenusTakingKeys
+{
+public:
+  void Shown(const void* menu, std::uint32_t before, std::uint32_t after)
+  {
+    menus.erase(std::remove(menus.begin(), menus.end(), menu), menus.end());
+    if ((before & Pauses) && !(after & Pauses)) menus.push_back(menu);
+  }
+  // onStack(menu) says whether the game still holds that menu open.
+  template <class OnStack>
+  bool Update(OnStack&& onStack)
+  {
+    menus.erase(std::remove_if(menus.begin(), menus.end(),
+      [&](const void* menu) { return !onStack(menu); }), menus.end());
+    return !menus.empty();
+  }
+private:
+  std::vector<const void*> menus;
+};
+
+inline bool BlocksConsole(bool enabled, std::string_view menu)
+{
+  return enabled && (menu == "Console" || menu == "Console Native UI Menu");
 }
 
 // Whether Show takes the pause off this menu: a live world, and not the face menu.

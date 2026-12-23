@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_all.hpp>
+#include <memory>
 #include <numeric>
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -18,12 +19,18 @@ TEST_CASE("Bug", "[espm]")
 
   auto chestId = 0x774bf;
 
-  std::atomic<bool> finished = false;
+  // THORNSWOOD (Thornswood #9080's engine build): the watchdog is detached,
+  // so it outlives this test. It held `finished` by reference to this
+  // frame, and once the test returned it read whatever later tests left
+  // there: a false read kept it waiting, and 10 s after this test began it
+  // aborted whichever test was running then (skymp #369's build aborted
+  // the Jorrvaskr movement test that way). It owns its flag now.
+  auto finished = std::make_shared<std::atomic<bool>>(false);
 
-  std::thread([&] {
+  std::thread([finished] {
     auto was = std::chrono::system_clock::now();
 
-    while (finished.load() == false) {
+    while (finished->load() == false) {
       std::this_thread::sleep_for(1ms);
 
       auto now = std::chrono::system_clock::now();
@@ -51,7 +58,7 @@ TEST_CASE("Bug", "[espm]")
         GetEspmLoader().GetBrowser(), lvli, count, pcLevel, nullptr);
     }
   }
-  finished = true;
+  finished->store(true);
 }
 
 TEST_CASE("Evaluate LItemFoodCabbage75", "[espm]")
@@ -246,4 +253,51 @@ TEST_CASE("Evaluate LvlMudcrab template", "[espm]")
 
   // usually diff is less than 100, but we don't want to fail tests randomly
   REQUIRE(std::abs(countA - countB) < 2000);
+}
+
+// THORNSWOOD (Thornswood #9465). A chain an actor saved is kept only while it
+// is one its base makes. Halldir's Cairn's wizard ghost b28a5 has the
+// template b289e, whose template is the list LCharGhostWizard 104b62; the
+// list drew encGhost04Magic 104b5e, which goes on to 39d4a and 39cf4.
+TEST_CASE("TemplateChainHolds keeps only a chain its base makes", "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+
+  const std::vector<uint32_t> halldir = { 0xb28a5, 0xb289e, 0x104b5e, 0x39d4a,
+                                          0x39cf4 };
+  REQUIRE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, halldir));
+
+  // Another base: the chain a placed actor kept after a plugin moved its
+  // base to the list's pick is not one the new base makes, and back again.
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0x104b5e, halldir));
+  const std::vector<uint32_t> pick = { 0x104b5e, 0x39d4a, 0x39cf4 };
+  REQUIRE(LeveledListUtils::TemplateChainHolds(br, 0x104b5e, pick));
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, pick));
+
+  // The list cannot draw an NPC that is not on it.
+  const std::vector<uint32_t> wrongDraw = { 0xb28a5, 0xb289e, 0x39d4a,
+                                            0x39cf4 };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, wrongDraw));
+
+  // A chain that stops before its last NPC's template is not whole.
+  const std::vector<uint32_t> cut = { 0xb28a5, 0xb289e };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, cut));
+  const std::vector<uint32_t> headOnly = { 0xb28a5 };
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, headOnly));
+
+  REQUIRE_FALSE(LeveledListUtils::TemplateChainHolds(br, 0xb28a5, {}));
+}
+
+TEST_CASE("TemplateChainHolds holds every chain EvaluateTemplateChain makes",
+          "[espm]")
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  for (uint32_t head : { 0xb28a5u, 0x68d71u, 0x8caccu, 0x39cf4u }) {
+    const auto lookup = br.LookupById(head);
+    for (int i = 0; i < 200; ++i) {
+      const auto chain =
+        LeveledListUtils::EvaluateTemplateChain(br, lookup, 1);
+      REQUIRE(LeveledListUtils::TemplateChainHolds(br, head, chain));
+    }
+  }
 }

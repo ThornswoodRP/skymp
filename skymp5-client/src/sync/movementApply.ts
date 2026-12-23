@@ -12,7 +12,18 @@ import { SpApiInteractor } from "../services/spApiInteractor";
 
 const sqr = (x: number) => x * x;
 
-export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean): void => {
+// Heading wraps at north. Both movement paths need the shortest turn.
+const headingDifference = (target: number, current: number): number => {
+  const difference = (target - current) % 360;
+  if (difference > 180) return difference - 360;
+  if (difference < -180) return difference + 360;
+  return difference;
+};
+
+// serverRouted: the server walks this NPC along its navmesh (its
+// serverNpcHealth property), so every place it sends is on that route.
+export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean, applyHealth = true,
+  serverRouted = false): void => {
   if (teleportIfNeed(refr, m)) {
     return;
   }
@@ -26,7 +37,7 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
     SpApiInteractor.getControllerInstance().emitter.emit("newLocalLagValueCalculated", { lagUnitsNoZ });
   }
 
-  translateTo(refr, m);
+  translateTo(refr, m, serverRouted);
 
   const ac = Actor.from(refr);
   if (!ac) {
@@ -54,7 +65,8 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
     ac.setHeadTracking(false);
   }
 
-  // ac.stopCombat();
+  // THORNSWOOD (Thornswood #8574): no stopCombat here. A person's character
+  // never starts Skyrim's combat at all (PersonCombat in skyrim-platform).
   ac.blockActivation(true);
 
   keepOffsetFromActor(ac, m);
@@ -63,13 +75,15 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
   applyBlocking(ac, m);
   applySneaking(ac, m.isSneaking);
   applyWeapDrawn(ac, m.isWeapDrawn);
-  applyHealthPercentage(ac, m.healthPercentage);
+  if (applyHealth) {
+    applyHealthPercentage(ac, m.healthPercentage);
+  }
 
   SpApiInteractor.getControllerInstance().emitter.emit("applyDeathStateEvent", { actor: ac, isDead: m.isDead });
 };
 
 const keepOffsetFromActor = (ac: Actor, m: Movement) => {
-  let offsetAngle = m.rot[2] - ac.getAngleZ();
+  let offsetAngle = headingDifference(m.rot[2], ac.getAngleZ());
   if (Math.abs(offsetAngle) < 5) {
     offsetAngle = 0;
   }
@@ -152,7 +166,22 @@ const applyHealthPercentage = (ac: Actor, healthPercentage: number) => {
 // Use global temp var to avoid allocation of an array on each translateTo
 const gTempTargetPos: NiPoint3 = [0, 0, 0];
 
-const translateTo = (refr: ObjectReference, m: Movement) => {
+// THORNSWOOD PATCH (Thornswood #8645). A server NPC is put where the server
+// put it, never ahead of it. The lead below (speed * 0.2 s along the heading)
+// guesses where an actor that another game moves has got to since its last
+// place was sent. The server walks its NPCs from a navmesh triangle's center
+// to the middle of the edge it shares with the next one, then on to that
+// triangle's center, and each step stops at the end of its leg, so the place
+// it sends is always on that route. The lead carried the NPC on past the end
+// of each leg, and translateTo neither collides nor falls, so a running NPC
+// (370 units a second, NPC_Default_MT) was drawn up to 74 units beyond each
+// turn of its route: through the cave wall beside the turn. Measured on
+// Skyrim.esm's navmeshes of Haemar's Cavern and Haemar's Shame: of the 6,760
+// route legs, 2,065 put the drawn NPC off walkable ground, 572 of them more
+// than 32 units past its edge and up to 69; with no lead, none. So a server
+// NPC gets no lead, and it moves at its own pace, catching up within the same
+// 0.2 s when it is further behind.
+const translateTo = (refr: ObjectReference, m: Movement, serverRouted = false) => {
   let time = 0.2;
   if (m.isInJumpState || m.runMode !== "Standing") {
     time = 0.2;
@@ -160,7 +189,7 @@ const translateTo = (refr: ObjectReference, m: Movement) => {
 
   // Local lag compensation
   // TODO: Remove "|| 0" hack (added to support old MpClientPlugin)
-  const distanceAdd = (m.speed || 0) * time;
+  const distanceAdd = serverRouted ? 0 : (m.speed || 0) * time;
   const direction = m.rot[2] + m.direction;
   gTempTargetPos[0] = m.pos[0];
   gTempTargetPos[1] = m.pos[1];
@@ -175,9 +204,9 @@ const translateTo = (refr: ObjectReference, m: Movement) => {
   const refrRealPos = ObjectReferenceEx.getPos(refr);
   const distance = ObjectReferenceEx.getDistance(refrRealPos, gTempTargetPos);
 
-  const speed = distance / time;
+  const speed = serverRouted ? Math.max(m.speed || 0, distance / time) : distance / time;
 
-  const angleDiff = Math.abs(m.rot[2] - refr.getAngleZ());
+  const angleDiff = Math.abs(headingDifference(m.rot[2], refr.getAngleZ()));
   if (
     m.runMode !== "Standing" ||
     m.isInJumpState ||

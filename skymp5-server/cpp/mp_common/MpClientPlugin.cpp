@@ -2,6 +2,7 @@
 
 #include "MessageSerializerFactory.h"
 #include "MsgType.h"
+#include "PacketBatch.h"
 #include <FileUtils.h>
 #include <nlohmann/json.hpp>
 #include <slikenet/BitStream.h>
@@ -63,27 +64,43 @@ void MpClientPlugin::Tick(State& state, OnPacket onPacket,
   state.cl->Tick(
     [](void* rawState, Networking::PacketType packetType,
        Networking::PacketData data, size_t length, const char* error) {
-      const auto& [onPacket, deserializeMessageFn, state] =
+      const auto& held =
         *reinterpret_cast<std::tuple<OnPacket, DeserializeMessage, void*>*>(
           rawState);
+      const auto& onPacket = std::get<0>(held);
+      const auto& deserializeMessageFn = std::get<1>(held);
+      void* const state = std::get<2>(held);
 
       if (packetType != Networking::PacketType::Message) {
         return onPacket(static_cast<int32_t>(packetType), "", 0, error, state);
       }
 
-      std::string deserializedJsonContent;
-      if (deserializeMessageFn(data, length, deserializedJsonContent)) {
-        return onPacket(static_cast<int32_t>(packetType),
-                        deserializedJsonContent.data(),
-                        deserializedJsonContent.size(), error, state);
-      }
+      const auto handOn = [&](Networking::PacketData message,
+                              size_t messageLength) {
+        std::string deserializedJsonContent;
+        if (deserializeMessageFn(message, messageLength,
+                                 deserializedJsonContent)) {
+          onPacket(static_cast<int32_t>(packetType),
+                   deserializedJsonContent.data(),
+                   deserializedJsonContent.size(), error, state);
+          return;
+        }
 
-      // Previously, it was string-only
-      // Now it can be any bytes while still being std::string
-      std::string rawContent =
-        std::string(reinterpret_cast<const char*>(data) + 1, length - 1);
-      onPacket(static_cast<int32_t>(packetType), rawContent.data(),
-               rawContent.size(), error, state);
+        // Previously, it was string-only
+        // Now it can be any bytes while still being std::string
+        std::string rawContent = std::string(
+          reinterpret_cast<const char*>(message) + 1, messageLength - 1);
+        onPacket(static_cast<int32_t>(packetType), rawContent.data(),
+                 rawContent.size(), error, state);
+      };
+
+      // THORNSWOOD (Thornswood #9117): the server sends one person a pump's
+      // relayed moves in one packet. Each is handed on as if it had come
+      // alone.
+      if (PacketBatch::ForEach(data, length, handOn)) {
+        return;
+      }
+      handOn(data, length);
     },
     &locals);
 }

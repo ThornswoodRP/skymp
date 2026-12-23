@@ -76,7 +76,11 @@ public:
   void AddObject(std::shared_ptr<IGameObject> self,
                  const std::vector<ScriptInfo>& scripts);
 
-  void RemoveObject(std::shared_ptr<IGameObject> self); // ?
+  // THORNSWOOD (Thornswood #8379). The machine lets go of the object it was
+  // given in AddObject. The object goes once nothing else holds it; a
+  // function of its scripts that is still running or waiting on a latent
+  // call holds it until that function returns.
+  void RemoveObject(const std::shared_ptr<IGameObject>& self);
 
   void RegisterFunction(const std::string& className,
                         const std::string& functionName,
@@ -94,6 +98,14 @@ public:
                       std::shared_ptr<StackData> stackData = nullptr,
                       const std::vector<std::shared_ptr<ActivePexInstance>>*
                         activePexInstancesOverride = nullptr);
+
+  // THORNSWOOD (Thornswood #9919). A property of the game's own scripts read
+  // on an object that has none of its own by that name: the engine answers
+  // it (Actor.CritStage_DisintegrateStart, GlobalVariable.Value). Registered
+  // as the method "get <name>" of its class. No value: nobody answers it.
+  std::optional<VarValue> GetNativeProperty(
+    IGameObject* self, const std::string& propertyName,
+    const std::shared_ptr<StackData>& stackData);
 
   VarValue CallStatic(const std::string& className,
                       const std::string& functionName,
@@ -119,6 +131,10 @@ public:
   bool DynamicCast(const VarValue& object, const CIString& className) const;
 
 private:
+  // The script a static call runs in, or null when it can't be run.
+  std::shared_ptr<ActivePexInstance> GetInstanceForStaticCalls(
+    const std::string& className, const std::string& functionName);
+
   CIMap<PexScript::Lazy> allLoadedScripts;
 
   CIMap<CIMap<NativeFunction>> nativeFunctions, nativeStaticFunctions;

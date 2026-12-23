@@ -183,7 +183,10 @@ void VirtualMachine::SendEvent(std::shared_ptr<IGameObject> self,
                                const std::vector<VarValue>& arguments,
                                OnEnter enter)
 {
-  for (auto& scriptInstance : self->ListActivePexInstances()) {
+  // THORNSWOOD (Thornswood #8379). A copy: an event may remove its own object
+  // or its scripts, which must not change the list being walked.
+  const auto instances = self->ListActivePexInstances();
+  for (auto& scriptInstance : instances) {
     auto name = scriptInstance->GetActiveStateName();
 
     // TODO: const&
@@ -292,6 +295,39 @@ VarValue VirtualMachine::CallMethod(
     }
   }
 
+  // THORNSWOOD (Thornswood #8191). A function a script inherits is in the
+  // script it extends, not in its own pex: ReferenceAlias's
+  // GetActorReference, Quest's GetStage and the like are Papyrus written
+  // in the game's own base scripts. The search above looked only at each
+  // attached script's own pex, so a call such as an alias script's
+  // GetActorReference() fell through to the natives and was "Method not
+  // found". The scripts each attached script extends are searched next,
+  // nearest first, for a function written in Papyrus. A function they
+  // declare native, or one the server implements natively for that very
+  // script (Actor.AddToFaction is Papyrus in the game's Actor.pex and the
+  // server's own native), is left to the natives below.
+  for (auto& activeScript : instances) {
+    for (auto parent = activeScript->GetParentInstance();
+         parent && parent->IsValid(); parent = parent->GetParentInstance()) {
+      auto natives =
+        nativeFunctions.find(CIString(parent->GetSourcePexName().data()));
+      if (natives != nativeFunctions.end()) {
+        auto native = natives->second.find(CIString(methodName));
+        if (native != natives->second.end() && native->second) {
+          break;
+        }
+      }
+      FunctionInfo functionInfo =
+        parent->GetFunctionByName(methodName, parent->GetActiveStateName());
+      if (!functionInfo.valid) {
+        functionInfo = parent->GetFunctionByName(methodName, "");
+      }
+      if (functionInfo.valid && !functionInfo.IsNative()) {
+        return parent->StartFunction(functionInfo, arguments, stackData);
+      }
+    }
+  }
+
   // natives have to be after non-natives (Bethesda overrides native functions
   // in some scripts)
   const char* nativeClass = selfObj->GetParentNativeScript();
@@ -337,6 +373,36 @@ VarValue VirtualMachine::CallMethod(
   return VarValue::None();
 }
 
+std::optional<VarValue> VirtualMachine::GetNativeProperty(
+  IGameObject* selfObj, const std::string& propertyName,
+  const std::shared_ptr<StackData>& stackData)
+{
+  if (!selfObj) {
+    return std::nullopt;
+  }
+  const auto getter = "get " + propertyName;
+  for (CIString className(selfObj->GetParentNativeScript());
+       !className.empty(); className = GetBaseClass(className)) {
+    const auto fn =
+      GetFunctionImplementation(className, CIString(getter.data()), false);
+    if (!fn) {
+      continue;
+    }
+    auto self = VarValue(selfObj);
+    if (stackData) {
+      self.SetMetaStackIdHolder(stackData->stackIdHolder);
+    }
+    try {
+      return fn(self, {});
+    } catch (std::exception& e) {
+      spdlog::error("VirtualMachine::GetNativeProperty - {} errored with {}",
+                    propertyName, e.what());
+      return VarValue::None();
+    }
+  }
+  return std::nullopt;
+}
+
 VarValue VirtualMachine::CallStatic(const std::string& className,
                                     const std::string& functionName,
                                     std::vector<VarValue>& arguments,
@@ -372,23 +438,9 @@ VarValue VirtualMachine::CallStatic(const std::string& className,
     }
   }
 
-  auto classNameCi = CIString{ className.begin(), className.end() };
-  auto it = allLoadedScripts.find(classNameCi);
-  if (it == allLoadedScripts.end()) {
-    if (this->missingScriptHandler) {
-      if (auto newScript = this->missingScriptHandler(className)) {
-        allLoadedScripts[classNameCi] = *newScript;
-      }
-    }
-    it = allLoadedScripts.find(classNameCi);
-    if (it == allLoadedScripts.end())
-      throw std::runtime_error("script is missing - '" + className + "'");
-  }
-
-  auto& instance = instancesForStaticCalls[className];
+  auto instance = GetInstanceForStaticCalls(className, functionName);
   if (!instance) {
-    instance = std::make_shared<ActivePexInstance>(it->second, nullptr, this,
-                                                   VarValue::None(), "");
+    return VarValue::None();
   }
 
   // TODO: const&
@@ -413,6 +465,47 @@ VarValue VirtualMachine::CallStatic(const std::string& className,
   return result;
 }
 
+std::shared_ptr<ActivePexInstance> VirtualMachine::GetInstanceForStaticCalls(
+  const std::string& className, const std::string& functionName)
+{
+  auto known = instancesForStaticCalls.find(className);
+  if (known != instancesForStaticCalls.end()) {
+    return known->second;
+  }
+
+  // THORNSWOOD (Thornswood #10103). The mods' scripts call classes that only
+  // a plugin of the game brings (PapyrusUtil, JsonUtil), and the script here
+  // or the one it extends may be missing. The game writes that in its log,
+  // gives the caller None and goes on. This threw instead, and opcodes run
+  // in noexcept functions, so one such call ended the server.
+  std::shared_ptr<ActivePexInstance> instance;
+  std::string whyNot = "no such script";
+  try {
+    CIString classNameCi{ className.begin(), className.end() };
+    auto it = allLoadedScripts.find(classNameCi);
+    if (it == allLoadedScripts.end() && missingScriptHandler) {
+      if (auto newScript = missingScriptHandler(className)) {
+        it = allLoadedScripts.emplace(classNameCi, *newScript).first;
+      }
+    }
+    if (it != allLoadedScripts.end()) {
+      instance = std::make_shared<ActivePexInstance>(it->second, nullptr, this,
+                                                     VarValue::None(), "");
+    }
+  } catch (std::exception& e) {
+    whyNot = e.what();
+  }
+
+  if (!instance) {
+    spdlog::error("VirtualMachine::CallStatic - {}.{} gives None, script '{}' "
+                  "can't be run: {} (said once per script)",
+                  className, functionName, className, whyNot);
+  }
+  // Kept when there is none too: looking again lists the whole storage.
+  instancesForStaticCalls[className] = instance;
+  return instance;
+}
+
 PexScript::Lazy VirtualMachine::GetPexByName(const std::string& name) const
 {
   auto it = allLoadedScripts.find(CIString{ name.begin(), name.end() });
@@ -430,9 +523,9 @@ std::shared_ptr<ActivePexInstance> VirtualMachine::CreateActivePexInstance(
   auto it = allLoadedScripts.find(
     CIString{ pexScriptName.begin(), pexScriptName.end() });
   if (it != allLoadedScripts.end()) {
-    ActivePexInstance scriptInstance(it->second, mapForFillProperties, this,
-                                     activeInstanceOwner, childrenName);
-    return std::make_shared<ActivePexInstance>(scriptInstance);
+    return std::make_shared<ActivePexInstance>(
+      it->second, mapForFillProperties, this, activeInstanceOwner,
+      childrenName);
   }
 
   static const std::shared_ptr<ActivePexInstance> notValidInstance =
@@ -461,6 +554,7 @@ bool VirtualMachine::IsNativeFunctionByNameExisted(
   return false;
 }
 
-void VirtualMachine::RemoveObject(std::shared_ptr<IGameObject> self)
+void VirtualMachine::RemoveObject(const std::shared_ptr<IGameObject>& self)
 {
+  gameObjectsHolder.erase(self);
 }

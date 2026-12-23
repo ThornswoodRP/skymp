@@ -3,6 +3,8 @@
 #include "MpActor.h"
 #include "WorldState.h"
 #include <cmath>
+#include <fmt/format.h>
+#include <stdexcept>
 #include <unordered_set>
 #include <vector>
 
@@ -69,10 +71,30 @@ void EatItemEvent::OnFireSuccess(WorldState* worldState)
   std::vector<espm::Effects::Effect> effects;
   if (madeEffects) {
     effects = *madeEffects;
-  } else if (isAlchemyItem) {
-    effects = espm::GetData<espm::ALCH>(baseId, worldState).effects;
-  } else if (isIngredient) {
-    // effects = espm::GetData<espm::INGR>(baseId, worldState).effects;
+  } else if (isAlchemyItem || isIngredient) {
+    /*
+      THORNSWOOD PATCH (Thornswood #8378). Every effect id leaves here by its
+      global id (LookupResult::GetGlobalEffects), as a brewed bottle's
+      already did: ApplyMagicEffect, the effect's own scripts and the actor's
+      saved active effects all look it up with LookupById. The record's raw
+      EFID names a plugin's own magic effect by that plugin's master list.
+
+      An eaten ingredient was never applied here at all (the line was left
+      commented out upstream), so on the server eating one did nothing and
+      its effect's scripts never ran. The game gives the eater the
+      ingredient's first effect only, the one eating it reveals; the other
+      three are for brewing (CraftService::BrewEffects).
+    */
+    const auto lookup = worldState->GetEspm().GetBrowser().LookupById(baseId);
+    const char* expected = isIngredient ? "INGR" : "ALCH";
+    if (!lookup.rec || lookup.rec->GetType() != expected) {
+      throw std::runtime_error(fmt::format(
+        "EatItemEvent - {:#x} is not an {} record", baseId, expected));
+    }
+    effects = lookup.GetGlobalEffects(worldState->GetEspmCache());
+    if (isIngredient && effects.size() > 1) {
+      effects.resize(1);
+    }
   } else {
     return;
   }

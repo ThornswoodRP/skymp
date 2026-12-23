@@ -23,6 +23,7 @@ import { UpdateEquipmentMessage } from "../messages/updateEquipmentMessage";
 import { UpdateAppearanceMessage } from "../messages/updateAppearanceMessage";
 import { RemoteServer } from "./remoteServer";
 import { DeathService } from "./deathService";
+import { MagicSyncService } from "./magicSyncService";
 import { logTrace } from "../../logging";
 
 const playerFormId = 0x14;
@@ -35,9 +36,13 @@ export class SendInputsService extends ClientListener {
         this.controller.on("equip", (e) => this.onEquip(e));
         this.controller.on("unequip", (e) => this.onUnequip(e));
         this.controller.on("loadGame", () => this.onLoadGame());
+        this.controller.emitter.on("flushPlayerEquipment", () => this.sendEquipment());
         // THORNSWOOD (Thornswood #6247). A new connection is sent every
         // actor's place once, changed or not.
-        this.controller.emitter.on("connectionAccepted", () => this.lastMovementSent.clear());
+        this.controller.emitter.on("connectionAccepted", () => {
+            this.lastMovementSent.clear();
+            this.reportingHealing = false;
+        });
     }
 
     private onUpdate() {
@@ -70,11 +75,17 @@ export class SendInputsService extends ClientListener {
             this.equipmentChanged = true;
         }
 
-        // Send OnEquip for any equips including spell tomes, potions, ingredients
-        // Otherwise, the server won't trigger spell learn, potion drink, ingredient eat and Papyrus scripts
+        // Send OnEquip for any equips including spell tomes, potions,
+        // ingredients Otherwise, the server won't trigger spell learn, potion
+        // drink, ingredient eat and Papyrus scripts THORNSWOOD PATCH
+        // (Thornswood #8410). Reliable: the game leaves a drink's or a meal's
+        // health, stamina and magicka to the server (ValueModifierEffectHook),
+        // so an eat the server never heard of would be an item gone and
+        // nothing changed.
         this.controller.emitter.emit("sendMessage", {
-            message: { t: MsgType.OnEquip, baseId: event.baseObj.getFormID() },
-            reliability: "unreliable"
+          message :
+            { t : MsgType.OnEquip, baseId : event.baseObj.getFormID() },
+          reliability : "reliable"
         });
     }
 
@@ -95,6 +106,7 @@ export class SendInputsService extends ClientListener {
     }
 
     private sendInputs() {
+        if ((globalThis as any).__thornswoodObservationStage) return;
         const hosted =
             typeof this.sp.storage['hosted'] === typeof [] ? this.sp.storage['hosted'] : [];
         const targets = [undefined].concat(hosted as any);
@@ -198,6 +210,10 @@ export class SendInputsService extends ClientListener {
     }
 
     private sendActorValuePercentage(_refrId?: number, form?: FormModel) {
+        // The server accepts vitals only for the player's own actor.
+        if (_refrId !== undefined) {
+            return;
+        }
         const canSend = form && (form.isDead ?? false) === false;
         if (!canSend) {
           return;
@@ -208,9 +224,16 @@ export class SendInputsService extends ClientListener {
           return;
         }
 
-        const av = getActorValues(this.sp.Game.getPlayer() as Actor);
+        const av = getActorValues(owner);
         const currentTime = Date.now();
+        const castingHealing =
+            this.controller.lookupListener(MagicSyncService).isCastingHealing();
+        const justStoppedHealing = !castingHealing && this.reportingHealing;
+        if (castingHealing) {
+            this.reportingHealing = true;
+        }
         if (
+            !justStoppedHealing &&
             this.actorValuesNeedUpdate === false &&
             this.prevValues.health === av.health &&
             this.prevValues.stamina === av.stamina &&
@@ -221,16 +244,17 @@ export class SendInputsService extends ClientListener {
 
 
         if (
+            !justStoppedHealing &&
             currentTime - this.prevActorValuesUpdateTime < 2000 &&
             this.actorValuesNeedUpdate === false
         ) {
             return;
         }
 
-        // Delaying actor values update due to casting
-        // TODO: use partial updates for actor values once server finally supports it
-        // i.e. keep sending health and stamina during casting, but delay magicka update
+        // Send Healing in the same reliable order as its start and stop.
+        // Leave regular stamina and magicka updates until casting is finished.
         if (
+            !castingHealing && !justStoppedHealing &&
             currentTime - this.prevCastingDetectedTime < 500 &&
             av.health > 0 // don't delay death actor value update
         ) {
@@ -243,18 +267,24 @@ export class SendInputsService extends ClientListener {
             return;
         }
 
+        const isHealingUpdate = castingHealing || justStoppedHealing;
+        const data = isHealingUpdate ? {
+            health: av.health,
+            ...(av.magicka < this.prevValues.magicka ? { magicka: av.magicka } : {}),
+        } : av;
         const message: MessageWithRefrId<ChangeValuesMessage> = {
             t: MsgType.ChangeValues,
-            data: av,
+            data,
             _refrId
         };
         this.controller.emitter.emit("sendMessageWithRefrId", {
             message,
-            reliability: "unreliable"
+            reliability: isHealingUpdate ? "reliable" : "unreliable"
         });
         this.actorValuesNeedUpdate = false;
-        this.prevValues = av;
+        this.prevValues = isHealingUpdate ? { ...this.prevValues, ...data } : av;
         this.prevActorValuesUpdateTime = currentTime;
+        this.reportingHealing = castingHealing;
 
     }
 
@@ -410,6 +440,7 @@ export class SendInputsService extends ClientListener {
     private prevValues: ActorValues = { health: 0, stamina: 0, magicka: 0 };
     private prevActorValuesUpdateTime = 0;
     private prevCastingDetectedTime = 0;
+    private reportingHealing = false;
 }
 
 // THORNSWOOD (Thornswood #6247). What a move looks like to anybody watching:

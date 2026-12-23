@@ -46,7 +46,7 @@ private:
   float mult = 0.f;
 };
 
-nlohmann::json CastMessage(std::optional<float> durationMult,
+nlohmann::json DurationCastMessage(std::optional<float> durationMult,
                            bool interruptCast = false)
 {
   nlohmann::json data = { { "caster", 0x14 },
@@ -67,27 +67,21 @@ nlohmann::json CastMessage(std::optional<float> durationMult,
   return nlohmann::json{ { "t", MsgType::SpellCast }, { "data", data } };
 }
 
-struct Heard
+struct DurationHeard
 {
   int casts = 0;
   std::string args;
   // What the neighbour got: -1 for no cast at all, 0 for a cast with no
   // durationMult, otherwise its durationMult.
   float neighbourMult = -1.f;
+  // Whether every cast the neighbour got was sent reliably (Thornswood
+  // #8550).
+  bool neighbourReliable = true;
 };
-
-// The stored face of both characters. GetPartOne reads Skyrim.esm, so the
-// race has to be a race there, not the 0x1 that TestUtils' face carries.
-nlohmann::json NordAppearance()
-{
-  auto data = jAppearance["data"];
-  data["raceId"] = 0x13746; // NordRace, Skyrim.esm
-  return data;
-}
 
 // Caster on user 0 with the spell in hand, a neighbour on user 1 who sees
 // them, and a listener that answers mult (0: does not touch it).
-Heard Cast(float listenerMult, std::optional<float> asked,
+DurationHeard CastAskingDuration(float listenerMult, std::optional<float> asked,
            bool interruptCast = false, bool authoritative = false,
            bool learned = false)
 {
@@ -121,15 +115,16 @@ Heard Cast(float listenerMult, std::optional<float> asked,
   caster.SetEquipment(eq);
 
   partOne.Messages().clear();
-  DoMessage(partOne, 0, CastMessage(asked, interruptCast));
+  DoMessage(partOne, 0, DurationCastMessage(asked, interruptCast));
 
-  Heard heard;
+  DurationHeard heard;
   heard.casts = listener->heard;
   heard.args = listener->args;
   for (auto& m : partOne.Messages()) {
     if (m.userId != 1 || m.j["t"] != MsgType::SpellCast) {
       continue;
     }
+    heard.neighbourReliable = heard.neighbourReliable && m.reliable;
     auto& data = m.j["data"];
     heard.neighbourMult =
       data.contains("durationMult") && !data["durationMult"].is_null()
@@ -150,7 +145,7 @@ Heard Cast(float listenerMult, std::optional<float> asked,
 TEST_CASE("onSpellCast hears a cast before it goes out, with what was asked",
           "[SpellCastDuration]")
 {
-  auto heard = Cast(0.f, 2.f);
+  auto heard = CastAskingDuration(0.f, 2.f);
   REQUIRE(heard.casts == 1);
   REQUIRE(heard.args == fmt::format("[{},{},{}]", 0xff000ABC, 0x12FCD, 2));
 }
@@ -159,27 +154,40 @@ TEST_CASE("A cast holds for its usual time nearby unless a listener agrees",
           "[SpellCastDuration]")
 {
   // Asked for twice as long, and nobody agreed.
-  REQUIRE(Cast(0.f, 2.f).neighbourMult == 1.f);
+  REQUIRE(CastAskingDuration(0.f, 2.f).neighbourMult == 1.f);
   // Asked for nothing.
-  REQUIRE(Cast(0.f, std::nullopt).neighbourMult == 1.f);
+  REQUIRE(CastAskingDuration(0.f, std::nullopt).neighbourMult == 1.f);
 }
 
 TEST_CASE("A listener's answer is what the neighbours get",
           "[SpellCastDuration]")
 {
-  REQUIRE(Cast(2.f, 2.f).neighbourMult == 2.f);
+  REQUIRE(CastAskingDuration(2.f, 2.f).neighbourMult == 2.f);
   // The answer, not the ask.
-  REQUIRE(Cast(2.f, 1.f).neighbourMult == 2.f);
+  REQUIRE(CastAskingDuration(2.f, 1.f).neighbourMult == 2.f);
   // Held to ten times.
-  REQUIRE(Cast(50.f, 1.f).neighbourMult == 10.f);
+  REQUIRE(CastAskingDuration(50.f, 1.f).neighbourMult == 10.f);
 }
 
 TEST_CASE("An interrupted cast asks nobody and carries no duration",
           "[SpellCastDuration]")
 {
-  auto heard = Cast(2.f, 2.f, true);
+  auto heard = CastAskingDuration(2.f, 2.f, true);
   REQUIRE(heard.casts == 0);
   REQUIRE(heard.neighbourMult == 0.f);
+}
+
+TEST_CASE("A cast and its stop reach the neighbours reliably",
+          "[SpellCastDuration]")
+{
+  // Thornswood #8550. Each is sent once: a dropped stop left Flames running
+  // on the neighbour's screen after the caster let go.
+  auto cast = CastAskingDuration(0.f, 1.f);
+  REQUIRE(cast.neighbourMult == 1.f);
+  REQUIRE(cast.neighbourReliable);
+  auto stop = CastAskingDuration(0.f, 1.f, true);
+  REQUIRE(stop.neighbourMult == 0.f);
+  REQUIRE(stop.neighbourReliable);
 }
 
 TEST_CASE("A duration answer that is not a number is the game's own",
@@ -200,10 +208,10 @@ TEST_CASE("An authoritative active list gates an already equipped cast",
 {
   // The spell remains in the equipment after the learned set changes. Neither
   // a gamemode event nor a forwarded cast may make it past the active list.
-  const auto refused = Cast(2.f, 2.f, false, true, false);
-  const auto allowed = Cast(2.f, 2.f, false, true, true);
-  const auto interrupted = Cast(2.f, 2.f, true, true, false);
-  const auto legacy = Cast(2.f, 2.f, false, false, false);
+  const auto refused = CastAskingDuration(2.f, 2.f, false, true, false);
+  const auto allowed = CastAskingDuration(2.f, 2.f, false, true, true);
+  const auto interrupted = CastAskingDuration(2.f, 2.f, true, true, false);
+  const auto legacy = CastAskingDuration(2.f, 2.f, false, false, false);
   REQUIRE(refused.casts == 0);
   REQUIRE(refused.neighbourMult == -1.f);
   REQUIRE(allowed.casts == 1);

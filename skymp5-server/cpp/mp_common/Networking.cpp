@@ -100,8 +100,12 @@ public:
 
   void Send(Networking::PacketData data, size_t length, bool reliable) override
   {
+    // Thornswood #8550. Reliable messages reach the server in the order they
+    // were sent, as the server's own do (Server::Send). RELIABLE alone let a
+    // resent packet arrive after a later one: a short cast's stop could reach
+    // the server, and every neighbour, before its start, which then ran on.
     peer->Send(reinterpret_cast<const char*>(data), length, MEDIUM_PRIORITY,
-               reliable ? RELIABLE : UNRELIABLE, 0, serverGuid, false);
+               reliable ? RELIABLE_ORDERED : UNRELIABLE, 0, serverGuid, false);
   }
 
   void Tick(OnPacket onPacket, void* state) override
@@ -176,6 +180,14 @@ public:
     }
     peer->SetMaximumIncomingConnections(maxConnections);
     peer->SetTimeoutTime(timeoutTimeMs, {});
+    // THORNSWOOD PATCH (Thornswood #9081). SLikeNet pings a connection only
+    // until its first answer unless occasional pings are on, so GetLastPing,
+    // GetAveragePing and the per-slot gauge in UpdateMetrics kept the ping
+    // measured as somebody connected for their whole session: 440 of 440
+    // "net:" lines on main from 10 to 13 Dec read last == lowest, one person
+    // 18 ms for 74 minutes straight. On, the peer pings every connection
+    // every 5 s (RakPeer's own beat, one unreliable message each way).
+    peer->SetOccasionalPing(true);
     if (!password.empty()) {
       peer->SetIncomingPassword(password.data(),
                                 static_cast<int>(password.size()));
@@ -195,6 +207,11 @@ public:
     peer->Send(reinterpret_cast<const char*>(data), length, MEDIUM_PRIORITY,
                reliable ? RELIABLE_ORDERED : UNRELIABLE, 0, guid, false);
   }
+
+  // RakPeer::Send only queues the message for the peer's own thread, under
+  // RakNet's locks, and idManager is written only by Tick, on the thread
+  // that is waiting (Thornswood #9058).
+  bool IsSendThreadSafe() const override { return true; }
 
   void Tick(OnPacket onPacket, void* state) override
   {

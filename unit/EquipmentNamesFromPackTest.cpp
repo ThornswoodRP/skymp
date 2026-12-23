@@ -170,7 +170,7 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   hitData.target = 0x14;
   hitData.aggressor = 0x14;
   hitData.source = kTypedNameDagger;
-  TES5DamageFormula formula{};
+  const auto formula = DamageFormulaWithoutCriticals();
 
   auto reportWorn = [&](const std::string& name,
                         std::optional<uint32_t> enchantmentId) {
@@ -194,15 +194,20 @@ TEST_CASE("THORNSWOOD #4707: a dagger named (Masterwork) (120%) at the "
   reportWorn("Iron Dagger (Masterwork) (120%)", kTypedNameEnchantment);
   REQUIRE(ac.GetEquipment().inv.entries.size() == 1);
   REQUIRE(ac.GetEquipment().inv.entries[0].name == std::nullopt);
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == 4.0f);
+  // Thornswood #8432: times a Nord person's One-Handed 20, 1 + 20 / 200.
+  // Thornswood #9063: landing on a person, times Expert's 1.5.
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(4.4f * 1.5f));
 
-  // A real masterwork dagger at 85%, reported at 120%: masterwork, no more.
+  // A real masterwork dagger at 85%, reported at 120%: masterwork at its
+  // real 85% (Thornswood #8611: 3.75% less), never the 120% it claimed.
   ac.SetInventory(
     TypedNamePack({ TypedNameStack("Iron Dagger (Masterwork) (85%)") }));
   reportWorn("Iron Dagger (Masterwork) (120%)", std::nullopt);
   REQUIRE(ac.GetEquipment().inv.entries[0].name ==
           "Iron Dagger (Masterwork) (85%)");
-  REQUIRE(formula.CalculateDamage(ac, ac, hitData) == Catch::Approx(4.4f));
+  REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
+          Catch::Approx(4.4f * 1.1f * 0.9625f * 1.5f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

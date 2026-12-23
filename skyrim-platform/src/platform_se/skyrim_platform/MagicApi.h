@@ -6,6 +6,10 @@ namespace MagicApi {
 
 Napi::Value CastSpellImmediate(const Napi::CallbackInfo& info);
 Napi::Value InterruptCast(const Napi::CallbackInfo& info);
+Napi::Value GetActiveConcentrationSpell(const Napi::CallbackInfo& info);
+void CapturePlayerConcentration();
+void InstallSpellcastingRobeCheck();
+void ClearSpellcastingRobes();
 
 Napi::Value GetAnimationVariablesFromActor(const Napi::CallbackInfo& info);
 Napi::Value ApplyAnimationVariablesToActor(const Napi::CallbackInfo& info);

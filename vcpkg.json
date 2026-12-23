@@ -22,6 +22,10 @@
     "slikenet",
     "libsodium",
     {
+      "name": "quickjs-ng",
+      "platform": "!emscripten"
+    },
+    {
       "name": "mongo-cxx-driver",
       "platform": "!emscripten"
     },

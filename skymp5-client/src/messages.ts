@@ -36,5 +36,25 @@ export enum MsgType {
   CreateActor = 33,
 
   // Thornswood #4507
-  KillMove = 34
+  KillMove = 34,
+
+  // Thornswood #8993
+  ArrowLanded = 35,
+
+  // Thornswood #9083
+  GameClock = 36,
+
+  // Thornswood #9062
+  OpenLock = 37,
+
+  // Thornswood #9463
+  BreakLockpick = 38,
+
+  // Thornswood #8991
+  TrapHit = 39,
+
+  // Thornswood #9117: several messages in one send. The client plugin
+  // (MpClientPlugin::Tick) hands each one over on its own, so none arrives
+  // here with this type.
+  PacketBatch = 40
 }

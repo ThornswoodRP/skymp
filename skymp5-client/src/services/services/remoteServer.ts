@@ -29,7 +29,7 @@ import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getIn
 import { Movement, Transform } from '../../sync/movement';
 import { learnSpells, removeAllSpells } from '../../sync/spell';
 import { markEnchantmentsKnown } from '../../sync/enchantments';
-import { ModelApplyUtils } from '../../view/modelApplyUtils';
+import { DestructionModel, ModelApplyUtils } from '../../view/modelApplyUtils';
 import { FormModel, WorldModel } from '../../view/model';
 import { LoadGameService } from './loadGameService';
 import { UpdateMovementMessage } from '../messages/updateMovementMessage';
@@ -78,6 +78,13 @@ export const getPcInventory = (): Inventory | undefined => {
   }
   return undefined;
 };
+
+// THORNSWOOD PATCH (Thornswood #7628): one pack entry as the outfit check's
+// records name it, by its form and count and where it is worn, never by a
+// name somebody typed.
+const outfitEntry = (entry: Inventory['entries'][0]) => ({
+  baseId: entry.baseId, count: entry.count, worn: !!entry.worn, wornLeft: !!entry.wornLeft,
+});
 
 const setPcInventory = (inv: Inventory): void => {
   storage['pcInv'] = inv;
@@ -165,6 +172,7 @@ export class RemoteServer extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
 
+    this.controller.on("update", () => this.reconcileMounts());
     this.controller.emitter.on("hostStartMessage", (e) => this.onHostStartMessage(e));
     this.controller.emitter.on("hostStopMessage", (e) => this.onHostStopMessage(e));
     this.controller.emitter.on("setInventoryMessage", (e) => this.onSetInventoryMessage(e));
@@ -190,6 +198,15 @@ export class RemoteServer extends ClientListener {
 
     this.controller.emitter.on("spellCastMessage", (e) => this.onSpellCastMessage(e));
     this.controller.emitter.on("updateAnimVariablesMessage", (e) => this.onUpdateAnimVariablesMessage(e));
+
+    // THORNSWOOD PATCH (Thornswood #6253). The server no longer announces a
+    // plugin reference nothing has changed, so the ones it holds are dealt
+    // with here as their cell loads. See ObjectReferenceEx.dealWithPlacedRefs.
+    this.controller.on("cellFullyLoaded", (e) => {
+      if (e.cell) {
+        ObjectReferenceEx.dealWithPlacedRefs(e.cell);
+      }
+    });
 
   }
 
@@ -245,6 +262,85 @@ export class RemoteServer extends ClientListener {
     });
   }
 
+  // A mount is authorized by the server for a particular rider and horse.
+  // Each client resolves both references in the current frame and uses the
+  // engine's real relation, never a last-ridden-horse guess.
+  readonly currentMountForView = (localId: number): number => {
+    const read = (this.sp as any).getCurrentMount;
+    return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
+  };
+  private lastMountHeartbeat = 0;
+  private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
+  private mountedLocals = new Map<number, number>();
+  private reconcileMounts(): void {
+    const currentMount = (this.sp as any).getCurrentMount;
+    if (typeof currentMount !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastMountHeartbeat < 500) return;
+    this.lastMountHeartbeat = now;
+    const own = this.getMyRemoteRefrId();
+    if (!own) { this.mountAttempts.clear(); this.mountedLocals.clear(); return; }
+    const alive = new Set<number>();
+    for (const form of this.worldModel.forms) {
+      if (!form?.refrId) continue;
+      const remoteId = form.refrId;
+      const mine = remoteId === own;
+      const desired = form.thornswoodMount || 0;
+      const knownMount = this.mountedLocals.has(remoteId) || this.mountAttempts.has(remoteId);
+      // Also inspect the owner when no lease exists: an unauthorized local
+      // mount (for example an unmanaged horse) must be dismounted.
+      if (!mine && form.thornswoodMount === undefined && !knownMount) continue;
+      if (!desired && !knownMount && !mine) continue;
+      alive.add(remoteId);
+      const localId = mine ? 0x14 : remoteIdToLocalId(remoteId);
+      const rider = localId ? Actor.from(Game.getFormEx(localId)) : null;
+      if (!rider || !rider.is3DLoaded()) continue;
+      const localHorse = desired ? remoteIdToLocalId(desired) : 0;
+      // Reapply the relationship after the rider or horse is streamed in
+      // with a new local reference. The own rider is allowed to dismount.
+      const attempt = this.mountAttempts.get(remoteId);
+      if (attempt && (attempt.horse !== desired || attempt.riderLocal !== localId || attempt.horseLocal !== localHorse)) {
+        this.mountAttempts.delete(remoteId);
+        this.mountedLocals.delete(remoteId);
+      }
+      const actual = Number(currentMount(localId)) || 0;
+      if (!mine && !actual) {
+        // An observer's clone can unload and respawn without changing the
+        // desired remote horse. Permit another local attach after it has
+        // disappeared, or when an earlier engine request did not complete.
+        this.mountedLocals.delete(remoteId);
+        const pending = this.mountAttempts.get(remoteId);
+        if (pending && now - pending.at >= 1500) this.mountAttempts.delete(remoteId);
+      }
+      if (actual && (!desired || (localHorse && actual !== localHorse))) {
+        rider.dismount();
+      } else if (desired && localHorse && !actual && !this.mountAttempts.has(remoteId) && !this.mountedLocals.has(remoteId)) {
+        const horse = Actor.from(Game.getFormEx(localHorse));
+        if (horse && horse.is3DLoaded()) {
+          this.mountAttempts.set(remoteId, { horse: desired, riderLocal: localId, horseLocal: localHorse, at: now });
+          horse.activate(rider, true);
+        }
+      }
+      if (desired && actual && actual === localHorse) {
+        this.mountedLocals.set(remoteId, actual);
+      }
+      if (!desired) {
+        this.mountAttempts.delete(remoteId);
+        this.mountedLocals.delete(remoteId);
+      }
+      if (mine && (desired || actual || knownMount || this.mountAttempts.has(remoteId))) {
+        this.controller.emitter.emit("sendMessage", {
+          message: { t: messages.MsgType.CustomPacket, contentJsonDump: JSON.stringify({
+            customPacketType: "mountState", horseId: desired && actual === localHorse && actual
+              ? desired % 0x100000000 : 0
+          }) }, reliability: "reliable"
+        });
+      }
+    }
+    this.mountAttempts.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountAttempts.delete(remoteId); });
+    this.mountedLocals.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountedLocals.delete(remoteId); });
+  }
+
   private onOpenContainerMessage(event: ConnectionMessage<OpenContainerMessage>): void {
     const epoch = this.ownerSpawnEpoch;
     once('update', async () => {
@@ -294,7 +390,20 @@ export class RemoteServer extends ClientListener {
         ModelApplyUtils.applyModelInventory(npcMark, markModel.inventory);
       }
 
-      refr.activate(Game.getPlayer(), true);
+      /*
+        THORNSWOOD (Thornswood #9546). The server also opens a downed
+        person's pack to anybody who pressed them, sneaking or not, and says
+        so with plainPack. A downed person is not robbed, and a press that is
+        not a sneak would start a conversation rather than open a pack, so
+        the pack opens the way a companion's does, with no steal roll. A take
+        still comes back as a TakeItem from that person, which the server
+        holds to the same rules (MpActor::MayOpenPack).
+      */
+      if (npcMark && event.message.plainPack === true) {
+        npcMark.openInventory(true);
+      } else {
+        refr.activate(Game.getPlayer(), true);
+      }
 
       const baseObject = refr.getBaseObject();
       const baseType = baseObject?.getType();
@@ -396,6 +505,39 @@ export class RemoteServer extends ClientListener {
     await this.inventoryQueueRan();
   }
 
+  /*
+    THORNSWOOD PATCH (Thornswood #6723). An owner spawn that gives up ends
+    the pack hold, as one that settles does.
+
+    ownerInventorySettling holds back the 5 second pack apply, the bench's
+    apply and the game's equipment sends while the owner's pack and outfit
+    are rebuilt at a spawn, so none of them works on a half built pack. A
+    spawn that gave up (the outfit check out of tries, the arrival never
+    made, the creation pack never taken) used to leave the hold set for the
+    rest of the session, on the reading that a reconnect brings a fresh
+    snapshot. Nothing reconnects, though: the session goes on, and every
+    pack the server sends after that stays out of the game. That is #6723,
+    measured on Main on 24 Nov (Thornswood-Ops issues/6723.md): the giver's
+    check failed, the server took the traded ebony set and half the potions
+    out of the pack, and the giver's game kept wearing the set the receiver
+    now held (the "duplicate") and never showed the potions given back (the
+    "vanished" remainder). The held equipment sends kept the record stale
+    as well, so the next login failed the same way (#6717).
+
+    So a spawn that gives up records why, lets the game's inventory queue
+    finish what it already holds (the same fence that orders a settling
+    spawn), and then ends the hold. The face menu stays closed, which is
+    what a failed check says. While a creation is under way the face menu's
+    own wait owns the hold, as it does after a settled spawn.
+  */
+  private async endFailedOwnerSpawn(stage: string, isCurrent: () => boolean): Promise<void> {
+    this.finishOwnerSpawn?.(false);
+    this.recordOwnerOutfit(stage);
+    await this.inventoryQueueRan();
+    if (!isCurrent() || this.raceMenuRequested) { return; }
+    delete storage['ownerInventorySettling'];
+  }
+
   private async inventoryQueueRan(): Promise<void> {
     const ran = this.sp.getInventoryQueueFence();
     while (!ran()) {
@@ -481,6 +623,11 @@ export class RemoteServer extends ClientListener {
             }
             ModelApplyUtils.applyModelIsOpen(refr, !!msg.props['isOpen']);
 
+            // THORNSWOOD (Thornswood #9062). See ModelApplyUtils.applyModelIsLocked.
+            ModelApplyUtils.applyModelIsLocked(refr, refrId, msg.props.isLocked);
+            ModelApplyUtils.applyModelLockLatch(refr, refrId, msg.props.lockLatch);
+            ModelApplyUtils.applyModelLockLevel(refr, msg.props.lockLevel);
+
             ModelApplyUtils.applyModelNodeScale(refr, msg.props.setNodeScale);
 
             ModelApplyUtils.applyModelNodeTextureSet(refr, msg.props.setNodeTextureSet);
@@ -503,6 +650,12 @@ export class RemoteServer extends ClientListener {
             };
             this.masterRefFlags.set(refr.getFormID(), flags);
             ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
+
+            // THORNSWOOD (Thornswood #8582). See ModelApplyUtils.applyModelDestruction.
+            ModelApplyUtils.applyModelDestruction(refr, {
+              stage: msg.props.destructionStage ?? 0,
+              damage: msg.props.destructionDamage ?? 0,
+            });
 
             // TODO: move to a separate module
             const animation = msg.props.lastAnimation;
@@ -619,9 +772,15 @@ export class RemoteServer extends ClientListener {
       (form as Record<string, unknown>)[element.propName] = parsed;
     });
 
+    this.changed(form);
+
     if (msg.isMe) {
       const earlyMenuRequest = this.worldModel.playerCharacterFormIdx < 0 && this.raceMenuRequested;
       this.cancelOwnerSpawn();
+      const robeForms = (form as Record<string, unknown>)['spellcastingRobes'];
+      if (Array.isArray(robeForms)) {
+        this.setSpellcastingRobes(robeForms);
+      }
       this.raceMenuRequested = earlyMenuRequest;
       this.ownerSpawnTarget = msg.transform;
       this.ownerInventory = msg.props?.inventory ?? msg.equipment?.inv;
@@ -660,32 +819,47 @@ export class RemoteServer extends ClientListener {
     let ownerArrivalCell = 0;
     let ownerBasePrepared = false;
     let initialInventoryLoaded = false;
+    // THORNSWOOD PATCH (Thornswood #7628). Every place the outfit check says
+    // "not yet" names what it is waiting for, and the check's records carry
+    // the last one, so a failed check says which worn piece or pack entry
+    // stopped it. Before this a record held at most 32 entries of the pack
+    // and of the game, and a reader had to work the difference out by hand
+    // from whatever the cut left (#6723).
+    const waitFor = (why: string, detail: Record<string, unknown> = {}): false => {
+      if (ownerIsCurrent()) { this.ownerOutfitWaiting = { why, ...detail }; }
+      return false;
+    };
     const ownerIsLoaded = (): boolean => {
       const pc = Game.getPlayer();
-      if (!pc?.is3DLoaded()) { return false; }
+      if (!pc?.is3DLoaded()) { return waitFor('3d-not-loaded'); }
       // A returning character can walk away while the same connection's
       // inventory is settling. Only the first arrival needs the spawn cell.
       if (!creation && ownerArrived) { return true; }
       const location = pc.getWorldSpace()?.getFormID() || pc.getParentCell()?.getFormID();
-      if (location !== msg.transform.worldOrCell) { return false; }
+      if (location !== msg.transform.worldOrCell) { return waitFor('spawn-location', { at: location || 0 }); }
       if (pc.getWorldSpace()) {
         // Distance alone can accept a nearby source cell while MoveTo is
         // pending. Check Skyrim's actual loaded cell grid before latching.
         const coordinates = this.sp.getExteriorCellCoordinates(pc.getParentCell()?.getFormID() || 0);
         if (!coordinates || coordinates[0] !== Math.floor(msg.transform.pos[0] / 4096)
-          || coordinates[1] !== Math.floor(msg.transform.pos[1] / 4096)) { return false; }
+          || coordinates[1] !== Math.floor(msg.transform.pos[1] / 4096)) { return waitFor('spawn-cell-grid', { at: coordinates || null }); }
       }
-      if (ownerArrived) { return pc.getParentCell()?.getFormID() === ownerArrivalCell; }
+      if (ownerArrived) {
+        return pc.getParentCell()?.getFormID() === ownerArrivalCell || waitFor('left-arrival-cell');
+      }
       const distance = Math.hypot(pc.getPositionX() - msg.transform.pos[0],
         pc.getPositionY() - msg.transform.pos[1], pc.getPositionZ() - msg.transform.pos[2]);
       ownerArrived = distance < 256;
       if (ownerArrived) { ownerArrivalCell = pc.getParentCell()?.getFormID() || 0; }
-      return ownerArrived;
+      return ownerArrived || waitFor('spawn-distance', { distance: Math.round(distance) });
     };
     const applyPcInv = (): boolean => {
       const pc = Game.getPlayer();
       let inv = this.ownerInventory;
-      if (!pc?.is3DLoaded() || !inv || isBadMenuShown() || Ui.isMenuOpen('RaceSex Menu')) { return false; }
+      if (!pc?.is3DLoaded()) { return waitFor('3d-not-loaded'); }
+      if (!inv) { return waitFor('no-pack'); }
+      if (isBadMenuShown()) { return waitFor('menu-open'); }
+      if (Ui.isMenuOpen('RaceSex Menu')) { return waitFor('race-menu-open'); }
       if (this.ownerInventoryIsSnapshot && msg.equipment) {
         inv = JSON.parse(JSON.stringify(inv)) as Inventory;
         for (const entry of inv.entries) { delete entry.worn; delete entry.wornLeft; }
@@ -694,7 +868,7 @@ export class RemoteServer extends ClientListener {
         for (const equipped of msg.equipment.inv.entries) {
           if (equipped.count <= 0 || (!equipped.worn && !equipped.wornLeft)) { continue; }
           const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true));
-          if (!owned) { return false; }
+          if (!owned) { return waitFor('worn-piece-not-in-pack', { entry: outfitEntry(equipped) }); }
           if (owned.count > 1) { inv.entries.push({...owned, count: owned.count - 1}); owned.count = 1; }
           owned.worn = equipped.worn; owned.wornLeft = equipped.wornLeft;
         }
@@ -705,7 +879,7 @@ export class RemoteServer extends ClientListener {
       if (this.ownerInventoryPending) {
         // Wait for execution, not the desired result. Paused natives can
         // reject a batch, and a newer snapshot can supersede its contents.
-        if (!this.ownerInventoryPending()) { return false; }
+        if (!this.ownerInventoryPending()) { return waitFor('native-queue'); }
         this.ownerInventoryPending = undefined;
       }
       if (!ownerBasePrepared && initialInventoryLoaded) {
@@ -718,18 +892,22 @@ export class RemoteServer extends ClientListener {
           ownerBasePrepared = true;
           this.ownerInventoryPending = this.sp.getInventoryQueueFence();
         }
-        return false;
+        return waitFor('container-reset');
       }
       const actual = getInventory(pc);
       setPcInventory(inv);
-      if (getDiff(inv, actual, true).entries.length !== 0) {
+      const packDiff = getDiff(inv, actual, true).entries;
+      if (packDiff.length !== 0) {
         // Even a partial apply that throws may have queued earlier entries.
         // Fence those entries before the next diff so they cannot duplicate.
         try { applyInventory(pc, inv, false, true); }
         finally { this.ownerInventoryPending = this.sp.getInventoryQueueFence(); }
-        return false;
+        // A positive count is what the game still lacks, a negative one
+        // what it holds that the pack does not.
+        return waitFor('pack-entries', { entries: packDiff.map(outfitEntry) });
       }
       let ready = true;
+      const takingOff: number[] = [], puttingOn: number[] = [], notInGame: number[] = [];
       // Inventory ownership and saved equipment are separate records. Restore
       // deliberate unequips too, without deleting owned items.
       for (const entry of actual.entries) {
@@ -738,16 +916,16 @@ export class RemoteServer extends ClientListener {
         if (!item || Ammo.from(item)) { continue; }
         const expected = inv.entries.filter(value => value.count > 0 && value.baseId === entry.baseId);
         if (Weapon.from(item)) {
-          if (entry.worn && !expected.some(value => value.worn)) { pc.unequipItemEx(item, 1, false); ready = false; }
-          if (entry.wornLeft && !expected.some(value => value.wornLeft)) { pc.unequipItemEx(item, 2, false); ready = false; }
+          if (entry.worn && !expected.some(value => value.worn)) { pc.unequipItemEx(item, 1, false); ready = false; takingOff.push(entry.baseId); }
+          if (entry.wornLeft && !expected.some(value => value.wornLeft)) { pc.unequipItemEx(item, 2, false); ready = false; takingOff.push(entry.baseId); }
         } else if (!expected.some(value => value.worn || value.wornLeft)) {
-          pc.unequipItem(item, false, true); ready = false;
+          pc.unequipItem(item, false, true); ready = false; takingOff.push(entry.baseId);
         }
       }
       for (const entry of inv.entries) {
         if (entry.count <= 0 || (!entry.worn && !entry.wornLeft)) { continue; }
         const item = Game.getFormEx(entry.baseId);
-        if (!item) { ready = false; continue; }
+        if (!item) { ready = false; notInGame.push(entry.baseId); continue; }
         if (Ammo.from(item)) { continue; }
         const weapon = Weapon.from(item);
         const equipped = weapon
@@ -760,7 +938,8 @@ export class RemoteServer extends ClientListener {
               if (entry.worn) { pc.equipItemEx(item, 1, false, false); }
               if (entry.wornLeft) { pc.equipItemEx(item, 2, false, false); }
             } else { pc.equipItem(item, false, true); }
-          }
+            puttingOn.push(entry.baseId);
+          } else { notInGame.push(entry.baseId); }
           ready = false;
         }
       }
@@ -768,7 +947,11 @@ export class RemoteServer extends ClientListener {
       // Refuse readiness if the wrong instance is worn; retain all metadata.
       const worn = (inventory: Inventory): Inventory => ({ entries: inventory.entries.filter(entry =>
         entry.count > 0 && (entry.worn || entry.wornLeft) && !Ammo.from(Game.getFormEx(entry.baseId))) });
-      return ready && getDiff(worn(inv), worn(getInventory(pc)), false).entries.length === 0;
+      if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
+      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false).entries;
+      if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
+      if (ownerIsCurrent()) { this.ownerOutfitWaiting = undefined; }
+      return true;
     };
     if (msg.isMe) { this.ownerOutfitIsReady = () => ownerIsCurrent() && ownerIsLoaded() && applyPcInv(); }
     if (msg.isMe && (msg.props?.isRaceMenuOpen || this.raceMenuRequested)) {
@@ -802,6 +985,10 @@ export class RemoteServer extends ClientListener {
               logTrace(this, 'Owner inventory and outfit ready at attempt', attempt);
               this.recordOwnerOutfit('outfit-ready');
               this.ownerSpawnSettled = true;
+              if ((globalThis as any).__thornswoodObservationStage === 'restoring') {
+                (globalThis as any).__thornswoodObservationOwnerReady = true;
+              }
+              delete (globalThis as any).__thornswoodSelectionStage;
               this.finishOwnerSpawn?.(true);
               if (!this.raceMenuRequested) { delete storage['ownerInventorySettling']; }
               return;
@@ -813,11 +1000,8 @@ export class RemoteServer extends ClientListener {
         }
       } catch (e) { logError(this, 'Owner outfit loading failed', e); }
       if (ownerIsCurrent()) {
-        this.finishOwnerSpawn?.(false);
-        // Keep background inventory writes blocked after failed settlement.
-        // Reconnection supplies a fresh authoritative owner snapshot.
         logError(this, 'Owner inventory or outfit did not finish loading; face menu stays closed');
-        this.recordOwnerOutfit('outfit-failed');
+        await this.endFailedOwnerSpawn('outfit-failed', ownerIsCurrent);
       }
     };
 
@@ -889,7 +1073,7 @@ export class RemoteServer extends ClientListener {
                   await Utility.wait(0.1);
                 }
                 if (!prepared || !ownerIsCurrent()) {
-                  if (ownerIsCurrent()) { this.finishOwnerSpawn?.(false); }
+                  if (ownerIsCurrent()) { await this.endFailedOwnerSpawn('creation-failed', ownerIsCurrent); }
                   return;
                 }
               }
@@ -909,10 +1093,20 @@ export class RemoteServer extends ClientListener {
                   ownerArrived = false;
                   ownerArrivalCell = 0;
                 }
-                if (ownerIsLoaded()) { await settleOwner(); return; }
+                if (ownerIsLoaded()) {
+                  // THORNSWOOD PATCH (Thornswood #9522). No save was loaded, so
+                  // nothing else tells the game's menus that a live world began:
+                  // after a return to the main menu every menu paused the game.
+                  this.sp.mpClientPlugin.worldEntered();
+                  await settleOwner();
+                  return;
+                }
               }
             } catch (e) { logError(this, 'Owner movement failed', e); }
-            if (ownerIsCurrent()) { this.finishOwnerSpawn?.(false); }
+            if (ownerIsCurrent()) {
+              logError(this, 'Owner never arrived at the spawn position');
+              await this.endFailedOwnerSpawn('arrival-failed', ownerIsCurrent);
+            }
           })();
         }
 
@@ -947,6 +1141,10 @@ export class RemoteServer extends ClientListener {
                 }
               }
             });
+            // A derived view may already have arrived while spawning. This
+            // native bootstrap has just replaced the base, so reapply the
+            // current skill totals on the first ready frame.
+            (globalThis as any).Thornswood?.playerBaseBootstrapped?.();
           }
         }
       });
@@ -996,7 +1194,7 @@ export class RemoteServer extends ClientListener {
             let alreadyInAGame = false;
             try {
               const g = globalThis as any;
-              alreadyInAGame = !!g.__thornswoodInWorld ||
+              alreadyInAGame = !!g.__thornswoodObservationStage || !!g.__thornswoodSelectionStage || !!g.__thornswoodInWorld ||
                                (Number(g.__thornswoodUncausedLoad) || 0) > 0;
             } catch (e) {
               alreadyInAGame = false;
@@ -1058,7 +1256,8 @@ export class RemoteServer extends ClientListener {
                 }
                 : undefined,
               loadOrder,
-              { minutes: 0, seconds: 0, hours: this.controller.lookupListener(TimeService).getTime().newGameHourValue },
+              // The server's clock comes as the game connects, before any actor (#9083).
+              { minutes: 0, seconds: 0, hours: this.controller.lookupListener(TimeService).getTime()?.newGameHourValue ?? 0 },
               initialInventory,
               lightLoadOrder
             );
@@ -1129,6 +1328,7 @@ export class RemoteServer extends ClientListener {
       form.numMovementChanges = 0;
     }
     form.numMovementChanges++;
+    this.changed(form);
   }
 
   private onUpdateAnimationMessage(event: ConnectionMessage<UpdateAnimationMessage>): void {
@@ -1144,6 +1344,7 @@ export class RemoteServer extends ClientListener {
     }
 
     form.animation = msg.data;
+    this.changed(form);
   }
 
   private onUpdateAppearanceMessage(event: ConnectionMessage<UpdateAppearanceMessage>): void {
@@ -1163,6 +1364,7 @@ export class RemoteServer extends ClientListener {
       form.numAppearanceChanges = 0;
     }
     form.numAppearanceChanges++;
+    this.changed(form);
 
     const newAppearance = msg.data;
 
@@ -1199,11 +1401,41 @@ export class RemoteServer extends ClientListener {
     }
 
     form.equipment = msg.data;
+    this.changed(form);
+  }
+
+  private onFerryCarryPose(msg: UpdatePropertyMessage, data: unknown): void {
+    const owner = this.getMyRemoteRefrId();
+    if (!owner || (msg.refrId !== owner && msg.refrId + 0x100000000 !== owner) || !data || typeof data !== 'object') return;
+    const { pos, worldOrCell, teleportSeq } = data as { pos?: unknown; worldOrCell?: number; teleportSeq?: number };
+    if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite) ||
+        typeof worldOrCell !== 'number' || !Number.isInteger(worldOrCell) ||
+        typeof teleportSeq !== 'number' || !Number.isInteger(teleportSeq)) return;
+    once('update', () => {
+      if (this.getMyRemoteRefrId() !== owner || teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+      const world = WorldSpace.from(Game.getFormEx(worldOrCell));
+      // The front compiles against the previous public SP type package during
+      // CI; this newly paired native is present in the release's actual DLL.
+      const carry = (TESModPlatform as unknown as { carryFerryPlayer?: (world: WorldSpace, x: number, y: number, z: number) => boolean }).carryFerryPlayer;
+      if (world && carry && carry(world, pos[0], pos[1], pos[2])) {
+        storage[carriedOutTeleportSeqKey] = teleportSeq;
+      }
+    });
   }
 
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === 'ferryCarryPose') { this.onFerryCarryPose(msg, msgData); return; }
+    if (msg.propName === "serverNpcHealth") {
+      const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
+      if (typeof msg.refrId === "number" && form &&
+          (form.refrId === msg.refrId || form.refrId === msg.refrId + 0x100000000)) {
+        form.serverNpcHealth = msgData === true;
+        this.changed(form);
+      }
+      return;
+    }
 
     if (this.skipFormViewCreation(msg)) {
       const refrId = msg.refrId;
@@ -1217,6 +1449,16 @@ export class RemoteServer extends ClientListener {
           ModelApplyUtils.applyModelInventory(refr, msgData as Inventory);
         } else if (msg.propName === 'isOpen') {
           ModelApplyUtils.applyModelIsOpen(refr, !!msgData);
+        } else if (msg.propName === 'destruction') {
+          ModelApplyUtils.applyModelDestruction(refr, msgData as DestructionModel);
+        } else if (msg.propName === 'isLocked') {
+          // THORNSWOOD (Thornswood #9062). See ModelApplyUtils.applyModelIsLocked.
+          ModelApplyUtils.applyModelIsLocked(refr, refrId, msgData as boolean | null);
+        } else if (msg.propName === 'lockLatch') {
+          ModelApplyUtils.applyModelLockLatch(refr, refrId, msgData === true);
+        } else if (msg.propName === 'lockLevel') {
+          // THORNSWOOD (Thornswood #9672). See ModelApplyUtils.applyModelLockLevel.
+          ModelApplyUtils.applyModelLockLevel(refr, msgData as number);
         } else if (msg.propName === 'isHarvested' || msg.propName === 'disabled' || msg.propName === 'isDisabled') {
           // THORNSWOOD PATCH (Thornswood #2328): with the other flag as the
           // server last sent it, so neither undoes the other.
@@ -1246,6 +1488,7 @@ export class RemoteServer extends ClientListener {
       form.placedTransform = { pos, rot, worldOrCell };
       // Keep the spawn target current even if the local reference is not ready.
       Object.assign(form.movement, form.placedTransform);
+      this.changed(form);
       return;
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
@@ -1253,6 +1496,23 @@ export class RemoteServer extends ClientListener {
     if (form && msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;
     }
+    // THORNSWOOD (Thornswood #9062). See FormModel.numLockChanges.
+    if (form && (msg.propName === 'isLocked' || msg.propName === 'lockLatch' || msg.propName === 'lockLevel')) {
+      form.numLockChanges = (form.numLockChanges || 0) + 1;
+    }
+    if (form) {
+      this.changed(form);
+    }
+  }
+
+  /*
+    THORNSWOOD (Thornswood #6254). Every write to a form in the world model
+    ends here. FormView updates a form's view on the frame after this and
+    otherwise only for what moves without the server (FormView.wants), so a
+    write that does not come here is not drawn until something else does.
+  */
+  private changed(form: FormModel): void {
+    form.numChanges = (form.numChanges || 0) + 1;
   }
 
   private onDeathStateContainerMessage(event: ConnectionMessage<DeathStateContainerMessage>): void {
@@ -1281,6 +1541,9 @@ export class RemoteServer extends ClientListener {
 
     if (msg.tChangeValues) {
       this.onChangeValuesMessage({ message: msg.tChangeValues });
+    } else if (form.serverNpcHealth && msgData) {
+      form.healthPercentage = 0;
+      this.changed(form);
     }
     once('update', () => this.onUpdatePropertyMessage({ message: msg.tIsDead }));
 
@@ -1339,6 +1602,17 @@ export class RemoteServer extends ClientListener {
     });
   }
 
+  suspendForDetachedObservation(): void {
+    this.cancelOwnerSpawn();
+    this.teleportsOnTheirWay.clear();
+    this.worldModel.forms = [];
+    this.worldModel.playerCharacterFormIdx = -1;
+    this.worldModel.playerCharacterRefrId = 0;
+    storage["hosted"] = [];
+    storage["idManager"] = new IdManager();
+    storage["ownerInventorySettling"] = true;
+  }
+
   private handleConnectionAccepted(): void {
     this.cancelOwnerSpawn();
     // THORNSWOOD. A new connection starts at 0, as the server does when it
@@ -1354,9 +1628,23 @@ export class RemoteServer extends ClientListener {
 
   private onChangeValuesMessage(event: ConnectionMessage<ChangeValuesMessage>): void {
     const msg = event.message;
+    const id = this.getIdManager().getId(msg.idx);
+    const form = this.worldModel.forms[id];
+    if (form?.serverNpcHealth && typeof msg.data.health === "number") {
+      // Movement can be unordered. Reliable health stays on the model even
+      // if the NPC's view is waiting to spawn or a movement packet is late.
+      form.healthPercentage = msg.data.health;
+      this.changed(form);
+    }
 
+    if (form?.serverNpcHealth && msg.data.magicka === undefined &&
+        msg.data.stamina === undefined) {
+      return;
+    }
     once('update', () => {
-      const id = this.getIdManager().getId(msg.idx);
+      if (this.getIdManager().getId(msg.idx) !== id || this.worldModel.forms[id] !== form) {
+        return;
+      }
       const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
       const ac = Actor.from(refr);
       if (!ac) {
@@ -1364,7 +1652,7 @@ export class RemoteServer extends ClientListener {
       }
 
       const { health, stamina, magicka } = msg.data;
-      if (typeof health === "number") {
+      if (!form?.serverNpcHealth && typeof health === "number") {
         setActorValuePercentage(ac, 'health', health);
       }
       if (typeof stamina === "number") {
@@ -1377,7 +1665,14 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.mountAttempts.clear();
+    this.mountedLocals.clear();
+    this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
+    // Owner-native base/percentage bootstrap runs for each new character.
+    // Let the front discard additions and overrides belonging to an old one.
+    const front = (globalThis as any).Thornswood;
+    front?.resetPlayerBase?.();
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
     this.finishOwnerSpawn?.(false);
@@ -1388,9 +1683,44 @@ export class RemoteServer extends ClientListener {
     this.ownerInventoryIsSnapshot = false;
     this.ownerSpawnSettled = false;
     this.ownerOutfitIsReady = undefined;
+    this.ownerOutfitWaiting = undefined;
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
     delete storage['ownerInventorySettling'];
+  }
+
+  private setSpellcastingRobes(forms?: unknown[]): void {
+    const setRobes = (this.sp as Sp & {
+      setSpellcastingRobes?: (ids?: number[]) => void;
+    }).setSpellcastingRobes;
+    if (!setRobes || !forms) {
+      setRobes?.();
+      return;
+    }
+
+    // Use the client's slots so adding or reordering plugins doesn't change
+    // which robe forms match the authoritative server list.
+    const game = this.sp.Game;
+    const plugins = new Map<string, { base: number, maxLocalId: number }>();
+    for (let index = 0; index < game.getModCount(); ++index) {
+      plugins.set(game.getModName(index).toLowerCase(),
+        { base: index * 0x1000000, maxLocalId: 0xffffff });
+    }
+    for (let index = 0; index < game.getLightModCount(); ++index) {
+      plugins.set(game.getLightModName(index).toLowerCase(),
+        { base: 0xfe000000 + index * 0x1000, maxLocalId: 0xfff });
+    }
+
+    const formIds: number[] = [];
+    for (const form of forms) {
+      if (!Array.isArray(form) || form.length !== 2) continue;
+      const [id, file] = form;
+      const plugin = typeof file === 'string' ? plugins.get(file.toLowerCase()) : undefined;
+      if (plugin && Number.isInteger(id) && id > 0 && id <= plugin.maxLocalId) {
+        formIds.push(plugin.base + id);
+      }
+    }
+    setRobes(formIds);
   }
 
   private recordOwnerOutfit(stage: string): void {
@@ -1401,20 +1731,38 @@ export class RemoteServer extends ClientListener {
       }));
       // The front writes these bounded transitions to its existing disk log.
       // Console-only readiness messages could not diagnose connected failures.
-      storage['ownerOutfitDiagnostic'] = JSON.stringify({
-        version: 'native-outfit-v1', at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
+      const actual = pc ? getInventory(pc) : undefined;
+      const check = {
+        at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
         loaded: !!pc?.is3DLoaded(), race: pc?.getRace()?.getFormID() || 0,
-        desired: summarize(this.ownerInventory), actual: pc ? summarize(getInventory(pc)) : [],
         cell: pc?.getParentCell()?.getFormID() || 0,
         world: pc?.getWorldSpace()?.getFormID() || 0,
         pendingQueue: !!this.ownerInventoryPending,
         queueComplete: this.ownerInventoryPending ? this.ownerInventoryPending() : true,
         target: this.ownerSpawnTarget,
         position: pc ? [pc.getPositionX(), pc.getPositionY(), pc.getPositionZ()] : undefined,
+        packEntries: this.ownerInventory?.entries.length ?? 0,
+        gameEntries: actual?.entries.length ?? 0,
+        waiting: this.ownerOutfitWaiting,
+      };
+      storage['ownerOutfitDiagnostic'] = JSON.stringify({
+        version: 'native-outfit-v2', ...check,
+        desired: summarize(this.ownerInventory), actual: summarize(actual),
       });
       // Native exports (including storage) are recreated for each plugin.
       // This console reaches the disk log even when the front cannot see it.
       logTrace(this, 'Owner outfit', storage['ownerOutfitDiagnostic']);
+      // THORNSWOOD PATCH (Thornswood #7628). The check's own records, every
+      // one, for the front to write to a small log of their own: the
+      // launcher sends the long logs by their tail, and a login half an hour
+      // back was gone from both of them (#6723). A queue, not the one note
+      // above, because two records in one frame would leave the front only
+      // the second. A pack arriving is not a step of the check.
+      if (stage !== 'inventory-received') {
+        const line = JSON.stringify(check);
+        const queue = storage['ownerOutfitChecks'];
+        if (Array.isArray(queue)) { queue.push(line); } else { storage['ownerOutfitChecks'] = [line]; }
+      }
     } catch (e) { logError(this, 'Could not capture owner outfit', e); }
   }
 
@@ -1455,6 +1803,7 @@ export class RemoteServer extends ClientListener {
         await Utility.wait(1);
       }
       logError(this, 'Menu outfit check did not settle; face menu stays closed');
+      this.recordOwnerOutfit('menu-outfit-failed');
     });
   }
 
@@ -1565,7 +1914,17 @@ export class RemoteServer extends ClientListener {
         return;
       }
 
-      const spell = ac.getEquippedSpell(msg.data.castingSource);
+      // The server has already checked this spell. Equipment can change
+      // before the receiving client plays the cast.
+      const spellId = msg.data.spell;
+      if (!Number.isInteger(spellId) || spellId <= 0 || spellId >= 0xff000000 ||
+          !Number.isInteger(msg.data.castingSource) ||
+          msg.data.castingSource < SpellType.Left || msg.data.castingSource > SpellType.Instant) {
+        return;
+      }
+      const form = Game.getFormEx(spellId);
+      // THORNSWOOD PATCH (Thornswood #9590): a staff casts its enchantment.
+      const spell = this.sp.Spell.from(form) || this.sp.Scroll.from(form) || this.sp.Enchantment.from(form);
       if (spell) {
         // THORNSWOOD PATCH (Thornswood #2848): the server's answer for how
         // long this cast's effects hold, on the actors this machine runs. Its
@@ -1614,6 +1973,9 @@ export class RemoteServer extends ClientListener {
   private ownerInventoryIsSnapshot = false;
   private ownerSpawnSettled = false;
   private ownerOutfitIsReady?: () => boolean;
+  // THORNSWOOD PATCH (Thornswood #7628): what the outfit check last said it
+  // was waiting for, for its records.
+  private ownerOutfitWaiting?: Record<string, unknown>;
   private ownerSpawnTarget?: CreateActorMessage['transform'];
   private raceMenuRequested = false;
   private raceMenuRequest = 0;

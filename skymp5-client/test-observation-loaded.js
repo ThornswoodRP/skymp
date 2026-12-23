@@ -1,0 +1,18 @@
+"use strict";
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const { stripTypeScriptTypes }=require("node:module");
+const source=fs.readFileSync(path.join(__dirname,"src/services/mechanics/loadedObservationRenderer.ts"),"utf8").replace(/^import .*?;\r?\n/gm,"").replace(/^export /gm,"");
+const original=0xff000100, local=0xff000201;
+let focused=true, placed=local, world=60, native=true;
+const calls=[],events=[];
+const rendererType=new Function("remoteIdToLocalId","dispatchBrowserEvent",stripTypeScriptTypes(source)+"\nreturn LoadedObservationRenderer;")((id)=>id===original?placed:0,(_sp,n,d)=>events.push([n,d]));
+const sp={storage:{},browser:{isFocused:()=>focused},Game:{getPlayer:()=>({getWorldSpace:()=>({getFormID:()=>world})})},observeLoadedActor:(id,begin)=>{calls.push([id,begin]);return native;}};
+const frame={target:original,world:60};
+let r=new rendererType(sp);
+assert.equal(r.begin(original),true);assert.equal(sp.storage.thornswoodObservationActive,true);assert.equal(r.render(frame),true);assert.equal(r.render(frame),true);
+assert.deepEqual(calls,[[local,true],[local,false]]);assert.equal(events.filter(x=>x[0]==="thornswoodObservationWatching").length,1);
+placed=0xff000202;assert.equal(r.render(frame),false);r.end();assert.equal(sp.storage.thornswoodObservationActive,false);assert.deepEqual(calls[2],[null,undefined]);
+placed=local;assert.equal(r.begin(original),true);world=61;assert.equal(r.render(frame),false);r.end();
+world=60;focused=false;assert.equal(r.begin(original),false);focused=true;placed=0;assert.equal(r.begin(original),false);
+placed=local;assert.equal(r.begin(original),true);native=false;assert.equal(r.render(frame),false);r.end();
+console.log("PASS native lease starts once; changed world, lost/replaced local reference, focus and driver failures refuse");

@@ -1,17 +1,39 @@
 #include "PapyrusObjectReference.h"
 
+#include "Explosions.h"
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
 #include "LocationalData.h"
+#include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "MpObjectReference.h"
 #include "SpSnippetFunctionGen.h"
 #include "WorldState.h"
+#include "gamemode_events/EffectPlacedActorEvent.h"
+#include "libespm/ECZN.h"
+#include "libespm/GroupUtils.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
 #include <TimeUtils.h>
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <limits>
+#include <set>
+
+namespace {
+// THORNSWOOD PATCH (Thornswood #8355). A count as a script reads it. The
+// pack's counts are 64-bit (Inventory::GetItemCount), and a Papyrus Int is
+// a signed 32-bit number, so a count the Int cannot hold is answered as the
+// most it holds: every "at least N" a script can write still reads true,
+// where a plain cast wrapped it to a negative or a small number.
+int32_t ScriptCount(uint64_t count)
+{
+  constexpr auto kMost =
+    static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
+  return static_cast<int32_t>(count > kMost ? kMost : count);
+}
+}
 
 VarValue PapyrusObjectReference::IsHarvested(
   VarValue self, const std::vector<VarValue>& arguments)
@@ -25,6 +47,13 @@ VarValue PapyrusObjectReference::IsDisabled(
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
   return VarValue(selfRefr && selfRefr->IsDisabled());
+}
+
+VarValue PapyrusObjectReference::IsEnabled(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr && !selfRefr->IsDisabled() && !selfRefr->IsDeleted());
 }
 
 VarValue PapyrusObjectReference::IsDeleted(
@@ -49,16 +78,51 @@ VarValue PapyrusObjectReference::SetScale(
 VarValue PapyrusObjectReference::EnableNoWait(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue::None();
+  // THORNSWOOD (Thornswood #8917). This did nothing. In the game it is Enable
+  // that does not wait for the fade, and no script waits for a fade here.
+  return Enable(self, arguments);
 }
 
 VarValue PapyrusObjectReference::DisableNoWait(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  return VarValue::None();
+  // THORNSWOOD (Thornswood #8917). This did nothing. In the game it is Disable
+  // that does not wait for the fade, and no script waits for a fade here.
+  return Disable(self, arguments);
 }
 
 namespace {
+// The game refuses to switch a reference that follows an enable parent: it
+// goes on and off with the parent alone (Thornswood #9964).
+bool FollowsEnableParent(const char* funcName, MpObjectReference* refr)
+{
+  if (!refr || refr->AsActor() ||
+      !refr->GetParent()->HasEnableParent(refr->GetFormId())) {
+    return false;
+  }
+  spdlog::info("{} {:x} - it follows an enable parent, so the script's call "
+               "does nothing",
+               funcName, refr->GetFormId());
+  return true;
+}
+
+// Everybody whose game shows the reference, or something that follows it as
+// its enable parent, runs the same call (Thornswood #8917).
+void SwitchForPeople(const char* className, const char* funcName,
+                     MpObjectReference* refr,
+                     const std::vector<VarValue>& arguments)
+{
+  if (!refr || !refr->IsEspmForm() || refr->AsActor()) {
+    return;
+  }
+  auto serializedArgs =
+    SpSnippetFunctionGen::SerializeArguments(arguments, refr->GetParent());
+  for (auto person : refr->GetParent()->GetPeopleToTellOfSwitch(*refr)) {
+    SpSnippet(className, funcName, serializedArgs, refr->GetFormId())
+      .Execute(person, SpSnippetMode::kNoReturnResult);
+  }
+}
+
 bool GetIsItemWithLightCarryableFlagChecked(
   WorldState* worldState, const espm::LookupResult& lookupRes)
 {
@@ -89,6 +153,17 @@ VarValue PapyrusObjectReference::AddItem(
   if (arguments.size() < 3) {
     spdlog::error("PapyrusObjectReference::AddItem - not enough arguments");
     return VarValue::None();
+  }
+
+  // THORNSWOOD (Thornswood #8404). AddItem of an item that is its own
+  // reference moves that very item here, from the world or another pack.
+  if (auto itemRefr = GetFormPtr<MpObjectReference>(arguments[0])) {
+    auto selfRefr = GetFormPtr<MpObjectReference>(self);
+    if (selfRefr && selfRefr->GetParent() &&
+        MpObjectReference::MoveOwnItem(*selfRefr->GetParent(),
+                                       itemRefr->GetFormId(), selfRefr)) {
+      return VarValue::None();
+    }
   }
 
   const auto& item = GetRecordPtr(arguments[0]);
@@ -142,6 +217,7 @@ VarValue PapyrusObjectReference::AddItem(
     runSkympHacks = true;
   }
 
+  std::vector<Inventory::Entry> additions;
   for (auto itemId : formIds) {
     auto resultItemLookupRes =
       worldState->GetEspm().GetBrowser().LookupById(itemId);
@@ -152,11 +228,18 @@ VarValue PapyrusObjectReference::AddItem(
         worldState->GetEspm().GetBrowser(), resultItemLookupRes, kCountMult,
         LeveledListUtils::kPlayerCharacterLevel);
       for (auto& p : map) {
-        selfRefr->AddItem(p.first, p.second);
+        additions.emplace_back(p.first, p.second);
       }
     } else {
-      selfRefr->AddItem(itemId, count);
+      additions.emplace_back(itemId, count);
     }
+  }
+
+  // Refuse a scripted list as a whole before granting any of its items.
+  // Retain one OnItemAdded callback per entry on a successful list.
+  selfRefr->CheckItemsAdmission(selfRefr->GetInventory(), additions);
+  for (const auto& entry : additions) {
+    selfRefr->AddItem(entry.baseId, entry.count);
   }
 
   if (runSkympHacks) {
@@ -179,6 +262,22 @@ VarValue PapyrusObjectReference::RemoveItem(
   if (arguments.size() < 4) {
     spdlog::error("PapyrusObjectReference::RemoveItem - not enough arguments");
     return VarValue::None();
+  }
+
+  // THORNSWOOD (Thornswood #8404). RemoveItem of an item that is its own
+  // reference and is in this pack moves that very item to akOtherContainer,
+  // or uses it up when there is none.
+  if (auto itemRefr = GetFormPtr<MpObjectReference>(arguments[0])) {
+    auto selfRefr = GetFormPtr<MpObjectReference>(self);
+    auto world = selfRefr ? selfRefr->GetParent() : nullptr;
+    if (world &&
+        world->GetItemHolder(itemRefr->GetFormId()) ==
+          selfRefr->GetFormId() &&
+        MpObjectReference::MoveOwnItem(
+          *world, itemRefr->GetFormId(),
+          GetFormPtr<MpObjectReference>(arguments[3]))) {
+      return VarValue::None();
+    }
   }
 
   const auto& item = GetRecordPtr(arguments[0]);
@@ -249,29 +348,26 @@ VarValue PapyrusObjectReference::RemoveItem(
     runSkympHacks = true;
   }
 
+  // Thornswood #8390: RemoveItem takes what GetItemCount counted, from every
+  // stack that holds it (Inventory::StacksForScriptRemoval). It asked only
+  // the plain stack for the whole count, so with 3 plain and 5 named, a
+  // removal of 5 or of all was refused and nothing was taken. A negative
+  // count takes all, which can be more than one entry holds; each stack is
+  // its own entry, so none passes it (#8355).
+  // Inherited NPC gear stays out of a removal to somewhere: combat ownership
+  // includes it, but that is not a transfer allowance, and RemoveItems
+  // refuses it. A null destination is trusted script destruction.
+  const auto selfActor = selfRefr->AsActor();
+  const bool keepNpcEquipment =
+    refrToAdd && selfActor && !selfActor->IsCreatedAsPlayer();
+  const uint64_t wanted =
+    count < 0 ? Inventory::kAllOfIt : static_cast<uint64_t>(count);
   for (auto itemId : formIds) {
-    const auto actor = selfRefr->AsActor();
-    if (actor && !actor->IsCreatedAsPlayer() && actor->GetProfileId() < 0) {
-      // Count only eligible copies, retaining each assigned stack's metadata.
-      // Combat ownership includes inherited gear, but that is not a transfer
-      // allowance. A null destination is trusted script destruction.
-      uint64_t left = count < 0 ? UINT64_MAX : static_cast<uint64_t>(count);
-      std::vector<Inventory::Entry> entries;
-      for (const auto& held : selfRefr->GetInventory().entries) {
-        if (!left) break;
-        if (held.baseId != itemId || !held.count ||
-            (refrToAdd && held.npcEquipment.value_or(false))) continue;
-        auto taken = held;
-        taken.count = static_cast<uint32_t>(std::min<uint64_t>(left, held.count));
-        entries.push_back(taken);
-        left -= taken.count;
-      }
-      if (!entries.empty()) selfRefr->RemoveItems(entries, refrToAdd);
-      continue;
+    const auto entries = selfRefr->GetInventory().StacksForScriptRemoval(
+      itemId, wanted, keepNpcEquipment);
+    if (!entries.empty()) {
+      selfRefr->RemoveItems(entries, refrToAdd);
     }
-    uint32_t maxCount = selfRefr->GetInventory().GetItemCount(itemId);
-    uint32_t realCount = count > maxCount ? maxCount : count;
-    selfRefr->RemoveItem(itemId, realCount, refrToAdd);
   }
 
   if (runSkympHacks) {
@@ -339,11 +435,11 @@ VarValue PapyrusObjectReference::GetItemCount(
       formIds.emplace_back(form.ToGlobalId(form.rec->GetId()));
     }
 
-    uint32_t count = 0;
+    uint64_t count = 0;
     for (auto& formId : formIds) {
       count += selfRefr->GetInventory().GetItemCount(formId);
     }
-    return VarValue(static_cast<int>(count));
+    return VarValue(ScriptCount(count));
   }
   return VarValue(0);
 }
@@ -361,20 +457,6 @@ VarValue PapyrusObjectReference::GetAnimationVariableBool(
   return VarValue(false);
 }
 
-// namespace {
-// void PlaceAtMeSpSnippet(MpObjectReference* self,
-//                         const std::vector<VarValue>& arguments)
-//{
-//   auto funcName = "PlaceAtMe";
-//   auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(arguments);
-//   for (auto listener : self->GetActorListeners()) {
-//     SpSnippet("ObjectReference", funcName, serializedArgs,
-//     self->GetFormId())
-//       .Execute(listener, SpSnippetMode::kNoReturnResult);
-//   }
-// }
-// }
-
 VarValue PapyrusObjectReference::PlaceAtMe(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -387,7 +469,12 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
 
+  // THORNSWOOD (Thornswood #8406). Each time nothing is placed, the log says
+  // why; a caller (MpActor::DropItem) points to these lines.
   if (!selfRefr || arguments.size() < 4) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing: {}",
+                 selfRefr ? "fewer than 4 arguments"
+                          : "no reference to place at");
     return VarValue::None();
   }
 
@@ -397,19 +484,33 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   bool abInitiallyDisabled = static_cast<bool>(arguments[3].CastToBool());
 
   if (!akFormToPlace.rec) {
+    spdlog::warn("PapyrusObjectReference::PlaceAtMe - placed nothing at "
+                 "{:#x}: the form to place has no record",
+                 selfRefr->GetFormId());
     return VarValue::None();
   }
 
-  bool isExplosion = akFormToPlace.rec->GetType() == "EXPL";
-  if (isExplosion) {
-    spdlog::warn(
-      "PapyrusObjectReference::PlaceAtMe - explosion is not supported yet");
-    // Well sp snippet fails ATM. and I don't want to overpollute clients and
-    // network with those placeatme s for now
-
-    // PlaceAtMeSpSnippet(selfRefr, arguments);
-
-    // TODO: return pseudo-reference or even create real server-side form?
+  // THORNSWOOD (Thornswood #8582). An explosion is set off, not placed: the
+  // server deals what it does to what it reaches and every client near sees
+  // it (Explosions::Detonate). TrapOilPool sets its burning oil off this way.
+  // The game's PlaceAtMe returns the explosion's reference, which nothing in
+  // the game's scripts keeps; none is made here.
+  if (akFormToPlace.rec->GetType() == espm::EXPL::kType) {
+    const uint32_t explosionId =
+      akFormToPlace.ToGlobalId(akFormToPlace.rec->GetId());
+    auto worldState = selfRefr->GetParent();
+    const uint32_t selfId = selfRefr->GetFormId();
+    for (int i = 0; i < std::max(aiCount, 1); ++i) {
+      // Scripts the explosion wakes may delete the reference it went off at.
+      const auto held = worldState
+        ? worldState->LookupFormById(selfId)
+        : std::shared_ptr<MpForm>();
+      if (held.get() != selfRefr) {
+        break;
+      }
+      Explosions::Detonate(*selfRefr, explosionId, selfRefr->GetActorCause(),
+                           /*tellClients=*/true);
+    }
     return VarValue::None();
   }
 
@@ -426,10 +527,25 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
 
   std::unique_ptr<MpObjectReference> newRefr;
 
-  if (akFormToPlace.rec->GetType() == "NPC_") {
-    auto actor = new MpActor(locationalData, callbacks, baseId);
+  const bool placesActor = akFormToPlace.rec->GetType() == "NPC_";
+  const auto selfActor = selfRefr->AsActor();
+  // Thornswood #9920: everybody's base is the same record, so placing it at
+  // a person copies that person.
+  constexpr uint32_t kPersonBase = 0x7;
+  const bool copiesPerson = placesActor && baseId <= kPersonBase &&
+    selfActor && selfActor->IsCreatedAsPlayer();
+  if (placesActor) {
+    auto actor = new MpActor(locationalData, callbacks,
+                             copiesPerson ? MpActor::kPersonCopyBase : baseId);
     newRefr.reset(actor);
     actor->SetSpawnPoint(locationalData);
+    // Thornswood #9889: a copy of a leveled NPC is the NPC it became, not a
+    // new draw from its list.
+    if (copiesPerson) {
+      actor->CopyPerson(*selfActor);
+    } else if (selfActor && selfActor->GetBaseId() == baseId) {
+      actor->SetTemplateChain(selfActor->GetTemplateChain());
+    }
   } else {
     newRefr.reset(
       new MpObjectReference(locationalData, callbacks, baseId, type));
@@ -443,12 +559,78 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
   if (beforeShown) {
     beforeShown(refr);
   }
+  // Thornswood #9889: an actor an effect's script places is that effect's,
+  // and the gamemode gives it to whoever cast it before anybody sees it.
+  if (const auto effect =
+        placesActor && compatibilityPolicy && self.HasMetaStackId()
+        ? compatibilityPolicy->FindRunningEffect(self.GetMetaStackId())
+        : nullptr) {
+    EffectPlacedActorEvent(newRefrId, effect->GetCasterId(),
+                           effect->GetTargetId(), effect->GetBaseEffectId(),
+                           effect->GetDuration())
+      .Fire(worldState);
+    if (worldState->LookupFormById(newRefrId).get() != &refr) {
+      return VarValue::None(); // A listener took it out of the world.
+    }
+  }
   refr.ForceSubscriptionsUpdate();
 
   if (abInitiallyDisabled) {
     refr.Disable();
   }
   return VarValue(std::make_shared<MpFormGameObject>(&refr));
+}
+
+VarValue PapyrusObjectReference::PlaceActorAtMe(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("PlaceActorAtMe requires at least one argument");
+  }
+  // The level (arguments[1]) says how hard an NPC a leveled base may draw
+  // for its zone. The server draws a base's NPC one way for every actor
+  // (MpActor::EnsureTemplateChainEvaluated), so neither is read.
+  constexpr uint32_t kPersonBase = 0x7;
+  const auto base = GetRecordPtr(arguments[0]);
+  const uint32_t baseId = base.rec ? base.ToGlobalId(base.rec->GetId()) : 0;
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  const auto selfActor = selfRefr ? selfRefr->AsActor() : nullptr;
+  const bool isNpc = base.rec && base.rec->GetType() == "NPC_";
+  // The base everybody shares says who to copy only when it is placed at
+  // them, as Odin's Simulacrum does (Thornswood #9920).
+  if (!isNpc ||
+      (baseId <= kPersonBase &&
+       !(selfActor && selfActor->IsCreatedAsPlayer()))) {
+    spdlog::warn("PapyrusObjectReference::PlaceActorAtMe - placed nothing at "
+                 "{:#x}: {:#x} is {}",
+                 selfRefr ? selfRefr->GetFormId() : 0, baseId,
+                 isNpc ? "a person's base, and nobody is there to copy"
+                       : "no NPC");
+    return VarValue::None();
+  }
+  return PlaceAtMe(
+    self, { arguments[0], VarValue(1), VarValue(false), VarValue(false) });
+}
+
+VarValue PapyrusObjectReference::GetAngleX(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().x : 0.f);
+}
+
+VarValue PapyrusObjectReference::GetAngleY(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().y : 0.f);
+}
+
+VarValue PapyrusObjectReference::GetAngleZ(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetAngle().z : 0.f);
 }
 
 VarValue PapyrusObjectReference::SetAngle(
@@ -472,20 +654,13 @@ VarValue PapyrusObjectReference::Enable(VarValue self,
                                         const std::vector<VarValue>& arguments)
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (FollowsEnableParent("Enable", selfRefr)) {
+    return VarValue::None();
+  }
   if (selfRefr) {
     selfRefr->Enable();
   }
-
-  if (selfRefr && selfRefr->IsEspmForm() && !selfRefr->AsActor()) {
-    auto funcName = "Enable";
-    auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(
-      arguments, selfRefr->GetParent());
-    for (auto listener : selfRefr->GetActorListeners()) {
-      SpSnippet(GetName(), funcName, serializedArgs, selfRefr->GetFormId())
-        .Execute(listener, SpSnippetMode::kNoReturnResult);
-    }
-  }
-
+  SwitchForPeople(GetName(), "Enable", selfRefr, arguments);
   return VarValue::None();
 }
 
@@ -493,20 +668,13 @@ VarValue PapyrusObjectReference::Disable(
   VarValue self, const std::vector<VarValue>& arguments)
 {
   auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (FollowsEnableParent("Disable", selfRefr)) {
+    return VarValue::None();
+  }
   if (selfRefr) {
     selfRefr->Disable();
   }
-
-  if (selfRefr && selfRefr->IsEspmForm() && !selfRefr->AsActor()) {
-    auto funcName = "Disable";
-    auto serializedArgs = SpSnippetFunctionGen::SerializeArguments(
-      arguments, selfRefr->GetParent());
-    for (auto listener : selfRefr->GetActorListeners()) {
-      SpSnippet(GetName(), funcName, serializedArgs, selfRefr->GetFormId())
-        .Execute(listener, SpSnippetMode::kNoReturnResult);
-    }
-  }
-
+  SwitchForPeople(GetName(), "Disable", selfRefr, arguments);
   return VarValue::None();
 }
 
@@ -797,20 +965,59 @@ VarValue PapyrusObjectReference::Is3DLoaded(VarValue,
 }
 
 namespace LinkedRefUtils {
-static VarValue GetLinkedRef(VarValue self)
+// The reference this one links to under the keyword (none: the link with no
+// keyword). A linked reference the server cannot hold is no object to the
+// script, as GetLinkedRef gives for one that is not there, instead of an
+// exception that stops the script half way (Thornswood #8582). One placed
+// initially disabled, or a marker or a wall, is held now: a script asked for
+// it, so the server makes it (Thornswood #8917).
+static MpObjectReference* Find(MpObjectReference& refr,
+                               const VarValue& keyword)
 {
-  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
-    auto lookupRes = selfRefr->GetParent()->GetEspm().GetBrowser().LookupById(
-      selfRefr->GetFormId());
-    auto data =
-      espm::GetData<espm::REFR>(selfRefr->GetFormId(), selfRefr->GetParent());
-    if (data.linkedRefId) {
-      auto& linkedRef = selfRefr->GetParent()->GetFormAt<MpObjectReference>(
-        lookupRes.ToGlobalId(data.linkedRefId));
-      return VarValue(std::make_shared<MpFormGameObject>(&linkedRef));
+  auto worldState = refr.GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return nullptr;
+  }
+  uint32_t keywordId = 0;
+  if (keyword != VarValue::None()) {
+    const auto& keywordRec = GetRecordPtr(keyword);
+    if (!keywordRec.rec) {
+      return nullptr;
+    }
+    keywordId = keywordRec.ToGlobalId(keywordRec.rec->GetId());
+  }
+  const auto record =
+    worldState->GetEspm().GetBrowser().LookupById(refr.GetFormId());
+  // An actor's placed record is an ACHR, and links the same way: a dungeon's
+  // enemy names the counter its death adds to in its links (Thornswood #9953).
+  const bool isPlaced = record.rec &&
+    (record.rec->GetType() == espm::REFR::kType ||
+     record.rec->GetType() == espm::ACHR::kType);
+  if (!isPlaced) {
+    return nullptr;
+  }
+  const auto placed = reinterpret_cast<const espm::REFR*>(record.rec);
+  for (const auto& [linkKeyword, linkedRef] :
+       placed->GetData(worldState->GetEspmCache()).linkedRefs) {
+    const uint32_t globalKeyword =
+      linkKeyword ? record.ToGlobalId(linkKeyword) : 0;
+    if (globalKeyword == keywordId && linkedRef) {
+      const auto form =
+        worldState->LookupFormForScript(record.ToGlobalId(linkedRef));
+      return form ? form->AsObjectReference() : nullptr;
     }
   }
+  return nullptr;
+}
 
+static VarValue GetLinkedRef(VarValue self,
+                             const VarValue& keyword = VarValue::None())
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    if (auto linkedRef = Find(*selfRefr, keyword)) {
+      return VarValue(std::make_shared<MpFormGameObject>(linkedRef));
+    }
+  }
   return VarValue::None();
 }
 }
@@ -818,14 +1025,9 @@ static VarValue GetLinkedRef(VarValue self)
 VarValue PapyrusObjectReference::GetLinkedRef(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  // TODO: implement keyword argument
   // https://ck.uesp.net/wiki/GetLinkedRef_-_ObjectReference
-  if (arguments.size() > 0 && arguments[0] != VarValue::None()) {
-    spdlog::warn(
-      "GetLinkedRef doesn't support Keyword argument at this moment");
-  }
-
-  return LinkedRefUtils::GetLinkedRef(self);
+  return LinkedRefUtils::GetLinkedRef(
+    self, arguments.empty() ? VarValue::None() : arguments[0]);
 }
 
 VarValue PapyrusObjectReference::GetNthLinkedRef(
@@ -882,12 +1084,176 @@ VarValue PapyrusObjectReference::GetOpenState(VarValue self,
   return VarValue(0);
 }
 
+// THORNSWOOD (Thornswood #9062). Lock(abLock = true, abAsOwner = false):
+// shuts or opens the reference's lock for everybody. abAsOwner is the
+// game's way to keep the owner's crime out of it; the server has no lock
+// crime, so it changes nothing here.
+VarValue PapyrusObjectReference::Lock(VarValue self,
+                                      const std::vector<VarValue>& arguments)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    const bool lock =
+      arguments.empty() ? true : static_cast<bool>(arguments[0].CastToBool());
+    selfRefr->SetLocked(lock);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::IsLocked(VarValue self,
+                                          const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->IsLocked());
+  }
+  return VarValue(false);
+}
+
+VarValue PapyrusObjectReference::GetLockLevel(VarValue self,
+                                              const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(static_cast<int32_t>(selfRefr->GetLockLevel()));
+  }
+  return VarValue(0);
+}
+
+VarValue PapyrusObjectReference::SetLockLevel(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    spdlog::error("SetLockLevel: not enough arguments");
+    return VarValue::None();
+  }
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    selfRefr->SetLockLevel(
+      static_cast<int32_t>(static_cast<int>(arguments[0])));
+  }
+  return VarValue::None();
+}
+
+// THORNSWOOD (Thornswood #9022). A pressure plate's script counts what
+// stands on it (dunSerpentsBluffPressurePlate, once a second).
+VarValue PapyrusObjectReference::GetTriggerObjectCount(
+  VarValue self, const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    return VarValue(selfRefr->GetTriggerObjectCount());
+  }
+  return VarValue(0);
+}
+
+namespace {
+// The encounter zone a placed reference is in: its own, its cell's or its
+// worldspace's. 0 for none.
+uint32_t EncounterZoneOf(MpObjectReference& refr)
+{
+  auto worldState = refr.GetParent();
+  auto& browser = worldState->GetEspm().GetBrowser();
+  auto& cache = worldState->GetEspmCache();
+  const auto placed = browser.LookupById(refr.GetFormId());
+  if (const auto record = espm::Convert<espm::REFR>(placed.rec)) {
+    if (const auto zone = record->GetData(cache).encounterZoneId) {
+      return placed.ToGlobalId(zone);
+    }
+    const auto cellGroup = espm::GetCellGroup(browser, placed.rec);
+    uint32_t cellId = 0;
+    if (cellGroup && cellGroup->GetParentCELL(cellId)) {
+      const auto cell = browser.LookupById(placed.ToGlobalId(cellId));
+      if (const auto cellRecord = espm::Convert<espm::CELL>(cell.rec)) {
+        if (const auto zone = cellRecord->GetData(cache).encounterZoneId) {
+          return cell.ToGlobalId(zone);
+        }
+      }
+    }
+  }
+  const auto place =
+    browser.LookupById(refr.GetCellOrWorld().ToFormId(worldState->espmFiles));
+  uint32_t zone = 0;
+  if (const auto cell = espm::Convert<espm::CELL>(place.rec)) {
+    zone = cell->GetData(cache).encounterZoneId;
+  } else if (const auto world = espm::Convert<espm::WRLD>(place.rec)) {
+    zone = world->GetData(cache).encounterZoneId;
+  }
+  return zone ? place.ToGlobalId(zone) : 0;
+}
+}
+
+// THORNSWOOD (Thornswood #8493). CalculateEncounterLevel(aiDifficulty = 4):
+// the level a trap here is of. The game takes the person's level, holds it
+// to the encounter zone's lowest and highest, and multiplies it by the
+// difficulty's setting (0 easy, 1 medium, 2 hard, 3 very hard, 4 none). A
+// person stays at level 1 here (PerkEntryPoints.cpp, GetLevel).
+VarValue PapyrusObjectReference::CalculateEncounterLevel(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  constexpr int kPersonLevel = 1;
+  int level = kPersonLevel;
+  const auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || !selfRefr->GetParent()->HasEspm()) {
+    return VarValue(level);
+  }
+  const auto worldState = selfRefr->GetParent();
+  const auto zone =
+    espm::Convert<espm::ECZN>(worldState->GetEspm()
+                                .GetBrowser()
+                                .LookupById(EncounterZoneOf(*selfRefr))
+                                .rec);
+  if (zone) {
+    const auto data = zone->GetData(worldState->GetEspmCache());
+    level = std::max<int>(level, data.minLevel);
+    if (data.maxLevel > 0) {
+      level = std::min<int>(level, data.maxLevel);
+    }
+  }
+
+  constexpr std::array<std::pair<const char*, float>, 4> kMultipliers = {
+    { { "fLeveledActorMultEasy", 0.33f },
+      { "fLeveledActorMultMedium", 0.67f },
+      { "fLeveledActorMultHard", 1.f },
+      { "fLeveledActorMultVeryHard", 1.25f } }
+  };
+  const int difficulty =
+    arguments.empty() ? 4 : static_cast<int>(arguments[0]);
+  float multiplier = 1.f;
+  if (difficulty >= 0 && difficulty < static_cast<int>(kMultipliers.size())) {
+    const auto& [name, gameDefault] = kMultipliers[difficulty];
+    multiplier = worldState->GetGameSetting(name, gameDefault);
+  }
+  return VarValue(std::max(1, static_cast<int>(level * multiplier)));
+}
+
+// THORNSWOOD (Thornswood #8991). A trap's TrapHitBase answers
+// OnTrapHitStart with akTarget.ProcessTrapHit(self, damage, pushback, ...),
+// and that is the only way a trap hurts anybody. The server had no such
+// function, so the call did nothing. The target loses afDamage health, asked
+// of the gamemode first as every other loss of health is
+// (MpActor::DamageActorValue, NetSetPercentages). The push and the stagger
+// are the game's physics on the person's own screen and are not done here.
+VarValue PapyrusObjectReference::ProcessTrapHit(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error(
+      "Papyrus ObjectReference.ProcessTrapHit: wrong argument count");
+  }
+  auto target = GetFormPtr<MpActor>(self);
+  if (!target || target->IsDead()) {
+    return VarValue::None();
+  }
+  const double damage = static_cast<double>(arguments[1]);
+  if (damage > 0) {
+    target->DamageActorValue(espm::ActorValue::Health,
+                             static_cast<float>(damage));
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusObjectReference::GetAllItemsCount(
   VarValue self, const std::vector<VarValue>& arguments)
 {
   if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
-    int total = static_cast<int>(selfRefr->GetInventory().GetTotalItemCount());
-    return VarValue(total);
+    return VarValue(
+      ScriptCount(selfRefr->GetInventory().GetTotalItemCount()));
   }
   return VarValue(0);
 }
@@ -959,11 +1325,39 @@ VarValue PapyrusObjectReference::GetTotalItemWeight(
   return VarValue(selfRefr->GetTotalItemWeight());
 }
 
+VarValue PapyrusObjectReference::GetCurrentScene(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  // The server plays no scenes, so nothing is ever in one.
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::Say(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 3) {
+    throw std::runtime_error("Say requires 3 arguments");
+  }
+  if (const auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    for (auto listener : selfRefr->GetActorListeners()) {
+      SpSnippet(GetName(), "Say",
+                SpSnippetFunctionGen::SerializeArguments(
+                  arguments, selfRefr->GetParent(), listener),
+                selfRefr->GetFormId())
+        .Execute(listener, SpSnippetMode::kNoReturnResult);
+    }
+  }
+  return VarValue::None();
+}
+
 void PapyrusObjectReference::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
+  compatibilityPolicy = policy;
+
   AddMethod(vm, "IsHarvested", &PapyrusObjectReference::IsHarvested);
   AddMethod(vm, "IsDisabled", &PapyrusObjectReference::IsDisabled);
+  AddMethod(vm, "IsEnabled", &PapyrusObjectReference::IsEnabled);
   AddMethod(vm, "IsDeleted", &PapyrusObjectReference::IsDeleted);
   AddMethod(vm, "GetScale", &PapyrusObjectReference::GetScale);
   AddMethod(vm, "SetScale", &PapyrusObjectReference::SetScale);
@@ -976,6 +1370,10 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetAnimationVariableBool",
             &PapyrusObjectReference::GetAnimationVariableBool);
   AddMethod(vm, "PlaceAtMe", &PapyrusObjectReference::PlaceAtMe);
+  AddMethod(vm, "PlaceActorAtMe", &PapyrusObjectReference::PlaceActorAtMe);
+  AddMethod(vm, "GetAngleX", &PapyrusObjectReference::GetAngleX);
+  AddMethod(vm, "GetAngleY", &PapyrusObjectReference::GetAngleY);
+  AddMethod(vm, "GetAngleZ", &PapyrusObjectReference::GetAngleZ);
   AddMethod(vm, "SetAngle", &PapyrusObjectReference::SetAngle);
   AddMethod(vm, "Enable", &PapyrusObjectReference::Enable);
   AddMethod(vm, "Disable", &PapyrusObjectReference::Disable);
@@ -1001,10 +1399,186 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetNthLinkedRef", &PapyrusObjectReference::GetNthLinkedRef);
   AddMethod(vm, "GetParentCell", &PapyrusObjectReference::GetParentCell);
   AddMethod(vm, "GetOpenState", &PapyrusObjectReference::GetOpenState);
+  AddMethod(vm, "Lock", &PapyrusObjectReference::Lock);
+  AddMethod(vm, "IsLocked", &PapyrusObjectReference::IsLocked);
+  AddMethod(vm, "GetLockLevel", &PapyrusObjectReference::GetLockLevel);
+  AddMethod(vm, "SetLockLevel", &PapyrusObjectReference::SetLockLevel);
+  AddMethod(vm, "ProcessTrapHit", &PapyrusObjectReference::ProcessTrapHit);
+  AddMethod(vm, "CalculateEncounterLevel",
+            &PapyrusObjectReference::CalculateEncounterLevel);
+  AddMethod(vm, "GetTriggerObjectCount",
+            &PapyrusObjectReference::GetTriggerObjectCount);
   AddMethod(vm, "GetAllItemsCount", &PapyrusObjectReference::GetAllItemsCount);
   AddMethod(vm, "IsContainerEmpty", &PapyrusObjectReference::IsContainerEmpty);
   AddMethod(vm, "SetDisplayName", &PapyrusObjectReference::SetDisplayName);
   AddMethod(vm, "GetDistance", &PapyrusObjectReference::GetDistance);
+  AddMethod(vm, "GetCurrentScene", &PapyrusObjectReference::GetCurrentScene);
+  AddMethod(vm, "Say", &PapyrusObjectReference::Say);
   AddMethod(vm, "GetTotalItemWeight",
             &PapyrusObjectReference::GetTotalItemWeight);
+  AddMethod(vm, "DamageObject", &PapyrusObjectReference::DamageObject);
+  AddMethod(vm, "ClearDestruction", &PapyrusObjectReference::ClearDestruction);
+  AddMethod(vm, "GetCurrentDestructionStage",
+            &PapyrusObjectReference::GetCurrentDestructionStage);
+  AddMethod(vm, "SetActorCause", &PapyrusObjectReference::SetActorCause);
+  AddMethod(vm, "GetActorCause", &PapyrusObjectReference::GetActorCause);
+  AddMethod(vm, "EnableLinkChain", &PapyrusObjectReference::EnableLinkChain);
+  AddMethod(vm, "DisableLinkChain",
+            &PapyrusObjectReference::DisableLinkChain);
+  AddMethod(vm, "Reset", &PapyrusObjectReference::Reset);
+}
+
+VarValue PapyrusObjectReference::DamageObject(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (selfRefr && arguments.size() >= 1) {
+    selfRefr->DamageObject(
+      static_cast<float>(static_cast<double>(arguments[0].CastToFloat())),
+      Destruction::DamageKind::Script);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::ClearDestruction(
+  VarValue self, const std::vector<VarValue>&)
+{
+  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+    selfRefr->ClearDestruction();
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::GetCurrentDestructionStage(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  return VarValue(selfRefr ? selfRefr->GetDestructionStage() : 0);
+}
+
+VarValue PapyrusObjectReference::SetActorCause(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (selfRefr && arguments.size() >= 1) {
+    auto actor = GetFormPtr<MpActor>(arguments[0]);
+    selfRefr->SetActorCause(actor ? actor->GetFormId() : 0);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::GetActorCause(
+  VarValue self, const std::vector<VarValue>&)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || !selfRefr->GetActorCause()) {
+    return VarValue::None();
+  }
+  auto worldState = selfRefr->GetParent();
+  const auto form = worldState
+    ? worldState->LookupFormById(selfRefr->GetActorCause())
+    : std::shared_ptr<MpForm>();
+  auto actor = form ? form->AsActor() : nullptr;
+  return actor ? VarValue(std::make_shared<MpFormGameObject>(actor))
+               : VarValue::None();
+}
+
+namespace LinkChainUtils {
+// Every reference after this one in its chain of links under the keyword
+// (none: the links with no keyword), as the game's EnableLinkChain and
+// DisableLinkChain walk it. A link to a reference the server does not hold
+// ends the chain, and so does one back to a reference already walked.
+static std::vector<MpObjectReference*> Chain(MpObjectReference& start,
+                                             const VarValue& keyword)
+{
+  std::vector<MpObjectReference*> res;
+  std::set<uint32_t> walked = { start.GetFormId() };
+  for (auto cursor = LinkedRefUtils::Find(start, keyword);
+       cursor && walked.insert(cursor->GetFormId()).second;
+       cursor = LinkedRefUtils::Find(*cursor, keyword)) {
+    res.push_back(cursor);
+  }
+  return res;
+}
+}
+
+VarValue PapyrusObjectReference::EnableLinkChain(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr) {
+    return VarValue::None();
+  }
+  const VarValue keyword =
+    arguments.empty() ? VarValue::None() : arguments[0];
+  for (MpObjectReference* linked : LinkChainUtils::Chain(*selfRefr, keyword)) {
+    Enable(linked->ToVarValue(), { VarValue(false) });
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::DisableLinkChain(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr) {
+    return VarValue::None();
+  }
+  const VarValue keyword =
+    arguments.empty() ? VarValue::None() : arguments[0];
+  const VarValue fadeOut =
+    arguments.size() >= 2 ? arguments[1] : VarValue(false);
+  for (MpObjectReference* linked : LinkChainUtils::Chain(*selfRefr, keyword)) {
+    Disable(linked->ToVarValue(), { fadeOut });
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusObjectReference::Reset(VarValue self,
+                                       const std::vector<VarValue>& arguments)
+{
+  auto selfRefr = GetFormPtr<MpObjectReference>(self);
+  if (!selfRefr || selfRefr->AsActor()) {
+    if (selfRefr) {
+      spdlog::warn("Reset {:x} - resetting an actor is not done on the "
+                   "server",
+                   selfRefr->GetFormId());
+    }
+    return VarValue::None();
+  }
+  // Back where its record placed it, or at the target given.
+  const auto* target = arguments.empty()
+    ? nullptr
+    : GetFormPtr<MpObjectReference>(arguments[0]);
+  NiPoint3 pos;
+  NiPoint3 rot;
+  if (target) {
+    pos = target->GetPos();
+    rot = target->GetAngle();
+  } else {
+    auto worldState = selfRefr->GetParent();
+    if (!worldState || !worldState->HasEspm()) {
+      return VarValue::None();
+    }
+    const auto record =
+      worldState->GetEspm().GetBrowser().LookupById(selfRefr->GetFormId());
+    const auto refr = espm::Convert<espm::REFR>(record.rec);
+    const auto data =
+      refr ? refr->GetData(worldState->GetEspmCache()) : espm::REFR::Data();
+    if (!data.loc) {
+      return VarValue::None();
+    }
+    constexpr float kRadiansToDegrees = 180.f / 3.14159265358979f;
+    pos = { data.loc->pos[0], data.loc->pos[1], data.loc->pos[2] };
+    rot = { data.loc->rotRadians[0] * kRadiansToDegrees,
+            data.loc->rotRadians[1] * kRadiansToDegrees,
+            data.loc->rotRadians[2] * kRadiansToDegrees };
+  }
+  if (target) {
+    selfRefr->SetCellOrWorld(target->GetCellOrWorld());
+  }
+  selfRefr->SetAngle(rot);
+  selfRefr->SetPos(pos);
+  selfRefr->SendPlacedTransform();
+  return VarValue::None();
 }

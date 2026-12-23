@@ -103,11 +103,16 @@ const uint8_t* ReadPropertyValue(const uint8_t* p, Property* prop,
   const auto t = prop->type;
   switch (t) {
     case Property::Type::Object:
-      if (objFormat == 1)
+      // The object union: format 1 is the form id, the alias, then two
+      // unused bytes; format 2 is two unused bytes, the alias, then the form
+      // id.
+      if (objFormat == 1) {
         prop->value.formId = *reinterpret_cast<const uint32_t*>(p);
-      else if (objFormat == 2)
+        prop->value.aliasId = *reinterpret_cast<const int16_t*>(p + 4);
+      } else if (objFormat == 2) {
+        prop->value.aliasId = *reinterpret_cast<const int16_t*>(p + 2);
         prop->value.formId = *reinterpret_cast<const uint32_t*>(p + 4);
-      else
+      } else
         throw std::runtime_error("Unknown objFormat (" +
                                  std::to_string(objFormat) + ")");
       return p + 8;
@@ -151,8 +156,8 @@ const uint8_t* ReadPropertyValue(const uint8_t* p, Property* prop,
   }
 }
 
-void FillScriptArray(const uint8_t* p, std::vector<Script>& out,
-                     uint16_t objFormat)
+const uint8_t* FillScriptArray(const uint8_t* p, std::vector<Script>& out,
+                               uint16_t objFormat)
 {
   for (size_t i = 0; i < out.size(); ++i) {
     const uint16_t length = *reinterpret_cast<const uint16_t*>(p);
@@ -178,6 +183,7 @@ void FillScriptArray(const uint8_t* p, std::vector<Script>& out,
       out[i].properties.insert(prop);
     }
   }
+  return p;
 }
 
 uint64_t MakeUInt64(uint32_t high, uint32_t low)

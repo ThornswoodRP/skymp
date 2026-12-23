@@ -28,18 +28,28 @@ struct Property
     Removed = 3
   };
 
-  union Value
+  struct Value
   {
-    uint32_t formId;
-    int32_t integer;
-    int8_t boolean;
-    float floatingPoint;
-
     struct Str
     {
       const char* data;
       size_t length;
-    } str = { 0, 0 };
+    };
+
+    union
+    {
+      uint32_t formId;
+      int32_t integer;
+      int8_t boolean;
+      float floatingPoint;
+      Str str = { 0, 0 };
+    };
+
+    // THORNSWOOD (Thornswood #8191). For an Object value, the alias of the
+    // quest formId names, or -1 when the value is the form itself. A
+    // ReferenceAlias or LocationAlias property is written this way in a VMAD,
+    // and reading only the form id made every such property the quest.
+    int16_t aliasId = -1;
   };
 
   static Property Object(std::string propertyName, uint32_t formId);
@@ -50,7 +60,7 @@ struct Property
   auto ToTuple() const
   {
     return std::make_tuple(name, type, value.str.data, value.str.length,
-                           status);
+                           value.aliasId, status);
   }
 
   bool operator==(const Property& rhs) const;

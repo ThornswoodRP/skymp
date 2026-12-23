@@ -1,4 +1,5 @@
 #pragma once
+#include "CTDA.h"
 #include "RecordHeader.h"
 
 #pragma pack(push, 1)
@@ -89,6 +90,8 @@ public:
   {
     uint32_t effectFormId = 0;
     const EFIT* effectItem = nullptr;
+    std::vector<ConditionRecord> conditions;
+    bool validConditions = true;
   };
 
   struct Data
@@ -98,6 +101,12 @@ public:
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;
+
+  // THORNSWOOD PATCH (Thornswood #9889). The effects with their conditions
+  // of any record that lists them as a spell does (an ENCH a staff casts).
+  static std::vector<Effect> ReadEffects(
+    const RecordHeader& record,
+    CompressedFieldsCache& compressedFieldsCache) noexcept;
 };
 
 static_assert(sizeof(SPEL) == sizeof(RecordHeader));

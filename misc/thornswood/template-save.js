@@ -143,13 +143,16 @@ function without(save, drop) {
 // The save with the given change forms dropped and others given new bytes
 // (a Map of form to the whole change form, header included), its body zlib
 // compressed.
-function rewrite(save, drop, replace) {
+function rewrite(save, drop, replace, questData) {
   const flat = save.flat;
   const gone = new Set(drop);
   const parts = [];
   let cut = 0;
   const formsAt = flat.readUInt32LE(save.tableAt + 16);
-  parts.push(flat.subarray(save.shotEnd, formsAt));
+  parts.push(flat.subarray(save.shotEnd, questData ? questData.at : formsAt));
+  if (questData) {
+    parts.push(questData.bytes, flat.subarray(questData.end, formsAt));
+  }
   for (const f of save.forms) {
     if (gone.has(f)) { cut += f.end - f.at; continue; }
     if (replace.has(f)) {
@@ -167,9 +170,11 @@ function rewrite(save, drop, replace) {
   const t = save.tableAt - save.shotEnd;
   const fix = (i, d) => body.writeUInt32LE(body.readUInt32LE(t + 4 * i) - d, t + 4 * i);
   const g3 = body.readUInt32LE(t + 20);
-  fix(0, cut); // form id array
-  fix(1, cut); // unknown table 3
-  fix(5, cut); // global data table 3
+  const questCut = questData ? questData.end - questData.at - questData.bytes.length : 0;
+  fix(0, cut + questCut); // form id array
+  fix(1, cut + questCut); // unknown table 3
+  fix(4, questCut); // change forms
+  fix(5, cut + questCut); // global data table 3
   if (g3 < formsAt) throw new Error('global data table 3 comes before the change forms');
   body.writeUInt32LE(body.readUInt32LE(t + 36) - gone.size, t + 36); // change form count
   const head = Buffer.from(flat.subarray(0, save.shotEnd));
@@ -339,8 +344,116 @@ function handProblems(save) {
   return out;
 }
 
+// THE RECORDS THORNSWOOD'S PLUGINS CHANGE (Thornswood #7515, #8365).
+//
+// The template is a new game of the base game, made with the five masters
+// alone (6 Dec 2026, above), and that game saved the state of thousands of
+// the masters' records: actors its AI moved, leveled actors it drew, packs it
+// filled, flags its start-up scripts set, quests it started, cells it saw.
+// Skyrim applies each such change form over the plugins, so for the parts it
+// names the base game's state wins over Thornswood-Last.esp and
+// Thornswood-Content.esp. Measured on 7 Dec 2026 against the content build of
+// recipe 78aec2f2:
+//   - 1118 REFR and ACHR change forms carried state over a reference the
+//     plugins change. 14 carried the form flags of an actor
+//     Thornswood-Last.esp turns off (initially disabled), so the save turned it
+//     back on and every client drew it until the client's world cleaner took
+//     it away (the flash Build-LastPlugin.py was written to end); the others a
+//     position, a cell, a drawn leveled actor, a pack, an encounter zone or a
+//     package for an actor it turns off, and three where physics left a
+//     reference it turns off (#7515).
+//   - 379 of the 431 quest change forms were quests Thornswood-Last.esp stops
+//     (Start Game Enabled cleared, a condition that is never true put first),
+//     saved running and Start Game Enabled (quest flags 0x0011): the gate
+//     guard's stop talk DialogueWhiterunGuardGateStop, DialogueGeneric,
+//     DialogueCrimeGuards and 376 more ran in every game (#8365).
+//   - all 110 cell change forms (CHANGE_CELL_FLAGS) were cells the plugins
+//     override (#8365).
+//
+// misc/thornswood/plugin-records.js keeps the list of those records
+// (thornswood-plugin-records.txt.gz), and Thornswood's checks hold the pinned
+// template to each content build the same way (#8366). A change form of a
+// record in it goes whole, and the record loads as the plugins leave it,
+// with two kinds left: a REFR or ACHR form that only marks its reference
+// promoted (persistent, CHANGE_REFR_PROMOTED) or carries extra data no plugin
+// can hold (CHANGE_REFR_EXTRA_GAME_ONLY) says nothing a plugin says; and the
+// player's reference (0x14) and base (0x7) are LoadGame's to write.
+const CHANGE_REFR_PROMOTED = 0x02000000;
+const CHANGE_REFR_EXTRA_GAME_ONLY = 0x80000000;
+const SAYS_NOTHING_A_PLUGIN_SAYS = (CHANGE_REFR_PROMOTED | CHANGE_REFR_EXTRA_GAME_ONLY) >>> 0;
+const PLAYER_BASE = 0x7;
+
+function refKey(save, f) {
+  if (f.formId === null) return null;
+  const top = f.formId >>> 24;
+  if (top >= save.plugins.length) return null;
+  return (f.formId & 0xffffff).toString(16) + ':' + save.plugins[top].toLowerCase();
+}
+
+// The change forms whose saved state the game would apply over a record in
+// records (a Set of "hex:plugin", plugin in lower case).
+function overrides(save, records) {
+  return save.forms.filter((f) => {
+    if (f.formId === PLAYER_REF || f.formId === PLAYER_BASE) return false;
+    if ((f.type === TYPE_REFR || f.type === TYPE_ACHR) && ((f.flags & ~SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) === 0) return false;
+    return records.has(refKey(save, f));
+  });
+}
+
+// In the starting save's Quest Static Data, stopped quests must not carry
+// saved running references. Loading that state can invoke their shutdown
+// stages, which include the Bards College's vanilla skill rewards (#8773).
+function stoppedQuestData(save, stopped) {
+  const { flat, tableAt } = save;
+  const tableEnd = flat.readUInt32LE(tableAt + 16);
+  let at = flat.readUInt32LE(tableAt + 12);
+  while (at + 8 <= tableEnd) {
+    const end = at + 8 + flat.readUInt32LE(at + 4);
+    if (end > tableEnd) throw new Error('invalid global data block in table 2');
+    if (flat.readUInt32LE(at) !== 107) { at = end; continue; }
+    const payload = flat.subarray(at + 8, end);
+    // The starting template has no quest-run items in the first two
+    // lists. Refuse a different layout instead of guessing at its offsets.
+    if (payload.readUInt32LE(0) || payload.readUInt32LE(4)) {
+      throw new Error('unexpected quest-run items in the starting template');
+    }
+    let pos = 8;
+    const result = [payload.subarray(0, pos)];
+    let removed = 0;
+    let retained = 0;
+    for (let i = 2; i <= 4; i++) {
+      const count = payload.readUInt32LE(pos);
+      pos += 4;
+      if (count > Math.floor((payload.length - pos) / 3)) {
+        throw new Error('quest reference list extends beyond its block');
+      }
+      const refs = [];
+      for (let j = 0; j < count; j++, pos += 3) {
+        const ref = payload.readUIntBE(pos, 3);
+        const index = ref & 0x3fffff;
+        const kind = ref >>> 22;
+        let formId = null;
+        if (kind === 0) formId = save.formIds[index - 1] ?? null;
+        else if (kind === 1) formId = index;
+        if (stopped.has(refKey(save, { formId }))) removed++;
+        else refs.push(payload.subarray(pos, pos + 3));
+      }
+      const size = Buffer.alloc(4);
+      size.writeUInt32LE(refs.length);
+      retained += refs.length;
+      result.push(size, ...refs);
+    }
+    result.push(payload.subarray(pos));
+    const body = Buffer.concat(result);
+    const header = Buffer.from(flat.subarray(at, at + 8));
+    header.writeUInt32LE(body.length, 4);
+    return { at, end, bytes: Buffer.concat([header, body]), removed, retained };
+  }
+  throw new Error('missing quest static data in the starting template');
+}
+
 module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, PLAYER_REF, read, locks, name, without, rewrite,
-  hands, bareHands, handProblems };
+  hands, bareHands, handProblems, overrides, refKey, stoppedQuestData, SAYS_NOTHING_A_PLUGIN_SAYS, PLAYER_BASE };
 
 if (require.main === module) {
   const buf = fs.readFileSync(TEMPLATE);
@@ -350,18 +463,29 @@ if (require.main === module) {
     (found.length ? ': ' + found.map((f) => name(save, f)).join(', ') : ''));
   const held = handProblems(save);
   console.log(held.length ? 'the player is not bare: ' + held.join('; ') : 'the player\'s pack is empty, both graphs say nothing is in the right hand, and no hand slot is named');
-  const bad = found.length > 0 || held.length > 0;
+  const list = require('./plugin-records.js').readList();
+  const over = overrides(save, list.records);
+  const quests = stoppedQuestData(save, list.records);
+  console.log(quests.removed + ' saved quest references carry state over a record Thornswood changes');
+  console.log(over.length + ' change form(s) carry state over a record Thornswood\'s plugins change' +
+    (over.length ? ': ' + over.slice(0, 20).map((f) => name(save, f) + ' (0x' + (f.flags >>> 0).toString(16) + ')').join(', ') +
+      (over.length > 20 ? ' and ' + (over.length - 20) + ' more' : '') : ''));
+  const drop = [...new Set([...found, ...over])];
+  const bad = drop.length > 0 || held.length > 0 || quests.removed > 0;
   if (process.argv.includes('--write')) {
     if (!bad) { console.log('nothing to write'); process.exit(0); }
     const replace = new Map();
     if (held.length) { const b = bareHands(save); replace.set(b.form, b.bytes); }
-    const out = rewrite(save, found, replace);
+    const out = rewrite(save, drop, replace, quests);
     const again = read(out);
-    if (locks(again).length || handProblems(again).length || again.forms.length !== save.forms.length - found.length) {
+    if (locks(again).length || handProblems(again).length || overrides(again, list.records).length ||
+        stoppedQuestData(again, list.records).removed ||
+        again.forms.length !== save.forms.length - drop.length) {
       throw new Error('the rewritten save does not read back as the template without them');
     }
     fs.writeFileSync(TEMPLATE, out);
-    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, the player\'s pack and graphs bare)');
+    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, nothing over a record ' +
+      'Thornswood\'s plugins change, the player\'s pack and graphs bare)');
     process.exit(0);
   }
   process.exit(bad ? 1 : 0);

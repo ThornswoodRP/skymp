@@ -1,7 +1,7 @@
 // TODO: refactor this out
 import { localIdToRemoteId } from "../../view/worldViewMisc";
 
-import { FormType, HitEvent, storage } from "skyrimPlatform";
+import { FormType, HitEvent, storage, WeaponType } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { MsgType } from "../../messages";
 import { Hit } from "../messages/hitMessage";
@@ -10,11 +10,34 @@ export class HitService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         controller.on('hit', (e) => this.onHit(e));
+
+        // THORNSWOOD PATCH (Thornswood #9063). The attack each actor last
+        // started, by the event its game played: the race's attack data
+        // names its attacks by these events (RACE ATKE), and the server takes
+        // the blow's damage multiplier and hand from the one the hit names.
+        // The hit event says only whether a blow was a power attack or a
+        // bash, and the animation messages are sent unreliably and only the
+        // latest of each tick, so the hit carries its attack itself.
+        const lastAttackEvents = this.lastAttackEvents;
+        for (const pattern of ["attack*", "Attack*", "bash*"]) {
+            this.sp.hooks.sendAnimationEvent.add({
+                enter: () => { },
+                leave: (ctx) => {
+                    if (!ctx.animationSucceeded) {
+                        return;
+                    }
+                    const event = ctx.animEventName.toLowerCase();
+                    if (event.startsWith("attackstart") || event.startsWith("attackpowerstart") ||
+                        event.startsWith("bashstart") || event.startsWith("bashpowerstart")) {
+                        lastAttackEvents.set(ctx.selfId, ctx.animEventName);
+                    }
+                },
+            }, 0, 0xffffffff, pattern);
+        }
     }
 
     private onHit(e: HitEvent) {
         // TODO: add more logging in case of 'return'
-        // TODO: allow non-weapon sources
         const aggressor = e.aggressor.getFormID();
         if (aggressor < 0xff000000 && aggressor !== 0x14) return; // all skymp npcs are FF+
 
@@ -44,28 +67,62 @@ export class HitService extends ClientListener {
         const isWeapon = this.sp.Weapon.from(e.source);
         const isSpell = !isWeapon && this.sp.Spell.from(e.source);
         const isScroll = !isWeapon && !isSpell && this.sp.Scroll.from(e.source);
+        const isStaff = !isWeapon && !isSpell && !isScroll && this.isHeldStaffEnchantment(e);
 
-        if (!isWeapon && !isSpell && !isScroll) {
+        if (!isWeapon && !isSpell && !isScroll && !isStaff) {
             return;
         }
 
-        // prevent double hit that happens for some reason with magic projectiles
-        if (isSpell || isScroll) {
-            const aggressorId = e.aggressor.getFormID();
-            const now = Date.now();
-
-            const lastHitTime = this.recentMagicHits.get(aggressorId);
-            if (lastHitTime && now - lastHitTime < 100) {
-                return;
-            }
-
-            this.recentMagicHits.set(aggressorId, now);
+        if (!isWeapon && this.isSameLanding(e)) {
+            return;
         }
 
+        if (aggressor === 0x14 && isWeapon) {
+            this.controller.emitter.emit("flushPlayerEquipment");
+        }
         this.controller.emitter.emit("sendMessage", {
             message: { t: MsgType.OnHit, data: this.getHitData(e) },
             reliability: "reliable"
         });
+    }
+
+    // THORNSWOOD PATCH (Thornswood #9591). A staff casts its enchantment, and
+    // its bolt names that enchantment as the hit's source, never the staff.
+    // Only the enchantment of a staff in the aggressor's hands is a hit of
+    // its own: the server checks the same and refuses any other.
+    private isHeldStaffEnchantment(e: HitEvent): boolean {
+        const enchantment = this.sp.Enchantment.from(e.source);
+        const actor = this.sp.Actor.from(e.aggressor);
+        if (!enchantment || !actor) {
+            return false;
+        }
+        return [false, true].some((leftHand) => {
+            const weapon = actor.getEquippedWeapon(leftHand);
+            return weapon !== null && weapon.getWeaponType() === WeaponType.Staff &&
+                weapon.getEnchantment()?.getFormID() === enchantment.getFormID();
+        });
+    }
+
+    // THORNSWOOD PATCH (Thornswood #9918). Whether this is a hit already sent.
+    // The game reports one landing of a spell on one target several times over
+    // in the same moment: once for each of the spell's effects that takes
+    // hold (MagicTarget::AddTarget) and once more for the projectile itself.
+    // Everybody else an area spell catches is reported in that same moment
+    // too, so a report is a repeat only for the same aggressor, target and
+    // spell. By the aggressor alone, only the first one caught was hurt.
+    private isSameLanding(e: HitEvent): boolean {
+        const now = Date.now();
+        this.recentMagicHits.forEach((time, key) => {
+            if (now - time >= 100) {
+                this.recentMagicHits.delete(key);
+            }
+        });
+        const landing = [e.aggressor, e.target, e.source].map((form) => form.getFormID().toString(16)).join(" ");
+        if (this.recentMagicHits.has(landing)) {
+            return true;
+        }
+        this.recentMagicHits.set(landing, now);
+        return false;
     }
 
     private getHitData(e: HitEvent): Hit {
@@ -78,6 +135,10 @@ export class HitService extends ClientListener {
             projectile: e.projectile ? e.projectile.getFormID() : 0,
             source: e.source ? e.source.getFormID() : 0,
             target: localIdToRemoteId(e.target.getFormID())
+        }
+        const attackEvent = this.lastAttackEvents.get(e.aggressor.getFormID());
+        if (attackEvent !== undefined && this.sp.Weapon.from(e.source)) {
+            hitData.attackEvent = attackEvent;
         }
         // THORNSWOOD PATCH (Thornswood #4507). The killmoves this game judges
         // fit for the swing, by Skyrim's own condition code. The server plays
@@ -95,7 +156,8 @@ export class HitService extends ClientListener {
         return hitData;
     }
 
-    private recentMagicHits: Map<number, number> = new Map();
+    private recentMagicHits: Map<string, number> = new Map();
+    private lastAttackEvents: Map<number, string> = new Map();
 }
 
 // Thornswood's Skyrim Platform call (KillMoveApi.cpp in skyrim-platform),

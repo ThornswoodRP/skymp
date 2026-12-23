@@ -37,6 +37,9 @@ public:
                    const std::vector<VarValue>& arguments) const noexcept;
   VarValue GetFormEx(VarValue self,
                      const std::vector<VarValue>& arguments) const noexcept;
+  // THORNSWOOD (Thornswood #9919)
+  VarValue TriggerScreenBlood(VarValue self,
+                              const std::vector<VarValue>& arguments);
   VarValue ShakeController(VarValue self,
                            const std::vector<VarValue>& arguments);
 

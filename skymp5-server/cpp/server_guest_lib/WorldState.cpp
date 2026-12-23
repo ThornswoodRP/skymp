@@ -8,7 +8,21 @@
 #include "MpChangeForms.h"
 #include "MpObjectReference.h"
 #include "PendingSaveBatch.h"
+#include "GlobalVariables.h"
+#include "MagicEffectScripts.h"
+#include "Quests.h"
+#include "libespm/ACHR.h"
+#include "libespm/Convert.h"
+#include "libespm/ARMO.h"
+#include "libespm/GMST.h"
 #include "libespm/GroupUtils.h"
+#include "libespm/RACE.h"
+#include "libespm/ScriptData.h"
+#include "SpSnippet.h"
+#include "SpellcastingRobes.h"
+#include "WorldGround.h"
+#include "WorldWater.h"
+#include "papyrus-vm/CIString.h"
 #include "papyrus-vm/Reader.h"
 #include "papyrus-vm/Utils.h"
 #include "script_classes/PapyrusClassesFactory.h"
@@ -18,6 +32,8 @@
 #include <Timer.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <antigo/Context.h>
 #include <deque>
 #include <exception>
@@ -88,6 +104,24 @@ struct RelootTimeForTypesEntry
 
 struct WorldState::Impl
 {
+  WorldGround ground;
+  WorldWater water;
+  std::optional<std::vector<uint32_t>> spellcastingRobes;
+  // Thornswood #9063: the float game settings by lowercase editor id.
+  std::optional<std::unordered_map<std::string, float>> floatGameSettings;
+  // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
+  // attached plugins, read once.
+  std::optional<std::set<uint32_t>> personTriggerLayers;
+  // THORNSWOOD (Thornswood #8917).
+  EnableParents enableParents;
+  // The parents whose children are being switched right now: records that
+  // name each other as parents would otherwise switch each other for ever.
+  std::set<uint32_t> switchingEnableParents;
+  // The references LoadForm is making right now. Making one can hold its
+  // enable parent, whose switch reaches back to this one.
+  std::set<uint32_t> loadingForms;
+  // THORNSWOOD (Thornswood #9953). See DetachWhenNobodyNear.
+  std::vector<uint32_t> nobodyNear;
   const std::thread::id ownerThread = std::this_thread::get_id();
   enum class CompletionPhase { Active, Completing, Completed, Failed };
   CompletionPhase completionPhase = CompletionPhase::Active;
@@ -113,8 +147,67 @@ struct WorldState::Impl
     std::optional<std::exception_ptr> stagedOutcome;
     bool outcomeSeen = false;
     bool duplicateOutcome = false;
+    // THORNSWOOD (persistence fences): which submission this is, so a fence
+    // names the batch that carries its references without keeping a pointer
+    // an allocation could reuse.
+    uint64_t sequence = 0;
   };
   std::shared_ptr<SaveAttempt> activeSave;
+  uint64_t nextSaveSequence = 0;
+
+  // THORNSWOOD (the Server Mechanics package's persistence fences). Each
+  // target is a reference whose save the fence waits for: submittedIn is the
+  // sequence of the batch that carries a snapshot taken after the fence
+  // began (0 while none does), acknowledged once that batch's outcome came
+  // back without an error.
+  struct FenceTarget
+  {
+    uint32_t formId = 0;
+    FormDesc formDesc;
+    uint64_t submittedIn = 0;
+    bool acknowledged = false;
+  };
+  struct PersistenceFence
+  {
+    std::vector<FenceTarget> targets;
+    bool invalidated = false;
+  };
+  std::map<uint32_t, PersistenceFence> persistenceFences;
+  uint32_t nextFenceTicket = 0;
+
+  void MarkFencesSubmitted(const SaveAttempt& attempt)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (!target.acknowledged && target.submittedIn == 0 &&
+            attempt.backup.origins.count(target.formDesc)) {
+          target.submittedIn = attempt.sequence;
+        }
+      }
+    }
+  }
+  void SettleFences(uint64_t sequence, bool saved)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (auto& target : fence.targets) {
+        if (target.submittedIn != sequence || target.acknowledged) continue;
+        // A failed batch goes back to the retry batch whole; its targets
+        // wait for the batch that carries it next.
+        if (saved) target.acknowledged = true;
+        else target.submittedIn = 0;
+      }
+    }
+  }
+  void InvalidateFencesOf(uint32_t formId)
+  {
+    for (auto& [ticket, fence] : persistenceFences) {
+      for (const auto& target : fence.targets) {
+        if (target.formId == formId && !target.acknowledged) {
+          fence.invalidated = true;
+        }
+      }
+    }
+  }
 
   std::shared_ptr<
     Viet::ISaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>>
@@ -132,6 +225,10 @@ struct WorldState::Impl
   // new character (Thornswood #1269).
   std::map<uint32_t, int32_t> unreadableChangeForms;
   std::shared_ptr<IPapyrusCompatibilityPolicy> policy;
+  std::unique_ptr<Quests> quests;
+  std::unordered_map<uint32_t, uint32_t> itemHolders; // Thornswood #8404
+  std::unique_ptr<MagicEffectScripts> magicEffectScripts;
+  std::unique_ptr<GlobalVariables> globalVariables;
   std::unordered_map<uint32_t, MpChangeForm> changeFormsForDeferredLoad;
   bool chunkLoadingInProgress = false;
   bool formLoadingInProgress = false;
@@ -146,13 +243,22 @@ struct WorldState::Impl
     allFormsByModIndexCache;
   std::vector<uint32_t> attachEspmRecordFailures;
   std::optional<std::vector<uint32_t>> placedActorIds;
+  // THORNSWOOD (Thornswood #8376). Placed actors by base, for
+  // CountDeadActorsOfBase.
+  std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>
+    placedActorsByBase;
   std::unordered_set<uint32_t> npcPlacementExclusions;
+  // Thornswood #8886. See SetServerMadeNpcPlacements.
+  std::unordered_set<uint32_t> serverMadeNpcPlacements;
+  // Thornswood #9060. See FirstAskForMissingScript.
+  std::unordered_set<CIString, CIHash, CIEqual> missingScriptsSaid;
 
   void FailSave(const std::shared_ptr<SaveAttempt>& attempt) noexcept
   {
     if (activeSave != attempt || attempt->phase == SaveAttempt::Phase::Retired) return;
     saveStorageFailed = true;
     attempt->phase = SaveAttempt::Phase::Retired;
+    SettleFences(attempt->sequence, false);
     saveStorageBusy = false;
     // Only this current attempt can populate retry while it is in flight.
     retryBatch.Swap(attempt->backup);
@@ -178,12 +284,17 @@ WorldState::WorldState()
 
 void WorldState::Clear()
 {
+  // Ids can be handed out again after this: no fence may be answered by a
+  // save of whatever takes one of its ids next.
+  for (auto& item : pImpl->persistenceFences) item.second.invalidated = true;
   pImpl->savedInventoryReceipts.clear();
   if (pImpl->merchantTransfers) {
     pImpl->merchantTransfers = std::make_shared<MerchantTransferController>(*this);
   }
   forms.clear();
+  pImpl->allFormsByModIndexCache.clear();
   grids.clear();
+  pImpl->nobodyNear.clear();
   formIdxManager.reset();
 }
 
@@ -197,14 +308,193 @@ bool WorldState::HasSaveStorageFailure() const noexcept
   return pImpl->saveStorageFailed.load();
 }
 
+const WorldState::PlayerBaseOverrides& WorldState::GetPlayerBaseOverrides() const
+{
+  return playerBaseOverrides;
+}
+
+WorldState::PlayerBaseFields WorldState::PlayerBaseFieldsFor(uint32_t raceId) const
+{
+  PlayerBaseFields fields;
+  if (const auto global = playerBaseOverrides.find(0); global != playerBaseOverrides.end()) {
+    fields = global->second;
+  }
+  if (const auto race = playerBaseOverrides.find(raceId); race != playerBaseOverrides.end()) {
+    for (const auto& [av, value] : race->second) fields[av] = value;
+  }
+  return fields;
+}
+
+bool WorldState::IsPlayableRace(uint32_t raceId)
+{
+  if (!HasEspm()) return false;
+  const auto* rec = espm::Convert<espm::RACE>(GetEspm().GetBrowser().LookupById(raceId).rec);
+  return rec && !(rec->GetFlags() & 0x20) &&
+    (rec->GetData(GetEspmCache()).flags & espm::RACE::kPlayable);
+}
+
+void WorldState::ReplacePlayerBaseOverrides(PlayerBaseOverrides values)
+{
+  for (const auto& [race, fields] : values) {
+    if (race && !IsPlayableRace(race)) throw std::runtime_error("Invalid player base race");
+    for (const auto& [av, value] : fields) {
+      const bool vital = av == espm::ActorValue::Health || av == espm::ActorValue::Stamina ||
+        av == espm::ActorValue::Magicka;
+      const bool rate = av == espm::ActorValue::HealRate || av == espm::ActorValue::StaminaRate ||
+        av == espm::ActorValue::MagickaRate;
+      const bool carry = av == espm::ActorValue::CarryWeight;
+      const bool speed = av == espm::ActorValue::SpeedMult;
+      if (!std::isfinite(value) || (!vital && !rate && !carry && !speed) ||
+          (vital && (value < 1.f || value > 10000.f)) ||
+          (rate && (value < 0.f || value > 100.f)) ||
+          (carry && (value < 0.f || value > 10000.f)) ||
+          (speed && (value < 1.f || value > 1000.f))) {
+        throw std::runtime_error("Invalid player base value");
+      }
+    }
+  }
+  std::erase_if(values, [](const auto& entry) { return entry.second.empty(); });
+  if (values == playerBaseOverrides) return;
+  std::vector<std::pair<MpActor*, BaseActorValues>> refresh;
+  playerBaseOverrides.swap(values);
+  try {
+    for (const auto& [id, form] : forms) {
+      if (auto* actor = form->AsActor(); actor && actor->GetBaseId() == 0x7) {
+        refresh.emplace_back(actor, actor->GetBaseValues());
+      }
+    }
+  } catch (...) {
+    playerBaseOverrides.swap(values);
+    throw;
+  }
+  for (const auto& [actor, base] : refresh) actor->RefreshPlayerBase(base);
+}
+
+const WorldState::CombatRuleOverrides& WorldState::GetCombatRuleOverrides() const
+{
+  return combatRuleOverrides;
+}
+
+void WorldState::SetCombatRuleOverrides(const CombatRuleOverrides& values)
+{
+  for (const float value : {values.playerToPlayer, values.playerToNpc,
+                            values.npcToPlayer, values.sneakAttack}) {
+    if (!std::isfinite(value) || value < 0.f || value > 1000.f) {
+      throw std::runtime_error("Invalid combat rule percentage");
+    }
+  }
+  combatRuleOverrides = values;
+}
+
+float WorldState::CombatDirectionMultiplier(const MpActor& aggressor,
+                                           const MpActor& target) const
+{
+  const auto& rules = combatRuleOverrides;
+  if (aggressor.IsCreatedAsPlayer()) {
+    return (target.IsCreatedAsPlayer() ? rules.playerToPlayer : rules.playerToNpc) / 100.f;
+  }
+  return target.IsCreatedAsPlayer() ? rules.npcToPlayer / 100.f : 1.f;
+}
+
 void WorldState::AttachEspm(espm::Loader* espm_,
                             const FormCallbacksFactory& formCallbacksFactory_)
 {
+  playerBaseOverrides.clear();
   espm = espm_;
   formCallbacksFactory = formCallbacksFactory_;
   espmCache.reset(new espm::CompressedFieldsCache);
   espmFiles = espm->GetLoadOrder();
+  pImpl->water = WorldWater();
   pImpl->placedActorIds.reset();
+  pImpl->placedActorsByBase.reset();
+  pImpl->spellcastingRobes.reset();
+  pImpl->floatGameSettings.reset();
+  pImpl->personTriggerLayers.reset();
+}
+
+float WorldState::GetGameSetting(std::string_view editorId,
+                                 float gameDefault) const
+{
+  auto lower = [](std::string_view text) {
+    std::string result(text);
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    return result;
+  };
+  if (!HasEspm()) {
+    return gameDefault;
+  }
+  if (!pImpl->floatGameSettings) {
+    auto& browser = GetEspm().GetBrowser();
+    auto& cache = browser.GetCache();
+    std::unordered_map<std::string, float> settings;
+    // Latest plugin first (GetDistinctRecordsByType), so the first of an
+    // editor id is the one the load order ends with.
+    for (const auto& lookup : browser.GetDistinctRecordsByType("GMST")) {
+      const auto* setting = espm::Convert<espm::GMST>(lookup.rec);
+      if (!setting) {
+        continue;
+      }
+      const char* name = setting->GetEditorId(cache);
+      if (!name) {
+        continue;
+      }
+      const float value = setting->GetData(cache).value;
+      if (name[0] == 'f' || name[0] == 'F') {
+        settings.emplace(lower(name), value);
+      } else if (name[0] == 'i' || name[0] == 'I') {
+        // THORNSWOOD (Thornswood #9919). A whole number (the levels a soul's
+        // size starts at) is written as one.
+        int32_t whole = 0;
+        std::memcpy(&whole, &value, sizeof(whole));
+        settings.emplace(lower(name), static_cast<float>(whole));
+      }
+    }
+    pImpl->floatGameSettings = std::move(settings);
+  }
+  const auto it = pImpl->floatGameSettings->find(lower(editorId));
+  return it == pImpl->floatGameSettings->end() ? gameDefault : it->second;
+}
+
+const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
+{
+  // This is a Thornswood gameplay rule. Other SkyMP worlds keep their rules.
+  if (!HasEspmFile("Thornswood-Content.esp")) {
+    return nullptr;
+  }
+  if (pImpl->spellcastingRobes) {
+    return &*pImpl->spellcastingRobes;
+  }
+  auto& browser = GetEspm().GetBrowser();
+  auto& cache = browser.GetCache();
+  std::vector<uint32_t> robes;
+  for (const auto& lookup : browser.GetDistinctRecordsByType("ARMO")) {
+    if (!lookup.rec || lookup.rec->GetType() != espm::ARMO::kType) {
+      continue;
+    }
+    const auto* armor = static_cast<const espm::ARMO*>(lookup.rec);
+    const auto id = lookup.ToGlobalId(armor->GetId());
+    const auto* editorId = armor->GetEditorId(cache);
+    if (id == 0 || !editorId || !*editorId) {
+      continue;
+    }
+    try {
+      const auto data = armor->GetData(cache);
+      const auto slots = data.bod2.present ? data.bod2.bodyPartFlags
+                                           : data.bodt.bodyPartFlags;
+      const bool clothing = data.bod2.present
+        ? data.bod2.skill == 2
+        : data.bodt.present && data.bodt.skill == 2;
+      if (SpellcastingRobes::IsRobe(editorId, slots, clothing)) {
+        robes.push_back(id);
+      }
+    } catch (const std::runtime_error&) {
+      // A record without usable armor data cannot be a wearable robe.
+    }
+  }
+  std::sort(robes.begin(), robes.end());
+  pImpl->spellcastingRobes = std::move(robes);
+  return &*pImpl->spellcastingRobes;
 }
 
 void WorldState::AttachSaveStorage(
@@ -249,6 +539,8 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
     throw std::runtime_error(
       fmt::format("Form with id {:x} already exists", formId));
   }
+  // A reused id cannot confirm a save of the reference it used to name.
+  if (!pImpl->persistenceFences.empty()) pImpl->InvalidateFencesOf(formId);
 
   // Bind Init saves without publishing a partially initialized form. Keep all
   // nested owners available when an inner Init requests a save of its parent.
@@ -292,11 +584,13 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
   }
 
   auto it = forms.insert({ formId, std::move(ownedForm) }).first;
+  ForgetAllFormsOf(formId);
 
   if (optionalChangeFormToApply) {
     auto refr = it->second->AsObjectReference();
     if (!refr) {
       forms.erase(it); // Rollback changes due to exception
+      ForgetAllFormsOf(formId);
       throw std::runtime_error(
         "Unable to apply ChangeForm, cast to ObjectReference failed");
     }
@@ -325,6 +619,42 @@ uint32_t WorldState::FindFurniturePlacement(uint32_t baseId,
   return found;
 }
 
+uint32_t WorldState::FindFerryDeck(uint32_t baseId,
+                                   const std::string& marker) const
+{
+  const auto dump = nlohmann::json(marker).dump();
+  uint32_t found = 0;
+  for (const auto& [id, form] : forms) {
+    const auto* ref = form->AsObjectReference();
+    if (!ref || ref->GetDynamicFields().GetValueDump(
+          MpObjectReference::kFerryDeckMarker) != dump || ref->IsDeleted()) continue;
+    if (found || !ref->IsFerryDeck(marker) || ref->GetBaseId() != baseId) {
+      throw std::runtime_error("Ferry deck marker matches an unexpected reference");
+    }
+    found = id;
+  }
+  return found;
+}
+
+void WorldState::CleanupFerryDecks(const std::string& markerPrefix)
+{
+  std::vector<std::shared_ptr<MpForm>> expired;
+  for (const auto& [id, form] : forms) {
+    auto* ref = form->AsObjectReference();
+    if (!ref || ref->IsDeleted()) continue;
+    const auto value = nlohmann::json::parse(ref->GetDynamicFields().GetValueDump(
+      MpObjectReference::kFerryDeckMarker), nullptr, false);
+    if (!value.is_string()) continue;
+    const auto marker = value.get<std::string>();
+    if (marker.starts_with(markerPrefix) && ref->IsFerryDeck(marker)) expired.push_back(form);
+  }
+  for (const auto& form : expired) {
+    auto* ref = form->AsObjectReference();
+    ref->Disable();
+    ref->Delete();
+  }
+}
+
 void WorldState::EnsureTickAllowed() const
 {
   if (pImpl->completionPhase != Impl::CompletionPhase::Active) {
@@ -350,10 +680,33 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
 {
   SavingSuspension loading(pImpl->formLoadingInProgress, true);
 
+  // THORNSWOOD (Thornswood #8377). A quest's state, which the quests take
+  // back when the world starts them (Quests::StartQuests).
+  if (changeForm.recType == MpChangeForm::QUST) {
+    if (!changeForm.quest) {
+      throw std::runtime_error("Quest ChangeForm " +
+                               changeForm.formDesc.ToString() +
+                               " has no quest state");
+    }
+    GetQuests().LoadSaved(changeForm.formDesc.ToFormId(espmFiles),
+                          *changeForm.quest);
+    return;
+  }
+
   std::unique_ptr<MpObjectReference> form;
 
   const auto baseId = changeForm.baseDesc.ToFormId(espmFiles);
   const auto formId = changeForm.formDesc.ToFormId(espmFiles);
+
+  // Thornswood #8404: the items with their own reference this form holds.
+  for (auto itemRefId : changeForm.inv.References()) {
+    SetItemHolder(itemRefId, formId);
+  }
+  // And one lying in the world: picking it up gives it back as itself.
+  if (changeForm.pickupExtra && changeForm.pickupExtra->reference == formId &&
+      !changeForm.isDisabled && !changeForm.isDeleted) {
+    SetItemHolder(formId, 0);
+  }
 
   std::string baseType = "STAT";
   if (espm) {
@@ -390,9 +743,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
         return;
       }
 
-      const auto rec = espm->GetBrowser().LookupById(appearance.raceId).rec;
-
-      if (!rec || rec->GetType().ToString() != "RACE") {
+      if (!IsLoadedRace(appearance.raceId)) {
         spdlog::warn("Skipping ChangeForm {:x}: bad raceId {:x} in "
                      "appearanceDump",
                      formId, appearance.raceId);
@@ -414,6 +765,7 @@ void WorldState::LoadChangeForm(const MpChangeForm& changeForm,
       }
     } else {
       pImpl->changeFormsForDeferredLoad[formId] = changeForm;
+      ForgetAllFormsOf(formId);
     }
     return;
   }
@@ -556,8 +908,32 @@ bool WorldState::RequestPreparedSavesTogether(
   return true;
 }
 
+void WorldState::RequestQuestSave(MpChangeForm&& snapshot)
+{
+  if (snapshot.recType != MpChangeForm::QUST || !snapshot.quest) {
+    throw std::runtime_error("RequestQuestSave - " +
+                             snapshot.formDesc.ToString() +
+                             " is not a quest's state");
+  }
+  // No form owns it: the save batch's receipts and merchant transfers,
+  // which read the origin, are an actor's.
+  QueueChangeForm(pImpl->pendingChanges, std::move(snapshot), SaveOrigin());
+}
+
 const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   uint32_t formId, std::stringstream* optionalOutTrace)
+{
+  return LookupOrLoadForm(formId, optionalOutTrace, FormAsk::ById);
+}
+
+const std::shared_ptr<MpForm>& WorldState::LookupFormForScript(
+  uint32_t formId, std::stringstream* optionalOutTrace)
+{
+  return LookupOrLoadForm(formId, optionalOutTrace, FormAsk::ByScript);
+}
+
+const std::shared_ptr<MpForm>& WorldState::LookupOrLoadForm(
+  uint32_t formId, std::stringstream* optionalOutTrace, FormAsk ask)
 {
   static const std::shared_ptr<MpForm> kNullForm;
 
@@ -568,7 +944,7 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   auto it = forms.find(formId);
   if (it == forms.end()) {
     if (formId < 0xff000000) {
-      if (LoadForm(formId, optionalOutTrace)) {
+      if (LoadForm(formId, optionalOutTrace, ask)) {
         it = forms.find(formId);
         if (it != forms.end()) {
           if (optionalOutTrace) {
@@ -601,6 +977,12 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormById(
   return it->second;
 }
 
+const MpChangeForm* WorldState::FindDeferredChangeForm(uint32_t formId) const
+{
+  auto it = pImpl->changeFormsForDeferredLoad.find(formId);
+  return it == pImpl->changeFormsForDeferredLoad.end() ? nullptr : &it->second;
+}
+
 const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
   uint32_t formId)
 {
@@ -617,7 +999,8 @@ const std::shared_ptr<MpForm>& WorldState::LookupFormByIdNoLoad(
 bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
                                   const espm::RecordHeader* record,
                                   const espm::IdMapping& mapping,
-                                  std::stringstream* optionalOutTrace)
+                                  std::stringstream* optionalOutTrace,
+                                  FormAsk ask)
 {
   auto& cache = GetEspmCache();
   // this place is a hotpath.
@@ -648,8 +1031,38 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   bool isTree = t == "TREE" &&
     reinterpret_cast<const espm::TREE*>(base.rec)->GetData(cache).resultItem;
 
-  if (!isNpc && !isFurniture && !isActivator && !espm::utils::IsItem(t) &&
-      !isDoor && !isContainer && !isFlor && !isTree) {
+  bool activationMarker = false;
+  // Shroud Hearth's toggle lives on a placed XMarker. Only this supported
+  // script shape can opt a static into the same-cell activation graph.
+  if (t == "STAT" && baseId == 0x3b && !data.activationParents.empty()) {
+    espm::ScriptData scripts;
+    record->GetScriptData(&scripts, cache);
+    activationMarker = std::any_of(scripts.scripts.begin(), scripts.scripts.end(),
+      [](const espm::Script& script) {
+        const CIString name(script.scriptName.begin(), script.scriptName.end());
+        return name == CIString("defaultActivateToggleLinkedRefOnce");
+      });
+  }
+  const bool serverMakes = isFurniture || isActivator ||
+    espm::utils::IsItem(t) || isDoor || isContainer || isFlor || isTree ||
+    activationMarker;
+  const uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
+
+  // THORNSWOOD (Thornswood #8917). Noted for a static too: the server does
+  // not make it, but the games near it have to hear of its parent's switch.
+  // An actor is left out: which NPCs stand in the world is the server's own
+  // decision (serverMadeNpcPlacements), not a marker's.
+  if (data.enableParentId && !isNpc &&
+      !(refr->GetFlags() & 0x20 /* deleted */)) {
+    NoteEnableParent(
+      formId, serverMakes,
+      espm::utils::GetMappedId(GetWorldOrCell(br, record), mapping));
+  }
+
+  // THORNSWOOD (Thornswood #8917). A script's marker, wall, beam or sound,
+  // and one a script switched before a restart.
+  if (!isNpc && !serverMakes && ask != FormAsk::ByScript &&
+      pImpl->changeFormsForDeferredLoad.count(formId) == 0) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips base type {} \n", t.ToString());
@@ -670,14 +1083,39 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
   }
 
-  // TODO: Load disabled references
   enum
   {
     InitiallyDisabled = 0x800,
     DeletedRecord = 0x20
   };
 
-  if (refr->GetFlags() & InitiallyDisabled) {
+  // THORNSWOOD (Thornswood #8886). A kept NPC's placed actor is switched off
+  // in its plugin, so nobody's own game draws or runs the plugin's copy, and
+  // the server makes it all the same: its copy is the only one, and each
+  // game switches the placed reference on when the server's copy reaches it.
+  const bool serverMade =
+    isNpc && pImpl->serverMadeNpcPlacements.count(formId) > 0;
+
+  // THORNSWOOD (Thornswood #8917). A reference placed initially disabled was
+  // never made, so a script on the server that enables one (the Bleak Falls
+  // oil pool's TrapOilPool enables its torch light 0xb8717 as it burns)
+  // found no object and nobody saw it come on. It is made now, starting
+  // disabled as its plugin places it, when something asks for it by id or
+  // it has a saved change form (one a script enabled before a restart), or
+  // when the enable parent it follows was switched so that it shows.
+  // Cells streaming in around a person still leave the rest out: every
+  // person's own game already holds them disabled. An actor placed
+  // initially disabled is still made only as a server-made placement.
+  // THORNSWOOD (Thornswood #9964). One that follows an enable parent placed
+  // off is off just the same, though its own record does not say so: an
+  // unbought house's furniture is placed like that.
+  const bool initiallyDisabled = (refr->GetFlags() & InitiallyDisabled) != 0 ||
+    (data.enableParentId && !isNpc && IsPlacedDisabled(formId));
+  const bool heldDisabled = initiallyDisabled && !isNpc &&
+    (ask != FormAsk::Stream ||
+     pImpl->changeFormsForDeferredLoad.count(formId) > 0 ||
+     !IsDisabledNow(formId));
+  if (initiallyDisabled && !serverMade && !heldDisabled) {
     if (optionalOutTrace) {
       *optionalOutTrace << fmt::format(
         "AttachEspmRecord - the server skips initially disabled references\n");
@@ -700,8 +1138,6 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
     return false;
   }
-
-  uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
 
   if (isNpc) {
     if (NpcSourceFilesOverriden() && !IsNpcAllowed(formId)) {
@@ -878,10 +1314,35 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     return false;
   }
 
+  // THORNSWOOD (Thornswood #9077). Only a volume the game fires
+  // OnTriggerEnter for when a person walks in is a trigger here. The rest
+  // (a bookshelf's or a mannequin's click volume on L_NONCOLLIDABLE, a dead
+  // body zone, a primitive on furniture or a container) never was one.
+  if ((data.boundsDiv2 || isActivator) && !pImpl->personTriggerLayers) {
+    pImpl->personTriggerLayers = Primitive::PersonTriggerLayers(br);
+  }
   std::optional<NiPoint3> primitiveBoundsDiv2;
-  if (data.boundsDiv2) {
+  auto primitiveShape = static_cast<Primitive::Shape>(data.primitiveType);
+  std::vector<Primitive::ModelTrigger> modelTriggers;
+  if (data.boundsDiv2 &&
+      Primitive::FiresForPeople(t, data.collisionLayer,
+                                *pImpl->personTriggerLayers)) {
     primitiveBoundsDiv2 =
       NiPoint3(data.boundsDiv2[0], data.boundsDiv2[1], data.boundsDiv2[2]);
+  } else if (!data.boundsDiv2 && isActivator) {
+    // THORNSWOOD (Thornswood #8991). A pressure plate or a tripwire has no
+    // XPRM: its trigger is a phantom in its model, and the game fires
+    // OnTriggerEnter from that when a person steps on it. Before this the
+    // server made no trigger for it, so its PressurePlate or Tripwire
+    // script never heard anybody and the trap it sets off never went.
+    const auto model =
+      reinterpret_cast<const espm::ACTI*>(base.rec)->GetData(cache).model;
+    for (const auto& trigger : Primitive::ModelTriggersOf(model)) {
+      if (Primitive::FiresForPeople(t, trigger.layer,
+                                    *pImpl->personTriggerLayers)) {
+        modelTriggers.push_back(trigger.Scaled(data.scale));
+      }
+    }
   }
 
   auto typeStr = t.ToString();
@@ -894,9 +1355,16 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
 
   MpChangeFormREFR* changeForm = nullptr;
   if (!isNpc) {
-    form.reset(new MpObjectReference(formLocationalData,
-                                     formCallbacksFactory(), baseId,
-                                     typeStr.data(), primitiveBoundsDiv2));
+    auto placed = std::make_unique<MpObjectReference>(
+      formLocationalData, formCallbacksFactory(), baseId, typeStr.data(),
+      primitiveBoundsDiv2, primitiveShape);
+    if (!modelTriggers.empty()) {
+      placed->SetModelTriggers(modelTriggers);
+    }
+    if (heldDisabled) {
+      placed->PrepareInitiallyDisabled();
+    }
+    form = std::move(placed);
   } else {
     form.reset(
       new MpActor(formLocationalData, formCallbacksFactory(), baseId));
@@ -912,7 +1380,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   return true;
 }
 
-bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
+bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace,
+                          FormAsk ask)
 {
   if (pImpl->npcPlacementExclusions.count(formId)) return false;
   // Chunk discovery can revisit preloaded references and plugin overrides.
@@ -921,6 +1390,13 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
   if (forms.find(formId) != forms.end()) {
     return true;
   }
+  if (!pImpl->loadingForms.insert(formId).second) {
+    return false;
+  }
+  auto loadingForm = std::make_pair(&pImpl->loadingForms, formId);
+  Viet::ScopedTask<decltype(loadingForm)> noLongerLoading(
+    [](decltype(loadingForm)& value) { value.first->erase(value.second); },
+    loadingForm);
 
   ANTIGO_CONTEXT_INIT(ctx);
   ctx.AddUnsigned(formId);
@@ -939,7 +1415,7 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
                            pImpl->changeFormsForDeferredLoad.count(formId) != 0);
 
   bool attached =
-    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace);
+    AttachEspmRecord(br, lookupRes.rec, *mapping, optionalOutTrace, ask);
   if (optionalOutTrace) {
     *optionalOutTrace << "AttachEspmRecord " << (attached ? "true" : "false")
                       << std::endl;
@@ -947,20 +1423,302 @@ bool WorldState::LoadForm(uint32_t formId, std::stringstream* optionalOutTrace)
 
   if (!attached) {
     pImpl->attachEspmRecordFailures.push_back(formId);
+    ForgetAllFormsOf(formId);
   }
 
   if (attached) {
+    if (ask != FormAsk::Stream) {
+      // Thornswood #8917. A reference the cells streaming in left out (one
+      // placed initially disabled) is made when asked for by id, and is no
+      // failure any more: GetAllForms lists it again.
+      auto& failures = pImpl->attachEspmRecordFailures;
+      failures.erase(std::remove(failures.begin(), failures.end(), formId),
+                     failures.end());
+      ForgetAllFormsOf(formId);
+    }
     auto& refr = GetFormAt<MpObjectReference>(formId);
     auto it = pImpl->changeFormsForDeferredLoad.find(formId);
+    const auto disabledByParent =
+      refr.AsActor() || !pImpl->enableParents.FindParent(formId)
+      ? std::nullopt
+      : ReadEnableState(formId).byParent;
     if (it != pImpl->changeFormsForDeferredLoad.end()) {
       auto copy = it->second; // crashes without copying
+      // THORNSWOOD (Thornswood #9964). Its parent says whether it is on, not
+      // a save from before the parent was switched.
+      copy.isDisabled = disabledByParent.value_or(copy.isDisabled);
       refr.ApplyChangeForm(copy);
+    }
+
+    // THORNSWOOD (Thornswood #8917). Its enable parent was switched while
+    // this one was not here, or there is no save to say so. Not saved: the
+    // parent's own save says it.
+    if (disabledByParent && *disabledByParent != refr.IsDisabled()) {
+      SavingSuspension following(pImpl->formLoadingInProgress, true);
+      *disabledByParent ? refr.Disable() : refr.Enable();
     }
 
     refr.ForceSubscriptionsUpdate();
   }
 
   return attached;
+}
+
+void WorldState::DetachWhenNobodyNear(uint32_t formId)
+{
+  pImpl->nobodyNear.push_back(formId);
+  if (pImpl->nobodyNear.size() > 1) {
+    return;
+  }
+  SetTimer(std::chrono::seconds(0)).Then([this](Viet::Void) {
+    for (const uint32_t id : std::exchange(pImpl->nobodyNear, {})) {
+      const auto form = LookupFormByIdNoLoad(id);
+      if (const auto refr = form ? form->AsObjectReference() : nullptr) {
+        refr->DetachIfNobodyNear();
+      }
+    }
+  });
+}
+
+// The parents of the reference, nearest first, each with whether the one
+// before it follows it the other way round. Records that name each other in a
+// ring end it.
+std::vector<EnableParents::ParentOf> WorldState::ReadEnableParents(
+  uint32_t formId) const
+{
+  constexpr uint32_t kDeleted = 0x20;
+  std::vector<EnableParents::ParentOf> res;
+  std::set<uint32_t> walked = { formId };
+  auto& br = espm->GetBrowser();
+  auto& cache = *espmCache;
+  while (true) {
+    const auto placed = br.LookupById(formId);
+    // An actor's placed record (ACHR) follows a parent the same way.
+    if (!placed.rec ||
+        (placed.rec->GetType() != espm::REFR::kType &&
+         placed.rec->GetType() != espm::ACHR::kType)) {
+      return res;
+    }
+    const auto data =
+      reinterpret_cast<const espm::REFR*>(placed.rec)->GetData(cache);
+    if (!data.enableParentId) {
+      return res;
+    }
+    const uint32_t parentId = placed.ToGlobalId(data.enableParentId);
+    const auto parent = br.LookupById(parentId);
+    if (!parent.rec || (parent.rec->GetFlags() & kDeleted) ||
+        !walked.insert(parentId).second) {
+      return res;
+    }
+    res.push_back({ parentId, data.enableParentOpposite });
+    formId = parentId;
+  }
+}
+
+// THORNSWOOD (Thornswood #9964). Whether a reference is on is read from the
+// top of its chain of enable parents down: one that follows a hidden parent
+// is hidden, whatever its own record says. Bethesda leaves the flag off most
+// of them, the furniture of a house nobody bought among them.
+WorldState::EnableState WorldState::ReadEnableState(uint32_t formId) const
+{
+  constexpr uint32_t kInitiallyDisabled = 0x800;
+  EnableState state;
+  if (!espm || formId >= 0xff000000) {
+    return state;
+  }
+  const auto parents = ReadEnableParents(formId);
+  for (size_t i = parents.size() + 1; i-- > 0;) {
+    const uint32_t id = i ? parents[i - 1].formId : formId;
+    const auto placed = espm->GetBrowser().LookupById(id);
+    const bool isActor =
+      placed.rec && placed.rec->GetType() == espm::ACHR::kType;
+    // Off in its plugin only so that nobody's game runs the plugin's copy:
+    // each game switches it on for the server's (Thornswood #8886).
+    const bool flagged = placed.rec &&
+      (placed.rec->GetFlags() & kInitiallyDisabled) &&
+      !(isActor && pImpl->serverMadeNpcPlacements.count(id));
+
+    if (i == parents.size()) {
+      state = { flagged, flagged, std::nullopt };
+    } else {
+      const auto& parent = parents[i];
+      const bool placedOff = state.placed != parent.opposite;
+      const bool off = state.now != parent.opposite;
+      state.byParent = std::nullopt;
+      if (off) {
+        state.byParent = true;
+      } else if (placedOff ||
+                 pImpl->enableParents.WasSwitched(parent.formId)) {
+        state.byParent = false;
+      }
+      state.placed = flagged || placedOff;
+      state.now = state.byParent.value_or(state.placed);
+    }
+    if (isActor) {
+      state.now = state.placed;
+      continue;
+    }
+    const auto form = forms.find(id);
+    const auto refr =
+      form == forms.end() ? nullptr : form->second->AsObjectReference();
+    if (refr) {
+      state.now = refr->IsDisabled();
+    } else if (const auto saved = FindDeferredChangeForm(id);
+               saved && !state.byParent) {
+      state.now = saved->isDisabled;
+    }
+  }
+  return state;
+}
+
+bool WorldState::IsPlacedDisabled(uint32_t formId) const
+{
+  return ReadEnableState(formId).placed;
+}
+
+bool WorldState::HasEnableParent(uint32_t formId) const
+{
+  return espm && formId < 0xff000000 && !ReadEnableParents(formId).empty();
+}
+
+bool WorldState::IsDisabledNow(uint32_t formId) const
+{
+  return ReadEnableState(formId).now;
+}
+
+void WorldState::NoteEnableParent(uint32_t childId, bool serverMakes,
+                                  uint32_t cellOrWorld)
+{
+  const auto parents = ReadEnableParents(childId);
+  // A parent a script switched before a restart is made with the first that
+  // follows it, the topmost first: what is below it goes by it.
+  for (auto parent = parents.rbegin(); parent != parents.rend(); ++parent) {
+    if (forms.find(parent->formId) == forms.end() &&
+        FindDeferredChangeForm(parent->formId)) {
+      const auto state = ReadEnableState(parent->formId);
+      if (state.now != state.placed) {
+        LookupFormById(parent->formId);
+      }
+    }
+  }
+
+  auto& enableParents = pImpl->enableParents;
+  for (size_t i = 0; i < parents.size(); ++i) {
+    const auto& parent = parents[i];
+    const EnableParents::Child child = { i ? parents[i - 1].formId : childId,
+                                         parent.opposite,
+                                         i == 0 && serverMakes };
+    if (enableParents.Note(parent.formId, child, cellOrWorld) &&
+        enableParents.WasSwitched(parent.formId)) {
+      // The first of its children found in this place: who is here already
+      // did not hear of the switch.
+      for (auto person : GetPeopleIn(cellOrWorld)) {
+        TellSwitchedEnableParent(*person, parent.formId);
+      }
+    }
+  }
+}
+
+void WorldState::OnReferenceSwitched(MpObjectReference& refr)
+{
+  if (!espm || !refr.IsEspmForm() || refr.AsActor()) {
+    return;
+  }
+  pImpl->enableParents.NoteSwitched(refr.GetFormId(),
+                                    refr.GetCellOrWorld().ToFormId(espmFiles));
+  SwitchEnableChildren(refr.GetFormId(), refr.IsDisabled());
+}
+
+void WorldState::SwitchEnableChildren(uint32_t parentId, bool parentDisabled)
+{
+  if (!pImpl->switchingEnableParents.insert(parentId).second) {
+    return;
+  }
+  auto switching = std::make_pair(&pImpl->switchingEnableParents, parentId);
+  Viet::ScopedTask<decltype(switching)> done(
+    [](decltype(switching)& value) { value.first->erase(value.second); },
+    switching);
+
+  for (const auto& child : pImpl->enableParents.GetChildren(parentId)) {
+    const bool disabled = parentDisabled != child.opposite;
+    if (forms.find(child.formId) == forms.end()) {
+      if (!disabled && child.serverMakes) {
+        // Left out while it was off. LoadForm has it follow its parent.
+        LookupFormById(child.formId);
+      }
+      // Not made, as most markers are not, but others may follow it in turn
+      // (Thornswood #9964).
+      if (forms.find(child.formId) == forms.end()) {
+        SwitchEnableChildren(child.formId, disabled);
+      }
+      continue;
+    }
+    const auto childRefr = forms.at(child.formId)->AsObjectReference();
+    if (childRefr && !childRefr->AsActor()) {
+      disabled ? childRefr->Disable() : childRefr->Enable();
+    }
+  }
+}
+
+std::vector<MpActor*> WorldState::GetPeopleIn(uint32_t cellOrWorld) const
+{
+  std::vector<MpActor*> res;
+  for (const auto& [profileId, actorIds] : actorIdByProfileId) {
+    for (const uint32_t actorId : actorIds) {
+      const auto it = forms.find(actorId);
+      const auto actor = it == forms.end() ? nullptr : it->second->AsActor();
+      if (actor && actor->GetUserId() != Networking::InvalidUserId &&
+          actor->GetCellOrWorld().ToFormId(espmFiles) == cellOrWorld) {
+        res.push_back(actor);
+      }
+    }
+  }
+  return res;
+}
+
+std::vector<MpActor*> WorldState::GetPeopleToTellOfSwitch(
+  MpObjectReference& refr)
+{
+  auto res = refr.GetActorListeners();
+  auto places = pImpl->enableParents.GetPlaces(refr.GetFormId());
+  if (places.empty()) {
+    return res;
+  }
+  places.insert(refr.GetCellOrWorld().ToFormId(espmFiles));
+  for (const uint32_t place : places) {
+    for (auto person : GetPeopleIn(place)) {
+      if (std::find(res.begin(), res.end(), person) == res.end()) {
+        res.push_back(person);
+      }
+    }
+  }
+  return res;
+}
+
+void WorldState::TellSwitchedEnableParents(MpActor& person,
+                                           uint32_t cellOrWorld)
+{
+  for (const uint32_t parentId :
+       pImpl->enableParents.GetSwitched(cellOrWorld)) {
+    TellSwitchedEnableParent(person, parentId);
+  }
+}
+
+void WorldState::TellSwitchedEnableParent(MpActor& person, uint32_t parentId)
+{
+  const auto& form = LookupFormByIdNoLoad(parentId);
+  const auto refr = form ? form->AsObjectReference() : nullptr;
+  // One that follows a parent itself goes with it in every game, which
+  // refuses to switch it alone.
+  if (!refr || HasEnableParent(parentId)) {
+    return;
+  }
+  // Without the fade: it happened before they came.
+  SpSnippet("ObjectReference", refr->IsDisabled() ? "Disable" : "Enable",
+            { std::variant<bool, double, std::string, SpSnippetObjectArgument>(
+              false) },
+            parentId)
+    .Execute(&person, SpSnippetMode::kNoReturnResult);
 }
 
 void WorldState::RememberInventoryReceipt(MpObjectReference& ref)
@@ -1042,6 +1800,17 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
       pImpl->chunkLoadingInProgress || pImpl->saveStorageFailed) {
     throw std::runtime_error("World is not ready for terminal save completion");
   }
+  // THORNSWOOD (Thornswood #8402). Script changes made since their object's
+  // last event or call (a latent function that went on after it) are saved
+  // with the rest.
+  for (auto& [formId, form] : forms) {
+    if (auto refr = form->AsObjectReference()) {
+      refr->SaveScriptsIfChanged();
+    }
+  }
+  if (pImpl->quests) {
+    pImpl->quests->SaveAllScriptsIfChanged();
+  }
   auto storage = pImpl->saveStorage;
   const bool durable = storage->SupportsDurableUpsert();
   pImpl->completionDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -1075,6 +1844,77 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
     pImpl->saveStorageFailed = true;
     throw;
   }
+}
+
+bool WorldState::SupportsPersistenceFences() const
+{
+  // An acknowledgement means durable only where the storage says so, and a
+  // fence needs the outcome of the exact batch that carried its references.
+  return pImpl->saveStorage && pImpl->saveStorage->SupportsDurableUpsert() &&
+    pImpl->saveStorage->SupportsUpsertOutcomes();
+}
+
+uint32_t WorldState::BeginPersistenceFence(const std::vector<uint32_t>& formIds)
+{
+  if (!SupportsPersistenceFences()) {
+    throw std::runtime_error(
+      "Durable persistence fences require a save storage whose acknowledged "
+      "saves are durable");
+  }
+  if (formIds.empty() || formIds.size() > 64 ||
+      pImpl->persistenceFences.size() >= 64) {
+    throw std::runtime_error("Persistence fence capacity exceeded");
+  }
+  if (pImpl->formLoadingInProgress) {
+    throw std::runtime_error("Persistence fences cannot begin while forms load");
+  }
+  // The whole group is checked before any save is asked for.
+  std::vector<MpObjectReference*> references;
+  std::set<uint32_t> unique;
+  for (const auto id : formIds) {
+    const auto found = forms.find(id);
+    auto* reference = found != forms.end() && found->second
+      ? found->second->AsObjectReference()
+      : nullptr;
+    if (!reference || reference->GetIdx() == FormIndex::g_invalidIdx ||
+        !unique.insert(id).second) {
+      throw std::runtime_error(
+        "A persistence fence needs unique references that are in the world");
+    }
+    references.push_back(reference);
+  }
+  Impl::PersistenceFence fence;
+  fence.targets.reserve(references.size());
+  // Each is queued now, after whatever changed it; a batch already in flight
+  // carries an older snapshot and does not count, so all of them go in the
+  // next batch together.
+  for (auto* reference : references) {
+    RequestSave(*reference);
+    fence.targets.push_back({ reference->GetFormId(),
+                              reference->GetChangeForm().formDesc, 0, false });
+  }
+  do {
+    ++pImpl->nextFenceTicket;
+  } while (pImpl->nextFenceTicket == 0 ||
+           pImpl->persistenceFences.count(pImpl->nextFenceTicket));
+  pImpl->persistenceFences.emplace(pImpl->nextFenceTicket, std::move(fence));
+  return pImpl->nextFenceTicket;
+}
+
+bool WorldState::PollPersistenceFence(uint32_t ticket) const
+{
+  const auto found = pImpl->persistenceFences.find(ticket);
+  if (found == pImpl->persistenceFences.end() || found->second.invalidated) {
+    throw std::runtime_error("Unknown or invalidated persistence fence");
+  }
+  return std::all_of(found->second.targets.begin(),
+                     found->second.targets.end(),
+                     [](const auto& target) { return target.acknowledged; });
+}
+
+void WorldState::CancelPersistenceFence(uint32_t ticket)
+{
+  pImpl->persistenceFences.erase(ticket);
 }
 
 void WorldState::TickSaveStorage(const std::chrono::system_clock::time_point& now)
@@ -1126,6 +1966,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
     // Retain exact accepted rows independently of the vector storage consumes.
     // Every allocation, including MSVC's map sentinel, precedes publication.
     attempt = std::make_shared<Impl::SaveAttempt>();
+    attempt->sequence = ++pImpl->nextSaveSequence;
     auto candidate = PendingSaveDetail::Prepare(pImpl->pendingChanges, pImpl->retryBatch);
     attempt->backup.Swap(candidate);
     auto submittedRows = attempt->backup.rows;
@@ -1188,6 +2029,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
         throw;
       }
       attempt->phase = Impl::SaveAttempt::Phase::Retired;
+      state->SettleFences(attempt->sequence, true);
       state->saveStorageBusy = false;
       state->activeSave.reset();
       attempt->backup.Clear();
@@ -1213,6 +2055,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
       };
     // Inline outcomes stay provisional until the submission call returns.
     pImpl->activeSave = attempt;
+    pImpl->MarkFencesSubmitted(*attempt);
     pImpl->saveStorageBusy = true;
     pImpl->pendingChanges.clear();
     pImpl->retryBatch.Clear();
@@ -1254,7 +2097,7 @@ void WorldState::TickTimers(const std::chrono::system_clock::time_point&)
 
 void WorldState::SendPapyrusEvent(MpForm* form, const char* eventName,
                                   const VarValue* arguments,
-                                  size_t argumentsCount)
+                                  size_t argumentsCount, MpActor* eventActor)
 {
   std::vector<VarValue> args = { arguments, arguments + argumentsCount };
 
@@ -1284,10 +2127,179 @@ void WorldState::SendPapyrusEvent(MpForm* form, const char* eventName,
   VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
     pImpl->policy->BeforeSendPapyrusEvent(
       form, eventName, arguments, argumentsCount,
-      stackData.stackIdHolder.GetStackId());
+      stackData.stackIdHolder.GetStackId(), eventActor);
   };
   auto& vm = GetPapyrusVm();
-  return vm.SendEvent(form->ToGameObject(), eventName, args, onEnter);
+  vm.SendEvent(form->ToGameObject(), eventName, args, onEnter);
+  // THORNSWOOD (Thornswood #8402). What the event changed in the
+  // reference's scripts is saved with it.
+  if (auto refr = form->AsObjectReference()) {
+    refr->SaveScriptsIfChanged();
+  }
+
+  // THORNSWOOD (Thornswood #8191). In the game a reference's events reach
+  // the scripts of every quest alias that holds it, and an actor's the
+  // scripts of the magic effects on it, as well as its own. OnInit and
+  // OnUpdate are each script object's own and are not passed on.
+  if (!Utils::stricmp(eventName, "OnInit") ||
+      !Utils::stricmp(eventName, "OnUpdate")) {
+    return;
+  }
+  if (pImpl->quests) {
+    for (auto& alias : pImpl->quests->AliasesHolding(form->GetFormId())) {
+      SendScriptObjectEvent(alias, eventName, args, form, eventActor);
+    }
+  }
+  if (pImpl->magicEffectScripts) {
+    for (auto& effect :
+         pImpl->magicEffectScripts->EffectsOn(form->GetFormId())) {
+      SendScriptObjectEvent(effect, eventName, args, form, eventActor);
+    }
+  }
+}
+
+void WorldState::SendScriptObjectEvent(
+  const std::shared_ptr<IGameObject>& object, const char* eventName,
+  const std::vector<VarValue>& arguments, MpForm* form, MpActor* eventActor)
+{
+  const auto effect =
+    std::dynamic_pointer_cast<ActiveMagicEffectGameObject>(object);
+  VirtualMachine::OnEnter onEnter = [&](const StackData& stackData) {
+    const auto stackId = stackData.stackIdHolder.GetStackId();
+    pImpl->policy->BeforeSendPapyrusEvent(form, eventName, arguments.data(),
+                                          arguments.size(), stackId,
+                                          eventActor);
+    // Thornswood #9889: what the effect's script places is that effect's.
+    if (effect) {
+      pImpl->policy->SetRunningEffect(stackId, effect);
+    }
+  };
+  GetPapyrusVm().SendEvent(object, eventName, arguments, onEnter);
+  // THORNSWOOD (Thornswood #8402). What the event changed in a quest's or
+  // an alias's scripts is saved with the quest.
+  if (pImpl->quests) {
+    pImpl->quests->SaveScriptsIfChanged(object.get());
+  }
+}
+
+VarValue WorldState::CallScriptObjectMethod(IGameObject* object,
+                                            const char* methodName,
+                                            std::vector<VarValue>& arguments,
+                                            MpActor* actor)
+{
+  auto& vm = GetPapyrusVm();
+  std::shared_ptr<StackData> stackData(new StackData{ StackIdHolder{ vm } });
+  pImpl->policy->SetDefaultActor(stackData->stackIdHolder.GetStackId(),
+                                 actor);
+  pImpl->policy->SetRunningEffect(stackData->stackIdHolder.GetStackId(), {});
+  auto res = vm.CallMethod(object, methodName, arguments, stackData);
+  // THORNSWOOD (Thornswood #8402). What the call changed is saved, as after
+  // an event.
+  if (auto refr = GetFormPtr<MpObjectReference>(VarValue(object))) {
+    refr->SaveScriptsIfChanged();
+  }
+  if (pImpl->quests) {
+    pImpl->quests->SaveScriptsIfChanged(object);
+  }
+  return res;
+}
+
+Quests& WorldState::GetQuests()
+{
+  if (!pImpl->quests) {
+    pImpl->quests = std::make_unique<Quests>(*this);
+  }
+  return *pImpl->quests;
+}
+
+void WorldState::SetItemHolder(uint32_t itemRefId, uint32_t holderId)
+{
+  pImpl->itemHolders[itemRefId] = holderId;
+}
+
+std::optional<uint32_t> WorldState::GetItemHolder(uint32_t itemRefId) const
+{
+  auto it = pImpl->itemHolders.find(itemRefId);
+  if (it == pImpl->itemHolders.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+void WorldState::ForgetItemHolder(uint32_t itemRefId)
+{
+  pImpl->itemHolders.erase(itemRefId);
+}
+
+MagicEffectScripts& WorldState::GetMagicEffectScripts()
+{
+  if (!pImpl->magicEffectScripts) {
+    pImpl->magicEffectScripts = std::make_unique<MagicEffectScripts>(*this);
+  }
+  return *pImpl->magicEffectScripts;
+}
+
+GlobalVariables& WorldState::GetGlobalVariables()
+{
+  if (!pImpl->globalVariables) {
+    pImpl->globalVariables = std::make_unique<GlobalVariables>(*this);
+  }
+  return *pImpl->globalVariables;
+}
+
+uint32_t WorldState::CountDeadActorsOfBase(uint32_t baseId)
+{
+  uint32_t dead = 0;
+  for (auto& [formId, form] : forms) {
+    auto actor = dynamic_cast<MpActor*>(form.get());
+    if (actor && actor->GetBaseId() == baseId && actor->IsDead()) {
+      ++dead;
+    }
+  }
+  if (!espm) {
+    return dead;
+  }
+
+  auto& br = espm->GetBrowser();
+  if (!pImpl->placedActorsByBase) {
+    pImpl->placedActorsByBase.emplace();
+    for (const auto& lookup : br.GetDistinctRecordsByType("REFR")) {
+      auto achr = espm::Convert<espm::ACHR>(lookup.rec);
+      if (!achr) {
+        continue;
+      }
+      const auto base = lookup.ToGlobalId(achr->GetData(GetEspmCache()).baseId);
+      (*pImpl->placedActorsByBase)[base].push_back(
+        lookup.ToGlobalId(achr->GetId()));
+    }
+  }
+
+  // A placed actor that is not loaded is as its saved state says, and with
+  // none, as its record says.
+  auto it = pImpl->placedActorsByBase->find(baseId);
+  if (it == pImpl->placedActorsByBase->end()) {
+    return dead;
+  }
+  for (auto refId : it->second) {
+    if (forms.count(refId)) {
+      continue;
+    }
+    auto saved = pImpl->changeFormsForDeferredLoad.find(refId);
+    if (saved != pImpl->changeFormsForDeferredLoad.end()) {
+      dead += saved->second.isDead ? 1 : 0;
+      continue;
+    }
+    auto achr = espm::Convert<espm::ACHR>(br.LookupById(refId).rec);
+    if (achr && achr->StartsDead()) {
+      ++dead;
+    }
+  }
+  return dead;
+}
+
+MpActor* WorldState::FindDefaultActor(int32_t stackId) const
+{
+  return pImpl->policy->FindDefaultActor(stackId);
 }
 
 const std::set<MpObjectReference*>& WorldState::GetNeighborsByPosition(
@@ -1339,6 +2351,19 @@ const std::set<MpObjectReference*>& WorldState::GetLoadedNeighborsByPosition(
   return GetNeighborsByPosition(cellOrWorld, cellX, cellY);
 }
 
+WorldState::ChunkDiscoveryDeferral::ChunkDiscoveryDeferral(
+  WorldState& worldState)
+  : inProgress(worldState.pImpl->chunkLoadingInProgress)
+  , previous(worldState.pImpl->chunkLoadingInProgress)
+{
+  inProgress = true;
+}
+
+WorldState::ChunkDiscoveryDeferral::~ChunkDiscoveryDeferral()
+{
+  inProgress = previous;
+}
+
 size_t WorldState::PrepareNpcLoad()
 {
   if (!pImpl->placedActorIds) {
@@ -1368,6 +2393,10 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
     if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
       throw std::invalid_argument("An NPC exclusion must name an ACHR record");
     }
+    if (pImpl->serverMadeNpcPlacements.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
     const auto loaded = LookupFormByIdNoLoad(id);
     const auto deferred = pImpl->changeFormsForDeferredLoad.find(id);
     if (deferred != pImpl->changeFormsForDeferredLoad.end() &&
@@ -1395,6 +2424,35 @@ void WorldState::SetNpcPlacementExclusions(const std::vector<uint32_t>& ids)
       actor.Disable();
     }
   }
+}
+
+void WorldState::SetServerMadeNpcPlacements(const std::vector<uint32_t>& ids)
+{
+  if (ids.size() > 20000) {
+    throw std::invalid_argument("Too many server-made NPC placements");
+  }
+  std::unordered_set<uint32_t> next;
+  for (const auto id : ids) {
+    if (id >= 0xff000000 ||
+        FormDesc::FromFormId(id, espmFiles) == FormDesc{ 0x14, "Skyrim.esm" }) {
+      throw std::invalid_argument(
+        "Server-made placements require existing placed NPC identities");
+    }
+    const auto lookup = GetEspm().GetBrowser().LookupById(id);
+    if (!lookup.rec || lookup.rec->GetType() != "ACHR") {
+      throw std::invalid_argument(
+        "A server-made placement must name an ACHR record");
+    }
+    if (pImpl->npcPlacementExclusions.count(id)) {
+      throw std::invalid_argument(
+        "A placement cannot be both excluded and server-made");
+    }
+    next.insert(id);
+  }
+  // Validate the whole list before changing the policy. A placement already
+  // made keeps its form; one its plugin switches off is made by the next
+  // load that reaches it (LoadNpcBatch or a chunk).
+  pImpl->serverMadeNpcPlacements = std::move(next);
 }
 
 std::vector<uint32_t> WorldState::GetLoadedNpcIds() const
@@ -1448,15 +2506,32 @@ WorldState::NpcLoadBatch WorldState::LoadNpcBatch(size_t cursor, size_t limit)
   return result;
 }
 
+namespace {
+// GetAllForms' modIndex is a form id's top byte: a full plugin's index, 0x00
+// to 0xFD, or 0xFF for the forms the server made. Thornswood #1715: a light
+// plugin has no top byte of its own, every light form has 0xFE there, so a
+// light plugin is 0x100 + its light index, the index SKSE's Game.GetModName
+// takes for it (CallNativeApi.cpp, kLightModOffset).
+constexpr uint32_t kLightModOffset = 0x100;
+
+uint32_t AllFormsModIndexOf(uint32_t formId)
+{
+  const auto topByte = formId >> 24;
+  if (topByte == espm::PluginSlot::kLightTopByte) {
+    return kLightModOffset + ((formId >> 12) & 0xFFF);
+  }
+  return topByte;
+}
+}
+
+void WorldState::ForgetAllFormsOf(uint32_t formId)
+{
+  pImpl->allFormsByModIndexCache.erase(AllFormsModIndexOf(formId));
+}
+
 std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
   uint32_t modIndex)
 {
-  // modIndex is a form id's top byte: a full plugin's index, 0x00 to 0xFD,
-  // or 0xFF for the forms the server made. Thornswood #1715: a light plugin
-  // has no top byte of its own, every light form has 0xFE there, so a light
-  // plugin is 0x100 + its light index, the index SKSE's Game.GetModName
-  // takes for it (CallNativeApi.cpp, kLightModOffset).
-  constexpr uint32_t kLightModOffset = 0x100;
   const bool light = modIndex >= kLightModOffset &&
     modIndex < kLightModOffset + espm::PluginSlot::kMaxLightPlugins;
   if (!light &&
@@ -1465,13 +2540,12 @@ std::shared_ptr<std::vector<uint32_t>> WorldState::GetAllForms(
     return nullptr;
   }
   const auto inMod = [&](uint32_t formId) {
-    if (light) {
-      return (formId >> 24) == espm::PluginSlot::kLightTopByte &&
-        ((formId >> 12) & 0xFFF) == modIndex - kLightModOffset;
-    }
-    return (formId >> 24) == modIndex;
+    return AllFormsModIndexOf(formId) == modIndex;
   };
 
+  // The answer is kept until a form of this plugin is added or removed
+  // (ForgetAllFormsOf). A caller keeps the list it was given: a later change
+  // makes a new list and never edits one handed out.
   auto& resCache = pImpl->allFormsByModIndexCache[modIndex];
 
   if (!resCache) {
@@ -1529,9 +2603,22 @@ espm::Loader& WorldState::GetEspm() const
   return *espm;
 }
 
+bool WorldState::FirstAskForMissingScript(const std::string& scriptName)
+{
+  return pImpl->missingScriptsSaid
+    .insert(CIString{ scriptName.begin(), scriptName.end() })
+    .second;
+}
+
 bool WorldState::HasEspm() const
 {
   return !!espm;
+}
+
+bool WorldState::IsLoadedRace(uint32_t raceId) const
+{
+  return espm && espm::Convert<espm::RACE>(
+    espm->GetBrowser().LookupById(raceId).rec) != nullptr;
 }
 
 espm::CompressedFieldsCache& WorldState::GetEspmCache()
@@ -1540,6 +2627,29 @@ espm::CompressedFieldsCache& WorldState::GetEspmCache()
     throw std::runtime_error("No espm cache found");
   }
   return *espmCache;
+}
+
+std::optional<float> WorldState::LowestGround(uint32_t cellOrWorld,
+                                              const NiPoint3& pos)
+{
+  if (!espm) {
+    return std::nullopt;
+  }
+  return pImpl->ground.Lowest(espm->GetBrowser(), cellOrWorld, pos);
+}
+
+std::optional<float> WorldState::WaterDepth(uint32_t cellOrWorld,
+                                            const NiPoint3& pos)
+{
+  return pImpl->water.Depth(*this, cellOrWorld, pos);
+}
+
+void WorldState::ReadWorldGround()
+{
+  if (espm) {
+    pImpl->ground.Read(espm->GetBrowser());
+    pImpl->water.Read(espm->GetBrowser());
+  }
 }
 
 IScriptStorage* WorldState::GetScriptStorage() const
@@ -1661,6 +2771,26 @@ const std::set<uint32_t>& WorldState::GetActorsByPrivateIndexedProperty(
     return kEmptySet;
   }
   return it->second;
+}
+
+std::vector<uint32_t> WorldState::FindCellDesignObjects(const std::string& uuidJson)
+{
+  static constexpr auto key = "private.indexed.cellDesignObjectUuid";
+  static constexpr auto retired = "private.cellDesignRetiredUuid";
+  const auto uuid = nlohmann::json::parse(uuidJson, nullptr, false);
+  if (!uuid.is_string() || uuid.get_ref<const std::string&>().empty()) return {};
+  const auto& indexed = GetActorsByPrivateIndexedProperty(
+    MakePrivateIndexedPropertyMapKey(key, uuidJson));
+  std::vector<uint32_t> result;
+  for (const auto id : indexed) {
+    const auto& form = LookupFormByIdNoLoad(id);
+    const auto* ref = form ? form->AsObjectReference() : nullptr;
+    if (!ref || ref->AsActor() || ref->IsDeleted() || ref->IsEspmForm()) continue;
+    const auto& fields = ref->GetDynamicFields();
+    if (fields.GetValueDump(key) != uuidJson || fields.GetValueDump(retired) == uuidJson) continue;
+    result.push_back(id);
+  }
+  return result;
 }
 
 std::string WorldState::MakePrivateIndexedPropertyMapKey(
