@@ -242,6 +242,11 @@ public:
   const std::string& GetSessionPropertyValueDump(
     const std::string& propertyName) const;
   void ForgetSessionProperties();
+  // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+  // Takes a saved value of this name out of the change form, and saves the
+  // form without it. True when there was one. See
+  // PartOne::ForgetSavedValuesOf.
+  bool ForgetSavedPropertyValue(const std::string& propertyName);
   void SetTeleportFlag(bool value);
   void SetPosAndAngleSilent(const NiPoint3& pos, const NiPoint3& rot);
   void SendPlacedTransform();

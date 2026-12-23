@@ -89,6 +89,15 @@ public:
   uint32_t CreateActor(uint32_t formId, const NiPoint3& pos, float angleZ,
                        uint32_t cellOrWorld, ProfileId profileId = -1);
   void SetUserActor(Networking::UserId userId, uint32_t actorFormId);
+  // ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+  // Before session properties every gamemode property was saved, so a
+  // character saved before then can still hold a value under a name that is
+  // a session property now, and that saved copy was sent to its owner's
+  // game at every login. The gamemode's makeProperty calls this once for
+  // each session property it makes, at server start: every character's
+  // saved value of that name is taken out and the character saved without
+  // it. Answers how many characters held one.
+  size_t ForgetSavedValuesOf(const std::string& propertyName);
   void SetRealmClock(const GameClock::RealmClock::Settings& settings);
   uint32_t GetUserActor(Networking::UserId userId);
   std::string GetUserGuid(Networking::UserId userId);

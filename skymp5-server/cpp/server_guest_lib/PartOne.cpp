@@ -212,6 +212,27 @@ uint32_t PartOne::CreateActor(uint32_t formId, const NiPoint3& pos,
   return formId;
 }
 
+// ONE SHOT, 23 Dec 2026, deleted in the next release (Thornswood #8157).
+size_t PartOne::ForgetSavedValuesOf(const std::string& propertyName)
+{
+  size_t n = 0;
+  for (auto& [profileId, actorIds] : worldState.actorIdByProfileId) {
+    for (auto actorId : actorIds) {
+      auto& form = worldState.LookupFormById(actorId);
+      auto actor = dynamic_cast<MpActor*>(form.get());
+      if (actor && actor->ForgetSavedPropertyValue(propertyName)) {
+        ++n;
+      }
+    }
+  }
+  if (n > 0) {
+    pImpl->logger->info("{} is a session property, so the copy of it saved "
+                        "on {} characters was taken out (Thornswood #8157)",
+                        propertyName, n);
+  }
+  return n;
+}
+
 void PartOne::SetUserActor(Networking::UserId userId, uint32_t actorFormId)
 {
   serverState.EnsureUserExists(userId);
