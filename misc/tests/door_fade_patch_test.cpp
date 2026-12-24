@@ -1,27 +1,37 @@
 // Thornswood #8996: a door the server answers starts no fade of its own. See
 // skyrim-platform/src/platform_lib/DoorFadePatch.h.
 //
-// This runs the game's own automatic door test from 17926 (its bytes as the
-// 1.6.1170 executable has them) on a private page, before and after the
-// patch, for automatic and ordinary doors, blocked and not, so what is
-// checked is the very instruction stream the game would run, not its
-// spelling. No game, DLL, user data or game assets are involved.
+// This runs the game's own instructions from 17933, where the player walks
+// into an automatic door (its bytes as the 1.6.1170 executable has them), on
+// a private page, before and after the patch, for blocked doors and others,
+// so what is checked is the very instruction stream the game would run, not
+// its spelling. The three calls in the window go to stand-ins here: what
+// they were asked for is what the game would have been asked for. No game,
+// DLL, user data or game assets are involved.
 #include "DoorFadePatch.h"
 #include <cstdio>
 #include <stdexcept>
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <Windows.h>
-#define MS_ABI
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <Windows.h>
+#  define MS_ABI
 #else
-#include <sys/mman.h>
-#define MS_ABI __attribute__((ms_abi))
+#  include <sys/mman.h>
+#  define MS_ABI __attribute__((ms_abi))
 #endif
 
 namespace P = DoorFadePatch;
 int failed = 0;
-#define CHECK(x) do { if (!(x)) { ++failed; std::printf("FAIL line %d: %s\n", __LINE__, #x); } else { std::printf("PASS %s\n", #x); } } while (0)
+#define CHECK(x)                                                              \
+  do {                                                                        \
+    if (!(x)) {                                                               \
+      ++failed;                                                               \
+      std::printf("FAIL line %d: %s\n", __LINE__, #x);                        \
+    } else {                                                                  \
+      std::printf("PASS %s\n", #x);                                           \
+    }                                                                         \
+  } while (0)
 
 class Code
 {
@@ -29,12 +39,15 @@ public:
   Code()
   {
 #ifdef _WIN32
-    memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    memory = static_cast<std::uint8_t*>(
+      VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 #else
-    auto* ptr = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    auto* ptr = mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     memory = ptr == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(ptr);
 #endif
-    if (!memory) throw std::runtime_error("cannot allocate native fixture");
+    if (!memory)
+      throw std::runtime_error("cannot allocate native fixture");
   }
   ~Code()
   {
@@ -44,10 +57,14 @@ public:
     munmap(memory, 4096);
 #endif
   }
-  std::uintptr_t At(std::size_t n) { return reinterpret_cast<std::uintptr_t>(memory + n); }
+  std::uintptr_t At(std::size_t n)
+  {
+    return reinterpret_cast<std::uintptr_t>(memory + n);
+  }
   void Put(std::size_t at, const P::Bytes& bytes)
   {
-    if (at + bytes.size() > 4096) throw std::runtime_error("native fixture is too large");
+    if (at + bytes.size() > 4096)
+      throw std::runtime_error("native fixture is too large");
     std::memcpy(memory + at, bytes.data(), bytes.size());
   }
   void Seal()
@@ -58,138 +75,216 @@ public:
       throw std::runtime_error("cannot execute native fixture");
     FlushInstructionCache(GetCurrentProcess(), memory, 4096);
 #else
-    if (mprotect(memory, 4096, PROT_READ | PROT_EXEC)) throw std::runtime_error("cannot execute native fixture");
+    if (mprotect(memory, 4096, PROT_READ | PROT_EXEC))
+      throw std::runtime_error("cannot execute native fixture");
 #endif
   }
   std::uint8_t* memory;
 };
 
-// The door's BGSOpenCloseForm: its flags byte at +0x28, bit 2 automatic.
-struct alignas(16) Form { std::uint8_t bytes[0x30]{}; };
 // The door reference, as the helper below reads it.
 struct Door
 {
   bool blocked = false;
 };
 
-int asked = 0;
+int asked = 0;   // the helper's calls
+int pressed = 0; // presses made in place of the fade's
+int handles = 0; // 19846: the game makes the door's handle
+int fades = 0;   // 52848: the game starts the fade
+int went = 0;    // 20216: the game goes on past the fade
+Door* handled = nullptr;
+Door* goneOn = nullptr;
+std::uint32_t fadedHandle = 0;
 bool misaligned = false;
-// Stands for DoorFade.cpp's WaitsForServer: whether the door's activation is
-// blocked. Counts its calls, and notes a call made with RSP off the 16-byte
-// alignment the ABI promises at a call.
-MS_ABI bool WaitsForServer(Door* door)
+
+void Reset()
 {
-  ++asked;
-  alignas(16) volatile std::uint8_t probe[16];
-  if (reinterpret_cast<std::uintptr_t>(probe) % 16) misaligned = true;
-  return door && door->blocked;
+  asked = pressed = handles = fades = went = 0;
+  handled = goneOn = nullptr;
+  fadedHandle = 0;
 }
 
-// The window as the door's open enters it, with RSI the form and RBX the
-// reference, RSP aligned with its outgoing area free. Returns 1 where the
-// game goes to +0xDE (no fade), 0 where it goes on to the fade checks.
-using Window = int(MS_ABI*)(Form* form, Door* door);
+// Notes a call made with RSP off the 16-byte alignment the ABI promises.
+#define CHECK_ALIGNED()                                                       \
+  do {                                                                        \
+    alignas(16) volatile std::uint8_t probe[16];                              \
+    if (reinterpret_cast<std::uintptr_t>(probe) % 16)                         \
+      misaligned = true;                                                      \
+  } while (0)
+
+// Stands for DoorFade.cpp's PressedForServer: a blocked door is pressed.
+MS_ABI bool PressedForServer(Door* door)
+{
+  ++asked;
+  CHECK_ALIGNED();
+  if (!door || !door->blocked)
+    return false;
+  ++pressed;
+  return true;
+}
+
+constexpr std::uint32_t kHandle = 0x8996;
+MS_ABI std::uint32_t* MakeHandle(Door* door, std::uint32_t* out)
+{
+  ++handles;
+  handled = door;
+  *out = kHandle;
+  return out;
+}
+
+// The game's AutoDoorFadeCallback, as far as the window fills it in.
+struct Callback
+{
+  void* vtable;
+  std::uint32_t references;
+  std::uint32_t pad;
+  std::uint32_t handle;
+};
+alignas(16) std::uint8_t callbackMemory[0x20];
+MS_ABI void* Allocate(std::size_t size)
+{
+  return size <= sizeof(callbackMemory) ? callbackMemory : nullptr;
+}
+MS_ABI void Nothing()
+{
+}
+MS_ABI void StartFade(float, Callback* callback)
+{
+  ++fades;
+  fadedHandle = callback->handle;
+}
+MS_ABI void* GoOn(Door* door)
+{
+  ++went;
+  goneOn = door;
+  return nullptr;
+}
+
+// 17933 from the fade on: RBX the door, EBP 1 (the inner circle), its frame
+// as the game's, so [rsp+0x68] is the caller's own space as it is there.
+using Crossing = void(MS_ABI*)(Door* door);
 
 class Fixture
 {
 public:
   explicit Fixture(bool patched)
   {
-    constexpr std::size_t window = 0x40, out = 0x180, stub = 0x200;
-    // push rbx; push rsi; push rdi; sub rsp,0x20; mov rsi,rcx; mov rbx,rdx; jmp window
-    P::Bytes entry{ 0x53, 0x56, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce,
-                    0x48, 0x89, 0xd3, 0xe9 };
-    const auto toWindow = std::int32_t(window - (entry.size() + 4));
-    for (unsigned i = 0; i < 4; ++i) entry.push_back(std::uint8_t(std::uint32_t(toWindow) >> (8 * i)));
+    constexpr std::size_t window = 0x100, stub = 0x300, thunks = 0x400;
+    // push rdi; sub rsp,0x40; mov [rsp+0x50],rbx; mov [rsp+0x58],rbp;
+    // mov rbx,rcx; mov ebp,1; jmp window
+    P::Bytes entry{ 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0x5c,
+                    0x24, 0x50, 0x48, 0x89, 0x6c, 0x24, 0x58, 0x48,
+                    0x89, 0xcb, 0xbd, 1,    0,    0,    0,    0xe9 };
+    Relative(entry, 0, window);
     code.Put(0, entry);
-    // The game's own test and branch, exactly as at 17926+0x60.
-    code.Put(window, P::Bytes(P::kWindow.begin(), P::kWindow.begin() + P::kSiteSize));
-    // fadeCheck: xor eax,eax; jmp out
-    code.Put(window + P::kFadeCheck, Jump(window + P::kFadeCheck, { 0x31, 0xc0 }, out));
-    // noFade: mov eax,1; jmp out
-    code.Put(window + P::kNoFade, Jump(window + P::kNoFade, { 0xb8, 1, 0, 0, 0 }, out));
-    // out: add rsp,0x20; pop rdi; pop rsi; pop rbx; ret
-    code.Put(out, P::Bytes{ 0x48, 0x83, 0xc4, 0x20, 0x5f, 0x5e, 0x5b, 0xc3 });
+
+    // The game's window. Only what points out of it is turned to this page.
+    P::Bytes game(P::kWindow.begin(), P::kWindow.end());
+    const auto call = [&](std::size_t at, auto* to) {
+      const auto thunk = thunks + at * 16;
+      P::Bytes jump{ 0xff, 0x25, 0, 0, 0, 0 };
+      P::Address(jump, reinterpret_cast<std::uintptr_t>(to));
+      code.Put(thunk, jump);
+      Point(game, at + 1, window + at + 5, thunk);
+    };
+    call(P::kHandleCall, &MakeHandle);
+    call(0x14, &Nothing); // 82088
+    call(0x1B, &Nothing); // 52316
+    call(0x23, &Allocate);
+    call(P::kFadeCall, &StartFade);
+    call(0x64, &GoOn);
+    constexpr std::size_t data = 0x80;
+    Point(game, 0x10, window + 0x14, data); // mov rcx, [UI]
+    Point(game, 0x3F, window + 0x43, data); // lea rax, [vtable]
+    Point(game, 0x58, window + 0x5C, data); // movss xmm0, [seconds]
+    code.Put(window, game);
+    // mov rbx,[rsp+0x50]; mov rbp,[rsp+0x58]; add rsp,0x40; pop rdi; ret
+    code.Put(window + game.size(),
+             P::Bytes{ 0x48, 0x8b, 0x5c, 0x24, 0x50, 0x48, 0x8b, 0x6c, 0x24,
+                       0x58, 0x48, 0x83, 0xc4, 0x40, 0x5f, 0xc3 });
     if (patched) {
-      code.Put(stub, P::Stub(reinterpret_cast<std::uintptr_t>(&WaitsForServer),
-                             code.At(window + P::kFadeCheck), code.At(window + P::kNoFade)));
-      code.Put(window + P::kSite, P::Replacement(code.At(window), code.At(stub)));
+      code.Put(stub,
+               P::Stub(reinterpret_cast<std::uintptr_t>(&PressedForServer),
+                       code.At(window + P::kFade),
+                       code.At(window + P::kNoFade)));
+      code.Put(window + P::kSite,
+               P::Replacement(code.At(window), code.At(stub)));
     }
     code.Seal();
   }
-  bool NoFade(Form& form, Door& door)
+  void WalkInto(Door& door)
   {
-    return reinterpret_cast<Window>(code.memory)(&form, &door) == 1;
+    Reset();
+    reinterpret_cast<Crossing>(code.memory)(&door);
   }
 
 private:
-  static P::Bytes Jump(std::size_t at, P::Bytes body, std::size_t to)
+  static void Point(P::Bytes& bytes, std::size_t at, std::size_t next,
+                    std::size_t to)
   {
-    body.push_back(0xe9);
-    const auto relative = std::int32_t(to - (at + body.size() + 4));
-    for (unsigned i = 0; i < 4; ++i) body.push_back(std::uint8_t(std::uint32_t(relative) >> (8 * i)));
-    return body;
+    const auto relative =
+      std::uint32_t(std::int32_t(std::int64_t(to) - std::int64_t(next)));
+    for (unsigned i = 0; i < 4; ++i)
+      bytes[at + i] = std::uint8_t(relative >> (8 * i));
+  }
+  static void Relative(P::Bytes& bytes, std::size_t at, std::size_t to)
+  {
+    const auto from = bytes.size();
+    bytes.resize(from + 4);
+    Point(bytes, from, at + from + 4, to);
   }
   Code code;
 };
 
 int main()
 {
-  // The window is the game's: every branch lands where the listing says.
-  CHECK(P::kSiteSize + P::kWindow[5] == P::kNoFade);   // jne +0xDE, automatic
-  CHECK(0x1D + P::kWindow[0x1C] == P::kNoFade);        // jne +0xDE, fading already
-  CHECK(P::kFadeCheck == P::kSite + P::kSiteSize);
-  CHECK(P::kNoFadeStepCall + 5 == P::kWindow.size());
   CHECK(P::Matches(P::kWindow.data()));
+  CHECK(P::CallbackMatches(P::kCallbackWrite.data()));
   {
     auto changed = P::kWindow;
-    changed[3] = 0x04;
+    changed[0x67] ^= 1;
     CHECK(!P::Matches(changed.data()));
   }
   // The two calls, read at the game's own addresses: the window at
-  // 0x27E7A0, 39451 at 0x6EB440 and 17924 at 0x27E310.
+  // 0x27F007, 19846 at 0x2EFAC0 and 52848 at 0x9769B0.
   {
     std::uint8_t game[P::kWindow.size()];
     std::memcpy(game, P::kWindow.data(), P::kWindow.size());
     const auto window = reinterpret_cast<std::uintptr_t>(game);
-    const auto base = window - 0x27E7A0;
-    CHECK(P::CallTarget(window, P::kFadeStateCall) - base == 0x6EB440);
-    CHECK(P::CallTarget(window, P::kNoFadeStepCall) - base == 0x27E310);
+    const auto base = window - 0x27F007;
+    CHECK(P::CallTarget(window, P::kHandleCall) - base == 0x2EFAC0);
+    CHECK(P::CallTarget(window, P::kFadeCall) - base == 0x9769B0);
     CHECK(P::CallTarget(window, P::kSite) == 0);
   }
-  {
-    const auto replacement = P::Replacement(0x1000, 0x2000);
-    CHECK(replacement.size() == P::kSiteSize);
-    CHECK(replacement[0] == 0xe9);
-  }
+  CHECK(P::kFadeCall + 5 == P::kNoFade);
+  CHECK(P::Replacement(0x1000, 0x2000).size() == P::kSiteSize);
 
   Fixture game(false), patched(true);
-  for (bool automatic : { false, true }) {
-    for (bool blocked : { false, true }) {
-      Form form;
-      form.bytes[0x28] = automatic ? 0x02 : 0x00;
-      Door door;
-      door.blocked = blocked;
-      // The game: only an automatic door skips the fade.
-      asked = 0;
-      CHECK(game.NoFade(form, door) == automatic);
-      CHECK(asked == 0);
-      // Patched: a blocked door skips it too. An automatic one is never
-      // asked about, as before.
-      asked = 0;
-      CHECK(patched.NoFade(form, door) == (automatic || blocked));
-      CHECK(asked == (automatic ? 0 : 1));
-    }
-  }
-  {
-    // The other bits of the flags byte change nothing, as in the game.
-    Form form;
-    form.bytes[0x28] = 0xfd;
+  for (bool blocked : { false, true }) {
     Door door;
-    CHECK(!game.NoFade(form, door));
-    CHECK(!patched.NoFade(form, door));
-    door.blocked = true;
-    CHECK(patched.NoFade(form, door));
+    door.blocked = blocked;
+    // The game fades for every door somebody walks into, blocked or not.
+    // This is the fault: nothing but a load ends that fade.
+    game.WalkInto(door);
+    CHECK(fades == 1);
+    CHECK(fadedHandle == kHandle);
+    CHECK(went == 1);
+    CHECK(asked == 0);
+
+    // Patched: a blocked door is pressed once and no fade starts. Any other
+    // door fades as before, for the same handle.
+    patched.WalkInto(door);
+    CHECK(asked == 1);
+    CHECK(pressed == (blocked ? 1 : 0));
+    CHECK(fades == (blocked ? 0 : 1));
+    CHECK(handles == (blocked ? 0 : 1));
+    if (!blocked) {
+      CHECK(handled == &door);
+      CHECK(fadedHandle == kHandle);
+    }
+    CHECK(went == 1);
+    CHECK(goneOn == &door);
   }
   CHECK(!misaligned);
   std::printf(failed ? "FAILED %d\n" : "all passed\n", failed);
