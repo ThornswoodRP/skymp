@@ -32,7 +32,10 @@ const OUTSIDE_CAMERAS = new Set([
   window. With nothing there it is shown.
 
   It is not in storage.idTextNickname, the table of other people's names:
-  Thornswood colours, numbers and hides those, and none of it is about you.
+  Thornswood colours and hides those by who they are to you, and none of that
+  is about you. The number under a name is, so the text's id is in
+  globalThis.__thornswoodOwnNameText while the name is drawn, and
+  thornswood-front.js draws your number under it (Thornswood #10240).
 */
 export class OwnNameTag {
   update(form: FormModel | undefined): void {
@@ -61,6 +64,9 @@ export class OwnNameTag {
       && !NameTag.isHiddenByOutfit(player);
   }
 
-  private tag = new NameTag();
+  private tag = new NameTag(
+    (textId) => { (globalThis as any).__thornswoodOwnNameText = textId; },
+    () => { delete (globalThis as any).__thornswoodOwnNameText; }
+  );
   private name = "";
 }

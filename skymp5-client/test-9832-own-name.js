@@ -31,6 +31,7 @@ const ME = 0xff000101;
 
 function rig() {
   delete globalThis.__thornswoodOwnName;
+  delete globalThis.__thornswoodOwnNameText;
   const w = {
     texts: new Map(), camera: THIRD, sneaking: false, loaded: true, hood: false,
     menus: new Set(), head: [0.5, 0.75, 1], heads: [], idTextNickname: {},
@@ -100,6 +101,25 @@ test('in third person your own name is over your own head, once', () => {
   assert.deepEqual([text.x, text.y, text.size], [960, 270, 0.5]);
   assert.deepEqual(text.colour, [1, 1, 1, 0.8], 'the ink other names are drawn in');
   assert.deepEqual(w.heads[0], [10, 20, 132], 'as far over the head as other names');
+});
+
+// thornswood-front.js draws your character's number under the text this names,
+// so with no id there is no number (Thornswood #10240).
+test('the front is told which text your name is, for as long as it is drawn', () => {
+  const w = rig();
+  const told = () => globalThis.__thornswoodOwnNameText;
+  assert.equal(told(), undefined);
+  w.frame();
+  const [first] = w.texts.keys();
+  assert.equal(told(), first);
+  w.frame(); assert.equal(told(), first);
+  w.sneaking = true; w.frame(); assert.equal(told(), undefined);
+  w.sneaking = false; w.frame();
+  const [second] = w.texts.keys();
+  assert.notEqual(second, first);
+  assert.equal(told(), second);
+  w.open('Main Menu'); assert.equal(told(), undefined);
+  assert.deepEqual(w.idTextNickname, {}, 'and it is not among other people\'s names');
 });
 
 test('it moves with your head and is the same text', () => {
