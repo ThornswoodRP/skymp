@@ -204,7 +204,7 @@ struct PartOneSendTargetWrapper
 // covers the active horse and rider path separately.
 struct MountAuthority
 {
-  void UpdateHorse(struct PartOne&, MpActor&, const UpdateMovementMessage&) {}
+  bool UpdateHorse(struct PartOne&, MpActor&, Networking::UserId, const UpdateMovementMessage&) { return false; }
 };
 
 struct PartOne

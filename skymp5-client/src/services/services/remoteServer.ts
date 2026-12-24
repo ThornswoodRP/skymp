@@ -168,6 +168,11 @@ const unequipIronHelmet = () => {
   }
 };
 
+// What onUpdatePropertyMessage puts on a placed reference itself. Any other
+// property goes on the reference's form in the world model.
+const placedReferenceProps = new Set(['inventory', 'isOpen', 'destruction', 'isLocked',
+  'lockLatch', 'lockLevel', 'isHarvested', 'disabled', 'isDisabled']);
+
 export class RemoteServer extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
@@ -268,6 +273,13 @@ export class RemoteServer extends ClientListener {
   readonly currentMountForView = (localId: number): number => {
     const read = (this.sp as any).getCurrentMount;
     return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
+  };
+  // THORNSWOOD (Thornswood #10234). The horse the server says this character
+  // rides, by its id there. This game moves that horse and says where it is
+  // (SendInputsService), so nothing else here may move it (FormView).
+  readonly getRiddenHorse = (): number => {
+    const own = this.worldModel.forms[this.worldModel.playerCharacterFormIdx];
+    return own?.thornswoodMount || 0;
   };
   private lastMountHeartbeat = 0;
   private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
@@ -1427,17 +1439,13 @@ export class RemoteServer extends ClientListener {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
     if (msg.propName === 'ferryCarryPose') { this.onFerryCarryPose(msg, msgData); return; }
-    if (msg.propName === "serverNpcHealth") {
-      const form = this.worldModel.forms[this.getIdManager().getId(msg.idx)];
-      if (typeof msg.refrId === "number" && form &&
-          (form.refrId === msg.refrId || form.refrId === msg.refrId + 0x100000000)) {
-        form.serverNpcHealth = msgData === true;
-        this.changed(form);
-      }
-      return;
-    }
 
-    if (this.skipFormViewCreation(msg)) {
+    // THORNSWOOD (Thornswood #10234). An actor the plugins place has a form
+    // here like any other, but its properties name it by its plugin id, and
+    // every one of them ended in the branch below, which knows only what a
+    // chest, a door or a plant has. So such a horse never learned who rides
+    // it, and its rider's own game kept putting it where the server had it.
+    if (this.skipFormViewCreation(msg) && placedReferenceProps.has(msg.propName)) {
       const refrId = msg.refrId;
       once('update', () => {
         const refr = ObjectReference.from(Game.getFormEx(refrId));
@@ -1476,8 +1484,14 @@ export class RemoteServer extends ClientListener {
     }
     const i = this.getIdManager().getId(msg.idx);
     const form = this.worldModel.forms[i];
+    // An idx is given to another form once its own is gone. The server adds
+    // 0x100000000 to a placed form's id when it creates it, and not here.
+    if (!form || (typeof msg.refrId === 'number' &&
+        form.refrId !== msg.refrId && form.refrId !== msg.refrId + 0x100000000)) {
+      return;
+    }
     if (msg.propName === 'placedTransform') {
-      if (!form?.movement || form.refrId !== msg.refrId || !msgData) {
+      if (!form.movement || form.refrId !== msg.refrId || !msgData) {
         return;
       }
       const { pos, rot, worldOrCell } = msgData as Transform;
@@ -1493,16 +1507,14 @@ export class RemoteServer extends ClientListener {
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
     // THORNSWOOD (Thornswood #6247). See FormModel.numHostedByOtherChanges.
-    if (form && msg.propName === 'isHostedByOther') {
+    if (msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;
     }
     // THORNSWOOD (Thornswood #9062). See FormModel.numLockChanges.
-    if (form && (msg.propName === 'isLocked' || msg.propName === 'lockLatch' || msg.propName === 'lockLevel')) {
+    if (msg.propName === 'isLocked' || msg.propName === 'lockLatch' || msg.propName === 'lockLevel') {
       form.numLockChanges = (form.numLockChanges || 0) + 1;
     }
-    if (form) {
-      this.changed(form);
-    }
+    this.changed(form);
   }
 
   /*

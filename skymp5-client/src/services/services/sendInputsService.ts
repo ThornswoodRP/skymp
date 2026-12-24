@@ -117,7 +117,8 @@ export class SendInputsService extends ClientListener {
 
         // A target this game stopped hosting starts afresh if it hosts it
         // again: its first move then always goes (sendMovement).
-        const current = new Set(targets.map((target) => `${target}`));
+        const horse = modelSource.getRiddenHorse();
+        const current = new Set(targets.concat(horse ? [horse as any] : []).map((target) => `${target}`));
         for (const k of Array.from(this.lastMovementSent.keys())) {
             if (!current.has(k)) {
                 this.lastMovementSent.delete(k);
@@ -132,6 +133,12 @@ export class SendInputsService extends ClientListener {
             this.sendEquipment(target);
             this.sendActorValuePercentage(target, targetFormModel);
         });
+        // THORNSWOOD (Thornswood #10234). After this character's own move,
+        // which the server holds the horse's place to. Only the move: the
+        // rest of the horse stays the server's (MountAuthority).
+        if (horse) {
+            this.sendMovement(horse, this.getForm(horse, world), this.ownSpeed);
+        }
         this.sendHostAttempts();
     }
 
@@ -156,7 +163,7 @@ export class SendInputsService extends ClientListener {
       of place (about 1.4 cm), a whole degree of facing, a whole percent of
       health, so the physics engine's settling noise is not a move.
     */
-    private sendMovement(_refrId?: number, form?: FormModel) {
+    private sendMovement(_refrId?: number, form?: FormModel, measuredSpeed?: number) {
         const owner = this.getInputOwner(_refrId);
         if (!owner) {
           return;
@@ -176,6 +183,10 @@ export class SendInputsService extends ClientListener {
             // THORNSWOOD. Tells the server which of its teleports this
             // packet was sent after (ActionListener::OnUpdateMovement).
             data.teleportSeq = this.controller.lookupListener(RemoteServer).getCarriedOutTeleportSeq();
+            this.ownSpeed = data.speed;
+        }
+        if (measuredSpeed !== undefined) {
+            data.speed = measuredSpeed;
         }
 
         const key = movementKey(data, form?.idx);
@@ -431,6 +442,9 @@ export class SendInputsService extends ClientListener {
     private lastSendMovementMoment = new Map<string, number>();
     private lastMovementSent = new Map<string, { key: string, settled: boolean }>();
     private moveSeq = 0;
+    // How fast this character last moved, from its places. A horse goes as
+    // fast as its rider.
+    private ownSpeed = 0;
     private playerAnimSource = new Map<string, AnimationSource>(); // TODO: make service
     private lastAnimationSent = new Map<string, Animation>();
     private actorValuesNeedUpdate = false;

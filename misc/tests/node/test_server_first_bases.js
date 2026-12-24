@@ -170,7 +170,7 @@ const controller = {
     on: function (name, fn) { handlers[name] = fn; },
     emit: function (name, e) { if (name === 'sendMessage') { sent.push(e.message); } },
   },
-  lookupListener: function () { return {}; },
+  lookupListener: function () { return { currentMountForView: function () { return 0; } }; },
 };
 const Act = load(ACT, {
   skyrimPlatform: skyrimPlatform,
