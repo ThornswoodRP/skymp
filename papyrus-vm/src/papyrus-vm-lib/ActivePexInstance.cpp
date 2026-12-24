@@ -1193,36 +1193,26 @@ VarValue& ActivePexInstance::GetVariableValueByName(std::vector<Local>* locals,
     return ResetNoneVarAndReturn();
   }
 
-  for (auto& _name : identifiersValueNameCache) {
-    if ((const char*)(*_name) == name) {
-      return *_name;
-    }
+  // THORNSWOOD (Thornswood #10228). Found by the name asked for, never by what
+  // the value holds: a script can write to the value it is given here, and a
+  // number or an object it wrote was read as the address of a name.
+  auto cached = identifiersValueNameCache.find(name);
+  if (cached != identifiersValueNameCache.end()) {
+    return cached->second;
   }
 
-  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName())) {
-    auto functionName = std::make_shared<VarValue>(name);
-
-    identifiersValueNameCache.push_back(functionName);
-    return *identifiersValueNameCache.back();
-  }
-
-  for (auto& _string : sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableValue);
-      return *identifiersValueNameCache.back();
-    }
-  }
-
-  for (auto& _string :
-       parentInstance->sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableParentValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableParentValue);
-      return *identifiersValueNameCache.back();
-    }
+  auto namesIt = [&](const ActivePexInstance& instance) {
+    auto& strings = instance.sourcePex.fn()->stringTable.GetStorage();
+    return std::find(strings.begin(), strings.end(), name) != strings.end();
+  };
+  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName()) ||
+      namesIt(*this) ||
+      // A script that extends none, or one that is missing, has no valid
+      // parent to ask.
+      (parentInstance && parentInstance->IsValid() &&
+       namesIt(*parentInstance))) {
+    return identifiersValueNameCache.emplace(name, VarValue(name))
+      .first->second;
   }
 
   spdlog::error("ActivePexInstance::GetVariableValueByName - Failed all "

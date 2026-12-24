@@ -12,6 +12,7 @@
 #include "MpChangeForms.h"
 #include "PerkEntryPoints.h"
 #include "Quests.h"
+#include "ScriptVariablesHolder.h"
 #include "ScriptedCast.h"
 #include "SoulTrap.h"
 #include "SpellCastMessage.h"
@@ -1195,6 +1196,137 @@ TEST_CASE("A script's variables and its single update survive a restart, "
     REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
     REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
   }
+}
+
+// Thornswood #10228. The dev server crashed as somebody began in Windhelm:
+// Fish.esm's critter spawner sets fMaxPlayerDistance, which CritterSpawn, the
+// script it extends, declares, and reads it back when it loads.
+namespace server_scripts_test {
+
+struct ScriptedObject : IGameObject
+{
+  const char* GetParentNativeScript() override { return "ObjectReference"; }
+
+  const std::vector<std::shared_ptr<ActivePexInstance>>&
+  ListActivePexInstances() const override
+  {
+    return scripts;
+  }
+
+  void AddScript(std::shared_ptr<ActivePexInstance> script) noexcept override
+  {
+    scripts.push_back(script);
+  }
+
+  std::vector<std::shared_ptr<ActivePexInstance>> scripts;
+};
+
+}
+
+TEST_CASE("A script reads and writes the variables of the script it extends, "
+          "and keeps its own of the same name apart, over a restart too",
+          "[Papyrus][save]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("ThornswoodSpawner",
+               PexBuilder("ThornswoodSpawner", "ObjectReference")
+                 .Variable("::Range_var", "Float")
+                 .Variable("::Limit_var", "Int")
+                 .Variable("::Count_var", "Int")
+                 .Variable("working", "Int")
+                 .Function({ "Work",
+                             {},
+                             {},
+                             { IAdd("working", Id("working"), Int(10)),
+                               Report("base working", Id("working")) } })
+                 .Build());
+  scripts->Put(
+    "ThornswoodFishSpawner",
+    PexBuilder("ThornswoodFishSpawner", "ThornswoodSpawner")
+      .Variable("working", "Int")
+      .Function({ "OnInit", {}, {}, { Assign("::Range_var", Float(2000.f)) } })
+      .Function({ "OnLoad",
+                  {},
+                  {},
+                  { Report("range", Id("::Range_var")),
+                    Report("limit", Id("::Limit_var")),
+                    IAdd("::Count_var", Id("::Count_var"), Int(1)),
+                    Report("count", Id("::Count_var")),
+                    IAdd("working", Id("working"), Int(1)),
+                    Report("own working", Id("working")),
+                    CallMethod("Work", "self", "::NoneVar") } })
+      .Build());
+
+  PartOne partOne;
+  auto& worldState = partOne.worldState;
+  worldState.AttachScriptStorage(scripts);
+  auto& vm = worldState.GetPapyrusVm();
+  std::vector<Hit> hits;
+  vm.RegisterFunction(
+    "ThornswoodTestProbe", "Hit", FunctionType::GlobalFunction,
+    [&](VarValue, std::vector<VarValue> args) {
+      hits.push_back({ static_cast<const char*>(args.at(0)), args.at(1) });
+      return VarValue::None();
+    });
+  auto counts = [&](const std::string& tag) {
+    std::vector<int32_t> res;
+    for (auto& hit : hits) {
+      if (hit.tag == tag) {
+        REQUIRE(hit.value.GetType() == VarValue::kType_Integer);
+        res.push_back(static_cast<int32_t>(hit.value));
+      }
+    }
+    return res;
+  };
+  auto requireRange = [&] {
+    auto it = std::find_if(hits.begin(), hits.end(),
+                           [](auto& hit) { return hit.tag == "range"; });
+    REQUIRE(it != hits.end());
+    REQUIRE(it->value.GetType() == VarValue::kType_Float);
+    REQUIRE(static_cast<double>(it->value) == 2000.0);
+  };
+
+  // The record lists the inherited property under the object's own script.
+  espm::Script record;
+  record.scriptName = "ThornswoodFishSpawner";
+  record.properties.insert(espm::Property::Int("Limit", 3));
+  auto attach = [&](const std::shared_ptr<ScriptedObject>& object) {
+    auto holder = std::make_shared<ScriptVariablesHolder>(
+      record, espm::LookupResult(), nullptr, nullptr, &worldState);
+    return std::pair(holder, [&vm, object, holder] {
+      vm.AddObject(object, { { "ThornswoodFishSpawner", holder } });
+    });
+  };
+
+  auto object = std::make_shared<ScriptedObject>();
+  auto [holder, add] = attach(object);
+  add();
+  vm.SendEvent(object, "OnInit", {});
+  vm.SendEvent(object, "OnLoad", {});
+  vm.SendEvent(object, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 3, 3 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 10, 20 });
+
+  auto saved = holder->GetSaved();
+  REQUIRE(saved);
+  hits.clear();
+  auto restarted = std::make_shared<ScriptedObject>();
+  auto [restartedHolder, addRestarted] = attach(restarted);
+  restartedHolder->SetSaved(*saved);
+  addRestarted();
+  vm.SendEvent(restarted, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 30 });
 }
 
 TEST_CASE("A script object's saved state is written and read back whole",

@@ -7,6 +7,7 @@
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
 
+#include <algorithm>
 #include <spdlog/spdlog.h>
 
 ScriptVariablesHolder::ScriptVariablesHolder(
@@ -55,18 +56,60 @@ VarValue* ScriptVariablesHolder::GetVariableByName(const char* name,
     return &state;
   }
 
-  if (!vars) {
-    vars = std::make_unique<CIMap<VarValue>>();
-    FillNormalVariables(pex);
+  if (tables.empty()) {
+    FillTables(pex);
     FillProperties();
     ApplySavedVariables();
   }
 
-  auto it = vars->find(name);
-  if (it != vars->end()) {
-    return &it->second;
+  const CIString script(pex.objectTable[0].NameIndex.data());
+  size_t from = 0;
+  for (size_t i = 0; i < tables.size(); ++i) {
+    if (tables[i].script == script) {
+      from = i;
+      break;
+    }
+  }
+  return Find(name, from);
+}
+
+void ScriptVariablesHolder::FillTables(const PexScript& asking)
+{
+  // Whichever script of the object asks first, the tables start with the
+  // object's own.
+  if (worldState) {
+    auto& vm = worldState->GetPapyrusVm();
+    for (auto name = myScriptName; !name.empty();) {
+      const auto lazy = vm.GetPexByName(name);
+      if (!lazy.fn) {
+        break;
+      }
+      const auto pex = lazy.fn();
+      tables.push_back(MakeTable(*pex));
+      name = pex->objectTable[0].parentClassName;
+    }
+  }
+  if (tables.empty()) {
+    tables.push_back(MakeTable(asking));
+  }
+}
+
+VarValue* ScriptVariablesHolder::Find(const CIString& name, size_t from)
+{
+  for (size_t i = from; i < tables.size(); ++i) {
+    auto it = tables[i].vars.find(name);
+    if (it != tables[i].vars.end()) {
+      return &it->second;
+    }
   }
   return nullptr;
+}
+
+bool ScriptVariablesHolder::IsShadowed(const CIString& name,
+                                       size_t table) const
+{
+  return std::any_of(tables.begin(), tables.begin() + table,
+                     [&](const Table& t) { return t.vars.count(name) > 0; });
 }
 
 void ScriptVariablesHolder::FillProperties()
@@ -85,7 +128,10 @@ void ScriptVariablesHolder::FillProperties()
         fullVarName += "::";
         fullVarName += prop.name.data();
         fullVarName += "_var";
-        (*vars)[fullVarName] = out;
+        // The record lists a script's own properties and those it inherits
+        // under the one script.
+        auto declared = Find(fullVarName);
+        (declared ? *declared : tables[0].vars[fullVarName]) = out;
 
         if (spdlog::should_log(spdlog::level::trace)) {
           spdlog::trace(
@@ -97,8 +143,11 @@ void ScriptVariablesHolder::FillProperties()
   }
 }
 
-void ScriptVariablesHolder::FillNormalVariables(const PexScript& pex)
+ScriptVariablesHolder::Table ScriptVariablesHolder::MakeTable(
+  const PexScript& pex)
 {
+  Table table;
+  table.script = pex.objectTable[0].NameIndex.data();
   for (auto& object : pex.objectTable) {
     for (auto& var : object.variables) {
       Object::VarInfo varInfo;
@@ -107,9 +156,10 @@ void ScriptVariablesHolder::FillNormalVariables(const PexScript& pex)
         varInfo.value =
           VarValue(ActivePexInstance::GetTypeByName(var.typeName));
       }
-      (*vars)[CIString{ var.name.begin(), var.name.end() }] = varInfo.value;
+      table.vars[CIString{ var.name.begin(), var.name.end() }] = varInfo.value;
     }
   }
+  return table;
 }
 
 void ScriptVariablesHolder::FillState(const PexScript& pex)
@@ -442,7 +492,7 @@ std::optional<VarValue> DecodeScriptValue(
 
 void ScriptVariablesHolder::SetSaved(const SavedScript& saved_)
 {
-  if (vars || state != VarValue::None()) {
+  if (!tables.empty() || state != VarValue::None()) {
     throw std::runtime_error("ScriptVariablesHolder::SetSaved - " +
                              myScriptName + " has run already");
   }
@@ -455,8 +505,22 @@ void ScriptVariablesHolder::ApplySavedVariables()
     return;
   }
   for (auto& [name, text] : saved->variables) {
-    auto it = vars->find(CIString{ name.begin(), name.end() });
-    if (it == vars->end()) {
+    // GetSaved's "name@script", or the name alone.
+    const auto at = name.find('@');
+    const CIString variable(name.substr(0, at).data());
+    VarValue* current = nullptr;
+    if (at == std::string::npos) {
+      current = Find(variable);
+    } else {
+      const CIString script(name.substr(at + 1).data());
+      for (auto& table : tables) {
+        auto it = table.vars.find(variable);
+        if (table.script == script && it != table.vars.end()) {
+          current = &it->second;
+        }
+      }
+    }
+    if (!current) {
       spdlog::info("{}: saved variable {} is not the script's any more, it is "
                    "not taken back",
                    myScriptName, name);
@@ -476,19 +540,19 @@ void ScriptVariablesHolder::ApplySavedVariables()
       continue;
     }
     // A value fits only a variable of its own type; None is an object's.
-    if (value->GetType() != it->second.GetType()) {
+    if (value->GetType() != current->GetType()) {
       spdlog::warn("{}: saved variable {} has another type now, it is not "
                    "taken back: {}",
                    myScriptName, name, text);
       continue;
     }
-    it->second = *value;
+    *current = *value;
   }
 }
 
 std::optional<SavedScript> ScriptVariablesHolder::GetSaved() const
 {
-  if (!vars && state == VarValue::None()) {
+  if (tables.empty() && state == VarValue::None()) {
     return saved;
   }
   SavedScript res;
@@ -499,9 +563,14 @@ std::optional<SavedScript> ScriptVariablesHolder::GetSaved() const
   } else if (saved) {
     res.state = saved->state;
   }
-  if (vars) {
-    for (auto& [name, value] : *vars) {
+  for (size_t i = 0; i < tables.size(); ++i) {
+    for (auto& [name, value] : tables[i].vars) {
       std::string variableName(name.begin(), name.end());
+      // A name that a script before this one has too is said with its script.
+      if (IsShadowed(name, i)) {
+        variableName += '@';
+        variableName.append(tables[i].script.begin(), tables[i].script.end());
+      }
       bool kept = true;
       auto j = EncodeScriptValue(value, worldState, &kept);
       if (!kept && toldNotKept.insert(variableName).second) {
@@ -511,8 +580,9 @@ std::optional<SavedScript> ScriptVariablesHolder::GetSaved() const
       }
       res.variables.emplace_back(std::move(variableName), j.dump());
     }
-    std::sort(res.variables.begin(), res.variables.end());
-  } else if (saved) {
+  }
+  std::sort(res.variables.begin(), res.variables.end());
+  if (tables.empty() && saved) {
     res.variables = saved->variables;
   }
   return res;
