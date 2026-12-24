@@ -1,4 +1,5 @@
 #include "MountAuthority.h"
+#include "MovementValidation.h"
 #include "MpActor.h"
 #include "PartOne.h"
 #include "SpSnippet.h"
@@ -113,6 +114,8 @@ bool MountAuthority::Begin(PartOne& server, MpActor& rider, MpActor& horse)
   const bool wasServerControlled = horse.IsServerControlled();
   horse.SetServerControlled(true);
   horse.StopServerMovement();
+  // The rider's game may have started again since it last moved this horse.
+  horse.ForgetClientMoves();
   riders.emplace(rider.GetFormId(), Reservation{horse.GetFormId(),
     rider.GetRuntimeIdentity(), horse.GetRuntimeIdentity(), false, wasServerControlled,
     std::chrono::steady_clock::now() + std::chrono::seconds(10)});
@@ -178,17 +181,34 @@ void MountAuthority::Tick(PartOne& server)
   for (auto id : expired) Release(server, id);
 }
 
-void MountAuthority::UpdateHorse(PartOne& server, MpActor& rider,
+// THORNSWOOD (Thornswood #10234). Until 24 Dec 2026 the horse was put at its
+// rider's own place, which is the saddle and not the ground under the horse.
+// Everybody near saw it float at that height, and the rider's own game, which
+// also took it, lifted the horse, the rider with it, and the next place sent
+// was higher again. The horse's place now comes from the horse.
+bool MountAuthority::UpdateHorse(PartOne& server, MpActor& rider,
+                                 Networking::UserId userId,
                                  const UpdateMovementMessage& movement)
 {
   const auto found = riders.find(rider.GetFormId());
-  if (found == riders.end() || !found->second.confirmed) return;
+  if (found == riders.end()) return false;
   auto* horse = MountLookup(server, found->second.horseId);
-  if (!horse || !horse->HasRuntimeIdentity(found->second.horseRuntime)) return;
-  // Existing server-owned NPC movement sends every observer a pose. The
-  // rider's validated movement is the only motion source while the lease lives.
+  if (!horse || !horse->HasRuntimeIdentity(found->second.horseRuntime) ||
+      horse->GetIdx() != movement.idx) return false;
+  if (!horse->TakeClientMove(userId, movement.data.moveSeq)) return true;
+
   const NiPoint3 position{movement.data.pos[0], movement.data.pos[1], movement.data.pos[2]};
   const NiPoint3 rotation{movement.data.rot[0], movement.data.rot[1], movement.data.rot[2]};
+  // A horse is under its rider. The rider's place is the last one admitted
+  // (MovementValidation), at a gallop up to a few lost moves behind.
+  constexpr float kUnderRider = 512.f;
+  if (!MovementValidation::FinitePose(position, rotation) ||
+      !std::isfinite(movement.data.speed) ||
+      movement.data.worldOrCell !=
+        rider.GetCellOrWorld().ToFormId(server.worldState.espmFiles) ||
+      (rider.GetPos() - position).SqrLength() > kUnderRider * kUnderRider) {
+    return true;
+  }
   try {
     const auto speeds = horse->GetServerMovementSpeeds();
     const float speed = std::clamp(movement.data.speed, 0.f, speeds.run);
@@ -197,4 +217,5 @@ void MountAuthority::UpdateHorse(PartOne& server, MpActor& rider,
     spdlog::warn("Mounted horse movement refused: {}", error.what());
     Release(server, rider.GetFormId());
   }
+  return true;
 }

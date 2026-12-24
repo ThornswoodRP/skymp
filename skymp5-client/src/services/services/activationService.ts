@@ -7,6 +7,7 @@ import { getInventory, ownRemovals, packNetOnPlayer } from "../../sync/inventory
 import { localIdToRemoteId } from "../../view/worldViewMisc";
 
 import { LastInvService } from "./lastInvService";
+import { RemoteServer } from "./remoteServer";
 import { logError, logTrace } from "../../logging";
 import { ConnectionMessage } from "../events/connectionMessage";
 import { CustomPacketMessage } from "../messages/customPacketMessage";
@@ -229,6 +230,19 @@ export class ActivationService extends ClientListener {
         // Actors never have non-ff ids locally in skymp
         if (caster !== 0x14 && caster < 0xff000000) {
           return;
+        }
+
+        /*
+          THORNSWOOD (Thornswood #10234). Skyrim gets a rider off when the
+          horse answers this press, and an actor's own answer is blocked here
+          (movementApply), so nothing did. Getting on needs the server's yes;
+          getting off does not. The server hears of it when the rider is off
+          (RemoteServer.reconcileMounts).
+        */
+        if (caster === 0x14 && target === this.controller.lookupListener(RemoteServer).currentMountForView(caster)) {
+            this.sp.Game.getPlayer()!.dismount();
+            logTrace(this, "Getting off the horse");
+            return;
         }
 
         target = localIdToRemoteId(target);

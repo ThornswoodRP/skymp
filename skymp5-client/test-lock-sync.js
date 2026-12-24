@@ -141,6 +141,7 @@ const { ActivationService } = load(path.join(SRC, 'services', 'services', 'activ
     ownRemovals: PACK.ownRemovals, packNetOnPlayer: PACK.packNetOnPlayer },
   '../../view/worldViewMisc': { localIdToRemoteId: localIdToRemoteId },
   './lastInvService': { LastInvService: function () { } },
+  './remoteServer': { RemoteServer: function () { } },
   '../../logging': { logError: function () { }, logTrace: function () { } },
   '../events/connectionMessage': {},
   '../messages/customPacketMessage': {},
@@ -170,7 +171,7 @@ function rig() {
     Ui: { isMenuOpen: function (name) { return w.menus[name] === true; } } };
   const controller = {
     on: function (ev, fn) { w.handlers[ev] = fn; },
-    lookupListener: function () { return { lastInv: null }; },
+    lookupListener: function () { return { lastInv: null, currentMountForView: function () { return 0; } }; },
     emitter: {
       on: function () { },
       emit: function (ev, arg) { if (ev === 'sendMessage') w.sent.push(arg); },
