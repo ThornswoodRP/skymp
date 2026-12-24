@@ -97,31 +97,30 @@ namespace {
 bool loadedObservationActive();
 using Clock = std::chrono::steady_clock;
 constexpr float kPi = 3.14159265358979323846f;
+// The free camera the Character page and the character choice look through
+// (Thornswood #9833), a port of the bought character package's preview camera
+// (SelectionCameraApi). It is a lease: what was there before comes back in
+// ClearCharacterPortrait, however the page went.
 struct PortraitSnapshot
 {
   RE::PlayerCharacter* actor;
   RE::TESObjectCELL* cell;
-  RE::NiAVObject* model;
-  RE::ThirdPersonState* third;
+  RE::FreeCameraState* free;
   bool firstPerson;
-  bool autoVanity;
-  bool freeRotation;
-  RE::NiPoint2 rotation;
-  RE::NiPoint3 offsetExpected;
-  RE::NiPoint3 offsetActual;
-  float targetYaw;
-  float currentYaw;
-  float targetZoom;
-  float currentZoom;
-  float savedZoom;
-  float pitchZoom;
   Clock::time_point began;
+  // Set once the free camera is on: the camera it took over from, and whether
+  // the free camera answered the mouse and the sticks before.
+  RE::BSTSmartPointer<RE::TESCameraState> previous;
+  bool inputEnabled = true;
+  bool entered = false;
   bool live = false;
   Clock::time_point refreshed = Clock::now();
-  // Thornswood #9329: the hole of the page the character stands in, the pose
-  // that puts them there, and whether the last frame drew them in it.
-  std::optional<PortraitFrame::Hole> hole;
-  PortraitFrame::Pose pose;
+  // Thornswood #9329: the hole of the page the character stands in, the way
+  // the camera looks, the lens the game draws with and whether the last frame
+  // drew them in the hole.
+  PortraitFrame::Hole hole;
+  float yaw = 0.f;
+  PortraitFrame::Lens lens;
   bool settled = false;
 };
 std::optional<PortraitSnapshot> portrait;
@@ -354,197 +353,178 @@ bool SafeRoomCamera(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
 }
 
 
-RE::ThirdPersonState* ThirdPerson(RE::PlayerCamera* camera)
-{
-  if (!camera) return nullptr;
-  return static_cast<RE::ThirdPersonState*>(camera->cameraStates[RE::CameraState::kThirdPerson].get());
-}
-
 bool SameScene(RE::PlayerCharacter* actor)
 {
   return portrait && actor == portrait->actor && actor &&
     actor->GetParentCell() == portrait->cell;
 }
 
+// Whether the character's own body can be looked at now. The camera is asked
+// for its target only while it is still the game's own.
 bool SafePortrait(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
 {
   auto ui = RE::UI::GetSingleton();
   return camera && actor && ui && actor->Get3D() && actor->GetParentCell() &&
+    actor->GetParentCell()->IsAttached() &&
     !ui->IsMenuOpen("Main Menu") && !ui->IsMenuOpen("Loading Menu") &&
-    !ui->IsMenuOpen("RaceSex Menu") && !actor->IsDead() && !actor->IsInCombat() &&
-    !actor->AsActorState()->IsWeaponDrawn() && camera->cameraTarget.get().get() == actor &&
-    BrowserApi::HasInputFocus();
+    !ui->IsMenuOpen("RaceSex Menu") && !actor->IsDead() &&
+    !actor->GetOccupiedFurniture() && !actor->IsOnMount() && BrowserApi::HasInputFocus() &&
+    ((portrait && portrait->entered) || camera->cameraTarget.get().get() == actor);
 }
 }
 
 namespace {
-// Where the last frame drew the character's feet and head, y from the top.
-std::optional<PortraitFrame::Seen> SeenOnScreen(RE::NiCamera* view,
-                                                RE::PlayerCharacter* actor)
+// Where a point of the world was drawn in the last frame, in shares of the
+// screen, y from the top.
+bool DrawnAt(RE::NiCamera* view, const RE::NiPoint3& point, float& x, float& y)
 {
-  const auto project = [&](RE::NiPoint3 point, float& x, float& y) {
-    float depth = 0.f;
-    RE::NiCamera::WorldPtToScreenPt3(view->GetRuntimeData().worldToCam,
-      view->GetRuntimeData2().port, point, x, y, depth, 1.f);
-    y = 1.f - y;
-    return depth > 0.f;
-  };
+  float depth = 0.f;
+  RE::NiCamera::WorldPtToScreenPt3(view->GetRuntimeData().worldToCam,
+    view->GetRuntimeData2().port, point, x, y, depth, 1.f);
+  y = 1.f - y;
+  return depth > 0.f && std::isfinite(x) && std::isfinite(y);
+}
+
+// Where the last frame drew the character's feet and head.
+std::optional<PortraitFrame::Seen> SeenOnScreen(RE::NiCamera* view,
+                                                const RE::NiPoint3& feet, float height)
+{
   PortraitFrame::Seen seen;
   float headX = 0.f;
-  const auto feet = actor->GetPosition();
-  if (!project(feet, seen.x, seen.feet) ||
-      !project({ feet.x, feet.y, feet.z + actor->GetHeight() }, headX, seen.head))
+  if (!DrawnAt(view, feet, seen.x, seen.feet) ||
+      !DrawnAt(view, { feet.x, feet.y, feet.z + height }, headX, seen.head))
     return std::nullopt;
   seen.x = (seen.x + headX) / 2;
   return seen;
 }
 
-float VanityDistance(const char* name, float otherwise)
+// The lens the last frame was drawn with, once that frame was drawn by the
+// free camera as it was placed: straight ahead of it is then the middle.
+std::optional<PortraitFrame::Lens> LensOfLastFrame(RE::NiCamera* view, float yaw)
 {
-  auto* settings = RE::INISettingCollection::GetSingleton();
-  auto* setting = settings ? settings->GetSetting(name) : nullptr;
-  return setting ? setting->GetFloat() : otherwise;
+  const auto from = view->world.translate;
+  const RE::NiPoint3 ahead(std::sin(yaw) * 100.f, std::cos(yaw) * 100.f, 0.f);
+  const RE::NiPoint3 corner(std::cos(yaw) * 50.f, -std::sin(yaw) * 50.f, 50.f);
+  float x = 0.f, y = 0.f;
+  if (!DrawnAt(view, from + ahead, x, y) || std::abs(x - 0.5f) > 0.005f ||
+      std::abs(y - 0.5f) > 0.005f || !DrawnAt(view, from + ahead + corner, x, y))
+    return std::nullopt;
+  const auto lens = PortraitFrame::LensFrom(x, y);
+  return PortraitFrame::IsValid(lens) ? std::optional(lens) : std::nullopt;
 }
 
-// The next pose that puts the character in the hole (PortraitFrame.h).
-void FramePortrait(RE::PlayerCharacter* actor)
+// Puts the free camera before the character for the next frame. turned: how
+// far around them the page has turned it.
+void FramePortrait(RE::PlayerCharacter* actor, RE::NiAVObject* body, float turned)
 {
+  // The game fades and hides the body while its camera is close or in first
+  // person, and that can outlive the change to the free camera.
+  body->SetAppCulled(false);
+  if (auto* fade = body->AsFadeNode()) fade->GetRuntimeData().currentFade = 1.f;
+  const auto feet = body->world.translate;
+  const float height = actor->GetHeight();
   auto* view = RE::Main::WorldRootCamera();
-  const auto seen = view ? SeenOnScreen(view, actor) : std::nullopt;
-  portrait->settled = seen && PortraitFrame::Settled(*portrait->hole, *seen);
-  if (!seen) return;
-  const auto* screen = RE::BSGraphics::State::GetSingleton();
-  if (!screen || !screen->screenWidth || !screen->screenHeight) return;
-  const float range = VanityDistance("fVanityModeMaxDist:Camera", 600.f) -
-    VanityDistance("fVanityModeMinDist:Camera", 150.f);
-  portrait->pose = PortraitFrame::Next(portrait->pose, *portrait->hole, *seen,
-    actor->GetHeight(), view->world.translate.GetDistance(actor->GetPosition()), range,
-    static_cast<float>(screen->screenWidth) / static_cast<float>(screen->screenHeight));
+  if (view) {
+    if (const auto lens = LensOfLastFrame(view, portrait->yaw)) portrait->lens = *lens;
+    const auto seen = SeenOnScreen(view, feet, height);
+    portrait->settled = seen && PortraitFrame::Settled(portrait->hole, *seen);
+  }
+  const auto pose = PortraitFrame::IsValid(portrait->lens)
+    ? PortraitFrame::Place(portrait->hole, portrait->lens, height, actor->GetAngleZ(), turned)
+    : PortraitFrame::Before(actor->GetAngleZ(), turned);
+  portrait->free->translation =
+    feet + RE::NiPoint3(0.f, 0.f, height / 2) + RE::NiPoint3(pose.x, pose.y, pose.z);
+  portrait->free->rotation.x = 0.f;
+  portrait->free->rotation.y = pose.yaw;
+  portrait->yaw = pose.yaw;
 }
 }
 
-// The lease restores only fields the portrait owns. It never writes actor
-// position, facing, rotation, input flags, camera target or gameplay FOV.
+// Gives the camera back. The lease never wrote the actor's position, facing
+// or rotation, the camera's target or the angle of view. restoreMode is false
+// when a load or the title takes the scene the old camera belonged to.
 void CameraApi::ClearCharacterPortrait(bool restoreMode)
 {
   if (!portrait) return;
-  const auto saved = *portrait;
+  const auto saved = std::move(*portrait);
+  portrait.reset();
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* actor = RE::PlayerCharacter::GetSingleton();
-  const bool same = actor && actor == saved.actor && camera && ThirdPerson(camera) == saved.third;
-  const bool sameCell = same && actor->GetParentCell() == saved.cell;
-  portrait.reset();
-  if (!same) return;
-  auto* state = saved.third;
-  state->freeRotationEnabled = saved.freeRotation;
-  state->freeRotation = saved.rotation;
-  state->posOffsetExpected = saved.offsetExpected;
-  state->posOffsetActual = saved.offsetActual;
-  state->targetYaw = saved.targetYaw;
-  state->currentYaw = saved.currentYaw;
-  state->targetZoomOffset = saved.targetZoom;
-  state->currentZoomOffset = saved.currentZoom;
-  state->savedZoomOffset = saved.savedZoom;
-  state->pitchZoomOffset = saved.pitchZoom;
-  camera->allowAutoVanityMode = saved.autoVanity;
-  // Never replace a furniture, mount, kill or other camera transition.
-  if (restoreMode && sameCell && saved.firstPerson && camera->IsInThirdPerson()) {
-    camera->ForceFirstPerson();
+  if (!camera) return;
+  if (saved.entered) {
+    if (camera->cameraStates[RE::CameraStates::kFree].get() == saved.free)
+      saved.free->SetInputEventHandlingEnabled(saved.inputEnabled);
+    if (camera->IsInFreeCameraMode()) {
+      camera->ToggleFreeCameraMode(false);
+      if (restoreMode && actor == saved.actor && saved.previous)
+        camera->SetState(saved.previous.get());
+    }
   }
+  // Never replace a furniture, mount, kill or other camera transition.
+  if (restoreMode && actor && actor == saved.actor && saved.firstPerson && camera->IsInThirdPerson())
+    camera->ForceFirstPerson();
 }
 
 Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info)
 {
   auto answer = [&](const char* value) { return Napi::String::New(info.Env(), value); };
+  auto refuse = [&] {
+    ClearCharacterPortrait();
+    return answer("unavailable");
+  };
   if (info[0].IsNull()) {
     ClearCharacterPortrait();
     return answer("closed");
   }
   if (loadedObservationActive()) return answer("unavailable");
-  const auto yaw = NapiHelper::ExtractDouble(info[0], "angle");
-  if (!std::isfinite(yaw) || std::abs(yaw) > 2.0 * kPi) {
-    ClearCharacterPortrait();
-    return answer("unavailable");
-  }
-  std::optional<PortraitFrame::Hole> hole;
+  // Half a turn is the character's face, as it was with the third person camera.
+  const auto angle = NapiHelper::ExtractDouble(info[0], "angle");
+  if (!std::isfinite(angle) || std::abs(angle) > 2.0 * kPi) return refuse();
+  auto hole = PortraitFrame::kLeftHalf;
   if (info.Length() > 1 && !info[1].IsUndefined()) {
     hole = PortraitFrame::Hole{
       static_cast<float>(NapiHelper::ExtractDouble(info[1], "x")),
       static_cast<float>(NapiHelper::ExtractDouble(info[2], "y")),
       static_cast<float>(NapiHelper::ExtractDouble(info[3], "width")),
       static_cast<float>(NapiHelper::ExtractDouble(info[4], "height")) };
-    if (!PortraitFrame::IsValid(*hole)) {
-      ClearCharacterPortrait();
-      return answer("unavailable");
-    }
+    if (!PortraitFrame::IsValid(hole)) return refuse();
   }
   // The interior editor and portrait never own the camera at the same time.
   if (roomCamera) return answer("unavailable");
-  // The pinned third-person state layout describes SE/AE, not VR.
+  // The pinned camera state layout describes SE/AE, not VR.
   if (REL::Module::IsVR()) return answer("unavailable");
   auto* camera = RE::PlayerCamera::GetSingleton();
   auto* actor = RE::PlayerCharacter::GetSingleton();
-  if (!SafePortrait(camera, actor)) {
-    ClearCharacterPortrait();
-    return answer("unavailable");
-  }
-  auto* state = ThirdPerson(camera);
-  if (!state || (portrait && (!SameScene(actor) || portrait->third != state ||
-      (portrait->model && actor->Get3D(false) != portrait->model)))) {
-    ClearCharacterPortrait();
-    return answer("unavailable");
-  }
+  if (!SafePortrait(camera, actor)) return refuse();
+  auto* free = static_cast<RE::FreeCameraState*>(camera->cameraStates[RE::CameraStates::kFree].get());
+  if (!free || (portrait && (!SameScene(actor) || portrait->free != free))) return refuse();
+  const auto now = Clock::now();
   if (!portrait) {
     if (!camera->IsInFirstPerson() && !camera->IsInThirdPerson()) return answer("unavailable");
-    portrait = PortraitSnapshot{actor, actor->GetParentCell(), actor->Get3D(false), state,
-      camera->IsInFirstPerson(), camera->allowAutoVanityMode,
-      state->freeRotationEnabled, state->freeRotation, state->posOffsetExpected,
-      state->posOffsetActual, state->targetYaw, state->currentYaw,
-      state->targetZoomOffset, state->currentZoomOffset, state->savedZoomOffset,
-      state->pitchZoomOffset, Clock::now()};
-    if (portrait->firstPerson && !camera->ForceThirdPerson()) {
-      ClearCharacterPortrait(false);
-      return answer("unavailable");
-    }
+    portrait = PortraitSnapshot{ actor, actor->GetParentCell(), free, camera->IsInFirstPerson(), now };
+    if (portrait->firstPerson && !camera->ForceThirdPerson()) return refuse();
   }
-  if (!camera->IsInThirdPerson()) {
-    if (!portrait->live && (camera->IsInFirstPerson() ||
-          camera->currentState == camera->cameraStates[RE::CameraState::kPCTransition]) &&
-        Clock::now() - portrait->began < std::chrono::seconds(2))
-      return answer("pending");
-    ClearCharacterPortrait(false);
-    return answer("unavailable");
+  // Another part of the game took the camera, or it never came to stand right.
+  if (portrait->entered ? !camera->IsInFreeCameraMode() : camera->IsInFreeCameraMode()) return refuse();
+  if (!portrait->live && now - portrait->began >= std::chrono::seconds(2)) return refuse();
+  portrait->refreshed = now;
+  auto* body = actor->Get3D(false);
+  if (!portrait->entered) {
+    // The game finishes the way to third person, and shows that body, first.
+    if (!camera->IsInThirdPerson() || !body) return answer("pending");
+    portrait->previous = camera->currentState;
+    portrait->inputEnabled = free->IsInputEventHandlingEnabled();
+    portrait->entered = true;
+    camera->ToggleFreeCameraMode(false); // Time goes on, the world is shared.
+    if (!camera->IsInFreeCameraMode()) return refuse();
+    // The camera stays where it is placed: no mouse, key or stick moves it.
+    free->SetInputEventHandlingEnabled(false);
   }
-  camera->allowAutoVanityMode = false;
-  state->freeRotationEnabled = true;
-  state->currentYaw = actor->GetAngleZ();
-  state->targetYaw = state->currentYaw;
-  state->freeRotation.x = static_cast<float>(yaw);
-  state->freeRotation.y = 0.0f;
+  if (!body) return refuse();
   portrait->hole = hole;
-  if (hole) {
-    if (portrait->live) FramePortrait(actor);
-    state->posOffsetExpected = { portrait->pose.across, 0.0f, portrait->pose.up };
-    state->posOffsetActual = state->posOffsetExpected;
-    state->targetZoomOffset = portrait->pose.zoom;
-    state->currentZoomOffset = state->targetZoomOffset;
-    if (!portrait->model) portrait->model = actor->Get3D(false);
-    portrait->live = true;
-    portrait->refreshed = Clock::now();
-    return answer("live");
-  }
-  // Keep the character near the left half of the viewport; the facts card
-  // covers the right. The model height allows small races the same framing.
-  const auto height = actor->GetHeight();
-  const float across = std::isfinite(height) && height>0.0f ? std::clamp(height*0.55f,25.0f,100.0f) : 70.0f;
-  state->posOffsetExpected = {across, 0.0f, 0.0f};
-  state->posOffsetActual = state->posOffsetExpected;
-  state->targetZoomOffset = 0.75f;
-  state->currentZoomOffset = state->targetZoomOffset;
-  if (!portrait->model) portrait->model = actor->Get3D(false);
-  portrait->live = true;
-  portrait->refreshed = Clock::now();
-  return answer("live");
+  FramePortrait(actor, body, static_cast<float>(angle) - kPi);
+  if (portrait->settled) portrait->live = true;
+  return answer(portrait->live ? "live" : "pending");
 }
 
 // Thornswood #9329: keeps the picture in the hole on this machine, as
@@ -554,9 +534,9 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
 Napi::Value CameraApi::SaveCharacterPortrait(const Napi::CallbackInfo& info)
 {
   const auto profile = NapiHelper::ExtractUInt32(info[0], "profile");
-  const bool ready = portrait && portrait->live && portrait->hole && portrait->settled;
+  const bool ready = portrait && portrait->live && portrait->settled;
   if (ready) {
-    const auto& hole = *portrait->hole;
+    const auto& hole = portrait->hole;
     CEFUtils::DX11RenderHandler::Portrait().Ask(
       { hole.x - hole.width / 2, hole.y - hole.height / 2, hole.width, hole.height,
         L"Data/Platform/thornswood-portrait-" + std::to_wstring(profile) + L".jpg" });
