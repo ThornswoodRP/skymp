@@ -1253,7 +1253,7 @@ struct ScriptedObject : IGameObject
 
 TEST_CASE("A script reads and writes the variables of the script it extends, "
           "and keeps its own of the same name apart, over a restart too",
-          "[Papyrus][save]")
+          "[Papyrus][espm][save]")
 {
   using namespace server_scripts_test;
   auto scripts = std::make_shared<MemoryScriptStorage>();
@@ -1293,17 +1293,10 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
                     CallMethod("Work", "self", "::NoneVar") } })
       .Build());
 
-  PartOne partOne;
-  auto& worldState = partOne.worldState;
-  worldState.AttachScriptStorage(scripts);
+  Server server(scripts);
+  auto& worldState = server.World();
   auto& vm = worldState.GetPapyrusVm();
-  std::vector<Hit> hits;
-  vm.RegisterFunction(
-    "ThornswoodTestProbe", "Hit", FunctionType::GlobalFunction,
-    [&](VarValue, std::vector<VarValue> args) {
-      hits.push_back({ static_cast<const char*>(args.at(0)), args.at(1) });
-      return VarValue::None();
-    });
+  auto& hits = *server.hits;
   auto counts = [&](const std::string& tag) {
     std::vector<int32_t> res;
     for (auto& hit : hits) {
