@@ -22,7 +22,11 @@
 //   4. chairs and benches wait, while levers and locked chests remain local;
 //   5. a later list without a base hands its references back to Skyrim;
 //   6. a packet of another type, or a list that is not numbers, changes nothing;
-//   7. the press on a blocked block is still sent to the server.
+//   7. the press on a blocked block is still sent to the server;
+//   8. a lost connection asks for a new one at once, though no game function
+//      can be called in the tick it is told of (#10233). On 23 Dec 2026 the reset
+//      looked its references up there, threw, and no game came back to the
+//      server after a crash. The refs still standing get the next list.
 'use strict';
 
 const fs = require('fs');
@@ -117,14 +121,31 @@ function ref(id, b, locked) {
   refs[id] = r;
   return r;
 }
+// As in the game: a packet, a lost connection and a new one all come in the
+// tick, and there CallNativeApi throws for every game function. Only an update
+// (and an event of the game's own) may ask.
+let inGame = true;
+const updates = [];
+function once(name, fn) { if (name === 'update') { updates.push(fn); } }
+function update() {
+  inGame = true;
+  updates.splice(0).forEach(function (fn) { fn(); });
+}
+function inTick(fn) {
+  inGame = false;
+  try { fn(); } finally { inGame = true; }
+}
 const Game = {
-  getFormEx: function (id) { return refs[id] || bases[id] || null; },
+  getFormEx: function (id) {
+    if (!inGame) { throw new Error("'Game.getFormEx' can't be called in this context"); }
+    return refs[id] || bases[id] || null;
+  },
   getPlayer: function () { return { getFormID: function () { return 0x14; } }; },
 };
 const ObjectReference = { from: function (f) { return f && f.blockActivation ? f : null; } };
 const sp = {
   getWorkbenchType: function (baseId) { return BENCH_TYPE[baseId] || 0; },
-  Game: Game, ObjectReference: ObjectReference, storage: {},
+  Game: Game, ObjectReference: ObjectReference, storage: {}, once: once,
 };
 const FormTypeEx = { isItem: function (t) { return t === FormType.Misc; } };
 
@@ -166,7 +187,8 @@ new Act(sp, controller);
 
 function rawPacket(contentJsonDump) {
   const fn = handlers.customPacketMessage;
-  if (fn) { fn({ message: { contentJsonDump } }); }
+  if (fn) { inTick(function () { fn({ message: { contentJsonDump } }); }); }
+  update();
 }
 
 function packet(content) {
@@ -296,23 +318,42 @@ const net = new Net({ storage: netStorage, mpClientPlugin: {
 // references alive, as they are when reconnecting without quitting the game.
 netStorage.serverAddress = { hostName: 'test.invalid', port: 1 };
 pending = 'disconnect';
-handlers['on:tick']();
+let threw = '';
+try { inTick(handlers['on:tick']); } catch (e) { threw = e.message; }
 pending = undefined;
+yes('8. a lost connection asks for a new one in the same tick, where no game function can be called' +
+  (threw ? ': ' + threw : ''), !threw && connections === 1);
+update();
 yes('8. disconnect clears the old list while preserving furniture defaults',
   connections === 1 && block1.blocked === true && vein1.blocked === false && forge.blocked === true);
 
 const newVein = ref(0xa008, VEIN);
 Ex.dealWithRef(newVein, VEIN);
+const vein3Id = 0xa009;
+Ex.dealWithRef(ref(vein3Id, VEIN), VEIN);
 yes('8. newly streamed refs before the next list use default rules', newVein.blocked === false);
 const lookups = [];
 const getFormEx = Game.getFormEx;
 Game.getFormEx = (id) => { lookups.push(id); return getFormEx(id); };
 packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
 Game.getFormEx = getFormEx;
-yes('8. the next list revisits only refs seen since reconnect',
-  lookups.length === 1 && lookups[0] === newVein.id && newVein.blocked === true && vein1.blocked === false);
+yes('8. the next list covers the refs still standing from before the reconnect, and new ones',
+  vein1.blocked === true && newVein.blocked === true);
+yes('8. each of them looked up once', new Set(lookups).size === lookups.length);
 
-net.close();
+delete refs[vein2.id];
+const door2 = ref(vein3Id, DOOR);
+door2.blocked = null;
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
+lookups.length = 0;
+Game.getFormEx = (id) => { lookups.push(id); return getFormEx(id); };
+packet({ customPacketType: 'serverFirstBases', bases: [0x1000a] });
+Game.getFormEx = getFormEx;
+yes('8. a ref that is gone, or whose id something else has now, is forgotten',
+  !lookups.includes(vein2.id) && !lookups.includes(vein3Id) && door2.blocked === null);
+
+inTick(function () { net.close(); });
+update();
 yes('9. explicit close also restores the default rules', newVein.blocked === false);
 
 console.log('');
