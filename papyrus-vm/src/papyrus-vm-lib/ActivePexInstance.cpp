@@ -138,6 +138,22 @@ Object::PropInfo* ActivePexInstance::GetProperty(
   return nullptr;
 }
 
+std::shared_ptr<ActivePexInstance> ActivePexInstance::FindDeclaring(
+  std::shared_ptr<ActivePexInstance> instance, const std::string& propertyName)
+{
+  for (; instance && instance->IsValid();
+       instance = instance->parentInstance) {
+    const auto& properties =
+      instance->sourcePex.fn()->objectTable[0].properties;
+    if (std::any_of(properties.begin(), properties.end(), [&](auto& property) {
+          return !Utils::stricmp(property.name.data(), propertyName.data());
+        })) {
+      return instance;
+    }
+  }
+  return nullptr;
+}
+
 const std::string& ActivePexInstance::GetSourcePexName() const
 {
   // THORNSWOOD PATCH (Thornswood #8376). An instance whose script was never
@@ -443,9 +459,23 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
-          Object::PropInfo* runProperty =
-            GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
-          if (runProperty != nullptr) {
+          // THORNSWOOD (Thornswood #10228). A property the script inherits is
+          // in the script it extends, whose handler and variable it has.
+          const auto declaring = FindDeclaring(inst, propertyName);
+          std::optional<VarValue> native;
+          if (declaring != inst) {
+            native = parentVM->GetNativeProperty(object, propertyName,
+                                                 ctx->stackData);
+            if (!native && declaring) {
+              inst = declaring;
+            }
+          }
+          Object::PropInfo* runProperty = native
+            ? nullptr
+            : GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
+          if (native) {
+            *args[2] = *native;
+          } else if (runProperty != nullptr) {
             // TODO: use of argsForCall looks incorrect. why use argsForCall
             // here? shoud be {} (empty args)
             *args[2] = inst->StartFunction(runProperty->readHandler,
@@ -460,13 +490,8 @@ void ActivePexInstance::ExecuteOpCode(
                                                     propertyName.data());
                            });
             if (it == instProps.end()) {
-              if (const auto native = parentVM->GetNativeProperty(
-                    object, propertyName, ctx->stackData)) {
-                *args[2] = *native;
-              } else {
-                spdlog::trace("propget do nothing: prop {} not found",
-                              propertyName);
-              }
+              spdlog::trace("propget do nothing: prop {} not found",
+                            propertyName);
             } else {
 
               VarValue* var;
@@ -558,6 +583,9 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
+          if (const auto declaring = FindDeclaring(inst, propertyName)) {
+            inst = declaring;
+          }
           Object::PropInfo* runProperty =
             GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Write);
           if (runProperty != nullptr) {
@@ -1193,36 +1221,26 @@ VarValue& ActivePexInstance::GetVariableValueByName(std::vector<Local>* locals,
     return ResetNoneVarAndReturn();
   }
 
-  for (auto& _name : identifiersValueNameCache) {
-    if ((const char*)(*_name) == name) {
-      return *_name;
-    }
+  // THORNSWOOD (Thornswood #10228). Found by the name asked for, never by what
+  // the value holds: a script can write to the value it is given here, and a
+  // number or an object it wrote was read as the address of a name.
+  auto cached = identifiersValueNameCache.find(name);
+  if (cached != identifiersValueNameCache.end()) {
+    return cached->second;
   }
 
-  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName())) {
-    auto functionName = std::make_shared<VarValue>(name);
-
-    identifiersValueNameCache.push_back(functionName);
-    return *identifiersValueNameCache.back();
-  }
-
-  for (auto& _string : sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableValue);
-      return *identifiersValueNameCache.back();
-    }
-  }
-
-  for (auto& _string :
-       parentInstance->sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableParentValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableParentValue);
-      return *identifiersValueNameCache.back();
-    }
+  auto namesIt = [&](const ActivePexInstance& instance) {
+    auto& strings = instance.sourcePex.fn()->stringTable.GetStorage();
+    return std::find(strings.begin(), strings.end(), name) != strings.end();
+  };
+  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName()) ||
+      namesIt(*this) ||
+      // A script that extends none, or one that is missing, has no valid
+      // parent to ask.
+      (parentInstance && parentInstance->IsValid() &&
+       namesIt(*parentInstance))) {
+    return identifiersValueNameCache.emplace(name, VarValue(name))
+      .first->second;
   }
 
   spdlog::error("ActivePexInstance::GetVariableValueByName - Failed all "

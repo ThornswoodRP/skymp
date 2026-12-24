@@ -12,6 +12,7 @@
 #include "MpChangeForms.h"
 #include "PerkEntryPoints.h"
 #include "Quests.h"
+#include "ScriptVariablesHolder.h"
 #include "ScriptedCast.h"
 #include "SoulTrap.h"
 #include "SpellCastMessage.h"
@@ -94,6 +95,7 @@ constexpr uint8_t kOpAssign = 0x0d;
 constexpr uint8_t kOpCallMethod = 0x17;
 constexpr uint8_t kOpCallStatic = 0x19;
 constexpr uint8_t kOpPropGet = 0x1c;
+constexpr uint8_t kOpPropSet = 0x1d;
 
 PexInstruction CallMethod(const std::string& function, const std::string& self,
                           const std::string& result,
@@ -117,6 +119,15 @@ PexInstruction PropGet(const std::string& property, const std::string& object,
                        const std::string& result)
 {
   return { kOpPropGet, { Id(property), Id(object), Id(result) }, false, {} };
+}
+
+// object.property = value
+PexInstruction PropSet(const std::string& property, const std::string& object,
+                       PexValue value)
+{
+  return {
+    kOpPropSet, { Id(property), Id(object), std::move(value) }, false, {}
+  };
 }
 
 // variable = value
@@ -147,8 +158,9 @@ struct PexFunction
 };
 
 // Writes a compiled script (.pex, big-endian, as the game's compiler does)
-// with one object, no properties, the variables given (each starting at its
-// type's empty value) and the functions given, all in the empty state.
+// with one object, the variables given (each starting at its type's empty
+// value), the auto properties given and the functions given, all in the empty
+// state.
 class PexBuilder
 {
 public:
@@ -170,6 +182,14 @@ public:
     return *this;
   }
 
+  // An auto property, with its variable "::Name_var".
+  PexBuilder& Property(std::string propertyName, std::string typeName)
+  {
+    Variable("::" + propertyName + "_var", typeName);
+    properties.push_back({ std::move(propertyName), std::move(typeName) });
+    return *this;
+  }
+
   std::vector<uint8_t> Build()
   {
     std::vector<uint8_t> object;
@@ -186,7 +206,15 @@ public:
       U32(body, 0);       // user flags
       body.push_back(0);  // no value: the type's empty value
     }
-    U16(body, 0);          // properties
+    U16(body, static_cast<uint16_t>(properties.size()));
+    for (auto& [propertyName, typeName] : properties) {
+      U16(body, Index(propertyName));
+      U16(body, Index(typeName));
+      U16(body, Index("")); // docstring
+      U32(body, 0);         // user flags
+      body.push_back(7);    // read, write, auto
+      U16(body, Index("::" + propertyName + "_var"));
+    }
     U16(body, 1);          // states
     U16(body, Index(""));  // the empty state
     U16(body, static_cast<uint16_t>(functions.size()));
@@ -300,6 +328,7 @@ private:
   std::string name, parent;
   std::vector<PexFunction> functions;
   std::vector<std::pair<std::string, std::string>> variables;
+  std::vector<std::pair<std::string, std::string>> properties;
   std::vector<std::string> strings;
 };
 
@@ -1195,6 +1224,136 @@ TEST_CASE("A script's variables and its single update survive a restart, "
     REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
     REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
   }
+}
+
+// Thornswood #10228. The dev server crashed as somebody began in Windhelm:
+// Fish.esm's critter spawner sets fMaxPlayerDistance, which CritterSpawn, the
+// script it extends, declares, and reads it back when it loads.
+namespace server_scripts_test {
+
+struct ScriptedObject : IGameObject
+{
+  const char* GetParentNativeScript() override { return "ObjectReference"; }
+
+  const std::vector<std::shared_ptr<ActivePexInstance>>&
+  ListActivePexInstances() const override
+  {
+    return scripts;
+  }
+
+  void AddScript(std::shared_ptr<ActivePexInstance> script) noexcept override
+  {
+    scripts.push_back(script);
+  }
+
+  std::vector<std::shared_ptr<ActivePexInstance>> scripts;
+};
+
+}
+
+TEST_CASE("A script reads and writes the variables of the script it extends, "
+          "and keeps its own of the same name apart, over a restart too",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("ThornswoodSpawner",
+               PexBuilder("ThornswoodSpawner", "ObjectReference")
+                 .Variable("::Range_var", "Float")
+                 .Property("Limit", "Int")
+                 .Variable("::Count_var", "Int")
+                 .Variable("working", "Int")
+                 .Function({ "Work",
+                             {},
+                             {},
+                             { IAdd("working", Id("working"), Int(10)),
+                               Report("base working", Id("working")) } })
+                 .Build());
+  scripts->Put(
+    "ThornswoodFishSpawner",
+    PexBuilder("ThornswoodFishSpawner", "ThornswoodSpawner")
+      .Variable("working", "Int")
+      .Function({ "OnInit", {}, {}, { Assign("::Range_var", Float(2000.f)) } })
+      .Function({ "OnLoad",
+                  {},
+                  { { "limit", "Int" } },
+                  { Report("range", Id("::Range_var")),
+                    Report("limit", Id("::Limit_var")),
+                    PropGet("limit", "self", "limit"),
+                    Report("read limit", Id("limit")),
+                    PropSet("Limit", "self", Int(4)),
+                    Report("set limit", Id("::Limit_var")),
+                    IAdd("::Count_var", Id("::Count_var"), Int(1)),
+                    Report("count", Id("::Count_var")),
+                    IAdd("working", Id("working"), Int(1)),
+                    Report("own working", Id("working")),
+                    CallMethod("Work", "self", "::NoneVar") } })
+      .Build());
+
+  Server server(scripts);
+  auto& worldState = server.World();
+  auto& vm = worldState.GetPapyrusVm();
+  auto& hits = *server.hits;
+  auto counts = [&](const std::string& tag) {
+    std::vector<int32_t> res;
+    for (auto& hit : hits) {
+      if (hit.tag == tag) {
+        REQUIRE(hit.value.GetType() == VarValue::kType_Integer);
+        res.push_back(static_cast<int32_t>(hit.value));
+      }
+    }
+    return res;
+  };
+  auto requireRange = [&] {
+    auto it = std::find_if(hits.begin(), hits.end(),
+                           [](auto& hit) { return hit.tag == "range"; });
+    REQUIRE(it != hits.end());
+    REQUIRE(it->value.GetType() == VarValue::kType_Float);
+    REQUIRE(static_cast<double>(it->value) == 2000.0);
+  };
+
+  // The record lists the inherited property under the object's own script.
+  espm::Script record;
+  record.scriptName = "ThornswoodFishSpawner";
+  record.properties.insert(espm::Property::Int("Limit", 3));
+  auto attach = [&](const std::shared_ptr<ScriptedObject>& object) {
+    auto holder = std::make_shared<ScriptVariablesHolder>(
+      record, espm::LookupResult(), nullptr, nullptr, &worldState);
+    return std::pair(holder, [&vm, object, holder] {
+      vm.AddObject(object, { { "ThornswoodFishSpawner", holder } });
+    });
+  };
+
+  auto object = std::make_shared<ScriptedObject>();
+  auto [holder, add] = attach(object);
+  add();
+  vm.SendEvent(object, "OnInit", {});
+  vm.SendEvent(object, "OnLoad", {});
+  vm.SendEvent(object, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("read limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("set limit") == std::vector<int32_t>{ 4, 4 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 10, 20 });
+
+  auto saved = holder->GetSaved();
+  REQUIRE(saved);
+  hits.clear();
+  auto restarted = std::make_shared<ScriptedObject>();
+  auto [restartedHolder, addRestarted] = attach(restarted);
+  restartedHolder->SetSaved(*saved);
+  addRestarted();
+  vm.SendEvent(restarted, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 4 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 30 });
 }
 
 TEST_CASE("A script object's saved state is written and read back whole",

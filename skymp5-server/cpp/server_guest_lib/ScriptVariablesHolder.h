@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <vector>
 
 class EspmGameObject;
 class WorldState;
@@ -47,9 +48,24 @@ public:
   const std::string& GetScriptName() const noexcept { return myScriptName; }
 
 private:
+  // THORNSWOOD (Thornswood #10228). The variables one script declares. A
+  // script that extends another holds the other's as well, each in its own
+  // table: the script reads and writes the ones it inherits, and two scripts
+  // may each have a variable of the same name.
+  struct Table
+  {
+    CIString script;
+    CIMap<VarValue> vars;
+  };
+
+  void FillTables(const PexScript& asking);
   void ApplySavedVariables();
   void FillProperties();
-  void FillNormalVariables(const PexScript& pex);
+  static Table MakeTable(const PexScript& pex);
+  // The variable in the first table from this one on, towards the scripts it
+  // extends, that has it, or null.
+  VarValue* Find(const CIString& name, size_t from = 0);
+  bool IsShadowed(const CIString& name, size_t table) const;
   void FillState(const PexScript& pex);
 
   struct Script
@@ -86,7 +102,9 @@ private:
   std::optional<Script> givenScript;
   std::string myScriptName;
   const espm::CombineBrowser* const browser;
-  std::unique_ptr<CIMap<VarValue>> vars;
+  // This script's, then the one's it extends, and so on. Empty until a
+  // variable is first asked for.
+  std::vector<Table> tables;
   VarValue state;
   std::unique_ptr<ScriptsCache> scriptsCache;
   espm::CompressedFieldsCache* const compressedFieldsCache;
