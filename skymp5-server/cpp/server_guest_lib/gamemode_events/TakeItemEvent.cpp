@@ -29,9 +29,11 @@ std::string TakeItemEvent::GetArgumentsJsonArray() const
   result += ",";
   result += std::to_string(entry.baseId);
   result += ",";
-  result += std::to_string(entry.count); // TODO: implement extra data
+  result += std::to_string(entry.count);
   result += ",";
   result += std::to_string(owner);
+  result += ",";
+  result += Inventory::EntryToGamemodeJson(entry).dump();
   result += "]";
   return result;
 }

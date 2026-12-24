@@ -597,6 +597,14 @@ nlohmann::json Inventory::ToJson() const
   return std::move(ar.j);
 }
 
+nlohmann::json Inventory::EntryToGamemodeJson(const Entry& entry)
+{
+  Inventory one;
+  one.entries.push_back(entry);
+  one.entries.front().reference.reset();
+  return std::move(one.ToJson()["entries"][0]);
+}
+
 Inventory Inventory::FromJson(const simdjson::dom::element& element)
 {
   SimdJsonInputArchive ar(element);

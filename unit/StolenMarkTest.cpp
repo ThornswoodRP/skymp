@@ -34,7 +34,8 @@ public:
   bool OnMpApiEvent(const GameModeEvent& event) override
   {
     const std::string name = event.GetName();
-    if (name == "onTakeItem" || name == "onPickUpItem") {
+    if (name == "onTakeItem" || name == "onPutItem" ||
+        name == "onPickUpItem") {
       args[name].push_back(
         nlohmann::json::parse(event.GetArgumentsJsonArray()));
     }
@@ -268,6 +269,30 @@ TEST_CASE("An owned barrel's goods are stolen, and what a person puts in "
               { "target", refrId } });
   REQUIRE(StackOf(actor.GetInventory(), kSword, std::nullopt));
   REQUIRE(heard->args["onTakeItem"].back()[4] == 0);
+
+  // Both events say which stack it was: a named sword is told from a plain
+  // one of the same kind.
+  Inventory::ExtraData named;
+  named.name = "Dawnfang";
+  actor.AddItems({ Inventory::Entry(kSword, 1, named) });
+  DoMessage(p, 0,
+            { { "t", MsgType::PutItem },
+              { "baseId", kSword },
+              { "count", 1 },
+              { "name", "Dawnfang" },
+              { "target", refrId } });
+  REQUIRE(heard->args["onPutItem"].front()[4] ==
+          nlohmann::json{ { "baseId", kSword }, { "count", 1 } });
+  REQUIRE(heard->args["onPutItem"].back()[4] ==
+          nlohmann::json{
+            { "baseId", kSword }, { "count", 1 }, { "name", "Dawnfang" } });
+  DoMessage(p, 0,
+            { { "t", MsgType::TakeItem },
+              { "baseId", kSword },
+              { "count", 1 },
+              { "name", "Dawnfang" },
+              { "target", refrId } });
+  REQUIRE(heard->args["onTakeItem"].back()[5]["name"] == "Dawnfang");
 
   // The stolen food put back is still Hulda's, and taken again still
   // stolen: the client's game says only that it is marked.
