@@ -95,6 +95,7 @@ constexpr uint8_t kOpAssign = 0x0d;
 constexpr uint8_t kOpCallMethod = 0x17;
 constexpr uint8_t kOpCallStatic = 0x19;
 constexpr uint8_t kOpPropGet = 0x1c;
+constexpr uint8_t kOpPropSet = 0x1d;
 
 PexInstruction CallMethod(const std::string& function, const std::string& self,
                           const std::string& result,
@@ -118,6 +119,15 @@ PexInstruction PropGet(const std::string& property, const std::string& object,
                        const std::string& result)
 {
   return { kOpPropGet, { Id(property), Id(object), Id(result) }, false, {} };
+}
+
+// object.property = value
+PexInstruction PropSet(const std::string& property, const std::string& object,
+                       PexValue value)
+{
+  return {
+    kOpPropSet, { Id(property), Id(object), std::move(value) }, false, {}
+  };
 }
 
 // variable = value
@@ -148,8 +158,9 @@ struct PexFunction
 };
 
 // Writes a compiled script (.pex, big-endian, as the game's compiler does)
-// with one object, no properties, the variables given (each starting at its
-// type's empty value) and the functions given, all in the empty state.
+// with one object, the variables given (each starting at its type's empty
+// value), the auto properties given and the functions given, all in the empty
+// state.
 class PexBuilder
 {
 public:
@@ -171,6 +182,14 @@ public:
     return *this;
   }
 
+  // An auto property, with its variable "::Name_var".
+  PexBuilder& Property(std::string propertyName, std::string typeName)
+  {
+    Variable("::" + propertyName + "_var", typeName);
+    properties.push_back({ std::move(propertyName), std::move(typeName) });
+    return *this;
+  }
+
   std::vector<uint8_t> Build()
   {
     std::vector<uint8_t> object;
@@ -187,7 +206,15 @@ public:
       U32(body, 0);       // user flags
       body.push_back(0);  // no value: the type's empty value
     }
-    U16(body, 0);          // properties
+    U16(body, static_cast<uint16_t>(properties.size()));
+    for (auto& [propertyName, typeName] : properties) {
+      U16(body, Index(propertyName));
+      U16(body, Index(typeName));
+      U16(body, Index("")); // docstring
+      U32(body, 0);         // user flags
+      body.push_back(7);    // read, write, auto
+      U16(body, Index("::" + propertyName + "_var"));
+    }
     U16(body, 1);          // states
     U16(body, Index(""));  // the empty state
     U16(body, static_cast<uint16_t>(functions.size()));
@@ -301,6 +328,7 @@ private:
   std::string name, parent;
   std::vector<PexFunction> functions;
   std::vector<std::pair<std::string, std::string>> variables;
+  std::vector<std::pair<std::string, std::string>> properties;
   std::vector<std::string> strings;
 };
 
@@ -1235,7 +1263,7 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
   scripts->Put("ThornswoodSpawner",
                PexBuilder("ThornswoodSpawner", "ObjectReference")
                  .Variable("::Range_var", "Float")
-                 .Variable("::Limit_var", "Int")
+                 .Property("Limit", "Int")
                  .Variable("::Count_var", "Int")
                  .Variable("working", "Int")
                  .Function({ "Work",
@@ -1251,9 +1279,13 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
       .Function({ "OnInit", {}, {}, { Assign("::Range_var", Float(2000.f)) } })
       .Function({ "OnLoad",
                   {},
-                  {},
+                  { { "limit", "Int" } },
                   { Report("range", Id("::Range_var")),
                     Report("limit", Id("::Limit_var")),
+                    PropGet("limit", "self", "limit"),
+                    Report("read limit", Id("limit")),
+                    PropSet("Limit", "self", Int(4)),
+                    Report("set limit", Id("::Limit_var")),
                     IAdd("::Count_var", Id("::Count_var"), Int(1)),
                     Report("count", Id("::Count_var")),
                     IAdd("working", Id("working"), Int(1)),
@@ -1309,7 +1341,9 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
   vm.SendEvent(object, "OnLoad", {});
   vm.SendEvent(object, "OnLoad", {});
   requireRange();
-  REQUIRE(counts("limit") == std::vector<int32_t>{ 3, 3 });
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("read limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("set limit") == std::vector<int32_t>{ 4, 4 });
   REQUIRE(counts("count") == std::vector<int32_t>{ 1, 2 });
   REQUIRE(counts("own working") == std::vector<int32_t>{ 1, 2 });
   REQUIRE(counts("base working") == std::vector<int32_t>{ 10, 20 });
@@ -1323,7 +1357,7 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
   addRestarted();
   vm.SendEvent(restarted, "OnLoad", {});
   requireRange();
-  REQUIRE(counts("limit") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 4 });
   REQUIRE(counts("count") == std::vector<int32_t>{ 3 });
   REQUIRE(counts("own working") == std::vector<int32_t>{ 3 });
   REQUIRE(counts("base working") == std::vector<int32_t>{ 30 });

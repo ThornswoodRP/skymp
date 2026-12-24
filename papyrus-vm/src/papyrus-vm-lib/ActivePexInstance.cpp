@@ -138,6 +138,22 @@ Object::PropInfo* ActivePexInstance::GetProperty(
   return nullptr;
 }
 
+std::shared_ptr<ActivePexInstance> ActivePexInstance::FindDeclaring(
+  std::shared_ptr<ActivePexInstance> instance, const std::string& propertyName)
+{
+  for (; instance && instance->IsValid();
+       instance = instance->parentInstance) {
+    const auto& properties =
+      instance->sourcePex.fn()->objectTable[0].properties;
+    if (std::any_of(properties.begin(), properties.end(), [&](auto& property) {
+          return !Utils::stricmp(property.name.data(), propertyName.data());
+        })) {
+      return instance;
+    }
+  }
+  return nullptr;
+}
+
 const std::string& ActivePexInstance::GetSourcePexName() const
 {
   // THORNSWOOD PATCH (Thornswood #8376). An instance whose script was never
@@ -443,9 +459,23 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
-          Object::PropInfo* runProperty =
-            GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
-          if (runProperty != nullptr) {
+          // THORNSWOOD (Thornswood #10228). A property the script inherits is
+          // in the script it extends, whose handler and variable it has.
+          const auto declaring = FindDeclaring(inst, propertyName);
+          std::optional<VarValue> native;
+          if (declaring != inst) {
+            native = parentVM->GetNativeProperty(object, propertyName,
+                                                 ctx->stackData);
+            if (!native && declaring) {
+              inst = declaring;
+            }
+          }
+          Object::PropInfo* runProperty = native
+            ? nullptr
+            : GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
+          if (native) {
+            *args[2] = *native;
+          } else if (runProperty != nullptr) {
             // TODO: use of argsForCall looks incorrect. why use argsForCall
             // here? shoud be {} (empty args)
             *args[2] = inst->StartFunction(runProperty->readHandler,
@@ -460,13 +490,8 @@ void ActivePexInstance::ExecuteOpCode(
                                                     propertyName.data());
                            });
             if (it == instProps.end()) {
-              if (const auto native = parentVM->GetNativeProperty(
-                    object, propertyName, ctx->stackData)) {
-                *args[2] = *native;
-              } else {
-                spdlog::trace("propget do nothing: prop {} not found",
-                              propertyName);
-              }
+              spdlog::trace("propget do nothing: prop {} not found",
+                            propertyName);
             } else {
 
               VarValue* var;
@@ -558,6 +583,9 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
+          if (const auto declaring = FindDeclaring(inst, propertyName)) {
+            inst = declaring;
+          }
           Object::PropInfo* runProperty =
             GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Write);
           if (runProperty != nullptr) {

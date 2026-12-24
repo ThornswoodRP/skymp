@@ -96,6 +96,12 @@ private:
   Object::PropInfo* GetProperty(const ActivePexInstance& scriptInstance,
                                 std::string nameProperty, uint8_t flag);
 
+  // The script, from this one on towards the ones it extends, that declares
+  // the property, or null.
+  static std::shared_ptr<ActivePexInstance> FindDeclaring(
+    std::shared_ptr<ActivePexInstance> instance,
+    const std::string& propertyName);
+
   bool HasParent(ActivePexInstance* script, std::string castToTypeName);
   bool HasChild(ActivePexInstance* script, std::string castToTypeName);
 
