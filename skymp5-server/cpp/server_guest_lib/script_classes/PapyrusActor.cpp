@@ -1,6 +1,8 @@
 #include "PapyrusActor.h"
 
 #include "ActorCombatValues.h"
+#include "ConditionsEvaluator.h"
+#include "condition_functions/GetEquippedItemType.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "PapyrusFormList.h"
@@ -472,6 +474,23 @@ VarValue PapyrusActor::IsDead(
     return VarValue(_this->IsDead());
   }
   return VarValue::None();
+}
+
+// THORNSWOOD (Thornswood #8190). Scripts and conditions must use
+// the same hand order and the same weapon, spell and shield codes.
+VarValue PapyrusActor::GetEquippedItemType(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty() || arguments[0].GetType() != VarValue::kType_Integer) {
+    return VarValue(0);
+  }
+  const auto hand = static_cast<int32_t>(arguments[0]);
+  auto actor = GetFormPtr<MpActor>(self);
+  if (!actor || hand < 0 || hand > 1) {
+    return VarValue(0);
+  }
+  ConditionFunctions::GetEquippedItemType condition;
+  return VarValue(static_cast<int32_t>(condition.Execute(*actor, hand, 0, {})));
 }
 
 VarValue PapyrusActor::WornHasKeyword(VarValue self,
@@ -1074,6 +1093,7 @@ void PapyrusActor::Register(
   AddMethod(vm, "IsDead", &PapyrusActor::IsDead);
   AddMethod(vm, "GetActorBase", &PapyrusActor::GetActorBase);
   AddMethod(vm, "IsSneaking", &PapyrusActor::IsSneaking);
+  AddMethod(vm, "GetEquippedItemType", &PapyrusActor::GetEquippedItemType);
   AddMethod(vm, "WornHasKeyword", &PapyrusActor::WornHasKeyword);
   AddMethod(vm, "AddToFaction", &PapyrusActor::AddToFaction);
   AddMethod(vm, "IsInFaction", &PapyrusActor::IsInFaction);
