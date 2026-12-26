@@ -320,6 +320,40 @@ listeners.applyKillMoveEvent({ attacker: attacker, target: target, idle: 1 });
 yes('4b. a paired attacker\'s killmove plays', gameSends(B, 'KillMove1HMDecap') === 'KillMove1HMDecap');
 sp.Game.getFormEx = function () { return null; };
 
+// #9534. The actor is translating to the last place the server sent
+// and keeping an offset while it runs. Neither may hold it upright.
+const calls = [];
+const draugr = {
+  getFormID: () => 0xff000b01,
+  isDead: () => false,
+  stopTranslation: () => calls.push('stop'),
+  clearKeepOffsetFromActor: () => calls.push('clear'),
+  endDeferredKill: () => calls.push('end'),
+  kill: () => calls.push('kill'),
+};
+listeners.applyDeathStateEvent({ actor: draugr, isDead: true });
+yes('the game lets go of both movement controls before a nearby NPC dies',
+    calls.join(',') === 'stop,clear,end,kill');
+calls.length = 0;
+draugr.isDead = () => true;
+listeners.applyDeathStateEvent({ actor: draugr, isDead: true });
+yes('a second death message leaves the fallen NPC alone', calls.length === 0);
+
+// A paired kill owns both actors until the animation graph lets go.
+let paired = true;
+attacker.getAnimationVariableBool = () => paired;
+sp.Game.getFormEx = (id) => id === B ? attacker : id === draugr.getFormID() ? draugr : {};
+draugr.isDead = () => false;
+listeners.applyKillMoveEvent({ attacker, target: draugr, idle: 1 });
+listeners.applyDeathStateEvent({ actor: draugr, isDead: true });
+update();
+yes('the paired death keeps its animation until the pair ends', calls.length === 0);
+paired = false;
+update();
+yes('the paired NPC lets go after the attacker leaves the pair',
+    calls.join(',') === 'stop,clear,end,kill');
+sp.Game.getFormEx = () => null;
+
 // 5. Dead.
 yes('5a. alive: every event plays', gameSends(0x14, 'jumpStart') === 'jumpStart');
 listeners.applyDeathStateEvent({ actor: player, isDead: true });

@@ -201,6 +201,11 @@ export class DeathService extends ClientListener {
       actor.setDontMove(true);
       this.killWithPush(actor);
     } else {
+      // THORNSWOOD (Thornswood #9534). The last move can still have
+      // TranslateTo and KeepOffsetFromActor holding this NPC upright.
+      // Release both here, after any paired kill animation finishes.
+      actor.stopTranslation();
+      actor.clearKeepOffsetFromActor();
       actor.endDeferredKill();
       actor.kill(killer);
     }
