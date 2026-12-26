@@ -105,6 +105,9 @@ private:
   // This script's, then the one's it extends, and so on. Empty until a
   // variable is first asked for.
   std::vector<Table> tables;
+  // THORNSWOOD (Thornswood #10229). Which variables start as the player,
+  // so that a script clearing one can be told from an old failed lookup.
+  std::set<const VarValue*> playerDefaults;
   VarValue state;
   std::unique_ptr<ScriptsCache> scriptsCache;
   espm::CompressedFieldsCache* const compressedFieldsCache;

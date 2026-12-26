@@ -589,6 +589,7 @@ VarValue& VarValue::operator=(const VarValue& arg2)
   // At the moment when this comment has been written,
   // there was no unit test able to reproduce it.Good luck with debugging.
 
+  playerReference = arg2.playerReference;
   data = arg2.data;
   type = arg2.type;
   owningObject = arg2.owningObject;

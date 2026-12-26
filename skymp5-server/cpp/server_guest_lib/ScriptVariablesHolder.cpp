@@ -131,7 +131,13 @@ void ScriptVariablesHolder::FillProperties()
         // The record lists a script's own properties and those it inherits
         // under the one script.
         auto declared = Find(fullVarName);
-        (declared ? *declared : tables[0].vars[fullVarName]) = out;
+        auto& slot = declared ? *declared : tables[0].vars[fullVarName];
+        slot = out;
+        if (slot.IsPlayerReference()) {
+          playerDefaults.insert(&slot);
+        } else {
+          playerDefaults.erase(&slot);
+        }
 
         if (spdlog::should_log(spdlog::level::trace)) {
           spdlog::trace(
@@ -208,6 +214,16 @@ VarValue ScriptVariablesHolder::CastPrimitivePropertyValue(
       spdlog::trace(
         "CastPrimitivePropertyValue {} - Prop to global id {:x} -> {:x}",
         myScriptName, propValue.formId, propValueFormIdGlobal);
+      // THORNSWOOD (Thornswood #10229). A reference to Skyrim's player
+      // is relative to the running event. Looking it up here put None in
+      // the script's shared table, and choosing a person here would keep
+      // the first visitor for every later one.
+      if (propValueFormIdGlobal == 0x14 && propValue.aliasId < 0 &&
+          worldState && FormDesc::FromFormId(propValueFormIdGlobal,
+                                            worldState->espmFiles) ==
+            FormDesc{ 0x14, "Skyrim.esm" }) {
+        return VarValue::PlayerReference();
+      }
       // THORNSWOOD (Thornswood #8191). A property can name one of a quest's
       // aliases (aliasId), not the quest; it was read as the quest.
       const uint64_t cacheKey =
@@ -326,7 +342,8 @@ espm::Property::Type ScriptVariablesHolder::GetElementType(
 namespace {
 
 // A value as JSON: null for None, {"i"}, {"f"}, {"b"} and {"s"} for the
-// plain types, {"form"} for a reference or actor, {"quest"} and {"quest",
+// plain types, {"player"} for the event player or an explicit None in
+// its place, {"form"} for a reference or actor, {"quest"} and {"quest",
 // "alias"} for a quest and its alias, {"record"} for any other form of the
 // plugins, and {"array", "items"} for an array. Forms by descriptor, so a
 // load order change does not move them. Nothing, and false in *kept, for an
@@ -334,6 +351,9 @@ namespace {
 nlohmann::json EncodeScriptValue(const VarValue& value, WorldState* worldState,
                                  bool* kept)
 {
+  if (value.IsPlayerReference()) {
+    return { { "player", true } };
+  }
   const auto type = value.GetType();
   if (type >= VarValue::_ArraysStart && type < VarValue::_ArraysEnd) {
     nlohmann::json items = nullptr;
@@ -462,6 +482,10 @@ std::optional<VarValue> DecodeScriptValue(
     }
     return VarValue(static_cast<IGameObject*>(alias.get()));
   }
+  if (j.contains("player") && j["player"].is_boolean()) {
+    return j["player"].get<bool>() ? VarValue::PlayerReference()
+                                   : VarValue::None();
+  }
   if (j.contains("form")) {
     const auto desc = j["form"].get<std::string>();
     auto& form = worldState->LookupFormById(
@@ -526,6 +550,12 @@ void ScriptVariablesHolder::ApplySavedVariables()
                    myScriptName, name);
       continue;
     }
+    // THORNSWOOD (Thornswood #10229). Preserve the distinction between
+    // a property still pointing at the player and an explicit None. Older
+    // saves contain a null for the failed lookup of Skyrim's player.
+    if (current->IsPlayerReference() && text == "null") {
+      continue;
+    }
     const auto parsed = nlohmann::json::parse(text, nullptr, false);
     std::string whyNot;
     auto value = parsed.is_discarded()
@@ -573,6 +603,9 @@ std::optional<SavedScript> ScriptVariablesHolder::GetSaved() const
       }
       bool kept = true;
       auto j = EncodeScriptValue(value, worldState, &kept);
+      if (j.is_null() && playerDefaults.count(&value)) {
+        j = { { "player", false } };
+      }
       if (!kept && toldNotKept.insert(variableName).second) {
         spdlog::warn("{}: variable {} holds {}, which is not saved, and is "
                      "None after a restart",
