@@ -3,6 +3,7 @@
 #include "ActorCombatValues.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
+#include "PapyrusFormList.h"
 #include "PerkEntryPoints.h"
 #include "SoulTrap.h"
 #include "SpSnippetFunctionGen.h"
@@ -193,10 +194,8 @@ VarValue PapyrusActor::IsEquipped(VarValue self,
 
   std::vector<uint32_t> formIds;
 
-  if (auto formlist = espm::Convert<espm::FLST>(form.rec)) {
-    formIds =
-      espm::GetData<espm::FLST>(formlist->GetId(), selfRefr->GetParent())
-        .formIds;
+  if (espm::Convert<espm::FLST>(form.rec)) {
+    formIds = PapyrusFormList::GetForms(form, selfRefr->GetParent());
   } else {
     formIds.emplace_back(form.ToGlobalId(form.rec->GetId()));
   }

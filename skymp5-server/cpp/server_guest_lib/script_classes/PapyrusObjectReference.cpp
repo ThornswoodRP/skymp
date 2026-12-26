@@ -7,6 +7,7 @@
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "MpObjectReference.h"
+#include "PapyrusFormList.h"
 #include "SpSnippetFunctionGen.h"
 #include "WorldState.h"
 #include "gamemode_events/EffectPlacedActorEvent.h"
@@ -189,16 +190,10 @@ VarValue PapyrusObjectReference::AddItem(
   std::vector<uint32_t> formIds;
   bool runSkympHacks = false;
 
-  if (auto formlist = espm::Convert<espm::FLST>(item.rec)) {
-    auto data =
-      espm::GetData<espm::FLST>(formlist->GetId(), selfRefr->GetParent());
-
-    std::vector<uint32_t> tempFormIds = std::move(data.formIds);
-
-    // Transform raw formIds into global formIds
-    std::transform(
-      tempFormIds.begin(), tempFormIds.end(), tempFormIds.begin(),
-      [&](uint32_t rawFormId) { return item.ToGlobalId(rawFormId); });
+  if (espm::Convert<espm::FLST>(item.rec)) {
+    // Global formIds, with what scripts added to the list
+    std::vector<uint32_t> tempFormIds =
+      PapyrusFormList::GetForms(item, worldState);
 
     // Remove ids that belong to non-item records
     tempFormIds.erase(
@@ -226,7 +221,8 @@ VarValue PapyrusObjectReference::AddItem(
       const auto kCountMult = 1;
       auto map = LeveledListUtils::EvaluateListRecurse(
         worldState->GetEspm().GetBrowser(), resultItemLookupRes, kCountMult,
-        LeveledListUtils::kPlayerCharacterLevel);
+        LeveledListUtils::kPlayerCharacterLevel, nullptr,
+        &worldState->scriptAddedForms);
       for (auto& p : map) {
         additions.emplace_back(p.first, p.second);
       }
@@ -320,16 +316,10 @@ VarValue PapyrusObjectReference::RemoveItem(
   std::vector<uint32_t> formIds;
   bool runSkympHacks = false;
 
-  if (auto formlist = espm::Convert<espm::FLST>(item.rec)) {
-    auto data =
-      espm::GetData<espm::FLST>(formlist->GetId(), selfRefr->GetParent());
-
-    std::vector<uint32_t> tempFormIds = data.formIds;
-
-    // Transform raw formIds into global formIds
-    std::transform(
-      tempFormIds.begin(), tempFormIds.end(), tempFormIds.begin(),
-      [&](uint32_t rawFormId) { return item.ToGlobalId(rawFormId); });
+  if (espm::Convert<espm::FLST>(item.rec)) {
+    // Global formIds, with what scripts added to the list
+    std::vector<uint32_t> tempFormIds =
+      PapyrusFormList::GetForms(item, worldState);
 
     // Remove ids that belong to non-item records
     tempFormIds.erase(
@@ -427,10 +417,8 @@ VarValue PapyrusObjectReference::GetItemCount(
     }
     std::vector<uint32_t> formIds;
 
-    if (auto formlist = espm::Convert<espm::FLST>(form.rec)) {
-      formIds =
-        espm::GetData<espm::FLST>(formlist->GetId(), selfRefr->GetParent())
-          .formIds;
+    if (espm::Convert<espm::FLST>(form.rec)) {
+      formIds = PapyrusFormList::GetForms(form, selfRefr->GetParent());
     } else {
       formIds.emplace_back(form.ToGlobalId(form.rec->GetId()));
     }

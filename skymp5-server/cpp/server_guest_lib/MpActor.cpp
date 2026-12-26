@@ -2924,8 +2924,8 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
       for (const auto& desc : templateChain) {
         ids.push_back(desc.ToFormId(worldState->espmFiles));
       }
-      savedChainHolds =
-        LeveledListUtils::TemplateChainHolds(loader.GetBrowser(), baseId, ids);
+      savedChainHolds = LeveledListUtils::TemplateChainHolds(
+        loader.GetBrowser(), baseId, ids, &worldState->scriptAddedForms);
     } catch (const std::exception&) {
       savedChainHolds = false;
     }
@@ -3015,7 +3015,7 @@ void MpActor::EnsureTemplateChainEvaluated(espm::Loader& loader,
     [&](MpChangeFormREFR& changeForm) {
       auto headNpc = loader.GetBrowser().LookupById(baseId);
       std::vector<uint32_t> res = LeveledListUtils::EvaluateTemplateChain(
-        loader.GetBrowser(), headNpc, kPcLevel);
+        loader.GetBrowser(), headNpc, kPcLevel, &worldState->scriptAddedForms);
       std::vector<FormDesc> templateChain(res.size());
       std::transform(
         res.begin(), res.end(), templateChain.begin(), [&](uint32_t formId) {
@@ -3130,7 +3130,8 @@ std::map<uint32_t, uint32_t> MpActor::EvaluateDeathItem()
   const auto kCountMult = 1;
   auto map = LeveledListUtils::EvaluateListRecurse(
     loader.GetBrowser(), deathItemLookupRes, kCountMult,
-    LeveledListUtils::kPlayerCharacterLevel);
+    LeveledListUtils::kPlayerCharacterLevel, nullptr,
+    &GetParent()->scriptAddedForms);
   return map;
 }
 
