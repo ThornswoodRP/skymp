@@ -326,6 +326,13 @@ const calls = [];
 const draugr = {
   getFormID: () => 0xff000b01,
   isDead: () => false,
+  getWorldSpace: () => ({ getFormID: () => 60 }),
+  getPositionX: () => 0,
+  getPositionY: () => 0,
+  getPositionZ: () => 0,
+  getAngleX: () => 0,
+  getAngleY: () => 0,
+  getAngleZ: () => 90,
   stopTranslation: () => calls.push('stop'),
   clearKeepOffsetFromActor: () => calls.push('clear'),
   endDeferredKill: () => calls.push('end'),
@@ -339,13 +346,35 @@ draugr.isDead = () => true;
 listeners.applyDeathStateEvent({ actor: draugr, isDead: true });
 yes('a second death message leaves the fallen NPC alone', calls.length === 0);
 
+// #9716. A fleeing animal can still be running to the last place sent
+// when the death message stops its movement. Start its fall there.
+sp.WorldSpace = { from: (x) => x };
+sp.Cell = { from: () => null };
+sp.Game.getFormEx = (id) => id;
+sp.TESModPlatform = { moveRefrToPosition: (actor, cell, world, x, y, z) => {
+  if (actor !== draugr || world.getFormID() !== 60) throw Error('wrong reference');
+  calls.push('place ' + [x, y, z].join('/'));
+} };
+draugr.isDead = () => false;
+const fall = (pos, worldOrCell = 60) => {
+  calls.length = 0;
+  listeners.applyDeathStateEvent({ actor: draugr, isDead: true, deathPlace: { pos, worldOrCell } });
+  return calls.join(',');
+};
+yes('a distant body starts falling at its last server place before the kill',
+    fall([600, 7, 10]) === 'stop,clear,place 600/7/10,end,kill');
+yes('a nearby death leaves the NPC where it fell', fall([5, 0, 0]) === 'stop,clear,end,kill');
+yes('a different world never moves a dying actor', fall([800, 0, 0], 99) === 'stop,clear,end,kill');
+yes('a bad coordinate leaves the death intact', fall([Infinity, 0, 0]) === 'stop,clear,end,kill');
+calls.length = 0;
+
 // A paired kill owns both actors until the animation graph lets go.
 let paired = true;
 attacker.getAnimationVariableBool = () => paired;
 sp.Game.getFormEx = (id) => id === B ? attacker : id === draugr.getFormID() ? draugr : {};
 draugr.isDead = () => false;
 listeners.applyKillMoveEvent({ attacker, target: draugr, idle: 1 });
-listeners.applyDeathStateEvent({ actor: draugr, isDead: true });
+fall([600, 7, 10]);
 update();
 yes('the paired death keeps its animation until the pair ends', calls.length === 0);
 paired = false;

@@ -1,3 +1,4 @@
+import type { Transform } from "../../sync/movement";
 import { Actor } from "skyrimPlatform";
 import { ApplyDeathStateEvent } from "../events/applyDeathStateEvent";
 import { ApplyKillMoveEvent } from "../events/applyKillMoveEvent";
@@ -114,7 +115,7 @@ export class DeathService extends ClientListener {
       this.killMoves.delete(e.actor.getFormID());
       this.sp.hooksStorage.erase(pairAttackerKey(pair.attackerId));
     }
-    this.applyDeathState(e.actor, e.isDead);
+    this.applyDeathState(e.actor, e.isDead, e.deathPlace);
   }
 
   // Thornswood #9057: these three are hook scripts. They run on the game
@@ -181,18 +182,18 @@ export class DeathService extends ClientListener {
       allowed === null ? undefined : JSON.stringify(allowed));
   }
 
-  private applyDeathState = (actor: Actor, isDead: boolean) => {
+  private applyDeathState = (actor: Actor, isDead: boolean, deathPlace?: Transform) => {
     if (actor.isDead() === isDead && this.isPlayer(actor) === false) {
       return;
     }
     if (isDead === true) {
-      this.killActor(actor, null);
+      this.killActor(actor, null, deathPlace);
     } else {
       this.resurrectActor(actor);
     }
   };
 
-  private killActor = (actor: Actor, killer: Actor | null = null): void => {
+  private killActor = (actor: Actor, killer: Actor | null = null, deathPlace?: Transform): void => {
     if (this.isPlayer(actor) === true) {
       this.playerDead = true;
       this.busyForOtherReasonsCounter++;
@@ -206,10 +207,27 @@ export class DeathService extends ClientListener {
       // Release both here, after any paired kill animation finishes.
       actor.stopTranslation();
       actor.clearKeepOffsetFromActor();
+      if (deathPlace) this.finishMove(actor, deathPlace);
       actor.endDeferredKill();
       actor.kill(killer);
     }
   };
+
+  // Thornswood #9716. A fleeing NPC can die more than a harvest reach
+  // behind the server. Its view skips moves after death. Finish a missed
+  // step once, while alive. Leave a paired kill and a fallen body alone.
+  private finishMove(actor: Actor, target: Transform) {
+    const [x, y, z] = target.pos;
+    if (![x, y, z].every(Number.isFinite)) return;
+    const world = actor.getWorldSpace();
+    const cell = world ? null : actor.getParentCell();
+    if ((world ?? cell)?.getFormID() !== target.worldOrCell) return;
+    const distance = Math.hypot(x - actor.getPositionX(), y - actor.getPositionY(), z - actor.getPositionZ());
+    if (distance > 400) {
+      this.sp.TESModPlatform.moveRefrToPosition(actor, cell, world,
+        x, y, z, actor.getAngleX(), actor.getAngleY(), actor.getAngleZ());
+    }
+  }
 
   private resurrectActor = (actor: Actor): void => {
     if (this.isPlayer(actor) === true) {
