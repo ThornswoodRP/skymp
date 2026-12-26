@@ -159,8 +159,8 @@ struct PexFunction
 
 // Writes a compiled script (.pex, big-endian, as the game's compiler does)
 // with one object, the variables given (each starting at its type's empty
-// value), the auto properties given and the functions given, all in the empty
-// state.
+// value), the auto properties given and the functions given, in the empty
+// state or in the named states given, starting in its auto state.
 class PexBuilder
 {
 public:
@@ -173,6 +173,26 @@ public:
   PexBuilder& Function(PexFunction function)
   {
     functions.push_back(std::move(function));
+    return *this;
+  }
+
+  // A function of the named state.
+  PexBuilder& StateFunction(std::string stateName, PexFunction function)
+  {
+    for (auto& [name, list] : states) {
+      if (name == stateName) {
+        list.push_back(std::move(function));
+        return *this;
+      }
+    }
+    states.push_back({ std::move(stateName), { std::move(function) } });
+    return *this;
+  }
+
+  // The state the script starts in.
+  PexBuilder& AutoState(std::string stateName)
+  {
+    autoState = std::move(stateName);
     return *this;
   }
 
@@ -198,7 +218,7 @@ public:
     U16(body, Index(parent));
     U16(body, Index(""));  // docstring
     U32(body, 0);          // user flags
-    U16(body, Index(""));  // auto state
+    U16(body, Index(autoState)); // auto state
     U16(body, static_cast<uint16_t>(variables.size()));
     for (auto& [variableName, typeName] : variables) {
       U16(body, Index(variableName));
@@ -215,38 +235,45 @@ public:
       body.push_back(7);    // read, write, auto
       U16(body, Index("::" + propertyName + "_var"));
     }
-    U16(body, 1);          // states
-    U16(body, Index(""));  // the empty state
-    U16(body, static_cast<uint16_t>(functions.size()));
-    for (auto& function : functions) {
-      U16(body, Index(function.name));
-      U16(body, Index("None")); // return type
-      U16(body, Index(""));     // docstring
-      U32(body, 0);             // user flags
-      body.push_back(0);        // flags: not native, not global
-      U16(body, static_cast<uint16_t>(function.params.size()));
-      for (auto& [paramName, paramType] : function.params) {
-        U16(body, Index(paramName));
-        U16(body, Index(paramType));
-      }
-      auto locals = function.locals;
-      locals.push_back({ "::NoneVar", "None" });
-      U16(body, static_cast<uint16_t>(locals.size()));
-      for (auto& [localName, localType] : locals) {
-        U16(body, Index(localName));
-        U16(body, Index(localType));
-      }
-      U16(body, static_cast<uint16_t>(function.code.size()));
-      for (auto& instruction : function.code) {
-        body.push_back(instruction.op);
-        for (auto& arg : instruction.args) {
-          Value(body, arg);
+    std::vector<std::pair<std::string, std::vector<PexFunction>>> all = {
+      { "", functions }
+    };
+    all.insert(all.end(), states.begin(), states.end());
+    U16(body, static_cast<uint16_t>(all.size())); // states
+    for (auto& [stateName, stateFunctions] : all) {
+      U16(body, Index(stateName));
+      U16(body, static_cast<uint16_t>(stateFunctions.size()));
+      for (auto& function : stateFunctions) {
+        U16(body, Index(function.name));
+        U16(body, Index("None")); // return type
+        U16(body, Index(""));     // docstring
+        U32(body, 0);             // user flags
+        body.push_back(0);        // flags: not native, not global
+        U16(body, static_cast<uint16_t>(function.params.size()));
+        for (auto& [paramName, paramType] : function.params) {
+          U16(body, Index(paramName));
+          U16(body, Index(paramType));
         }
-        if (instruction.hasVarargs) {
-          Value(body, PexValue{
-                        3, "", static_cast<int32_t>(instruction.varargs.size()) });
-          for (auto& arg : instruction.varargs) {
+        auto locals = function.locals;
+        locals.push_back({ "::NoneVar", "None" });
+        U16(body, static_cast<uint16_t>(locals.size()));
+        for (auto& [localName, localType] : locals) {
+          U16(body, Index(localName));
+          U16(body, Index(localType));
+        }
+        U16(body, static_cast<uint16_t>(function.code.size()));
+        for (auto& instruction : function.code) {
+          body.push_back(instruction.op);
+          for (auto& arg : instruction.args) {
             Value(body, arg);
+          }
+          if (instruction.hasVarargs) {
+            Value(body,
+                  PexValue{
+                    3, "", static_cast<int32_t>(instruction.varargs.size()) });
+            for (auto& arg : instruction.varargs) {
+              Value(body, arg);
+            }
           }
         }
       }
@@ -327,6 +354,8 @@ private:
 
   std::string name, parent;
   std::vector<PexFunction> functions;
+  std::vector<std::pair<std::string, std::vector<PexFunction>>> states;
+  std::string autoState;
   std::vector<std::pair<std::string, std::string>> variables;
   std::vector<std::pair<std::string, std::string>> properties;
   std::vector<std::string> strings;
@@ -1354,6 +1383,66 @@ TEST_CASE("A script reads and writes the variables of the script it extends, "
   REQUIRE(counts("count") == std::vector<int32_t>{ 3 });
   REQUIRE(counts("own working") == std::vector<int32_t>{ 3 });
   REQUIRE(counts("base working") == std::vector<int32_t>{ 30 });
+}
+
+TEST_CASE("An event goes to the script's state, then its empty state, then "
+          "the script it extends (Thornswood #10231)",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto handler = [](const std::string& name, const std::string& tag) {
+    return PexFunction{ name, {}, {}, { Report(tag, Int(1)) } };
+  };
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("ThornswoodTriggerBase",
+               PexBuilder("ThornswoodTriggerBase", "ObjectReference")
+                 .Function(handler("OnTriggerEnter", "base enter"))
+                 .Function(handler("OnLoad", "base load"))
+                 .Build());
+  scripts->Put(
+    "ThornswoodTrap",
+    PexBuilder("ThornswoodTrap", "ThornswoodTriggerBase")
+      .AutoState("Armed")
+      .Function(handler("OnActivate", "idle activate"))
+      .Function(handler("OnUpdate", "own update"))
+      .StateFunction("Armed", handler("OnActivate", "armed activate"))
+      .StateFunction("Armed", handler("OnLoad", "armed load"))
+      .Build());
+
+  Server server(scripts);
+  auto& worldState = server.World();
+  auto& vm = worldState.GetPapyrusVm();
+  auto& hits = *server.hits;
+  espm::Script record;
+  record.scriptName = "ThornswoodTrap";
+  auto holder = std::make_shared<ScriptVariablesHolder>(
+    record, espm::LookupResult(), nullptr, nullptr, &worldState);
+  auto object = std::make_shared<ScriptedObject>();
+  vm.AddObject(object, { { "ThornswoodTrap", holder } });
+
+  auto heard = [&](const char* eventName) {
+    hits.clear();
+    vm.SendEvent(object, eventName, {});
+    std::vector<std::string> res;
+    for (auto& hit : hits) {
+      res.push_back(hit.tag);
+    }
+    return res;
+  };
+
+  // The state it is in comes first, and only one part hears the event.
+  REQUIRE(heard("OnActivate") == std::vector<std::string>{ "armed activate" });
+  // The state has none: the script's empty state hears it.
+  REQUIRE(heard("OnUpdate") == std::vector<std::string>{ "own update" });
+  // The script has none: the script it extends hears it.
+  REQUIRE(heard("OnTriggerEnter") == std::vector<std::string>{ "base enter" });
+  // The script's own part hides the one of the script it extends.
+  REQUIRE(heard("OnLoad") == std::vector<std::string>{ "armed load" });
+  // Nobody handles it: nothing runs.
+  REQUIRE(heard("OnHit").empty());
 }
 
 TEST_CASE("A script object's saved state is written and read back whole",

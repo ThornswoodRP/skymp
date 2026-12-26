@@ -187,19 +187,15 @@ void VirtualMachine::SendEvent(std::shared_ptr<IGameObject> self,
   // or its scripts, which must not change the list being walked.
   const auto instances = self->ListActivePexInstances();
   for (auto& scriptInstance : instances) {
-    auto name = scriptInstance->GetActiveStateName();
-
-    // TODO: const&
-    auto fn = scriptInstance->GetFunctionByName(
-      eventName, scriptInstance->GetActiveStateName());
-    if (fn.valid) {
+    auto [handler, fn] = FindEventHandler(scriptInstance.get(), eventName);
+    if (handler) {
       std::shared_ptr<StackData> stackData;
       stackData.reset(new StackData{ StackIdHolder{ *this } });
       if (enter) {
         enter(*stackData);
       }
-      scriptInstance->StartFunction(
-        fn, const_cast<std::vector<VarValue>&>(arguments), stackData);
+      handler->StartFunction(fn, const_cast<std::vector<VarValue>&>(arguments),
+                             stackData);
     }
   }
 }
@@ -208,15 +204,37 @@ void VirtualMachine::SendEvent(ActivePexInstance* instance,
                                const char* eventName,
                                const std::vector<VarValue>& arguments)
 {
-  // TODO: const&
-  auto fn =
-    instance->GetFunctionByName(eventName, instance->GetActiveStateName());
-  if (fn.valid) {
+  auto [handler, fn] = FindEventHandler(instance, eventName);
+  if (handler) {
     std::shared_ptr<StackData> stackData;
     stackData.reset(new StackData{ StackIdHolder{ *this } });
-    instance->StartFunction(fn, const_cast<std::vector<VarValue>&>(arguments),
-                            stackData);
+    handler->StartFunction(fn, const_cast<std::vector<VarValue>&>(arguments),
+                           stackData);
   }
+}
+
+// THORNSWOOD (Thornswood #10231). The game hands an event to the script's
+// part for the state it is in, then to its empty-state part, then to the
+// script it extends the same way, nearest first. Only the first part was
+// looked at, so an event a script handles outside its states, or one its
+// parent script handles (a trigger script that extends a base trigger, a
+// quest script whose OnUpdate is in the base), was lost. A script and the
+// scripts it extends share one set of variables, so one ::State.
+std::pair<ActivePexInstance*, FunctionInfo> VirtualMachine::FindEventHandler(
+  ActivePexInstance* instance, const char* eventName)
+{
+  for (ActivePexInstance* script = instance; script && script->IsValid();
+       script = script->GetParentInstance().get()) {
+    auto fn =
+      script->GetFunctionByName(eventName, script->GetActiveStateName());
+    if (!fn.valid) {
+      fn = script->GetFunctionByName(eventName, "");
+    }
+    if (fn.valid && !fn.IsNative()) {
+      return { script, fn };
+    }
+  }
+  return { nullptr, FunctionInfo() };
 }
 
 StackIdHolder::StackIdHolder(VirtualMachine& vm_)
