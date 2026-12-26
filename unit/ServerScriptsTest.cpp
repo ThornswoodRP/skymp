@@ -449,6 +449,37 @@ uint32_t FormIdOf(const VarValue& value)
 
 }
 
+// THORNSWOOD (Thornswood #8190). Once the lookup has walked through
+// the last parent, keep the receiver that the script actually called.
+TEST_CASE("A missing method names its original receiver", "[Papyrus]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Actor", PexBuilder("Actor", "ObjectReference").Build());
+  scripts->Put("ObjectReference", PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  Server server(scripts);
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  auto& visitor = server.AddPerson(spawner, 0xff000000);
+  auto& vm = server.World().GetPapyrusVm();
+  auto actor = visitor.ToGameObject();
+  std::vector<VarValue> args;
+
+  struct RestoreLogger
+  {
+    std::shared_ptr<spdlog::logger> old = spdlog::default_logger();
+    ~RestoreLogger() { spdlog::set_default_logger(old); }
+  } guard;
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "missing-call", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  spdlog::set_default_logger(logger);
+  CHECK(vm.CallMethod(actor.get(), "MissingCall", args) == VarValue::None());
+  CHECK(out.str().find("Method not found - 'Actor.MissingCall'") !=
+        std::string::npos);
+}
+
 TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
           "Game.GetPlayer answers the person who loaded them",
           "[Papyrus][espm]")
