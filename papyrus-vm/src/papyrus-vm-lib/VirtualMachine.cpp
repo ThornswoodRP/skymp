@@ -383,8 +383,10 @@ VarValue VirtualMachine::CallMethod(
   }
 
   std::string e = "Method not found - '";
-  e += base;
-  e += (base[0] ? "." : "") + std::string(methodName) + "'";
+  // THORNSWOOD (Thornswood #8190). The final parent can be empty.
+  // Keep Scene.Start distinct from Quest.Start after walking the parents.
+  e += nativeClass;
+  e += (nativeClass[0] ? "." : "") + std::string(methodName) + "'";
 
   spdlog::error("VirtualMachine::CallMethod - {}", e);
 
