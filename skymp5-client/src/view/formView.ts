@@ -490,13 +490,19 @@ export class FormView {
     }
     if (refr) {
       const actor = Actor.from(refr);
-      if (actor && !this.localImmortal) {
+      // THORNSWOOD (Thornswood #9534). Death is a reliable property.
+      // The last move can still say alive. Replaying that move after two
+      // seconds asked for a respawn, and a delayed spawn could put deferred
+      // kill and a million health back on a body. Leave corpse updates and
+      // loot to the normal neighbour scripts.
+      const deadNpc = !!actor && model.serverNpcHealth && model.isDead;
+      if (actor && !this.localImmortal && !deadNpc) {
         actor.startDeferredKill();
         actor.setActorValue("health", 1000000);
         actor.setActorValue("magicka", 1000000);
         this.localImmortal = true;
       }
-      const leftOver = this.applyAll(refr, model);
+      const leftOver = deadNpc ? false : this.applyAll(refr, model);
 
       const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
       gamemodeUpdateService.updateNeighbor(refr, model, this.state);

@@ -374,6 +374,46 @@ run('a busy scene with nothing changing', function () {
 
 // --------------------------------------------- what still reaches a view
 
+// #9534. The reliable death arrives before the next move. The last
+// move still says alive, including when the two-second timer reapplies it.
+run('a server NPC stays down after its death', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const i = s.npcs[7];
+  const form = w.world.forms[i];
+  const id = w.localOf(i);
+  const moves = w.moves[id];
+  const anims = w.anims[id];
+  const tick = s.npcs[8];
+  const timed = w.world.forms[tick];
+  const timedId = w.localOf(tick);
+  const prior = w.moves[timedId];
+  timed.serverNpcHealth = true;
+  timed.isDead = true;
+  w.changed(timed);
+  form.serverNpcHealth = true;
+  form.movement.isDead = false;
+  form.isDead = true;
+  form.animation = { animEventName: 'AttackStart', numChanges: 2 };
+  form.numMovementChanges++;
+  w.changed(form);
+  w.frames(5);
+  yes('a stale running packet and two movement ticks leave a corpse in place',
+    w.moves[id] === moves);
+  yes('even with no new packet the clock never asks a corpse to move',
+    w.moves[timedId] === prior);
+  yes('a late attack does not put a corpse back in a combat pose',
+    w.anims[id] === anims);
+
+  form.isDead = false;
+  form.numMovementChanges++;
+  w.changed(form);
+  w.frame();
+  yes('a living form moves again after the server brings it back',
+    w.moves[id] === moves + 1);
+});
+
 run('a change reaches its view on the next frame', function () {
   const w = rig();
   const s = scene(w);
