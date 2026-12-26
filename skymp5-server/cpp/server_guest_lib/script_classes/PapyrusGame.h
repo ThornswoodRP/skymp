@@ -43,6 +43,7 @@ public:
   // THORNSWOOD (Thornswood #9919)
   VarValue TriggerScreenBlood(VarValue self,
                               const std::vector<VarValue>& arguments);
+  VarValue ShakeCamera(VarValue self, const std::vector<VarValue>& arguments);
   VarValue ShakeController(VarValue self,
                            const std::vector<VarValue>& arguments);
 
