@@ -1572,7 +1572,11 @@ export class RemoteServer extends ClientListener {
         try {
           this.controller.emitter.emit("applyDeathStateEvent", {
             actor: actor,
-            isDead: msgData
+            isDead: msgData,
+            // Thornswood #9716. The server sends the last move just after
+            // death. Read it here on update, after both packets can arrive.
+            deathPlace: msgData && form.serverNpcHealth && form.movement?.isDead && !msg.tTeleport
+              ? form.movement : undefined,
           });
         } catch (e) {
           if (e instanceof RespawnNeededError) {
