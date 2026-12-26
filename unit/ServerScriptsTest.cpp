@@ -3706,3 +3706,44 @@ TEST_CASE("A spell a script casts from a body hurts those around it and not "
   REQUIRE(body.IsDead());
   DoDisconnect(*fight.partOne, 0);
 }
+
+// THORNSWOOD (Thornswood #8190). An actor's equipped hand must agree
+// with the condition system even if its equipment changes mid-script.
+TEST_CASE("A script reads each hand of a dual wielding actor",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  world.npcEnabled = true;
+  world.npcAllowEssential = true;
+  world.npcAllowCrimeFaction = true;
+  world.npcSettings["Skyrim.esm"].spawnInInterior = true;
+  auto& enemy = world.GetFormAt<MpActor>(0xb2821);
+  auto& vm = world.GetPapyrusVm();
+  auto actor = enemy.ToGameObject();
+  auto itemType = [&](int32_t hand) {
+    std::vector<VarValue> args{ VarValue(hand) };
+    auto result = vm.CallMethod(actor.get(), "GetEquippedItemType", args);
+    REQUIRE(result.GetType() == VarValue::kType_Integer);
+    return static_cast<int32_t>(result);
+  };
+  Inventory::ExtraData right;
+  right.worn_ = true;
+  Inventory::ExtraData left;
+  left.wornLeft = true;
+  Equipment equipment;
+  equipment.inv.entries.emplace_back(0x12eb7, 1, right); // sword
+  equipment.inv.entries.emplace_back(0x1397e, 1, left); // dagger
+  enemy.SetEquipment(equipment);
+  CHECK(itemType(0) == 2);
+  CHECK(itemType(1) == 1);
+  CHECK(itemType(-1) == 0);
+  CHECK(itemType(2) == 0);
+
+  Equipment spell;
+  spell.rightSpell = 0x12fcc;
+  enemy.SetEquipment(spell);
+  CHECK(itemType(0) == 0);
+  CHECK(itemType(1) == 9);
+}

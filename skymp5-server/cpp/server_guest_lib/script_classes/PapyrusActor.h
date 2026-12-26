@@ -47,6 +47,8 @@ public:
   VarValue IsDead(VarValue self,
                   const std::vector<VarValue>& arguments) const noexcept;
 
+  VarValue GetEquippedItemType(VarValue self,
+                               const std::vector<VarValue>& arguments);
   VarValue WornHasKeyword(VarValue self,
                           const std::vector<VarValue>& arguments);
 
