@@ -635,6 +635,42 @@ TEST_CASE("Scripts hear their cell attached as the first person comes and "
   CHECK(tags() == Tags{ "attach" });
 }
 
+// Thornswood #10118. Like the chaurus cocoon leaving its Ready state,
+// activate the same reference while its OnActivate is still running. Bound
+// the callback so the regression reports the second entry without looping.
+TEST_CASE("A script that activates its own trap hears each press once",
+          "[Trap][Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "DartTrap",
+    PexBuilder("DartTrap", "ObjectReference")
+      .Function({ "OnActivate",
+                  { { "source", "ObjectReference" } },
+                  {},
+                  { CallStatic("ThornswoodTestProbe", "PressAgain", "::NoneVar",
+                               { Id("source") }) } })
+      .Build());
+  Server server(scripts);
+  auto& trap = server.World().GetFormAt<MpObjectReference>(0x39fdd);
+  auto& lever = server.World().GetFormAt<MpObjectReference>(0xaa8c3);
+  int presses = 0;
+  server.World().GetPapyrusVm().RegisterFunction(
+    "ThornswoodTestProbe", "PressAgain", FunctionType::GlobalFunction,
+    [&](VarValue, std::vector<VarValue> args) {
+      if (++presses == 1) {
+        CHECK(FormIdOf(args.at(0)) == lever.GetFormId());
+        trap.Activate(trap);
+      }
+      return VarValue::None();
+    });
+  trap.Activate(lever);
+  REQUIRE(presses == 1);
+  trap.Activate(lever);
+  REQUIRE(presses == 2);
+}
+
 // Thornswood #8493. Bleak Falls Barrow's pillar lever aa8c3 activates four
 // dart traps when it is pulled with the pillars wrong. What DartTrap asks of
 // the engine: its level, and its weapon to go off at one of its ports.
@@ -1278,6 +1314,46 @@ struct ScriptedObject : IGameObject
   std::vector<std::shared_ptr<ActivePexInstance>> scripts;
 };
 
+}
+
+// Thornswood #10118. The hunter has an ambush script and a separate
+// effects script. Each owns a copy of the compiler's GoToState. The
+// effects script must change its own state before calling its event again.
+TEST_CASE("Two scripts on an actor change their own states",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("ObjectReference", PexBuilder("ObjectReference", "").Build());
+  for (const std::string name : { "Ambush", "Effects" }) {
+    scripts->Put(
+      name,
+      PexBuilder(name, "ObjectReference")
+        .Function({ "GotoState",
+                    { { "newState", "String" } },
+                    {},
+                    { Assign("::State", Id("newState")) } })
+        .Function({ "OnLoad",
+                    {},
+                    {},
+                    { CallMethod("GotoState", "self", "::NoneVar",
+                                 { Str(name) }) } })
+        .Build());
+  }
+  Server server(scripts);
+  auto& vm = server.World().GetPapyrusVm();
+  auto object = std::make_shared<ScriptedObject>();
+  auto vars = [&](const char* name) {
+    return std::make_shared<ScriptVariablesHolder>(
+      name, espm::LookupResult(), espm::LookupResult(), nullptr, nullptr,
+      &server.World());
+  };
+  vm.AddObject(object,
+               { { "Ambush", vars("Ambush") }, { "Effects", vars("Effects") } });
+  vm.SendEvent(object, "OnLoad", {});
+  REQUIRE(object->scripts.size() == 2);
+  CHECK(object->scripts[0]->GetActiveStateName() == "Ambush");
+  CHECK(object->scripts[1]->GetActiveStateName() == "Effects");
 }
 
 TEST_CASE("A script reads and writes the variables of the script it extends, "

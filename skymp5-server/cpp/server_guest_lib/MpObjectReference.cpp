@@ -187,6 +187,7 @@ struct ScriptState
 struct MpObjectReference::Impl
 {
 public:
+  bool activating = false;
   bool onInitEventSent = false;
   bool onLoadEventSent = false;
   // Somebody is near, and the scripts were told so (OnCellAttach).
@@ -674,6 +675,17 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
                                  bool defaultProcessingOnly,
                                  bool isSecondActivation)
 {
+  // THORNSWOOD (Thornswood #10118). A chaurus cocoon activates itself on leaving
+  // Ready. Papyrus is still in Ready until OnEndState returns. A linked
+  // trap can also lead straight back to the source. Only stop a second
+  // press on the same reference while the first is still being handled.
+  if (pImpl->activating) {
+    return;
+  }
+  pImpl->activating = true;
+  Viet::ScopedTask<MpObjectReference> finishActivation(
+    [](MpObjectReference& ref) { ref.pImpl->activating = false; }, *this);
+
   if (spdlog::should_log(spdlog::level::trace)) {
     for (auto& script : ListActivePexInstances()) {
       spdlog::trace("MpObjectReference::Activate {:x} - found script {}",
