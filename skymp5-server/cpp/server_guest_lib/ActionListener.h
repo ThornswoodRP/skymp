@@ -99,6 +99,13 @@ public:
   virtual void OnHit(const RawMessageData& rawMsgData, const HitMessage& msg);
 
   bool ServerNpcAttack(uint32_t aggressorId, uint32_t targetId);
+  // Thornswood #10192. A server NPC shoots its bow or crossbow at the
+  // target. How many milliseconds what it does now takes (getting the bow
+  // out, or the shot, also one begun before), during which it stands where
+  // it is; 0 when it has no shot to make.
+  uint32_t ServerNpcShoot(uint32_t aggressorId, uint32_t targetId);
+  // How far off the actor can shoot what it holds, 0 when it can't.
+  static float GetServerNpcShotRange(const MpActor& actor);
 
   virtual void OnUpdateAnimVariables(const RawMessageData& rawMsgData,
                                      const UpdateAnimVariablesMessage& msg);
@@ -126,6 +133,16 @@ private:
   void LandServerNpcBlow(uint32_t aggressorId, uint64_t aggressorRuntime,
                          uint64_t swing, uint32_t targetId,
                          uint64_t targetLife, const HitData& hit);
+  // Thornswood #10192. The arrow leaves a server NPC's bow, reaches another
+  // NPC, or is reported by the person it hit.
+  void LooseServerNpcShot(uint32_t aggressorId, uint64_t aggressorRuntime,
+                          uint64_t swing, uint32_t targetId,
+                          uint64_t targetLife);
+  void LandServerNpcShot(uint32_t aggressorId, uint64_t aggressorRuntime,
+                         uint32_t targetId, uint64_t targetLife,
+                         uint32_t weaponId);
+  bool TakeServerNpcShotHit(MpActor& aggressor, MpActor& reporter,
+                            const HitData& reported);
 
   void SendPapyrusOnHitEvent(MpActor* aggressor, MpObjectReference* target,
                              const HitData& hitData);

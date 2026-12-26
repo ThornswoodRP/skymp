@@ -1,5 +1,5 @@
 // TODO: refactor this out
-import { localIdToRemoteId } from "../../view/worldViewMisc";
+import { getViewFromStorage, localIdToRemoteId } from "../../view/worldViewMisc";
 
 import { FormType, HitEvent, storage, WeaponType } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
@@ -52,7 +52,7 @@ export class HitService extends ClientListener {
                 }
             }
 
-            if (!alreadyHosted) {
+            if (!alreadyHosted && !this.isServerNpcShotAtMe(e)) {
               return;
             }
         }
@@ -84,6 +84,20 @@ export class HitService extends ClientListener {
             message: { t: MsgType.OnHit, data: this.getHitData(e) },
             reliability: "reliable"
         });
+    }
+
+    // THORNSWOOD (Thornswood #10192). An arrow a server NPC shot hit this
+    // game's own character. The server has the NPC shoot and every game plays
+    // that; whether the arrow gets past the walls and the people between, and
+    // whether its target stepped aside, only the target's own game knows, so
+    // it tells the server. Arrows at anybody else are theirs to tell of.
+    private isServerNpcShotAtMe(e: HitEvent): boolean {
+        if (e.target.getFormID() !== 0x14 || e.isBashAttack || !e.projectile) {
+            return false;
+        }
+        const type = this.sp.Weapon.from(e.source)?.getWeaponType();
+        return (type === WeaponType.Bow || type === WeaponType.Crossbow) &&
+            !!getViewFromStorage()?.isServerNpcCopy(e.aggressor.getFormID());
     }
 
     // THORNSWOOD PATCH (Thornswood #9591). A staff casts its enchantment, and

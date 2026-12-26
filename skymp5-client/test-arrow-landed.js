@@ -11,7 +11,8 @@
 // arrowLanded), every game takes its own drawn arrow away, and the shooter's
 // game alone tells the server where it lies, which puts that one arrow there
 // for everybody (MpActor::PlaceLandedArrow, unit/ArrowLandedTest.cpp). An
-// NPC's arrow is left as each game draws it. Bow shots go reliably, since the
+// NPC's arrow is left as each game draws it, unless the server runs that NPC
+// (Thornswood #10192): those are taken away everywhere. Bow shots go reliably, since the
 // server places a landing only for an arrow it counted at the shot.
 //
 // WHAT THIS RUNS. The real arrowLandedService.ts with its types stripped,
@@ -66,13 +67,17 @@ const PLAYER = 0x14;
 const OTHER_PERSON = 0xff000801; // another person's character drawn here
 const NPC = 0x0001a6a3;          // an NPC of the load order
 const SPAWNED_NPC = 0xff000802;  // an NPC the server made, drawn here
+const SERVER_NPC = 0xff000803;   // an NPC the server runs, drawn here
 const IRON_ARROW = 0x0001397d;
 
 function rig() {
   const w = { handlers: {}, sent: [] };
   const player = { getFormID: function () { return PLAYER; } };
   const sp = { Game: { getPlayer: function () { return player; } } };
-  const worldView = { isPersonCopy: function (id) { return id === OTHER_PERSON; } };
+  const worldView = {
+    isPersonCopy: function (id) { return id === OTHER_PERSON; },
+    isServerNpcCopy: function (id) { return id === SERVER_NPC; },
+  };
   const controller = {
     on: function (ev, fn) { w.handlers[ev] = fn; },
     lookupListener: function (cls) { return cls === WorldViewStub ? worldView : null; },
@@ -133,6 +138,12 @@ for (const id of [NPC, SPAWNED_NPC]) {
   const w = land(e);
   yes('C1 an NPC\'s arrow (' + id.toString(16) + ') stays as my game drew it, and nothing is sent',
     !e.projectile.disabled && !e.projectile.deleted && w.sent.length === 0);
+}
+{
+  const e = arrow(SERVER_NPC);
+  const w = land(e);
+  yes('C2 an arrow the server had an NPC shoot is taken away from my screen, and nothing is sent',
+    e.projectile.disabled && e.projectile.deleted && w.sent.length === 0);
 }
 {
   const e = arrow(undefined);

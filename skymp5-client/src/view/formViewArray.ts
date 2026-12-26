@@ -135,6 +135,15 @@ export class FormViewArray {
     return formView ? formView.isPersonCopy() : false;
   }
 
+  // THORNSWOOD (Thornswood #10192). Whether the reference drawn here with
+  // this id is an NPC the server runs.
+  isServerNpcCopy(clientsideRefrId: number): boolean {
+    const formView = this.formViews.find((formView?: FormView) => {
+      return formView && formView.getLocalRefrId() === clientsideRefrId;
+    });
+    return formView ? formView.isServerNpcCopy() : false;
+  }
+
   getLocalRefrId(remoteRefrId: number): number {
     if (remoteRefrId < 0xff000000)
       throw new Error("This function is only for 0xff forms");

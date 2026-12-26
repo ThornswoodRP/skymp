@@ -61,6 +61,9 @@ public:
     // damage it adds, and what the striker's chance is multiplied by.
     uint16_t criticalDamage = 0;
     float criticalChanceMult = 1.f;
+    // THORNSWOOD (Thornswood #10192). How far off an NPC fights with it when
+    // it shoots (DNAM at 0x20), 0 when the record leaves it open.
+    float rangeMax = 0.f;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;
