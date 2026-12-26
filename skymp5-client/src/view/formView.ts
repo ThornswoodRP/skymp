@@ -251,8 +251,10 @@ export class FormView {
         templateChain = undefined;
       }
 
-      // TODO: getLeveledBase crashes too often ATM
-      let base = null; //Game.getFormEx(this.getLeveledBase(templateChain));
+      // Thornswood #9799: the NPC the server drew, built from its template
+      // chain. Spawning baseId alone had this game draw the leveled list
+      // again, so the name, look and spells could differ from the server's.
+      let base = Game.getFormEx(this.getLeveledBase(templateChain));
       if (base === null) {
         base = Game.getFormEx(model.baseId || NaN);
       }
@@ -1030,7 +1032,11 @@ export class FormView {
 
     const str = templateChain.join(',');
 
-    if (this.leveledBaseId === 0) {
+    // Evaluated once for each chain the server sends: a chain the server
+    // drew again gives a new base, and one that fails is not evaluated and
+    // logged again on every update.
+    if (this.leveledBaseChain !== str) {
+      this.leveledBaseChain = str;
       // @ts-ignore
       const leveledBase = TESModPlatform.evaluateLeveledNpc(str);
       if (!leveledBase) {
@@ -1138,6 +1144,7 @@ export class FormView {
   private eqState = this.getDefaultEquipState();
   private appearanceBasedBaseId = 0;
   private leveledBaseId = 0;
+  private leveledBaseChain = "";
   private isOnScreen = false;
   private lastPcWorldOrCell = 0;
   private lastWorldOrCell = 0;
