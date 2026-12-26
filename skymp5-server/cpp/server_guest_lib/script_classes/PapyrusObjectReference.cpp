@@ -1295,24 +1295,17 @@ VarValue PapyrusObjectReference::SetDisplayName(
 VarValue PapyrusObjectReference::GetDistance(
   VarValue self, const std::vector<VarValue>& arguments)
 {
-  if (auto selfRefr = GetFormPtr<MpObjectReference>(self)) {
+  auto from = GetFormPtr<MpObjectReference>(self);
+  auto to =
+    arguments.empty() ? nullptr : GetFormPtr<MpObjectReference>(arguments[0]);
 
-    if (arguments.size() < 1) {
-      spdlog::error("GetDistance requires at least 1 argument");
-      return VarValue(0.f);
-    }
-
-    if (auto other = GetFormPtr<MpObjectReference>(arguments[0])) {
-      if (selfRefr->GetCellOrWorld() == other->GetCellOrWorld()) {
-        return VarValue((other->GetPos() - selfRefr->GetPos()).Length());
-      } else {
-        // There must be "very large number" according to wiki
-        return VarValue(1'000'000'000.f);
-      }
-    }
+  // THORNSWOOD (Thornswood #10116). A missing target is out of reach,
+  // just like one in a different cell. Returning zero made the lights in
+  // Yngol Barrow jump at an absent player on every saved update.
+  if (!from || !to || from->GetCellOrWorld() != to->GetCellOrWorld()) {
+    return VarValue(1'000'000'000.f);
   }
-
-  return VarValue(0.f);
+  return VarValue((to->GetPos() - from->GetPos()).Length());
 }
 
 VarValue PapyrusObjectReference::GetTotalItemWeight(
