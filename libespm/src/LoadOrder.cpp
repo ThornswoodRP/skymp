@@ -1,4 +1,5 @@
 #include "libespm/LoadOrder.h"
+#include <algorithm>
 #include <cctype>
 #include <stdexcept>
 #include <utility>
@@ -95,6 +96,30 @@ std::optional<size_t> LoadOrder::FindByFileName(
     if (fileNames[i] == fileName) {
       return i;
     }
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> LoadOrder::ResolveFromFile(
+  std::string_view file, uint32_t id) const noexcept
+{
+  if (file.empty()) {
+    return std::nullopt;
+  }
+  for (size_t i = 0; i < fileNames.size(); ++i) {
+    const auto& name = fileNames[i];
+    if (name.size() != file.size() ||
+        !std::equal(name.begin(), name.end(), file.begin(),
+                    [](unsigned char a, unsigned char b) {
+                      return std::tolower(a) == std::tolower(b);
+                    })) {
+      continue;
+    }
+    const auto& slot = slots[i];
+    if (!(id & slot.LocalIdMask())) {
+      return std::nullopt;
+    }
+    return slot.ToId(id);
   }
   return std::nullopt;
 }

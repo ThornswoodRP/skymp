@@ -105,6 +105,11 @@ public:
   std::optional<size_t> FindByFileName(
     std::string_view fileName) const noexcept;
 
+  // THORNSWOOD (Thornswood #8190). Game.GetFormFromFile names a file
+  // without regard to case. Use the slot assigned to that plugin.
+  std::optional<uint32_t> ResolveFromFile(std::string_view file,
+                                          uint32_t id) const noexcept;
+
   // Position in the load order of the plugin that owns this id, or nothing
   // when no loaded plugin does: an id the server made (0xFF), or a slot no
   // plugin fills.
