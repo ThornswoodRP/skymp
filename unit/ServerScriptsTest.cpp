@@ -732,6 +732,57 @@ TEST_CASE("A dart trap finds its level and shoots in the game of who is near",
   DoDisconnect(p, 0);
 }
 
+// THORNSWOOD (Thornswood #8190). No one else should get a shake meant
+// for the person loading the object. The script need not wait for a reply.
+TEST_CASE("The player loading a reference receives its camera shake",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "CritterSpawn",
+    PexBuilder("CritterSpawn", "ObjectReference")
+      .Function({ "OnLoad",
+                  {},
+                  {},
+                  { CallStatic("Game", "ShakeCamera", "::NoneVar",
+                               { Id("self"), Float(0.5f), Float(2.f) }),
+                    Report("finished", Int(1)) } })
+      .Build());
+  Server server(scripts);
+  auto& p = *server.partOne;
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  std::vector<VarValue> args{ VarValue::None(), VarValue(0.5f), VarValue(2.f) };
+  CHECK(server.World().GetPapyrusVm().CallStatic("Game", "ShakeCamera", args) ==
+        VarValue::None());
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, spawner.GetPos(), 0.f,
+                spawner.GetCellOrWorld().ToFormId(server.World().espmFiles), 42);
+  auto& visitor = server.World().GetFormAt<MpActor>(0xff000000);
+  p.SetUserActor(0, visitor.GetFormId());
+  p.Messages().clear();
+  MpObjectReference::Subscribe(&spawner, &visitor);
+  p.Tick();
+  CHECK(server.Reported("finished").size() == 1);
+  int sent = 0;
+  for (const auto& message : p.Messages()) {
+    if (message.j["t"] == MsgType::SpSnippet &&
+        message.j["function"] == "ShakeCamera") {
+      ++sent;
+      CHECK(message.userId == 0);
+      CHECK(message.j["class"] == "Game");
+      CHECK(message.j["snippetIdx"] == 0xffffffffu);
+      REQUIRE(message.j["arguments"].size() == 3);
+      CHECK(message.j["arguments"][0]["formId"] == spawner.GetFormId());
+      CHECK(message.j["arguments"][1] == 0.5);
+      CHECK(message.j["arguments"][2] == 2);
+    }
+  }
+  CHECK(sent == 1);
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
 TEST_CASE("A quest that starts with the game starts on the server, with its "
           "alias's scripts and its stage fragment",
           "[Papyrus][espm]")
