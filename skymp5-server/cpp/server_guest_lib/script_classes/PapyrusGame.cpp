@@ -239,6 +239,20 @@ VarValue PapyrusGame::GetFormEx(
   return GetFormInternal(self, arguments, true);
 }
 
+// THORNSWOOD (Thornswood #8190). A camera effect belongs only to the
+// player who caused this event. No player at server start has a camera.
+VarValue PapyrusGame::ShakeCamera(VarValue self,
+                                  const std::vector<VarValue>& arguments)
+{
+  if (auto actor = compatibilityPolicy->FindDefaultActor(self.GetMetaStackId())) {
+    auto args = SpSnippetFunctionGen::SerializeArguments(
+      arguments, actor->GetParent(), actor);
+    SpSnippet(GetName(), "ShakeCamera", args)
+      .Execute(actor, SpSnippetMode::kNoReturnResult);
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusGame::ShakeController(VarValue self,
                                       const std::vector<VarValue>& arguments)
 {
@@ -273,6 +287,7 @@ void PapyrusGame::Register(VirtualMachine& vm,
   AddStatic(vm, "GetForm", &PapyrusGame::GetForm);
   AddStatic(vm, "GetFormEx", &PapyrusGame::GetFormEx);
   AddStatic(vm, "GetFormFromFile", &PapyrusGame::GetFormFromFile);
+  AddStatic(vm, "ShakeCamera", &PapyrusGame::ShakeCamera);
   AddStatic(vm, "ShakeController", &PapyrusGame::ShakeController);
   AddStatic(vm, "TriggerScreenBlood", &PapyrusGame::TriggerScreenBlood);
 }

@@ -449,6 +449,37 @@ uint32_t FormIdOf(const VarValue& value)
 
 }
 
+// THORNSWOOD (Thornswood #8190). Once the lookup has walked through
+// the last parent, keep the receiver that the script actually called.
+TEST_CASE("A missing method names its original receiver", "[Papyrus]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Actor", PexBuilder("Actor", "ObjectReference").Build());
+  scripts->Put("ObjectReference", PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  Server server(scripts);
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  auto& visitor = server.AddPerson(spawner, 0xff000000);
+  auto& vm = server.World().GetPapyrusVm();
+  auto actor = visitor.ToGameObject();
+  std::vector<VarValue> args;
+
+  struct RestoreLogger
+  {
+    std::shared_ptr<spdlog::logger> old = spdlog::default_logger();
+    ~RestoreLogger() { spdlog::set_default_logger(old); }
+  } guard;
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "missing-call", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  spdlog::set_default_logger(logger);
+  CHECK(vm.CallMethod(actor.get(), "MissingCall", args) == VarValue::None());
+  CHECK(out.str().find("Method not found - 'Actor.MissingCall'") !=
+        std::string::npos);
+}
+
 TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
           "Game.GetPlayer answers the person who loaded them",
           "[Papyrus][espm]")
@@ -793,6 +824,57 @@ TEST_CASE("A script stops the exact sound it played", "[Papyrus][espm]")
   CHECK(calls[2]["arguments"][0] == first);
   p.DestroyActor(0xff000001);
   DoDisconnect(p, 1);
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+// THORNSWOOD (Thornswood #8190). No one else should get a shake meant
+// for the person loading the object. The script need not wait for a reply.
+TEST_CASE("The player loading a reference receives its camera shake",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "CritterSpawn",
+    PexBuilder("CritterSpawn", "ObjectReference")
+      .Function({ "OnLoad",
+                  {},
+                  {},
+                  { CallStatic("Game", "ShakeCamera", "::NoneVar",
+                               { Id("self"), Float(0.5f), Float(2.f) }),
+                    Report("finished", Int(1)) } })
+      .Build());
+  Server server(scripts);
+  auto& p = *server.partOne;
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  std::vector<VarValue> args{ VarValue::None(), VarValue(0.5f), VarValue(2.f) };
+  CHECK(server.World().GetPapyrusVm().CallStatic("Game", "ShakeCamera", args) ==
+        VarValue::None());
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, spawner.GetPos(), 0.f,
+                spawner.GetCellOrWorld().ToFormId(server.World().espmFiles), 42);
+  auto& visitor = server.World().GetFormAt<MpActor>(0xff000000);
+  p.SetUserActor(0, visitor.GetFormId());
+  p.Messages().clear();
+  MpObjectReference::Subscribe(&spawner, &visitor);
+  p.Tick();
+  CHECK(server.Reported("finished").size() == 1);
+  int sent = 0;
+  for (const auto& message : p.Messages()) {
+    if (message.j["t"] == MsgType::SpSnippet &&
+        message.j["function"] == "ShakeCamera") {
+      ++sent;
+      CHECK(message.userId == 0);
+      CHECK(message.j["class"] == "Game");
+      CHECK(message.j["snippetIdx"] == 0xffffffffu);
+      REQUIRE(message.j["arguments"].size() == 3);
+      CHECK(message.j["arguments"][0]["formId"] == spawner.GetFormId());
+      CHECK(message.j["arguments"][1] == 0.5);
+      CHECK(message.j["arguments"][2] == 2);
+    }
+  }
+  CHECK(sent == 1);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
 }
