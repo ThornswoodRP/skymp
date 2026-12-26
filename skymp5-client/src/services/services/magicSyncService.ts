@@ -10,6 +10,9 @@ import { MsgType } from "../../messages";
 import { SpellCastMsgData, SpellCastMessage } from "../messages/spellCastMessage";
 import { UpdateAnimVariablesMessageMsgData } from "../messages/updateAnimVariablesMessage";
 
+const isBow = (type: number) =>
+    type === EquippedItemType.Bow || type === EquippedItemType.Crossbow;
+
 export class MagicSyncService extends ClientListener {
     // Healing, Skyrim.esm. Its owner reports health during the stream.
     isCastingHealing(): boolean {
@@ -40,15 +43,15 @@ export class MagicSyncService extends ClientListener {
 
     private onUpdate() {
         this.endReleasedConcentrationCasts();
-        if (this.isAnyMagicStuffEquiped() === false) {
+        // THORNSWOOD (Thornswood #9495). A shot between the two regular
+        // samples needs its own aim. The animation hook only sets a flag.
+        // Read the graph and send from update, never on the hook thread.
+        const released = this.shotReleased;
+        this.shotReleased = false;
+        const now = Date.now();
+        if (!released && now - this.lastSendUpdateAnimationVariables <= this.sendUpdateAnimationVariablesRateMs) {
             return;
         }
-
-        if (Date.now() - this.lastSendUpdateAnimationVariables <= this.sendUpdateAnimationVariablesRateMs) {
-            return;
-        }
-
-        this.lastSendUpdateAnimationVariables = Date.now();
 
         // THORNSWOOD PATCH (Thornswood #1032). This already runs in update, so
         // the variables are read and sent here. It used to wrap this in a
@@ -56,9 +59,10 @@ export class MagicSyncService extends ClientListener {
         // event twice a second for as long as a spell or a staff was in hand.
         const ac = Game.getPlayer();
 
-        if (!ac) {
+        if (!ac || !this.needsAnimationVariables(ac, released)) {
             return;
         }
+        this.lastSendUpdateAnimationVariables = now;
 
         const animVariables = this.getAnimationVariablesFromActorConverted(ac.getFormID());
 
@@ -121,6 +125,10 @@ export class MagicSyncService extends ClientListener {
 
     private onSendAnimationEventLeave(ctx: { animEventName: string, animationSucceeded: boolean }) {
 
+        if (ctx.animationSucceeded &&
+            (ctx.animEventName === "attackRelease" || ctx.animEventName === "crossbowAttackStart")) {
+            this.shotReleased = true;
+        }
         if (!this.lastSpellCastEventMsg || !this.isInteraptSpellCastAnim(ctx.animEventName)) {
             return;
         }
@@ -196,23 +204,28 @@ export class MagicSyncService extends ClientListener {
         return isSpellCastAnimForLeftHand || isSpellCastAnimForRightHand;
     };
 
-    private isAnyMagicStuffEquiped(): boolean {
-        const ac = Game.getPlayer();
+    private needsAnimationVariables(ac: Actor, released: boolean): boolean {
+        if (!released) {
+            if (ac.getEquippedSpell(SpellType.Left) || ac.getEquippedSpell(SpellType.Right)) {
+                return true;
+            }
 
-        if (!ac) {
-            return false;
-        }
-
-        if (ac.getEquippedSpell(SpellType.Left) || ac.getEquippedSpell(SpellType.Right)) {
-            return true;
-        }
-
-        if (ac.getEquippedSpell(SpellType.Voise) || ac.getEquippedSpell(SpellType.Instant)) {
-            return true;
+            if (ac.getEquippedSpell(SpellType.Voise) || ac.getEquippedSpell(SpellType.Instant)) {
+                return true;
+            }
         }
 
         const leftHandEquipmentType = ac.getEquippedItemType(SlotType.Left);
         const rightHandEquipmentType = ac.getEquippedItemType(SlotType.Right);
+
+        // The same graph carries AimPitchCurrent, AimHeadingCurrent and
+        // both BowAimOffset values for a drawn bow or crossbow.
+        if (isBow(rightHandEquipmentType) || isBow(leftHandEquipmentType)) {
+            return ac.isWeaponDrawn();
+        }
+        if (released) {
+            return false;
+        }
 
         if (leftHandEquipmentType === 9 || leftHandEquipmentType === EquippedItemType.Staff ||
             rightHandEquipmentType === 9 || rightHandEquipmentType === EquippedItemType.Staff) {
@@ -222,6 +235,7 @@ export class MagicSyncService extends ClientListener {
         return false;
     }
 
+    private shotReleased = false;
     private playerId = 0x14;
     private sendUpdateAnimationVariablesRateMs = 500;
     private lastSpellCastEventMsg: SpellCastMsgData | null = null;
