@@ -763,6 +763,71 @@ TEST_CASE("A dart trap finds its level and shoots in the game of who is near",
   DoDisconnect(p, 0);
 }
 
+// THORNSWOOD (Thornswood #8190). A script stops one playback, even after
+// the source has left view. Never mistake a new listener for the old one.
+TEST_CASE("A script stops the exact sound it played", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& p = *server.partOne;
+  auto& world = server.World();
+  auto& vm = world.GetPapyrusVm();
+  auto& source = world.GetFormAt<MpObjectReference>(0x77d2f);
+  std::vector<VarValue> forms{ VarValue(0xf59) };
+  auto sound = vm.CallStatic("Game", "GetFormEx", forms);
+  auto record = static_cast<IGameObject*>(sound);
+  REQUIRE(record);
+  std::vector<VarValue> args{ VarValue(source.ToGameObject()) };
+  auto play = [&]() {
+    return static_cast<int>(vm.CallMethod(record, "Play", args));
+  };
+  auto stop = [&](int key) {
+    std::vector<VarValue> ids{ VarValue(key) };
+    vm.CallStatic("Sound", "StopInstance", ids);
+  };
+  CHECK(play() == -1);
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, source.GetPos(), 0.f,
+                source.GetCellOrWorld().ToFormId(world.espmFiles), 42);
+  auto& visitor = world.GetFormAt<MpActor>(0xff000000);
+  p.SetUserActor(0, visitor.GetFormId());
+  MpObjectReference::Subscribe(&source, &visitor);
+  p.Messages().clear();
+  auto first = play();
+  auto second = play();
+  REQUIRE(first > 0);
+  CHECK(second != first);
+  MpObjectReference::Unsubscribe(&source, &visitor);
+  DoConnect(p, 1);
+  p.CreateActor(0xff000001, source.GetPos(), 0.f,
+                source.GetCellOrWorld().ToFormId(world.espmFiles), 43);
+  p.SetUserActor(1, 0xff000001);
+  auto& newcomer = world.GetFormAt<MpActor>(0xff000001);
+  MpObjectReference::Subscribe(&source, &newcomer);
+  stop(first);
+  stop(first);
+  stop(-1);
+  p.Tick();
+  std::vector<nlohmann::json> calls;
+  for (const auto& message : p.Messages()) {
+    if (message.j["t"] == MsgType::SpSnippet && message.j["class"] == "Sound") {
+      CHECK(message.userId == 0);
+      calls.push_back(message.j);
+    }
+  }
+  REQUIRE(calls.size() == 3);
+  CHECK(calls[0]["function"] == "play");
+  CHECK(calls[0]["arguments"][1] == first);
+  CHECK(calls[1]["arguments"][1] == second);
+  CHECK(calls[2]["function"] == "stopInstance");
+  CHECK(calls[2]["selfId"] == 0);
+  CHECK(calls[2]["arguments"][0] == first);
+  p.DestroyActor(0xff000001);
+  DoDisconnect(p, 1);
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
 // THORNSWOOD (Thornswood #8190). No one else should get a shake meant
 // for the person loading the object. The script need not wait for a reply.
 TEST_CASE("The player loading a reference receives its camera shake",
