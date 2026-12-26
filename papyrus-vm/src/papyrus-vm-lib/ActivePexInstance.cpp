@@ -377,6 +377,22 @@ void ActivePexInstance::ExecuteOpCode(
       static const std::string nameOnBeginState = "onBeginState";
       static const std::string nameOnEndState = "onEndState";
 
+      // THORNSWOOD (Thornswood #10118). Each attached script gets its own state
+      // methods. A hunter calling GoToState on itself must change the
+      // calling script, even when the ambush script was attached first.
+      if (object == &activeInstanceOwner &&
+          (!Utils::stricmp(functionName.data(), "GoToState") ||
+           !Utils::stricmp(functionName.data(), "GetState"))) {
+        auto method = GetFunctionByName(functionName.c_str(), "");
+        if (method.valid) {
+          auto res = StartFunction(method, argsForCall, ctx->stackData);
+          if (EnsureCallResultIsSynchronous(res, ctx)) {
+            *args[2] = res;
+          }
+          break;
+        }
+      }
+
       if (functionName == nameOnBeginState || functionName == nameOnEndState) {
         // TODO: consider using CallMethod here. I'm afraid that this event
         // will pollute other scripts attached to an object
