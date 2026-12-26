@@ -2205,6 +2205,73 @@ TEST_CASE("A quest stage runs the fragment of every log entry whose "
   }
 }
 
+// THORNSWOOD (Thornswood #8190). A script can ask about the forms of
+// another plugin before anybody connects, including a light one.
+TEST_CASE("Game.GetFormFromFile uses the named plugin's own slot",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  auto& vm = world.GetPapyrusVm();
+  auto find = [&](int32_t id, const char* file) {
+    std::vector<VarValue> arguments{ VarValue(id), VarValue(file) };
+    return vm.CallStatic("Game", "GetFormFromFile", arguments);
+  };
+  std::vector<VarValue> args{ VarValue(0x216a9) };
+  auto global = vm.CallStatic("Game", "GetFormEx", args);
+  REQUIRE(global != VarValue::None());
+  CHECK(find(0x216a9, "SKYRIM.ESM") == global);
+  CHECK(find(0x216a9, "absent.esp") == VarValue::None());
+  CHECK(find(0x216a9, "Skyrim.esm.bak") == VarValue::None());
+  CHECK(find(0x216a9, "") == VarValue::None());
+  CHECK(find(0, "Skyrim.esm") == VarValue::None());
+  CHECK(find(0xffffff, "Skyrim.esm") == VarValue::None());
+  // The local part of this door in Dragonborn.esm is 0x20d66.
+  auto& door = world.GetFormAt<MpObjectReference>(0x4020d66);
+  CHECK(FormIdOf(find(0x20d66, "Dragonborn.esm")) == door.GetFormId());
+  CHECK(FormIdOf(find(0x01020d66, "Dragonborn.esm")) == door.GetFormId());
+  std::vector<VarValue> unexpected{ VarValue(0x216a9), VarValue(42) };
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", unexpected) ==
+        VarValue::None());
+  std::vector<VarValue> badId{ VarValue("not a number"), VarValue("Skyrim.esm") };
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", badId) == VarValue::None());
+  std::vector<VarValue> empty;
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", empty) == VarValue::None());
+}
+
+// THORNSWOOD (Thornswood #8190). The cell's placed actor carries its
+// own base and the same sneak state that movement sends to other people.
+TEST_CASE("An actor tells a script its base and whether it is sneaking",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  world.npcEnabled = true;
+  world.npcAllowEssential = true;
+  world.npcAllowCrimeFaction = true;
+  world.npcSettings["Skyrim.esm"].spawnInInterior = true;
+  auto& enemy = world.GetFormAt<MpActor>(0xb2821);
+  auto& vm = world.GetPapyrusVm();
+  std::vector<VarValue> args;
+  auto actor = enemy.ToGameObject();
+  auto base = vm.CallMethod(actor.get(), "GetActorBase", args);
+  auto record = GetRecordPtr(base);
+  REQUIRE(record.rec);
+  CHECK(record.ToGlobalId(record.rec->GetId()) == enemy.GetBaseId());
+  auto sneaking = [&]() {
+    auto result = vm.CallMethod(actor.get(), "IsSneaking", args);
+    REQUIRE(result.GetType() == VarValue::kType_Bool);
+    return static_cast<bool>(result);
+  };
+  CHECK_FALSE(sneaking());
+  enemy.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking, true);
+  CHECK(sneaking());
+  enemy.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking, false);
+  CHECK_FALSE(sneaking());
+}
+
 TEST_CASE("A quest stage's log entry can ask a global variable, which "
           "scripts read and set",
           "[Papyrus][espm]")

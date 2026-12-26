@@ -216,6 +216,13 @@ TEST_CASE("Combiner gives a light plugin's forms the game's ids, both ways",
 
   auto br = p.combiner.Combine();
   const auto& lo = br->GetLoadOrder();
+  // THORNSWOOD (Thornswood #8190). The slot, not the file's place in
+  // the list. The same local id names different forms in these two plugins.
+  REQUIRE(lo.ResolveFromFile("late.ESL", 0x801) == 0xFE001801u);
+  REQUIRE(lo.ResolveFromFile("Full.esp", 0x801) == 0x01000801u);
+  REQUIRE(lo.ResolveFromFile("Late.esl", 0x03000801) == 0xFE001801u);
+  REQUIRE_FALSE(lo.ResolveFromFile("Late.esl", 0x1000));
+  REQUIRE_FALSE(lo.ResolveFromFile("Without.esp", 0x801));
   REQUIRE(lo.GetNumFullPlugins() == 2);
   REQUIRE(lo.GetNumLightPlugins() == 2);
 

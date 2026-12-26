@@ -4,6 +4,7 @@
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "PapyrusFormList.h"
+#include "PapyrusObjectReference.h"
 #include "PerkEntryPoints.h"
 #include "SoulTrap.h"
 #include "SpSnippetFunctionGen.h"
@@ -443,6 +444,25 @@ VarValue PapyrusActor::SetDontMove(VarValue self,
       .Execute(actor, SpSnippetMode::kNoReturnResult);
   }
   return VarValue::None();
+}
+
+// THORNSWOOD (Thornswood #8190). Actor.GetActorBase is the actor's
+// ObjectReference.GetBaseObject. IsSneaking reads the same state the
+// movement update sends and the theft check asks.
+VarValue PapyrusActor::GetActorBase(VarValue self,
+                                    const std::vector<VarValue>& arguments)
+{
+  if (!GetFormPtr<MpActor>(self)) {
+    return VarValue::None();
+  }
+  return PapyrusObjectReference().GetBaseObject(self, arguments);
+}
+
+VarValue PapyrusActor::IsSneaking(
+  VarValue self, const std::vector<VarValue>& arguments) const noexcept
+{
+  auto actor = GetFormPtr<MpActor>(self);
+  return VarValue(actor && actor->GetAnimationVariableBool("IsSneaking"));
 }
 
 VarValue PapyrusActor::IsDead(
@@ -1052,6 +1072,8 @@ void PapyrusActor::Register(
   AddMethod(vm, "UnequipItem", &PapyrusActor::UnequipItem);
   AddMethod(vm, "SetDontMove", &PapyrusActor::SetDontMove);
   AddMethod(vm, "IsDead", &PapyrusActor::IsDead);
+  AddMethod(vm, "GetActorBase", &PapyrusActor::GetActorBase);
+  AddMethod(vm, "IsSneaking", &PapyrusActor::IsSneaking);
   AddMethod(vm, "WornHasKeyword", &PapyrusActor::WornHasKeyword);
   AddMethod(vm, "AddToFaction", &PapyrusActor::AddToFaction);
   AddMethod(vm, "IsInFaction", &PapyrusActor::IsInFaction);

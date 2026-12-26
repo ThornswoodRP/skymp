@@ -208,6 +208,31 @@ VarValue PapyrusGame::GetForm(
   return GetFormInternal(self, arguments, false);
 }
 
+// THORNSWOOD (Thornswood #8190). A script can name a plugin whether or
+// not it is installed. The file supplies its own slot, including when the
+// game gives it a light index instead of a top byte.
+VarValue PapyrusGame::GetFormFromFile(
+  VarValue self, const std::vector<VarValue>& arguments) const
+{
+  if (arguments.size() != 2 ||
+      arguments[0].GetType() != VarValue::kType_Integer ||
+      arguments[1].GetType() != VarValue::kType_String) {
+    return VarValue::None();
+  }
+  const auto file = static_cast<const char*>(arguments[1]);
+  if (!file || !*file) {
+    return VarValue::None();
+  }
+  const auto& files = compatibilityPolicy->GetWorldState()->espmFiles;
+  const auto id = static_cast<uint32_t>(static_cast<int>(arguments[0]));
+  const auto form = files.ResolveFromFile(file, id);
+  if (!form) {
+    return VarValue::None();
+  }
+  std::vector<VarValue> global{ VarValue(static_cast<int32_t>(*form)) };
+  return GetFormEx(self, global);
+}
+
 VarValue PapyrusGame::GetFormEx(
   VarValue self, const std::vector<VarValue>& arguments) const noexcept
 {
@@ -247,6 +272,7 @@ void PapyrusGame::Register(VirtualMachine& vm,
   AddStatic(vm, "GetCameraState", &PapyrusGame::GetCameraState);
   AddStatic(vm, "GetForm", &PapyrusGame::GetForm);
   AddStatic(vm, "GetFormEx", &PapyrusGame::GetFormEx);
+  AddStatic(vm, "GetFormFromFile", &PapyrusGame::GetFormFromFile);
   AddStatic(vm, "ShakeController", &PapyrusGame::ShakeController);
   AddStatic(vm, "TriggerScreenBlood", &PapyrusGame::TriggerScreenBlood);
 }
