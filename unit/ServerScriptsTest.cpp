@@ -1316,6 +1316,128 @@ struct ScriptedObject : IGameObject
 
 }
 
+// THORNSWOOD (Thornswood #10229). The same fish spawner can run for
+// two people. Its Player property must follow each call, including when
+// the compiler reads its backing variable directly.
+TEST_CASE("A script's player property follows the running event",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put(
+    "ThornswoodPlayerProbe",
+    PexBuilder("ThornswoodPlayerProbe", "ObjectReference")
+      .Property("Visitor", "Actor")
+      .Function({ "OnLoad",
+                  {},
+                  { { "who", "Actor" }, { "same", "Bool" } },
+                  { Report("direct", Id("::Visitor_var")),
+                    CallStatic("Game", "GetPlayer", "who"),
+                    { 0x0f, { Id("same"), Id("::Visitor_var"), Id("who") } },
+                    Report("matches", Id("same")),
+                    PropGet("Visitor", "self", "who"),
+                    Report("property", Id("who")) } })
+      .Function({ "OnReset", {}, {}, { Assign("::Visitor_var", PexValue{}) } })
+      .Function({ "OnTriggerEnter",
+                  { { "incoming", "ObjectReference" } },
+                  {},
+                  { Report("trigger", Id("::Visitor_var")) } })
+      .Build());
+
+  scripts->Put("ThornswoodPlayerReader",
+               PexBuilder("ThornswoodPlayerReader", "ObjectReference")
+                 .Function({ "OnLoad",
+                             { { "other", "ObjectReference" } },
+                             { { "value", "Actor" } },
+                             { PropGet("Visitor", "other", "value"),
+                               Report("other", Id("value")) } })
+                 .Build());
+  Server server(scripts);
+  auto& world = server.World();
+  const auto& browser = world.GetEspm().GetBrowser();
+  auto& spawn = world.GetFormAt<MpObjectReference>(0x77d2f);
+  auto& first = server.AddPerson(spawn, 0xff000000);
+  auto& second = server.AddPerson(spawn, 0xff000001);
+  espm::Script record;
+  record.scriptName = "ThornswoodPlayerProbe";
+  record.properties.insert(espm::Property::Object("Visitor", 0x14));
+  std::shared_ptr<ScriptedObject> object;
+  std::shared_ptr<ScriptVariablesHolder> holder;
+  auto attach = [&](const SavedScript* saved) {
+    holder = std::make_shared<ScriptVariablesHolder>(
+      record, browser.LookupById(0x77d2f), &browser, &world.GetEspmCache(),
+      &world);
+    if (saved) {
+      holder->SetSaved(*saved);
+    }
+    object = std::make_shared<ScriptedObject>();
+    world.GetPapyrusVm().AddObject(object,
+                                  { { "ThornswoodPlayerProbe", holder } });
+  };
+  attach(nullptr);
+  // Read the same auto property from another script's event.
+  auto reader = std::make_shared<ScriptedObject>();
+  auto vars = std::make_shared<ScriptVariablesHolder>(
+    "ThornswoodPlayerReader", espm::LookupResult(), espm::LookupResult(),
+    nullptr, nullptr, &world);
+  world.GetPapyrusVm().AddObject(reader,
+                                 { { "ThornswoodPlayerReader", vars } });
+  auto check = [&](MpActor* visitor, uint32_t expected) {
+    server.hits->clear();
+    world.SendScriptObjectEvent(object, "OnLoad", {}, &spawn, visitor);
+    CHECK(FormIdOf(server.Reported("direct").at(0)) == expected);
+    CHECK(FormIdOf(server.Reported("property").at(0)) == expected);
+    const bool same = static_cast<bool>(server.Reported("matches").at(0));
+    CHECK(same == (visitor == nullptr || expected != 0));
+    world.SendScriptObjectEvent(reader, "OnLoad", { VarValue(object) }, &spawn,
+                                visitor);
+    CHECK(FormIdOf(server.Reported("other").at(0)) == expected);
+  };
+  check(&first, first.GetFormId());
+  check(&second, second.GetFormId());
+  check(nullptr, 0);
+  check(&first, first.GetFormId());
+  // A trap still hears about an NPC without calling that NPC the player.
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ spawn.GetPos(), NiPoint3(),
+                                  spawn.GetCellOrWorld() },
+                  FormCallbacks::DoNothing()),
+                0xff000002);
+  auto& npc = world.GetFormAt<MpActor>(0xff000002);
+  server.hits->clear();
+  world.SendScriptObjectEvent(object, "OnTriggerEnter", { VarValue(npc.ToGameObject()) },
+                              &spawn, nullptr);
+  CHECK(FormIdOf(server.Reported("trigger").at(0)) == 0);
+  auto saved = holder->GetSaved();
+  REQUIRE(saved);
+  auto variable = [](const SavedScript& saved) {
+    for (const auto& pair : saved.variables) {
+      if (pair.first == "::Visitor_var") {
+        return pair.second;
+      }
+    }
+    return std::string("missing");
+  };
+  CHECK(variable(*saved) == R"({"player":true})");
+  attach(&*saved);
+  check(&second, second.GetFormId());
+  SavedScript old;
+  old.name = record.scriptName;
+  old.variables = { { "::Visitor_var", "null" } };
+  attach(&old);
+  check(&first, first.GetFormId());
+  world.SendScriptObjectEvent(object, "OnReset", {}, &spawn, &first);
+  check(&second, 0);
+  saved = holder->GetSaved();
+  REQUIRE(saved);
+  CHECK(variable(*saved) == R"({"player":false})");
+  attach(&*saved);
+  check(&first, 0);
+}
+
 // Thornswood #10118. The hunter has an ambush script and a separate
 // effects script. Each owns a copy of the compiler's GoToState. The
 // effects script must change its own state before calling its event again.
