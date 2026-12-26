@@ -7,6 +7,8 @@ const distPath = path.isAbsolute(config.outputPath)
   ? config.outputPath
   : path.resolve(__dirname, config.outputPath);
 
+const PAGE_STYLES = path.resolve(__dirname, "src/main.scss");
+
 // Writes public/index.html, the page that loads build.js, beside build.js as
 // index.html. The page names build.js itself, so it is written as it is
 // (Thornswood #5015: html-webpack-plugin did this and brought packages with
@@ -59,8 +61,16 @@ module.exports = {
         },
       },
       {
+        // The page itself: html, body and the reset over everything on it.
         test: /\.s[ac]ss/i,
+        include: PAGE_STYLES,
         use: ["style-loader", "css-loader", "sass-loader"],
+      },
+      {
+        // Everything else styles this interface alone, see scope-to-root.js.
+        test: /\.s[ac]ss/i,
+        exclude: PAGE_STYLES,
+        use: ["style-loader", "css-loader", path.resolve(__dirname, "scope-to-root.js"), "sass-loader"],
       },
       {
         test: /\.css/i,

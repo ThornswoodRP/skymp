@@ -1,9 +1,10 @@
-// The Esc menu's portrait camera (Thornswood #9329): PortraitFrame.h moves the
-// third person camera until the character fills the hole the page has for them.
-// A pinhole camera stands in for the game's, drawing each pose one frame late
-// as the game does, over the holes and bodies the page really has.
+// The camera of the Character page and the character choice (Thornswood
+// #9329, #9833): PortraitFrame.h puts the character in the hole the page has
+// for them. A pinhole camera stands in for the game's, over the screens, the
+// races, the angles of view and the holes the page really has.
 #include "PortraitFrame.h"
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 
 int failed = 0;
@@ -17,75 +18,74 @@ int failed = 0;
 
 using namespace PortraitFrame;
 
-struct Scene
+struct Point
 {
-  float height, aspect, tangent; // of half the upright angle of view
-  float nearest, range, orbit;   // the orbit point's height over the feet
-
-  float Distance(const Pose& pose) const { return nearest + pose.zoom * range; }
-  Seen Draw(const Pose& pose) const
-  {
-    const float screen = 2 * tangent * Distance(pose); // units in its height
-    const float eye = orbit + pose.up;
-    return { 0.5f - pose.across / (screen * aspect), 0.5f + (eye - height) / screen,
-             0.5f + eye / screen };
-  }
+  float x, y, depth;
 };
 
-int FramesToSettle(const Scene& scene, const Hole& hole, Pose& last)
+// A point from the middle of the body, as the camera draws it.
+Point Draw(const Pose& camera, const Lens& lens, float x, float y, float z)
 {
-  Pose pose, drawn = pose;
-  int settledAt = -1;
-  for (int frame = 0; frame < 240; ++frame) {
-    const Seen seen = scene.Draw(drawn);
-    if (!Settled(hole, seen))
-      settledAt = -1;
-    else if (settledAt < 0)
-      settledAt = frame;
-    const Pose next =
-      Next(pose, hole, seen, scene.height, scene.Distance(drawn), scene.range, scene.aspect);
-    drawn = pose;
-    pose = next;
-  }
-  last = pose;
-  return settledAt;
+  const float dx = x - camera.x, dy = y - camera.y, dz = z - camera.z;
+  const float ahead = dx * std::sin(camera.yaw) + dy * std::cos(camera.yaw);
+  const float right = dx * std::cos(camera.yaw) - dy * std::sin(camera.yaw);
+  return { 0.5f + right / ahead / lens.across / 2, 0.5f - dz / ahead / lens.up / 2, ahead };
+}
+
+Seen Body(const Pose& camera, const Lens& lens, float height)
+{
+  const Point head = Draw(camera, lens, 0, 0, height / 2);
+  const Point feet = Draw(camera, lens, 0, 0, -height / 2);
+  return { (head.x + feet.x) / 2, head.y, feet.y };
 }
 
 int main()
 {
-  const Hole page{ 0.16f, 0.52f, 0.203f, 0.453f };  // 260 by 390 on 1280 by 860
-  const Hole wide{ 0.236f, 0.45f, 0.1f, 0.27f };    // the same on 2560 by 1440
-  CHECK(IsValid(page) && IsValid(wide));
+  const Hole page{ 0.16f, 0.52f, 0.203f, 0.453f }; // 260 by 390 on 1280 by 860
+  const Hole wide{ 0.24f, 0.41f, 0.1f, 0.36f };    // 344 by 516 on 3440 by 1440
+  const Hole edge{ 0.06f, 0.5f, 0.1f, 0.5f };      // near the side of a 32:9 screen
+  CHECK(IsValid(page) && IsValid(wide) && IsValid(edge) && IsValid(kLeftHalf));
 
-  for (const float height : { 90.f, 128.f, 140.f })       // small and tall races
-    for (const float tangent : { 0.37f, 0.47f, 0.6f })    // 65 to 100 degrees across
-      for (const float aspect : { 1.6f, 1.778f, 2.389f }) // 16:10, 16:9, 21:9
-        for (const Hole& hole : { page, wide }) {
-          Pose last;
-          const int frames =
-            FramesToSettle({ height, aspect, tangent, 40.f, 900.f, height * 0.8f }, hole, last);
-          CHECK(frames >= 0 && frames < 60);
-        }
+  for (const float height : { 60.f, 90.f, 128.f, 140.f })       // a Riekling to a High Elf
+    for (const float up : { 0.37f, 0.47f, 0.6f })               // 65 to 100 degrees across
+      for (const float aspect : { 1.6f, 1.778f, 2.389f, 3.556f }) // 16:10, 16:9, 21:9, 32:9
+        for (const float facing : { 0.f, 1.f, -2.5f })
+          for (const float turned : { 0.f, 0.8f, -3.f })
+            for (const Hole& hole : { page, wide, edge, kLeftHalf }) {
+              const Lens lens{ up * aspect, up };
+              const Pose camera = Place(hole, lens, height, facing, turned);
+              CHECK(Settled(hole, Body(camera, lens, height)));
+              CHECK(Draw(camera, lens, 0, 0, 0).depth > 0.f);
+              // It stands where they look, whatever side the hole is on.
+              const float side = std::atan2(camera.x, camera.y) - facing - turned;
+              CHECK(std::abs(std::sin(side)) < 0.001f && std::cos(side) > 0.f);
+            }
 
-  // Against a wall the game holds the camera nearer than it was asked: the
-  // zoom stops at its end and the character still stands in the middle.
-  Pose last;
-  const Scene tight{ 128.f, 1.778f, 0.47f, 40.f, 60.f, 100.f };
-  FramesToSettle(tight, page, last);
-  CHECK(last.zoom == 1.f);
-  const Seen near = tight.Draw(last);
-  CHECK(std::abs(near.x - page.x) < kClose);
-  CHECK(std::abs((near.head + near.feet) / 2 - page.y) < kClose);
-  CHECK(!Settled(page, near));
-
-  // A frame the character is not drawn in moves nothing.
-  const Pose kept{ 3.f, 4.f, 0.25f };
-  const float nan = std::numeric_limits<float>::quiet_NaN();
-  for (const Seen& seen : { Seen{ nan, 0.2f, 0.8f }, Seen{ 0.5f, 0.8f, 0.2f }, Seen{} }) {
-    const Pose same = Next(kept, page, seen, 128.f, 300.f, 900.f, 1.778f);
-    CHECK(same.across == kept.across && same.up == kept.up && same.zoom == kept.zoom);
-    CHECK(!Settled(page, seen));
+  // The first frame, before the lens is known, is the package's own: straight
+  // before them, whole and in the middle. The lens is read off that frame.
+  for (const float facing : { 0.f, 2.f }) {
+    const Lens lens{ 1.12f, 0.47f };
+    const Pose first = Before(facing, 0.f);
+    const Seen seen = Body(first, lens, 128.f);
+    CHECK(std::abs(seen.x - 0.5f) < 0.001f && seen.head > 0.f && seen.feet < 1.f);
+    const float x = first.x + std::sin(first.yaw) * 2 + std::cos(first.yaw);
+    const float y = first.y + std::cos(first.yaw) * 2 - std::sin(first.yaw);
+    const Point corner = Draw(first, lens, x, y, first.z + 1);
+    const Lens read = LensFrom(corner.x, corner.y);
+    CHECK(IsValid(read));
+    CHECK(std::abs(read.across - lens.across) < 0.001f && std::abs(read.up - lens.up) < 0.001f);
   }
+  // A camera that isn't the one that was placed gives no lens.
+  CHECK(!IsValid(LensFrom(0.5f, 0.5f)));
+  CHECK(!IsValid(LensFrom(0.2f, 0.2f)));
+
+  // Not in the hole: beside it, too big, not drawn.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float half = page.height * kFill / 2;
+  CHECK(Settled(page, { page.x, page.y - half, page.y + half }));
+  CHECK(!Settled(page, { page.x + 0.05f, page.y - half, page.y + half }));
+  CHECK(!Settled(page, { page.x, page.y - 2 * half, page.y + 2 * half }));
+  CHECK(!Settled(page, { nan, page.y - half, page.y + half }));
 
   // No hole at these.
   CHECK(!IsValid(Hole{}));

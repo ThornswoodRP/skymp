@@ -1,15 +1,19 @@
 #pragma once
-#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
-// Where the third person camera stands so the character fills the hole the
-// Esc menu's You page has for them (Thornswood #9329). The game keeps its own
-// zoom range and orbit point, so nothing here assumes either: each frame says
-// where the character was drawn, and the next pose moves half of what is left.
-// Half, because the pose set in one frame is first drawn in the next; the
-// whole of it would answer a picture that is one frame old and swing for ever.
+// Where the camera of the Character page and of the character choice stands
+// (Thornswood #9329, #9833). It is the preview camera of the bought
+// character package (SelectionCameraApi): the game's free camera, in front of
+// the character's own body, with the whole of them in the picture. The
+// package fills the screen with them from a fixed distance; here the page
+// says where on the screen they belong, and the lens the game draws with says
+// how far away that is. It is worked out once from the two, and no frame is
+// measured against the last, so nothing zooms, hunts or swings.
 // No game types here, so misc/tests/portrait_frame_test.cpp runs it.
 namespace PortraitFrame {
+
+inline constexpr float kHalfTurn = 3.14159265358979323846f;
 
 // A place on the screen, in shares of it, y from the top.
 struct Hole
@@ -24,15 +28,25 @@ struct Seen
   float x = 0.f, head = 0.f, feet = 0.f;
 };
 
-// The camera's offset to its right and up, in game units, and its zoom, 0 to 1.
-struct Pose
+// The tangents of half the angle of view, across and up.
+struct Lens
 {
-  float across = 0.f, up = 0.f, zoom = 0.5f;
+  float across = 0.f, up = 0.f;
 };
 
-inline constexpr float kFill = 0.88f;  // the share of the hole's height the character takes
-inline constexpr float kStep = 0.5f;   // how much of what is left one frame moves
-inline constexpr float kClose = 0.01f; // of the screen: near enough to take the picture
+// The camera, from the middle of the character's body. It looks level.
+struct Pose
+{
+  float x = 0.f, y = 0.f, z = 0.f;
+  float yaw = 0.f;
+};
+
+inline constexpr float kFill = 0.88f;      // the share of the hole's height the character takes
+inline constexpr float kClose = 0.01f;     // of the screen: near enough to take the picture
+inline constexpr float kDistance = 235.f;  // the package's own, until the lens is known
+
+// The left half of the screen: the character choice has its list on the right.
+inline constexpr Hole kLeftHalf{ 0.25f, 0.52f, 0.45f, 0.9f };
 
 inline bool IsValid(const Hole& hole)
 {
@@ -43,34 +57,47 @@ inline bool IsValid(const Hole& hole)
     hole.y + hole.height / 2 <= 1.f;
 }
 
-inline bool IsValid(const Seen& seen)
+inline bool IsValid(const Lens& lens)
 {
-  return std::isfinite(seen.x) && std::isfinite(seen.head) &&
-    std::isfinite(seen.feet) && seen.feet - seen.head > 0.001f;
+  return std::isfinite(lens.across) && std::isfinite(lens.up) &&
+    lens.across > 0.05f && lens.across < 20.f && lens.up > 0.05f && lens.up < 20.f;
 }
 
 inline bool Settled(const Hole& hole, const Seen& seen)
 {
-  return IsValid(seen) && std::abs(seen.x - hole.x) < kClose &&
+  return std::isfinite(seen.x) && std::isfinite(seen.head) && std::isfinite(seen.feet) &&
+    std::abs(seen.x - hole.x) < kClose &&
     std::abs((seen.head + seen.feet) / 2 - hole.y) < kClose &&
     std::abs((seen.feet - seen.head) - hole.height * kFill) < kClose;
 }
 
-// height: the character's, in game units. distance: the camera's from them.
-// range: how much further the camera stands at zoom 1 than at zoom 0.
-// aspect: the screen's width over its height.
-inline Pose Next(Pose now, const Hole& hole, const Seen& seen, float height,
-                 float distance, float range, float aspect)
+// Straight before the character, or as far around them as the page has turned
+// them. facing: the way the character looks, clockwise from north, as the
+// game counts it. turned: how far around them the camera stands.
+inline Pose Before(float facing, float turned)
 {
-  if (!IsValid(seen) || !(height > 0.f) || !(distance > 0.f) ||
-      !(range > 0.f) || !(aspect > 0.f))
-    return now;
-  const float drawn = seen.feet - seen.head;
-  const float units = height / drawn; // game units in one screen's height
-  now.across += kStep * (seen.x - hole.x) * aspect * units;
-  now.up += kStep * (hole.y - (seen.head + seen.feet) / 2) * units;
-  const float wanted = distance * drawn / (hole.height * kFill);
-  now.zoom = std::clamp(now.zoom + kStep * (wanted - distance) / range, 0.f, 1.f);
-  return now;
+  const float side = facing + turned;
+  return { std::sin(side) * kDistance, std::cos(side) * kDistance, 0.f, side + kHalfTurn };
+}
+
+// The lens, from where a point 2 ahead, 1 to the right and 1 up was drawn,
+// y from the top.
+inline Lens LensFrom(float drawnX, float drawnY)
+{
+  return { 0.25f / (drawnX - 0.5f), 0.25f / (0.5f - drawnY) };
+}
+
+// The camera stands on the line the character looks along, so the page shows
+// their face and not their cheek however far to the side the hole is, and
+// looks past them by as much as the hole is from the middle of the screen.
+// height: the character's, in game units.
+inline Pose Place(const Hole& hole, const Lens& lens, float height, float facing, float turned)
+{
+  const float depth = height / (hole.height * kFill * 2 * lens.up);
+  const float aside = std::atan((2 * hole.x - 1) * lens.across);
+  const float away = depth / std::cos(aside);
+  const float side = facing + turned;
+  return { std::sin(side) * away, std::cos(side) * away,
+           (2 * hole.y - 1) * lens.up * depth, side + kHalfTurn - aside };
 }
 }
