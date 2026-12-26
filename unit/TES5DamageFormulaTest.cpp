@@ -555,11 +555,11 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   DoDisconnect(p, 0);
 }
 
-TEST_CASE("THORNSWOOD: a worn piece loses up to a quarter as it wears below "
+TEST_CASE("THORNSWOOD: a worn piece loses up to 15% as it wears below "
           "100%",
           "[TES5DamageFormula]")
 {
-  // Thornswood #8611, Patrick's answer C on 13 December 2026.
+  // Thornswood #8611, Patrick's answer on 22 December 2026.
   PartOne& p = GetPartOne();
   DoConnect(p, 0);
   p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
@@ -583,18 +583,18 @@ TEST_CASE("THORNSWOOD: a worn piece loses up to a quarter as it wears below "
   };
 
   REQUIRE(dagger("Iron Dagger (100%)") == Catch::Approx(4.0f));
-  REQUIRE(dagger("Iron Dagger (99%)") == Catch::Approx(3.99f));
-  REQUIRE(dagger("Iron Dagger (85%)") == Catch::Approx(3.85f));
-  REQUIRE(dagger("Iron Dagger (50%)") == Catch::Approx(3.5f));
-  REQUIRE(dagger("Iron Dagger (0%)") == Catch::Approx(3.0f));
-  // With its quality: 4 * 1.1 * 0.875 = 3.85
-  REQUIRE(dagger("Iron Dagger (Masterwork) (50%)") == Catch::Approx(3.85f));
+  REQUIRE(dagger("Iron Dagger (99%)") == Catch::Approx(3.994f));
+  REQUIRE(dagger("Iron Dagger (85%)") == Catch::Approx(3.91f));
+  REQUIRE(dagger("Iron Dagger (50%)") == Catch::Approx(3.7f));
+  REQUIRE(dagger("Iron Dagger (0%)") == Catch::Approx(3.4f));
+  // With its quality: 4 * 1.1 * 0.925 = 4.07
+  REQUIRE(dagger("Iron Dagger (Masterwork) (50%)") == Catch::Approx(4.07f));
   // Two of the same dagger, one in each hand: the hit counts as the weaker.
   REQUIRE(
     with({ Inventory::Entry(0x1397E, 1, WornNamed("Iron Dagger (120%)")),
            Inventory::Entry(0x1397E, 1,
                             WornNamed("Iron Dagger (0%)", true)) }) ==
-    Catch::Approx(3.0f));
+    Catch::Approx(3.4f));
 
   // Armour: 77382 = 0x12e46 Iron Gauntlets and 77387 = 0x12e4b Iron Boots,
   // rating 10 each, against the same dagger.
@@ -608,10 +608,10 @@ TEST_CASE("THORNSWOOD: a worn piece loses up to a quarter as it wears below "
   };
   // Each piece times the Nord person's Heavy Armor 1.06, rounded up
   // (Thornswood #9063), and 3% for each of the 2 pieces.
-  // 10 * 0.875 * 1.06 = 9.275 -> 10, and 11 -> 4 * (1 - 21 * 0.0012 - 0.06)
+  // 10 * 0.925 * 1.06 = 9.805 -> 10, and 11 -> 4 * (1 - 21 * 0.0012 - 0.06)
   REQUIRE(gauntlets("Iron Gauntlets (50%)") == Catch::Approx(3.6592f));
-  // 10 * 0.75 * 1.06 = 7.95 -> 8, and 11 -> 4 * (1 - 19 * 0.0012 - 0.06)
-  REQUIRE(gauntlets("Iron Gauntlets (0%)") == Catch::Approx(3.6688f));
+  // 10 * 0.85 * 1.06 = 9.01 -> 10, and 11 -> 4 * (1 - 21 * 0.0012 - 0.06)
+  REQUIRE(gauntlets("Iron Gauntlets (0%)") == Catch::Approx(3.6592f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -650,10 +650,10 @@ TEST_CASE("THORNSWOOD: a crude or masterwork weapon does a tenth less or more "
   REQUIRE(with({ Inventory::Entry(
             0x1397E, 1, WornNamed("Iron Dagger (Masterwork) (120%)")) }) ==
           Catch::Approx(4.62f));
-  // Crude, and worn to 85%: 4 * 0.9 * (1 - 0.25 * 0.15) = 3.465
+  // Crude, and worn to 85%: 4 * 0.9 * (1 - 0.15 * 0.15) = 3.519
   REQUIRE(with({ Inventory::Entry(0x1397E, 1,
                                   WornNamed("Iron Dagger (Crude) (85%)")) }) ==
-          Catch::Approx(3.465f));
+          Catch::Approx(3.519f));
   // A Master Weaver's mark in front changes nothing.
   REQUIRE(
     with({ Inventory::Entry(
