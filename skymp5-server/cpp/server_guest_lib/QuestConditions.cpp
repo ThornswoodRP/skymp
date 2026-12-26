@@ -9,6 +9,7 @@
 #include "libespm/Convert.h"
 #include "libespm/FLST.h"
 #include "libespm/RACE.h"
+#include "script_classes/PapyrusFormList.h"
 #include <algorithm>
 #include <cstring>
 #include <fmt/format.h>
@@ -560,11 +561,13 @@ QuestConditions::Value QuestConditions::CallFunction(
       const uint32_t itemId = formParam(params.firstParameter);
       auto& inventory = refr->GetInventory();
       auto lookup = br.LookupById(itemId);
-      if (auto list = espm::Convert<espm::FLST>(lookup.rec)) {
-        // A form list counts every item on it.
+      if (espm::Convert<espm::FLST>(lookup.rec)) {
+        // A form list counts every item on it, what scripts added included
+        // (Thornswood #10115).
         uint32_t count = 0;
-        for (auto raw : list->GetData(cache).formIds) {
-          count += inventory.GetItemCount(lookup.ToGlobalId(raw));
+        for (auto formId :
+             PapyrusFormList::GetForms(lookup, refr->GetParent())) {
+          count += inventory.GetItemCount(formId);
         }
         return { static_cast<float>(count), "" };
       }

@@ -6,6 +6,7 @@
 #include "libespm/Combiner.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include <algorithm>
 
 VarValue PapyrusGame::ForceThirdPerson(VarValue self,
                                        const std::vector<VarValue>& arguments)
@@ -35,18 +36,9 @@ VarValue PapyrusGame::IncrementStat(VarValue self,
 }
 
 namespace {
-bool ExistsInFormList(const VarValue& formList, uint32_t baseId)
+bool ExistsInFormList(const std::vector<uint32_t>& formIds, uint32_t baseId)
 {
-  int n = static_cast<int>(PapyrusFormList().GetSize(formList, {}));
-  for (int i = 0; i < n; ++i) {
-    VarValue element = PapyrusFormList().GetAt(formList, { VarValue(i) });
-    auto elementRec = GetRecordPtr(element);
-    if (elementRec.rec &&
-        baseId == elementRec.ToGlobalId(elementRec.rec->GetId())) {
-      return true;
-    }
-  }
-  return false;
+  return std::find(formIds.begin(), formIds.end(), baseId) != formIds.end();
 }
 }
 
@@ -101,10 +93,13 @@ VarValue PapyrusGame::FindClosestReferenceOfAnyTypeInListFromRef(
     auto arCenter = GetFormPtr<MpObjectReference>(arguments[1]);
     double afRadius = static_cast<double>(arguments[2].CastToFloat());
 
+    // What scripts added to the list counts too (Thornswood #10115).
+    const auto formIds = PapyrusFormList::GetForms(
+      GetRecordPtr(arBaseObjects), arCenter ? arCenter->GetParent() : nullptr);
     return FindClosestReferenceHelper(
       arCenter, afRadius, [&](MpObjectReference* neighbour) {
         auto baseId = neighbour->GetBaseId();
-        return ExistsInFormList(arBaseObjects, baseId);
+        return ExistsInFormList(formIds, baseId);
       });
   }
   return VarValue::None();

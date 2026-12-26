@@ -374,7 +374,8 @@ std::optional<std::string> QuestGameObject::FillCreated(AliasGameObject& alias)
     const auto named = br.LookupById(namedId);
     if (named.rec && named.rec->GetType() == espm::LVLI::kType) {
       const auto drawn = LeveledListUtils::EvaluateListRecurse(
-        br, named, 1, LeveledListUtils::kPlayerCharacterLevel, nullptr);
+        br, named, 1, LeveledListUtils::kPlayerCharacterLevel, nullptr,
+        &worldState.scriptAddedForms);
       if (drawn.empty()) {
         return fmt::format(
           "creates from leveled list {:x}, which gave nothing", namedId);

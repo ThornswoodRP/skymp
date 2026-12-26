@@ -3432,7 +3432,8 @@ void MpObjectReference::GivePickupItemsToActivationSource(
     const auto kCountMult = 1;
     auto map = LeveledListUtils::EvaluateListRecurse(
       loader.GetBrowser(), resultItemLookupRes, kCountMult,
-      LeveledListUtils::kPlayerCharacterLevel, chanceNoneOverride.get());
+      LeveledListUtils::kPlayerCharacterLevel, chanceNoneOverride.get(),
+      &GetParent()->scriptAddedForms);
     std::vector<Inventory::Entry> entries;
     for (auto& p : map) {
       entries.push_back({ p.first, p.second });
@@ -4399,7 +4400,8 @@ void MpObjectReference::AddContainerObject(
     constexpr uint32_t kCountMult = 1;
     auto map = LeveledListUtils::EvaluateListRecurse(
       espm.GetBrowser(), formLookupRes, kCountMult,
-      LeveledListUtils::kPlayerCharacterLevel, chanceNoneOverride.get());
+      LeveledListUtils::kPlayerCharacterLevel, chanceNoneOverride.get(),
+      &GetParent()->scriptAddedForms);
     for (auto& p : map) {
       (*itemsToAdd)[p.first] += p.second;
     }

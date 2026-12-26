@@ -16,7 +16,8 @@ bool IsLeveledType(const espm::LookupResult& lookupRes) noexcept
 
 std::vector<LeveledListUtils::Entry> LeveledListUtils::EvaluateList(
   const espm::CombineBrowser& br, const espm::LookupResult& lookupRes,
-  uint32_t pcLevel, uint8_t* chanceNoneOverride)
+  uint32_t pcLevel, uint8_t* chanceNoneOverride,
+  const ScriptAddedForms* scriptAdded)
 {
   espm::CompressedFieldsCache dummyCache;
 
@@ -43,10 +44,24 @@ std::vector<LeveledListUtils::Entry> LeveledListUtils::EvaluateList(
   std::mt19937 mt(rd());
   bool none = dist(mt) < chanceNone;
   if (!none) {
-    std::vector<const espm::LeveledListBase::Entry*> entriesAllowed;
+    // The record's own entries and what scripts added to the list, each
+    // with its global form id.
+    std::vector<Entry> entriesAllowed;
     for (size_t i = 0; i < data.numEntries; ++i) {
       if (!pcLevel || data.entries[i].level <= pcLevel) {
-        entriesAllowed.push_back(&data.entries[i]);
+        entriesAllowed.push_back(
+          { lookupRes.ToGlobalId(data.entries[i].formId),
+            data.entries[i].count });
+      }
+    }
+    if (scriptAdded) {
+      auto listId = lookupRes.ToGlobalId(lookupRes.rec->GetId());
+      if (auto added = scriptAdded->GetLeveledList(listId)) {
+        for (auto& entry : *added) {
+          if (!pcLevel || entry.level <= pcLevel) {
+            entriesAllowed.push_back({ entry.formId, entry.count });
+          }
+        }
       }
     }
 
@@ -54,15 +69,9 @@ std::vector<LeveledListUtils::Entry> LeveledListUtils::EvaluateList(
       !(data.leveledItemFlags & espm::LeveledListBase::UseAll);
     if (useRandomEntry && !entriesAllowed.empty()) {
       std::uniform_int_distribution<int> dist(0, entriesAllowed.size() - 1);
-      auto entry = entriesAllowed[dist(mt)];
-
-      uint32_t formId = lookupRes.ToGlobalId(entry->formId);
-      res.push_back({ formId, entry->count });
+      res.push_back(entriesAllowed[dist(mt)]);
     } else {
-      for (auto entry : entriesAllowed) {
-        uint32_t formId = lookupRes.ToGlobalId(entry->formId);
-        res.push_back({ formId, entry->count });
-      }
+      res = std::move(entriesAllowed);
     }
   }
   return res;
@@ -70,7 +79,8 @@ std::vector<LeveledListUtils::Entry> LeveledListUtils::EvaluateList(
 
 std::map<uint32_t, uint32_t> LeveledListUtils::EvaluateListRecurse(
   const espm::CombineBrowser& br, const espm::LookupResult& lookupRes,
-  uint32_t countMult, uint32_t pcLevel, uint8_t* chanceNoneOverride)
+  uint32_t countMult, uint32_t pcLevel, uint8_t* chanceNoneOverride,
+  const ScriptAddedForms* scriptAdded)
 {
   espm::CompressedFieldsCache dummyCache;
 
@@ -87,7 +97,8 @@ std::map<uint32_t, uint32_t> LeveledListUtils::EvaluateListRecurse(
   if (calcForEach && countMult != 1) {
     std::map<uint32_t, uint32_t> res;
     for (uint32_t i = 0; i < countMult; ++i) {
-      auto stepRes = EvaluateListRecurse(br, lookupRes, 1, pcLevel);
+      auto stepRes =
+        EvaluateListRecurse(br, lookupRes, 1, pcLevel, nullptr, scriptAdded);
       for (auto& p : stepRes) {
         res[p.first] += p.second;
       }
@@ -96,14 +107,16 @@ std::map<uint32_t, uint32_t> LeveledListUtils::EvaluateListRecurse(
   }
 
   std::map<uint32_t, uint32_t> res;
-  auto firstEvalRes = EvaluateList(br, lookupRes, pcLevel, chanceNoneOverride);
+  auto firstEvalRes =
+    EvaluateList(br, lookupRes, pcLevel, chanceNoneOverride, scriptAdded);
   for (auto& e : firstEvalRes) {
     auto eLookupRes = br.LookupById(e.formId);
     if (!eLookupRes.rec) {
       continue;
     }
     if (IsLeveledType(eLookupRes)) {
-      auto childRes = EvaluateListRecurse(br, eLookupRes, 1, pcLevel);
+      auto childRes =
+        EvaluateListRecurse(br, eLookupRes, 1, pcLevel, nullptr, scriptAdded);
       for (auto& p : childRes) {
         res[p.first] += p.second;
       }
@@ -124,7 +137,7 @@ std::map<uint32_t, uint32_t> LeveledListUtils::EvaluateListRecurse(
 
 std::vector<uint32_t> LeveledListUtils::EvaluateTemplateChain(
   const espm::CombineBrowser& browser, const espm::LookupResult& headNpc,
-  uint32_t pcLevel)
+  uint32_t pcLevel, const ScriptAddedForms* scriptAdded)
 {
   std::vector<uint32_t> result;
   auto npcCursor = ConvertToNpc(headNpc);
@@ -150,7 +163,7 @@ std::vector<uint32_t> LeveledListUtils::EvaluateTemplateChain(
     }
 
     UpdateCursorAndResult(templateId, templateResult, npcCursor, cursorFileIdx,
-                          result, browser, pcLevel);
+                          result, browser, pcLevel, scriptAdded);
   }
 
   return result;
@@ -158,7 +171,8 @@ std::vector<uint32_t> LeveledListUtils::EvaluateTemplateChain(
 
 bool LeveledListUtils::TemplateChainHolds(const espm::CombineBrowser& br,
                                           uint32_t baseId,
-                                          const std::vector<uint32_t>& chain)
+                                          const std::vector<uint32_t>& chain,
+                                          const ScriptAddedForms* scriptAdded)
 {
   if (chain.empty() || chain.front() != baseId) {
     return false;
@@ -182,7 +196,8 @@ bool LeveledListUtils::TemplateChainHolds(const espm::CombineBrowser& br,
     if (templateId == chain[i + 1]) {
       continue;
     }
-    if (!isList || !ListCanDraw(br, templateLookup, chain[i + 1], 0)) {
+    if (!isList ||
+        !ListCanDraw(br, templateLookup, chain[i + 1], 0, scriptAdded)) {
       return false;
     }
   }
@@ -191,7 +206,8 @@ bool LeveledListUtils::TemplateChainHolds(const espm::CombineBrowser& br,
 
 bool LeveledListUtils::ListCanDraw(const espm::CombineBrowser& br,
                                    const espm::LookupResult& list,
-                                   uint32_t target, int depth)
+                                   uint32_t target, int depth,
+                                   const ScriptAddedForms* scriptAdded)
 {
   if (depth > 32) {
     return false;
@@ -200,14 +216,25 @@ bool LeveledListUtils::ListCanDraw(const espm::CombineBrowser& br,
   const auto leveledList =
     reinterpret_cast<const espm::LeveledListBase*>(list.rec);
   const auto data = leveledList->GetData(dummyCache);
+  std::vector<uint32_t> formIds;
   for (size_t i = 0; i < data.numEntries; ++i) {
-    const uint32_t formId = list.ToGlobalId(data.entries[i].formId);
+    formIds.push_back(list.ToGlobalId(data.entries[i].formId));
+  }
+  if (scriptAdded) {
+    if (auto added =
+          scriptAdded->GetLeveledList(list.ToGlobalId(list.rec->GetId()))) {
+      for (const auto& entry : *added) {
+        formIds.push_back(entry.formId);
+      }
+    }
+  }
+  for (uint32_t formId : formIds) {
     if (formId == target) {
       return true;
     }
     const auto entry = br.LookupById(formId);
     if (entry.rec && entry.rec->GetType() == espm::LVLN::kType &&
-        ListCanDraw(br, entry, target, depth + 1)) {
+        ListCanDraw(br, entry, target, depth + 1, scriptAdded)) {
       return true;
     }
   }
@@ -238,7 +265,7 @@ void LeveledListUtils::UpdateCursorAndResult(
   uint32_t templateId, espm::LookupResult& templateResult,
   const espm::NPC_*& cursor, uint32_t& cursorFileIdx,
   std::vector<uint32_t>& result, const espm::CombineBrowser& browser,
-  uint32_t pcLevel)
+  uint32_t pcLevel, const ScriptAddedForms* scriptAdded)
 {
   if (auto npc = espm::Convert<espm::NPC_>(templateResult.rec)) {
     result.push_back(templateId);
@@ -246,7 +273,7 @@ void LeveledListUtils::UpdateCursorAndResult(
     cursorFileIdx = templateResult.fileIdx;
   } else if (auto lvln = espm::Convert<espm::LVLN>(templateResult.rec)) {
     auto selectedNpcId =
-      EvaluateAndSelectNpcId(browser, templateResult, pcLevel);
+      EvaluateAndSelectNpcId(browser, templateResult, pcLevel, scriptAdded);
     if (selectedNpcId == 0) {
       return;
     }
@@ -262,10 +289,11 @@ void LeveledListUtils::UpdateCursorAndResult(
 
 uint32_t LeveledListUtils::EvaluateAndSelectNpcId(
   const espm::CombineBrowser& browser,
-  const espm::LookupResult& templateResult, uint32_t pcLevel)
+  const espm::LookupResult& templateResult, uint32_t pcLevel,
+  const ScriptAddedForms* scriptAdded)
 {
-  auto countByFormId =
-    LeveledListUtils::EvaluateListRecurse(browser, templateResult, 1, pcLevel);
+  auto countByFormId = LeveledListUtils::EvaluateListRecurse(
+    browser, templateResult, 1, pcLevel, nullptr, scriptAdded);
 
   if (countByFormId.empty()) {
     spdlog::error(
