@@ -600,6 +600,58 @@ TEST_CASE("A latched way out lets people out and leaves the lock shut",
   Leave(p, 0, 0xff000000);
 }
 
+// Thornswood #10362. A guard locked a cell whose door stood open. The server
+// kept the door as open and locked: each game shut it with the lock, was told
+// it was open, and swung it again for as long as anybody was near it.
+TEST_CASE("Locking an open door shuts it, before any game hears of the lock",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.SetLocked(false);
+  PersonAt(p, 0, 0xff000000, door, kDragonsreachBasement, 60);
+  Press(p, 0, kJailDoor);
+  REQUIRE(door.IsOpen());
+
+  p.Messages().clear();
+  door.SetLocked(true);
+  CHECK(door.IsLocked());
+  CHECK_FALSE(door.IsOpen());
+  std::vector<std::string> told;
+  for (auto& m : p.Messages()) {
+    if (m.userId == 0 && m.j.value("refrId", 0u) == kJailDoor &&
+        m.j.value("t", -1) == static_cast<int>(MsgType::UpdateProperty)) {
+      told.push_back(m.j.at("propName").get<std::string>() + " " +
+                     m.j.at("dataDump").get<std::string>());
+    }
+  }
+  CHECK(told == std::vector<std::string>{ "isOpen false", "isLocked true" });
+
+  // Unlocking it does not open it.
+  door.SetLocked(false);
+  CHECK_FALSE(door.IsOpen());
+
+  Leave(p, 0, 0xff000000);
+  door.SetLocked(true);
+}
+
+TEST_CASE("Locking one half of a load door shuts both", "[Lock][espm]")
+{
+  WorldState world;
+  world.AttachEspm(&GetEspmLoader(),
+                   [] { return FormCallbacks::DoNothing(); });
+  auto& house = world.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
+  auto& basement = world.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  house.SetLocked(false);
+  house.SetOpen(true);
+  basement.SetOpen(true);
+
+  basement.SetLocked(true);
+  CHECK(house.IsLocked());
+  CHECK_FALSE(house.IsOpen());
+  CHECK_FALSE(basement.IsOpen());
+}
+
 TEST_CASE("A door that does not teleport takes no latch", "[Lock][espm]")
 {
   auto& p = GetPartOne();
