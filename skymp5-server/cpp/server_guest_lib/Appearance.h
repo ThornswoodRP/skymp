@@ -1,8 +1,10 @@
 #pragma once
 #include <cstdint>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <simdjson.h>
 #include <string>
+#include <vector>
 
 struct Tint
 {
@@ -33,6 +35,31 @@ struct Tint
   }
 };
 
+// THORNSWOOD (Thornswood #10405). One of RaceMenu's own face sliders, by the
+// name its slider list gives it. The game's face record has 19 shapes and 4
+// presets and no room for these: RaceMenu keeps them in its own memory.
+struct FaceShape
+{
+  template <class Archive>
+  void Serialize(Archive& archive)
+  {
+    archive.Serialize("name", name).Serialize("value", value);
+  }
+
+  std::string name;
+  float value = 0.f;
+
+  friend bool operator==(const FaceShape& lhs, const FaceShape& rhs)
+  {
+    return lhs.name == rhs.name && lhs.value == rhs.value;
+  }
+
+  friend bool operator!=(const FaceShape& lhs, const FaceShape& rhs)
+  {
+    return !(lhs == rhs);
+  }
+};
+
 struct Appearance
 {
   // TODO: get rid of these methods
@@ -53,7 +80,8 @@ struct Appearance
       .Serialize("options", options)
       .Serialize("presets", presets)
       .Serialize("tints", tints)
-      .Serialize("name", name);
+      .Serialize("name", name)
+      .Serialize("faceShapes", faceShapes);
   }
 
   bool isFemale = false;
@@ -67,6 +95,8 @@ struct Appearance
   std::vector<float> presets; // facePresets
   std::vector<Tint> tints;
   std::string name;
+  // Only the ones moved off 0. A face with none has no such field.
+  std::optional<std::vector<FaceShape>> faceShapes;
 
   friend bool operator==(const Appearance& lhs, const Appearance& rhs)
   {
@@ -75,7 +105,8 @@ struct Appearance
       lhs.hairColor == rhs.hairColor && lhs.headpartIds == rhs.headpartIds &&
       lhs.headTextureSetId == rhs.headTextureSetId &&
       lhs.options == rhs.options && lhs.presets == rhs.presets &&
-      lhs.tints == rhs.tints && lhs.name == rhs.name;
+      lhs.tints == rhs.tints && lhs.name == rhs.name &&
+      lhs.faceShapes == rhs.faceShapes;
   }
 
   friend bool operator!=(const Appearance& lhs, const Appearance& rhs)

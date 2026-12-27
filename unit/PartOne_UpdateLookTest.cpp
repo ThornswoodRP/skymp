@@ -84,6 +84,51 @@ TEST_CASE("Appearance <=> JSON casts", "[PartOne]")
   REQUIRE(nlohmann::json::parse(appearance.ToJson()) == jAppearance["data"]);
 }
 
+// Thornswood #10405: RaceMenu's own face sliders travel, are kept and come
+// back, and a face saved without any still loads.
+TEST_CASE("Appearance keeps RaceMenu's face shapes", "[PartOne]")
+{
+  auto j = jAppearance["data"];
+  REQUIRE(!Appearance::FromJson(j).faceShapes.has_value());
+
+  j["faceShapes"] = { { { "name", "CME_JawForward" }, { "value", 0.25 } },
+                      { { "name", "ECE_NoseSize" }, { "value", -1.0 } } };
+  const auto appearance = Appearance::FromJson(j);
+  REQUIRE(appearance.faceShapes->size() == 2);
+  REQUIRE(nlohmann::json::parse(appearance.ToJson()) == j);
+
+  simdjson::dom::parser p;
+  auto jSimd = p.parse(j.dump());
+  REQUIRE(Appearance::FromJson(jSimd.value()) == appearance);
+}
+
+TEST_CASE("UpdateAppearance stores and forwards RaceMenu's face shapes",
+          "[PartOne]")
+{
+  PartOne partOne;
+  DoConnect(partOne, 0);
+  partOne.CreateActor(0xff000ABC, { 1.f, 2.f, 3.f }, 180.f, 0x3c);
+  partOne.SetUserActor(0, 0xff000ABC);
+  partOne.SetRaceMenuOpen(0xff000ABC, true);
+  DoConnect(partOne, 1);
+  partOne.CreateActor(0xffABCABC, { 11.f, 22.f, 33.f }, 180.f, 0x3c);
+  partOne.SetUserActor(1, 0xffABCABC);
+  partOne.Messages().clear();
+
+  auto sent = jAppearance;
+  sent["data"]["faceShapes"] = { { { "name", "CME_JawForward" },
+                                   { "value", 0.25 } } };
+  DoMessage(partOne, 0, sent);
+
+  REQUIRE(std::count_if(partOne.Messages().begin(), partOne.Messages().end(),
+                        [&](auto m) {
+                          return m.j["t"] == MsgType::UpdateAppearance &&
+                            m.userId == 1 && m.j["data"] == sent["data"];
+                        }) == 1);
+  auto& ac = partOne.worldState.GetFormAt<MpActor>(0xff000ABC);
+  REQUIRE(nlohmann::json::parse(ac.GetAppearanceAsJson()) == sent["data"]);
+}
+
 TEST_CASE("UpdateAppearance1", "[PartOne]")
 {
 

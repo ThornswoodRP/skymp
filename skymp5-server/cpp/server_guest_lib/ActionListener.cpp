@@ -396,6 +396,21 @@ float ClampAppearanceWeight(float weight)
   return std::clamp(weight, 0.f, 100.f);
 }
 
+// THORNSWOOD (Thornswood #10405). A face shape whose value is no number is
+// not taken. JSON has no way to write one, so it would be stored as null, and
+// the whole character would not load again.
+void KeepNumberedFaceShapes(Appearance& appearance)
+{
+  if (!appearance.faceShapes) {
+    return;
+  }
+  std::erase_if(*appearance.faceShapes, [](const FaceShape& shape) {
+    return shape.name.empty() || !std::isfinite(shape.value);
+  });
+  if (appearance.faceShapes->empty()) {
+    appearance.faceShapes.reset();
+  }
+}
 }
 
 void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
@@ -424,6 +439,7 @@ void ActionListener::OnUpdateAppearance(const RawMessageData& rawMsgData,
     // the engine does not know are not passed on (Thornswood #1005).
     Appearance checked = msg.data.value();
     checked.weight = ClampAppearanceWeight(checked.weight);
+    KeepNumberedFaceShapes(checked);
 
     actor->SetRaceMenuOpen(false);
     actor->SetAppearance(&checked);

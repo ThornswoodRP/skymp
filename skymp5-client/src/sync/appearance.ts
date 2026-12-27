@@ -18,6 +18,13 @@ export interface Tint {
   type: number;
 }
 
+// THORNSWOOD (Thornswood #10405): one of RaceMenu's own face sliders, which
+// the game's 19 options and 4 presets have no room for.
+export interface FaceShape {
+  name: string;
+  value: number;
+}
+
 export interface Appearance {
   isFemale: boolean;
   raceId: number;
@@ -30,6 +37,7 @@ export interface Appearance {
   presets: number[];
   tints: Tint[];
   name: string;
+  faceShapes?: FaceShape[];
 }
 
 export const getAppearance = (actor: Actor): Appearance => {
