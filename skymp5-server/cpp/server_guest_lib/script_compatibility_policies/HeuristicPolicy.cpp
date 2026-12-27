@@ -1,5 +1,6 @@
 #include "HeuristicPolicy.h"
 
+#include "MpActor.h"
 #include "script_objects/MpFormGameObject.h"
 
 HeuristicPolicy::HeuristicPolicy(WorldState* worldState_)
@@ -54,6 +55,18 @@ MpActor* HeuristicPolicy::GetDefaultActor(const char* className,
 
   MpActor* actor = stackId < stackInfo.size() ? stackInfo[stackId].ac
                                               : static_cast<MpActor*>(nullptr);
+
+  // THORNSWOOD (Thornswood #10116). A trigger still receives the actor
+  // that stepped into it. Do not also name that actor as the player when
+  // an NPC crosses it. Yngol Barrow compares those two to start its quest.
+  if (actor && !Utils::stricmp(className, "Game") &&
+      !Utils::stricmp(funcName, "GetPlayer") &&
+      (!Utils::stricmp(info.currentEventName, "OnTriggerEnter") ||
+       !Utils::stricmp(info.currentEventName, "OnTriggerLeave") ||
+       !Utils::stricmp(info.currentEventName, "OnTrigger")) &&
+      actor->GetProfileId() < 0) {
+    return nullptr;
+  }
 
   if (!actor) {
     spdlog::warn("Unable to determine Actor for '{}.{}' in '{}'", className,

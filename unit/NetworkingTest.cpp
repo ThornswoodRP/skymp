@@ -1,3 +1,4 @@
+#include <chrono>
 #include <memory>
 #include <thread>
 
@@ -88,13 +89,22 @@ TEST_CASE("A destroyed client tells the server it left", "[Networking]")
   REQUIRE(seen.connected);
   REQUIRE(client->IsConnected());
 
+  using std::chrono::steady_clock;
+  using std::chrono::milliseconds;
+  const auto closing = steady_clock::now();
   client.reset();
+  const auto closed = steady_clock::now();
 
-  // A second, far under the 60 s the server would otherwise wait.
-  for (int i = 0; i < 100 && !seen.left; ++i) {
+  // Keep the one-second bound while recording the scheduler's actual wait.
+  int turns = 0;
+  while (!seen.left && steady_clock::now() - closed < 1s) {
     std::this_thread::sleep_for(10ms);
     server->Tick(onServer, &seen);
+    ++turns;
   }
+  const auto shutdownMs = std::chrono::duration_cast<milliseconds>(closed - closing).count();
+  const auto pollMs = std::chrono::duration_cast<milliseconds>(steady_clock::now() - closed).count();
+  CAPTURE(turns, shutdownMs, pollMs);
   REQUIRE(seen.left);
 }
 

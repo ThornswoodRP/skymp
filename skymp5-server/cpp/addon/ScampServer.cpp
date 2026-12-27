@@ -209,6 +209,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
       InstanceMethod("setKnownNames", &ScampServer::SetKnownNames),
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
+      InstanceMethod("hasForm", &ScampServer::HasForm),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
       InstanceMethod("encodeInventory", &ScampServer::EncodeInventory),
@@ -3050,6 +3051,20 @@ Napi::Value ScampServer::GetLoadedNpcIds(const Napi::CallbackInfo& info)
   auto result = Napi::Array::New(info.Env(), ids.size());
   for (size_t i = 0; i < ids.size(); ++i) result.Set(i, ids[i]);
   return result;
+}
+
+// Thornswood #10195. Whether the world holds a form at this id, loading it
+// first as get does. Until this, the only way to ask was a get that throws,
+// and every "not here" was written to the log as an error.
+Napi::Value ScampServer::HasForm(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+    return Napi::Boolean::New(
+      info.Env(), partOne->worldState.LookupFormById(formId) != nullptr);
+  } catch (std::exception& e) {
+    throw Napi::Error::New(info.Env(), std::string(e.what()));
+  }
 }
 
 Napi::Value ScampServer::GetAllForms(const Napi::CallbackInfo& info)

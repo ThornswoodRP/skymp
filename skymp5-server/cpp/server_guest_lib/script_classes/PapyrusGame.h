@@ -35,11 +35,15 @@ public:
                           const std::vector<VarValue>& arguments);
   VarValue GetForm(VarValue self,
                    const std::vector<VarValue>& arguments) const noexcept;
+  // THORNSWOOD (Thornswood #8190)
+  VarValue GetFormFromFile(VarValue self,
+                           const std::vector<VarValue>& arguments) const;
   VarValue GetFormEx(VarValue self,
                      const std::vector<VarValue>& arguments) const noexcept;
   // THORNSWOOD (Thornswood #9919)
   VarValue TriggerScreenBlood(VarValue self,
                               const std::vector<VarValue>& arguments);
+  VarValue ShakeCamera(VarValue self, const std::vector<VarValue>& arguments);
   VarValue ShakeController(VarValue self,
                            const std::vector<VarValue>& arguments);
 

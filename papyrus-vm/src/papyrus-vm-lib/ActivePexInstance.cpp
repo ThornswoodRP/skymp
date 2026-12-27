@@ -138,6 +138,22 @@ Object::PropInfo* ActivePexInstance::GetProperty(
   return nullptr;
 }
 
+std::shared_ptr<ActivePexInstance> ActivePexInstance::FindDeclaring(
+  std::shared_ptr<ActivePexInstance> instance, const std::string& propertyName)
+{
+  for (; instance && instance->IsValid();
+       instance = instance->parentInstance) {
+    const auto& properties =
+      instance->sourcePex.fn()->objectTable[0].properties;
+    if (std::any_of(properties.begin(), properties.end(), [&](auto& property) {
+          return !Utils::stricmp(property.name.data(), propertyName.data());
+        })) {
+      return instance;
+    }
+  }
+  return nullptr;
+}
+
 const std::string& ActivePexInstance::GetSourcePexName() const
 {
   // THORNSWOOD PATCH (Thornswood #8376). An instance whose script was never
@@ -215,7 +231,22 @@ void ActivePexInstance::ExecuteOpCode(
   ExecutionContext* ctx, uint8_t op,
   const std::vector<VarValue*>& args) noexcept
 {
+  // THORNSWOOD (Thornswood #10229). Read a player property on the
+  // event's own stack, through the very same policy as Game.GetPlayer.
+  // Never replace the shared property with the last person who read it.
+  auto read = [&](const VarValue& value) -> VarValue {
+    if (!value.IsPlayerReference()) {
+      return value;
+    }
+    std::vector<VarValue> noArgs;
+    return parentVM->CallStatic("Game", "GetPlayer", noArgs, ctx->stackData);
+  };
   auto argsForCall = GetArgsForCall(op, args);
+  for (auto& arg : argsForCall) {
+    if (arg.IsPlayerReference()) {
+      arg = read(arg);
+    }
+  }
 
   switch (op) {
     case OpcodesImplementation::Opcodes::op_Nop:
@@ -240,7 +271,7 @@ void ActivePexInstance::ExecuteOpCode(
       *args[0] = *args[1] % (*args[2]);
       break;
     case OpcodesImplementation::Opcodes::op_Not:
-      *args[0] = !(*args[1]);
+      *args[0] = !read(*args[1]);
       break;
     case OpcodesImplementation::Opcodes::op_iNeg:
       *args[0] = *args[1] * VarValue(-1);
@@ -249,14 +280,19 @@ void ActivePexInstance::ExecuteOpCode(
       *args[0] = *args[1] * VarValue(-1.0f);
       break;
     case OpcodesImplementation::Opcodes::op_Assign:
-      *args[0] = *args[1];
+      *args[0] = read(*args[1]);
       break;
     case OpcodesImplementation::Opcodes::op_Cast:
       switch ((*args[0]).GetType()) {
         case VarValue::kType_Object: {
           auto to = args[0];
           auto from = IsSelfStr(*args[1]) ? &activeInstanceOwner : args[1];
-          CastObjectToObject(*parentVM, to, from);
+          if (from->IsPlayerReference()) {
+            auto player = read(*from);
+            CastObjectToObject(*parentVM, to, &player);
+          } else {
+            CastObjectToObject(*parentVM, to, from);
+          }
         } break;
         case VarValue::kType_Integer:
           *args[0] = (*args[1]).CastToInt();
@@ -265,20 +301,20 @@ void ActivePexInstance::ExecuteOpCode(
           *args[0] = (*args[1]).CastToFloat();
           break;
         case VarValue::kType_Bool:
-          *args[0] = (*args[1]).CastToBool();
+          *args[0] = read(*args[1]).CastToBool();
           break;
         case VarValue::kType_String:
-          *args[0] = VarValue::CastToString(*args[1]);
+          *args[0] = VarValue::CastToString(read(*args[1]));
           break;
         default:
           // assert(0);
           // Triggered by some array stuff in SkyMP, not sure this is OK
-          *args[0] = (*args[1]);
+          *args[0] = read(*args[1]);
           break;
       }
       break;
     case OpcodesImplementation::op_Cmp_eq:
-      *args[0] = VarValue((*args[1]) == (*args[2]));
+      *args[0] = VarValue(read(*args[1]) == read(*args[2]));
       break;
     case OpcodesImplementation::Opcodes::op_Cmp_lt:
       *args[0] = VarValue(*args[1] < *args[2]);
@@ -297,13 +333,13 @@ void ActivePexInstance::ExecuteOpCode(
       ctx->needJump = true;
       break;
     case OpcodesImplementation::Opcodes::op_Jmpt:
-      if ((bool)(*args[0])) {
+      if ((bool)read(*args[0])) {
         ctx->jumpStep = (int)(*args[1]) - 1;
         ctx->needJump = true;
       }
       break;
     case OpcodesImplementation::Opcodes::op_Jmpf:
-      if ((bool)(!(*args[0]))) {
+      if ((bool)(!read(*args[0]))) {
         ctx->jumpStep = (int)(*args[1]) - 1;
         ctx->needJump = true;
       }
@@ -346,7 +382,12 @@ void ActivePexInstance::ExecuteOpCode(
       }
     } break;
     case OpcodesImplementation::Opcodes::op_CallMethod: {
+      VarValue resolved;
       VarValue* object = IsSelfStr(*args[1]) ? &activeInstanceOwner : args[1];
+      if (object->IsPlayerReference()) {
+        resolved = read(*object);
+        object = &resolved;
+      }
 
       // BYOHRelationshipAdoptionPetDoorTrigger in Skyrim Legendary Edition
       if (args[0]->GetType() != VarValue::kType_String &&
@@ -360,6 +401,22 @@ void ActivePexInstance::ExecuteOpCode(
       std::string functionName = (const char*)(*args[0]);
       static const std::string nameOnBeginState = "onBeginState";
       static const std::string nameOnEndState = "onEndState";
+
+      // THORNSWOOD (Thornswood #10118). Each attached script gets its own state
+      // methods. A hunter calling GoToState on itself must change the
+      // calling script, even when the ambush script was attached first.
+      if (object == &activeInstanceOwner &&
+          (!Utils::stricmp(functionName.data(), "GoToState") ||
+           !Utils::stricmp(functionName.data(), "GetState"))) {
+        auto method = GetFunctionByName(functionName.c_str(), "");
+        if (method.valid) {
+          auto res = StartFunction(method, argsForCall, ctx->stackData);
+          if (EnsureCallResultIsSynchronous(res, ctx)) {
+            *args[2] = res;
+          }
+          break;
+        }
+      }
 
       if (functionName == nameOnBeginState || functionName == nameOnEndState) {
         // TODO: consider using CallMethod here. I'm afraid that this event
@@ -388,7 +445,7 @@ void ActivePexInstance::ExecuteOpCode(
       }
     } break;
     case OpcodesImplementation::Opcodes::op_Return:
-      ctx->returnValue = *args[0];
+      ctx->returnValue = read(*args[0]);
       ctx->needReturn = true;
       break;
     case OpcodesImplementation::Opcodes::op_StrCat:
@@ -421,7 +478,7 @@ void ActivePexInstance::ExecuteOpCode(
 
         IGameObject* object = nullptr;
         VarValue objectVarValue =
-          IsSelfStr(*args[1]) ? activeInstanceOwner : *args[1];
+          IsSelfStr(*args[1]) ? activeInstanceOwner : read(*args[1]);
         if (objectVarValue.GetType() == VarValue::kType_Object) {
           object = static_cast<IGameObject*>(objectVarValue);
         } else {
@@ -443,9 +500,23 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
-          Object::PropInfo* runProperty =
-            GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
-          if (runProperty != nullptr) {
+          // THORNSWOOD (Thornswood #10228). A property the script inherits is
+          // in the script it extends, whose handler and variable it has.
+          const auto declaring = FindDeclaring(inst, propertyName);
+          std::optional<VarValue> native;
+          if (declaring != inst) {
+            native = parentVM->GetNativeProperty(object, propertyName,
+                                                 ctx->stackData);
+            if (!native && declaring) {
+              inst = declaring;
+            }
+          }
+          Object::PropInfo* runProperty = native
+            ? nullptr
+            : GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Read);
+          if (native) {
+            *args[2] = *native;
+          } else if (runProperty != nullptr) {
             // TODO: use of argsForCall looks incorrect. why use argsForCall
             // here? shoud be {} (empty args)
             *args[2] = inst->StartFunction(runProperty->readHandler,
@@ -460,13 +531,8 @@ void ActivePexInstance::ExecuteOpCode(
                                                     propertyName.data());
                            });
             if (it == instProps.end()) {
-              if (const auto native = parentVM->GetNativeProperty(
-                    object, propertyName, ctx->stackData)) {
-                *args[2] = *native;
-              } else {
-                spdlog::trace("propget do nothing: prop {} not found",
-                              propertyName);
-              }
+              spdlog::trace("propget do nothing: prop {} not found",
+                            propertyName);
             } else {
 
               VarValue* var;
@@ -489,7 +555,7 @@ void ActivePexInstance::ExecuteOpCode(
               }
 
               if (var) {
-                *args[2] = *var;
+                *args[2] = read(*var);
               } else {
                 spdlog::trace("propget do nothing: variable {} not found",
                               it->autoVarName);
@@ -521,7 +587,7 @@ void ActivePexInstance::ExecuteOpCode(
       } else {
 
         // TODO: use of argsForCall looks incorrect
-        argsForCall.push_back(*args[2]);
+        argsForCall.push_back(read(*args[2]));
 
         std::string propertyName;
 
@@ -536,7 +602,7 @@ void ActivePexInstance::ExecuteOpCode(
 
         IGameObject* object = nullptr;
         VarValue objectVarValue =
-          IsSelfStr(*args[1]) ? activeInstanceOwner : *args[1];
+          IsSelfStr(*args[1]) ? activeInstanceOwner : read(*args[1]);
         if (objectVarValue.GetType() == VarValue::kType_Object) {
           object = static_cast<IGameObject*>(objectVarValue);
         } else {
@@ -558,6 +624,9 @@ void ActivePexInstance::ExecuteOpCode(
 
         if (object && object->ListActivePexInstances().size() > 0) {
           auto inst = object->ListActivePexInstances().back();
+          if (const auto declaring = FindDeclaring(inst, propertyName)) {
+            inst = declaring;
+          }
           Object::PropInfo* runProperty =
             GetProperty(*inst, propertyName, Object::PropInfo::kFlags_Write);
           if (runProperty != nullptr) {
@@ -597,7 +666,7 @@ void ActivePexInstance::ExecuteOpCode(
               }
 
               if (var) {
-                *var = *args[2];
+                *var = read(*args[2]);
               } else {
                 spdlog::trace("propset do nothing: variable {} not found",
                               it->autoVarName);
@@ -641,7 +710,7 @@ void ActivePexInstance::ExecuteOpCode(
         if ((indexType == VarValue::kType_Integer ||
              indexType == VarValue::kType_Float) &&
             index >= 0 && index < (*args[1]).pArray->size()) {
-          *args[0] = (*args[1]).pArray->operator[](index);
+          *args[0] = read((*args[1]).pArray->operator[](index));
         } else {
           *args[0] = VarValue::None();
           spdlog::error("OpcodesImplementation::Opcodes::op_Array_GetElement "
@@ -658,7 +727,7 @@ void ActivePexInstance::ExecuteOpCode(
         if ((indexType == VarValue::kType_Integer ||
              indexType == VarValue::kType_Float) &&
             index >= 0 && index < (*args[0]).pArray->size()) {
-          (*args[0]).pArray->operator[](index) = *args[2];
+          (*args[0]).pArray->operator[](index) = read(*args[2]);
         } else {
           spdlog::error("OpcodesImplementation::Opcodes::op_Array_SetElement "
                         "- Invalid array index");
@@ -669,12 +738,18 @@ void ActivePexInstance::ExecuteOpCode(
       }
       break;
     case OpcodesImplementation::Opcodes::op_Array_FindElement:
-      OpcodesImplementation::ArrayFindElement(*args[0], *args[1], *args[2],
-                                              *args[3]);
+      {
+        auto needle = read(*args[2]);
+        OpcodesImplementation::ArrayFindElement(*args[0], *args[1], needle,
+                                                *args[3]);
+      }
       break;
     case OpcodesImplementation::Opcodes::op_Array_RfindElement:
-      OpcodesImplementation::ArrayRFindElement(*args[0], *args[1], *args[2],
-                                               *args[3]);
+      {
+        auto needle = read(*args[2]);
+        OpcodesImplementation::ArrayRFindElement(*args[0], *args[1], needle,
+                                                 *args[3]);
+      }
       break;
     default:
       assert(0);
@@ -1193,36 +1268,26 @@ VarValue& ActivePexInstance::GetVariableValueByName(std::vector<Local>* locals,
     return ResetNoneVarAndReturn();
   }
 
-  for (auto& _name : identifiersValueNameCache) {
-    if ((const char*)(*_name) == name) {
-      return *_name;
-    }
+  // THORNSWOOD (Thornswood #10228). Found by the name asked for, never by what
+  // the value holds: a script can write to the value it is given here, and a
+  // number or an object it wrote was read as the address of a name.
+  auto cached = identifiersValueNameCache.find(name);
+  if (cached != identifiersValueNameCache.end()) {
+    return cached->second;
   }
 
-  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName())) {
-    auto functionName = std::make_shared<VarValue>(name);
-
-    identifiersValueNameCache.push_back(functionName);
-    return *identifiersValueNameCache.back();
-  }
-
-  for (auto& _string : sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableValue);
-      return *identifiersValueNameCache.back();
-    }
-  }
-
-  for (auto& _string :
-       parentInstance->sourcePex.fn()->stringTable.GetStorage()) {
-    if (_string == name) {
-      auto stringTableParentValue = std::make_shared<VarValue>(name);
-
-      identifiersValueNameCache.push_back(stringTableParentValue);
-      return *identifiersValueNameCache.back();
-    }
+  auto namesIt = [&](const ActivePexInstance& instance) {
+    auto& strings = instance.sourcePex.fn()->stringTable.GetStorage();
+    return std::find(strings.begin(), strings.end(), name) != strings.end();
+  };
+  if (parentVM->IsNativeFunctionByNameExisted(GetSourcePexName()) ||
+      namesIt(*this) ||
+      // A script that extends none, or one that is missing, has no valid
+      // parent to ask.
+      (parentInstance && parentInstance->IsValid() &&
+       namesIt(*parentInstance))) {
+    return identifiersValueNameCache.emplace(name, VarValue(name))
+      .first->second;
   }
 
   spdlog::error("ActivePexInstance::GetVariableValueByName - Failed all "

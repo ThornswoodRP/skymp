@@ -17,9 +17,10 @@ export class WorldView extends ClientListener {
     controller.on("update", () => this.onUpdate());
     controller.once("update", () => this.onceUpdate());
     // Names are drawn over whatever is on screen. While one of these is, your
-    // character is not, and nothing updates at the main menu or in a load, so
-    // your own name goes as it opens.
-    const notTheWorld: string[] = [Menu.Main, Menu.Loading, Menu.Map];
+    // character is not. A load is not one of them: this is told of the Loading
+    // Menu only after the load, so the engine draws no text while the game
+    // loads or fades (skyrim-platform's LoadingScreen.h, Thornswood #10187).
+    const notTheWorld: string[] = [Menu.Main, Menu.Map];
     controller.on("menuOpen", (e) => {
       if (notTheWorld.includes(e.name)) {
         this.worldCoveredBy.add(e.name);

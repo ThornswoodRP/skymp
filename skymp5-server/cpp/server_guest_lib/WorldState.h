@@ -14,6 +14,7 @@ class MerchantTransferController;
 #include "MpObjectReference.h"
 #include "NiPoint3.h"
 #include "PartOneListener.h"
+#include "ScriptAddedForms.h"
 #include "condition_functions/ConditionFunctionMap.h"
 #include "libespm/Loader.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -570,6 +571,10 @@ public:
     /* Mannequin */
     0x0010760a
   };
+
+  // What game scripts added to leveled lists and form lists (AddForm),
+  // drawn from with the records' own entries (Thornswood #10115).
+  ScriptAddedForms scriptAddedForms;
 
   ConditionsEvaluatorSettings conditionsEvaluatorSettings;
   ConditionFunctionMap conditionFunctionMap;

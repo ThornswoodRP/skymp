@@ -296,6 +296,7 @@ void WorldState::Clear()
   grids.clear();
   pImpl->nobodyNear.clear();
   formIdxManager.reset();
+  scriptAddedForms.Clear();
 }
 
 const std::chrono::steady_clock::time_point& WorldState::GetStartPoint() const
@@ -1202,7 +1203,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     // May be not exact the same template chain as it would be in MpActor
     // but it's ok for this check
     std::vector<uint32_t> evaluateChainResult =
-      LeveledListUtils::EvaluateTemplateChain(br, base, kPcLevel);
+      LeveledListUtils::EvaluateTemplateChain(br, base, kPcLevel,
+                                              &scriptAddedForms);
     std::vector<FormDesc> templateChain(evaluateChainResult.size());
     std::transform(evaluateChainResult.begin(), evaluateChainResult.end(),
                    templateChain.begin(), [&](uint32_t formId) {

@@ -12,6 +12,7 @@
 #include "MpChangeForms.h"
 #include "PerkEntryPoints.h"
 #include "Quests.h"
+#include "ScriptVariablesHolder.h"
 #include "ScriptedCast.h"
 #include "SoulTrap.h"
 #include "SpellCastMessage.h"
@@ -94,6 +95,7 @@ constexpr uint8_t kOpAssign = 0x0d;
 constexpr uint8_t kOpCallMethod = 0x17;
 constexpr uint8_t kOpCallStatic = 0x19;
 constexpr uint8_t kOpPropGet = 0x1c;
+constexpr uint8_t kOpPropSet = 0x1d;
 
 PexInstruction CallMethod(const std::string& function, const std::string& self,
                           const std::string& result,
@@ -117,6 +119,15 @@ PexInstruction PropGet(const std::string& property, const std::string& object,
                        const std::string& result)
 {
   return { kOpPropGet, { Id(property), Id(object), Id(result) }, false, {} };
+}
+
+// object.property = value
+PexInstruction PropSet(const std::string& property, const std::string& object,
+                       PexValue value)
+{
+  return {
+    kOpPropSet, { Id(property), Id(object), std::move(value) }, false, {}
+  };
 }
 
 // variable = value
@@ -147,8 +158,9 @@ struct PexFunction
 };
 
 // Writes a compiled script (.pex, big-endian, as the game's compiler does)
-// with one object, no properties, the variables given (each starting at its
-// type's empty value) and the functions given, all in the empty state.
+// with one object, the variables given (each starting at its type's empty
+// value), the auto properties given and the functions given, in the empty
+// state or in the named states given, starting in its auto state.
 class PexBuilder
 {
 public:
@@ -164,9 +176,37 @@ public:
     return *this;
   }
 
+  // A function of the named state.
+  PexBuilder& StateFunction(std::string stateName, PexFunction function)
+  {
+    for (auto& [name, list] : states) {
+      if (name == stateName) {
+        list.push_back(std::move(function));
+        return *this;
+      }
+    }
+    states.push_back({ std::move(stateName), { std::move(function) } });
+    return *this;
+  }
+
+  // The state the script starts in.
+  PexBuilder& AutoState(std::string stateName)
+  {
+    autoState = std::move(stateName);
+    return *this;
+  }
+
   PexBuilder& Variable(std::string variableName, std::string typeName)
   {
     variables.push_back({ std::move(variableName), std::move(typeName) });
+    return *this;
+  }
+
+  // An auto property, with its variable "::Name_var".
+  PexBuilder& Property(std::string propertyName, std::string typeName)
+  {
+    Variable("::" + propertyName + "_var", typeName);
+    properties.push_back({ std::move(propertyName), std::move(typeName) });
     return *this;
   }
 
@@ -178,7 +218,7 @@ public:
     U16(body, Index(parent));
     U16(body, Index(""));  // docstring
     U32(body, 0);          // user flags
-    U16(body, Index(""));  // auto state
+    U16(body, Index(autoState)); // auto state
     U16(body, static_cast<uint16_t>(variables.size()));
     for (auto& [variableName, typeName] : variables) {
       U16(body, Index(variableName));
@@ -186,39 +226,54 @@ public:
       U32(body, 0);       // user flags
       body.push_back(0);  // no value: the type's empty value
     }
-    U16(body, 0);          // properties
-    U16(body, 1);          // states
-    U16(body, Index(""));  // the empty state
-    U16(body, static_cast<uint16_t>(functions.size()));
-    for (auto& function : functions) {
-      U16(body, Index(function.name));
-      U16(body, Index("None")); // return type
-      U16(body, Index(""));     // docstring
-      U32(body, 0);             // user flags
-      body.push_back(0);        // flags: not native, not global
-      U16(body, static_cast<uint16_t>(function.params.size()));
-      for (auto& [paramName, paramType] : function.params) {
-        U16(body, Index(paramName));
-        U16(body, Index(paramType));
-      }
-      auto locals = function.locals;
-      locals.push_back({ "::NoneVar", "None" });
-      U16(body, static_cast<uint16_t>(locals.size()));
-      for (auto& [localName, localType] : locals) {
-        U16(body, Index(localName));
-        U16(body, Index(localType));
-      }
-      U16(body, static_cast<uint16_t>(function.code.size()));
-      for (auto& instruction : function.code) {
-        body.push_back(instruction.op);
-        for (auto& arg : instruction.args) {
-          Value(body, arg);
+    U16(body, static_cast<uint16_t>(properties.size()));
+    for (auto& [propertyName, typeName] : properties) {
+      U16(body, Index(propertyName));
+      U16(body, Index(typeName));
+      U16(body, Index("")); // docstring
+      U32(body, 0);         // user flags
+      body.push_back(7);    // read, write, auto
+      U16(body, Index("::" + propertyName + "_var"));
+    }
+    std::vector<std::pair<std::string, std::vector<PexFunction>>> all = {
+      { "", functions }
+    };
+    all.insert(all.end(), states.begin(), states.end());
+    U16(body, static_cast<uint16_t>(all.size())); // states
+    for (auto& [stateName, stateFunctions] : all) {
+      U16(body, Index(stateName));
+      U16(body, static_cast<uint16_t>(stateFunctions.size()));
+      for (auto& function : stateFunctions) {
+        U16(body, Index(function.name));
+        U16(body, Index("None")); // return type
+        U16(body, Index(""));     // docstring
+        U32(body, 0);             // user flags
+        body.push_back(0);        // flags: not native, not global
+        U16(body, static_cast<uint16_t>(function.params.size()));
+        for (auto& [paramName, paramType] : function.params) {
+          U16(body, Index(paramName));
+          U16(body, Index(paramType));
         }
-        if (instruction.hasVarargs) {
-          Value(body, PexValue{
-                        3, "", static_cast<int32_t>(instruction.varargs.size()) });
-          for (auto& arg : instruction.varargs) {
+        auto locals = function.locals;
+        locals.push_back({ "::NoneVar", "None" });
+        U16(body, static_cast<uint16_t>(locals.size()));
+        for (auto& [localName, localType] : locals) {
+          U16(body, Index(localName));
+          U16(body, Index(localType));
+        }
+        U16(body, static_cast<uint16_t>(function.code.size()));
+        for (auto& instruction : function.code) {
+          body.push_back(instruction.op);
+          for (auto& arg : instruction.args) {
             Value(body, arg);
+          }
+          if (instruction.hasVarargs) {
+            Value(body,
+                  PexValue{
+                    3, "", static_cast<int32_t>(instruction.varargs.size()) });
+            for (auto& arg : instruction.varargs) {
+              Value(body, arg);
+            }
           }
         }
       }
@@ -299,7 +354,10 @@ private:
 
   std::string name, parent;
   std::vector<PexFunction> functions;
+  std::vector<std::pair<std::string, std::vector<PexFunction>>> states;
+  std::string autoState;
   std::vector<std::pair<std::string, std::string>> variables;
+  std::vector<std::pair<std::string, std::string>> properties;
   std::vector<std::string> strings;
 };
 
@@ -389,6 +447,37 @@ uint32_t FormIdOf(const VarValue& value)
   return form ? form->GetFormId() : 0;
 }
 
+}
+
+// THORNSWOOD (Thornswood #8190). Once the lookup has walked through
+// the last parent, keep the receiver that the script actually called.
+TEST_CASE("A missing method names its original receiver", "[Papyrus]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Actor", PexBuilder("Actor", "ObjectReference").Build());
+  scripts->Put("ObjectReference", PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  Server server(scripts);
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  auto& visitor = server.AddPerson(spawner, 0xff000000);
+  auto& vm = server.World().GetPapyrusVm();
+  auto actor = visitor.ToGameObject();
+  std::vector<VarValue> args;
+
+  struct RestoreLogger
+  {
+    std::shared_ptr<spdlog::logger> old = spdlog::default_logger();
+    ~RestoreLogger() { spdlog::set_default_logger(old); }
+  } guard;
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "missing-call", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  spdlog::set_default_logger(logger);
+  CHECK(vm.CallMethod(actor.get(), "MissingCall", args) == VarValue::None());
+  CHECK(out.str().find("Method not found - 'Actor.MissingCall'") !=
+        std::string::npos);
 }
 
 TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
@@ -577,6 +666,42 @@ TEST_CASE("Scripts hear their cell attached as the first person comes and "
   CHECK(tags() == Tags{ "attach" });
 }
 
+// Thornswood #10118. Like the chaurus cocoon leaving its Ready state,
+// activate the same reference while its OnActivate is still running. Bound
+// the callback so the regression reports the second entry without looping.
+TEST_CASE("A script that activates its own trap hears each press once",
+          "[Trap][Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "DartTrap",
+    PexBuilder("DartTrap", "ObjectReference")
+      .Function({ "OnActivate",
+                  { { "source", "ObjectReference" } },
+                  {},
+                  { CallStatic("ThornswoodTestProbe", "PressAgain", "::NoneVar",
+                               { Id("source") }) } })
+      .Build());
+  Server server(scripts);
+  auto& trap = server.World().GetFormAt<MpObjectReference>(0x39fdd);
+  auto& lever = server.World().GetFormAt<MpObjectReference>(0xaa8c3);
+  int presses = 0;
+  server.World().GetPapyrusVm().RegisterFunction(
+    "ThornswoodTestProbe", "PressAgain", FunctionType::GlobalFunction,
+    [&](VarValue, std::vector<VarValue> args) {
+      if (++presses == 1) {
+        CHECK(FormIdOf(args.at(0)) == lever.GetFormId());
+        trap.Activate(trap);
+      }
+      return VarValue::None();
+    });
+  trap.Activate(lever);
+  REQUIRE(presses == 1);
+  trap.Activate(lever);
+  REQUIRE(presses == 2);
+}
+
 // Thornswood #8493. Bleak Falls Barrow's pillar lever aa8c3 activates four
 // dart traps when it is pulled with the pillars wrong. What DartTrap asks of
 // the engine: its level, and its weapon to go off at one of its ports.
@@ -634,6 +759,122 @@ TEST_CASE("A dart trap finds its level and shoots in the game of who is near",
   CHECK(shots[0]["arguments"][1]["formId"] == kDartAmmo);
   CHECK(shots[0]["arguments"][1]["type"] == "Ammo");
 
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+// THORNSWOOD (Thornswood #8190). A script stops one playback, even after
+// the source has left view. Never mistake a new listener for the old one.
+TEST_CASE("A script stops the exact sound it played", "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& p = *server.partOne;
+  auto& world = server.World();
+  auto& vm = world.GetPapyrusVm();
+  auto& source = world.GetFormAt<MpObjectReference>(0x77d2f);
+  std::vector<VarValue> forms{ VarValue(0xf59) };
+  auto sound = vm.CallStatic("Game", "GetFormEx", forms);
+  auto record = static_cast<IGameObject*>(sound);
+  REQUIRE(record);
+  std::vector<VarValue> args{ VarValue(source.ToGameObject()) };
+  auto play = [&]() {
+    return static_cast<int>(vm.CallMethod(record, "Play", args));
+  };
+  auto stop = [&](int key) {
+    std::vector<VarValue> ids{ VarValue(key) };
+    vm.CallStatic("Sound", "StopInstance", ids);
+  };
+  CHECK(play() == -1);
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, source.GetPos(), 0.f,
+                source.GetCellOrWorld().ToFormId(world.espmFiles), 42);
+  auto& visitor = world.GetFormAt<MpActor>(0xff000000);
+  p.SetUserActor(0, visitor.GetFormId());
+  MpObjectReference::Subscribe(&source, &visitor);
+  p.Messages().clear();
+  auto first = play();
+  auto second = play();
+  REQUIRE(first > 0);
+  CHECK(second != first);
+  MpObjectReference::Unsubscribe(&source, &visitor);
+  DoConnect(p, 1);
+  p.CreateActor(0xff000001, source.GetPos(), 0.f,
+                source.GetCellOrWorld().ToFormId(world.espmFiles), 43);
+  p.SetUserActor(1, 0xff000001);
+  auto& newcomer = world.GetFormAt<MpActor>(0xff000001);
+  MpObjectReference::Subscribe(&source, &newcomer);
+  stop(first);
+  stop(first);
+  stop(-1);
+  p.Tick();
+  std::vector<nlohmann::json> calls;
+  for (const auto& message : p.Messages()) {
+    if (message.j["t"] == MsgType::SpSnippet && message.j["class"] == "Sound") {
+      CHECK(message.userId == 0);
+      calls.push_back(message.j);
+    }
+  }
+  REQUIRE(calls.size() == 3);
+  CHECK(calls[0]["function"] == "play");
+  CHECK(calls[0]["arguments"][1] == first);
+  CHECK(calls[1]["arguments"][1] == second);
+  CHECK(calls[2]["function"] == "stopInstance");
+  CHECK(calls[2]["selfId"] == 0);
+  CHECK(calls[2]["arguments"][0] == first);
+  p.DestroyActor(0xff000001);
+  DoDisconnect(p, 1);
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+// THORNSWOOD (Thornswood #8190). No one else should get a shake meant
+// for the person loading the object. The script need not wait for a reply.
+TEST_CASE("The player loading a reference receives its camera shake",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put(
+    "CritterSpawn",
+    PexBuilder("CritterSpawn", "ObjectReference")
+      .Function({ "OnLoad",
+                  {},
+                  {},
+                  { CallStatic("Game", "ShakeCamera", "::NoneVar",
+                               { Id("self"), Float(0.5f), Float(2.f) }),
+                    Report("finished", Int(1)) } })
+      .Build());
+  Server server(scripts);
+  auto& p = *server.partOne;
+  auto& spawner = server.World().GetFormAt<MpObjectReference>(0x77d2f);
+  std::vector<VarValue> args{ VarValue::None(), VarValue(0.5f), VarValue(2.f) };
+  CHECK(server.World().GetPapyrusVm().CallStatic("Game", "ShakeCamera", args) ==
+        VarValue::None());
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, spawner.GetPos(), 0.f,
+                spawner.GetCellOrWorld().ToFormId(server.World().espmFiles), 42);
+  auto& visitor = server.World().GetFormAt<MpActor>(0xff000000);
+  p.SetUserActor(0, visitor.GetFormId());
+  p.Messages().clear();
+  MpObjectReference::Subscribe(&spawner, &visitor);
+  p.Tick();
+  CHECK(server.Reported("finished").size() == 1);
+  int sent = 0;
+  for (const auto& message : p.Messages()) {
+    if (message.j["t"] == MsgType::SpSnippet &&
+        message.j["function"] == "ShakeCamera") {
+      ++sent;
+      CHECK(message.userId == 0);
+      CHECK(message.j["class"] == "Game");
+      CHECK(message.j["snippetIdx"] == 0xffffffffu);
+      REQUIRE(message.j["arguments"].size() == 3);
+      CHECK(message.j["arguments"][0]["formId"] == spawner.GetFormId());
+      CHECK(message.j["arguments"][1] == 0.5);
+      CHECK(message.j["arguments"][2] == 2);
+    }
+  }
+  CHECK(sent == 1);
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
 }
@@ -1197,6 +1438,358 @@ TEST_CASE("A script's variables and its single update survive a restart, "
   }
 }
 
+// Thornswood #10228. The dev server crashed as somebody began in Windhelm:
+// Fish.esm's critter spawner sets fMaxPlayerDistance, which CritterSpawn, the
+// script it extends, declares, and reads it back when it loads.
+namespace server_scripts_test {
+
+struct ScriptedObject : IGameObject
+{
+  const char* GetParentNativeScript() override { return "ObjectReference"; }
+
+  const std::vector<std::shared_ptr<ActivePexInstance>>&
+  ListActivePexInstances() const override
+  {
+    return scripts;
+  }
+
+  void AddScript(std::shared_ptr<ActivePexInstance> script) noexcept override
+  {
+    scripts.push_back(script);
+  }
+
+  std::vector<std::shared_ptr<ActivePexInstance>> scripts;
+};
+
+}
+
+// THORNSWOOD (Thornswood #10229). The same fish spawner can run for
+// two people. Its Player property must follow each call, including when
+// the compiler reads its backing variable directly.
+TEST_CASE("A script's player property follows the running event",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put(
+    "ThornswoodPlayerProbe",
+    PexBuilder("ThornswoodPlayerProbe", "ObjectReference")
+      .Property("Visitor", "Actor")
+      .Function({ "OnLoad",
+                  {},
+                  { { "who", "Actor" }, { "same", "Bool" } },
+                  { Report("direct", Id("::Visitor_var")),
+                    CallStatic("Game", "GetPlayer", "who"),
+                    { 0x0f, { Id("same"), Id("::Visitor_var"), Id("who") } },
+                    Report("matches", Id("same")),
+                    PropGet("Visitor", "self", "who"),
+                    Report("property", Id("who")) } })
+      .Function({ "OnReset", {}, {}, { Assign("::Visitor_var", PexValue{}) } })
+      .Function({ "OnTriggerEnter",
+                  { { "incoming", "ObjectReference" } },
+                  {},
+                  { Report("trigger", Id("::Visitor_var")) } })
+      .Build());
+
+  scripts->Put("ThornswoodPlayerReader",
+               PexBuilder("ThornswoodPlayerReader", "ObjectReference")
+                 .Function({ "OnLoad",
+                             { { "other", "ObjectReference" } },
+                             { { "value", "Actor" } },
+                             { PropGet("Visitor", "other", "value"),
+                               Report("other", Id("value")) } })
+                 .Build());
+  Server server(scripts);
+  auto& world = server.World();
+  const auto& browser = world.GetEspm().GetBrowser();
+  auto& spawn = world.GetFormAt<MpObjectReference>(0x77d2f);
+  auto& first = server.AddPerson(spawn, 0xff000000);
+  auto& second = server.AddPerson(spawn, 0xff000001);
+  espm::Script record;
+  record.scriptName = "ThornswoodPlayerProbe";
+  record.properties.insert(espm::Property::Object("Visitor", 0x14));
+  std::shared_ptr<ScriptedObject> object;
+  std::shared_ptr<ScriptVariablesHolder> holder;
+  auto attach = [&](const SavedScript* saved) {
+    holder = std::make_shared<ScriptVariablesHolder>(
+      record, browser.LookupById(0x77d2f), &browser, &world.GetEspmCache(),
+      &world);
+    if (saved) {
+      holder->SetSaved(*saved);
+    }
+    object = std::make_shared<ScriptedObject>();
+    world.GetPapyrusVm().AddObject(object,
+                                  { { "ThornswoodPlayerProbe", holder } });
+  };
+  attach(nullptr);
+  // Read the same auto property from another script's event.
+  auto reader = std::make_shared<ScriptedObject>();
+  auto vars = std::make_shared<ScriptVariablesHolder>(
+    "ThornswoodPlayerReader", espm::LookupResult(), espm::LookupResult(),
+    nullptr, nullptr, &world);
+  world.GetPapyrusVm().AddObject(reader,
+                                 { { "ThornswoodPlayerReader", vars } });
+  auto check = [&](MpActor* visitor, uint32_t expected) {
+    server.hits->clear();
+    world.SendScriptObjectEvent(object, "OnLoad", {}, &spawn, visitor);
+    CHECK(FormIdOf(server.Reported("direct").at(0)) == expected);
+    CHECK(FormIdOf(server.Reported("property").at(0)) == expected);
+    const bool same = static_cast<bool>(server.Reported("matches").at(0));
+    CHECK(same == (visitor == nullptr || expected != 0));
+    world.SendScriptObjectEvent(reader, "OnLoad", { VarValue(object) }, &spawn,
+                                visitor);
+    CHECK(FormIdOf(server.Reported("other").at(0)) == expected);
+  };
+  check(&first, first.GetFormId());
+  check(&second, second.GetFormId());
+  check(nullptr, 0);
+  check(&first, first.GetFormId());
+  // A trap still hears about an NPC without calling that NPC the player.
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData{ spawn.GetPos(), NiPoint3(),
+                                  spawn.GetCellOrWorld() },
+                  FormCallbacks::DoNothing()),
+                0xff000002);
+  auto& npc = world.GetFormAt<MpActor>(0xff000002);
+  server.hits->clear();
+  world.SendScriptObjectEvent(object, "OnTriggerEnter", { VarValue(npc.ToGameObject()) },
+                              &spawn, nullptr);
+  CHECK(FormIdOf(server.Reported("trigger").at(0)) == 0);
+  auto saved = holder->GetSaved();
+  REQUIRE(saved);
+  auto variable = [](const SavedScript& saved) {
+    for (const auto& pair : saved.variables) {
+      if (pair.first == "::Visitor_var") {
+        return pair.second;
+      }
+    }
+    return std::string("missing");
+  };
+  CHECK(variable(*saved) == R"({"player":true})");
+  attach(&*saved);
+  check(&second, second.GetFormId());
+  SavedScript old;
+  old.name = record.scriptName;
+  old.variables = { { "::Visitor_var", "null" } };
+  attach(&old);
+  check(&first, first.GetFormId());
+  world.SendScriptObjectEvent(object, "OnReset", {}, &spawn, &first);
+  check(&second, 0);
+  saved = holder->GetSaved();
+  REQUIRE(saved);
+  CHECK(variable(*saved) == R"({"player":false})");
+  attach(&*saved);
+  check(&first, 0);
+}
+
+// Thornswood #10118. The hunter has an ambush script and a separate
+// effects script. Each owns a copy of the compiler's GoToState. The
+// effects script must change its own state before calling its event again.
+TEST_CASE("Two scripts on an actor change their own states",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("ObjectReference", PexBuilder("ObjectReference", "").Build());
+  for (const std::string name : { "Ambush", "Effects" }) {
+    scripts->Put(
+      name,
+      PexBuilder(name, "ObjectReference")
+        .Function({ "GotoState",
+                    { { "newState", "String" } },
+                    {},
+                    { Assign("::State", Id("newState")) } })
+        .Function({ "OnLoad",
+                    {},
+                    {},
+                    { CallMethod("GotoState", "self", "::NoneVar",
+                                 { Str(name) }) } })
+        .Build());
+  }
+  Server server(scripts);
+  auto& vm = server.World().GetPapyrusVm();
+  auto object = std::make_shared<ScriptedObject>();
+  auto vars = [&](const char* name) {
+    return std::make_shared<ScriptVariablesHolder>(
+      name, espm::LookupResult(), espm::LookupResult(), nullptr, nullptr,
+      &server.World());
+  };
+  vm.AddObject(object,
+               { { "Ambush", vars("Ambush") }, { "Effects", vars("Effects") } });
+  vm.SendEvent(object, "OnLoad", {});
+  REQUIRE(object->scripts.size() == 2);
+  CHECK(object->scripts[0]->GetActiveStateName() == "Ambush");
+  CHECK(object->scripts[1]->GetActiveStateName() == "Effects");
+}
+
+TEST_CASE("A script reads and writes the variables of the script it extends, "
+          "and keeps its own of the same name apart, over a restart too",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("ThornswoodSpawner",
+               PexBuilder("ThornswoodSpawner", "ObjectReference")
+                 .Variable("::Range_var", "Float")
+                 .Property("Limit", "Int")
+                 .Variable("::Count_var", "Int")
+                 .Variable("working", "Int")
+                 .Function({ "Work",
+                             {},
+                             {},
+                             { IAdd("working", Id("working"), Int(10)),
+                               Report("base working", Id("working")) } })
+                 .Build());
+  scripts->Put(
+    "ThornswoodFishSpawner",
+    PexBuilder("ThornswoodFishSpawner", "ThornswoodSpawner")
+      .Variable("working", "Int")
+      .Function({ "OnInit", {}, {}, { Assign("::Range_var", Float(2000.f)) } })
+      .Function({ "OnLoad",
+                  {},
+                  { { "limit", "Int" } },
+                  { Report("range", Id("::Range_var")),
+                    Report("limit", Id("::Limit_var")),
+                    PropGet("limit", "self", "limit"),
+                    Report("read limit", Id("limit")),
+                    PropSet("Limit", "self", Int(4)),
+                    Report("set limit", Id("::Limit_var")),
+                    IAdd("::Count_var", Id("::Count_var"), Int(1)),
+                    Report("count", Id("::Count_var")),
+                    IAdd("working", Id("working"), Int(1)),
+                    Report("own working", Id("working")),
+                    CallMethod("Work", "self", "::NoneVar") } })
+      .Build());
+
+  Server server(scripts);
+  auto& worldState = server.World();
+  auto& vm = worldState.GetPapyrusVm();
+  auto& hits = *server.hits;
+  auto counts = [&](const std::string& tag) {
+    std::vector<int32_t> res;
+    for (auto& hit : hits) {
+      if (hit.tag == tag) {
+        REQUIRE(hit.value.GetType() == VarValue::kType_Integer);
+        res.push_back(static_cast<int32_t>(hit.value));
+      }
+    }
+    return res;
+  };
+  auto requireRange = [&] {
+    auto it = std::find_if(hits.begin(), hits.end(),
+                           [](auto& hit) { return hit.tag == "range"; });
+    REQUIRE(it != hits.end());
+    REQUIRE(it->value.GetType() == VarValue::kType_Float);
+    REQUIRE(static_cast<double>(it->value) == 2000.0);
+  };
+
+  // The record lists the inherited property under the object's own script.
+  espm::Script record;
+  record.scriptName = "ThornswoodFishSpawner";
+  record.properties.insert(espm::Property::Int("Limit", 3));
+  auto attach = [&](const std::shared_ptr<ScriptedObject>& object) {
+    auto holder = std::make_shared<ScriptVariablesHolder>(
+      record, espm::LookupResult(), nullptr, nullptr, &worldState);
+    return std::pair(holder, [&vm, object, holder] {
+      vm.AddObject(object, { { "ThornswoodFishSpawner", holder } });
+    });
+  };
+
+  auto object = std::make_shared<ScriptedObject>();
+  auto [holder, add] = attach(object);
+  add();
+  vm.SendEvent(object, "OnInit", {});
+  vm.SendEvent(object, "OnLoad", {});
+  vm.SendEvent(object, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("read limit") == std::vector<int32_t>{ 3, 4 });
+  REQUIRE(counts("set limit") == std::vector<int32_t>{ 4, 4 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 1, 2 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 10, 20 });
+
+  auto saved = holder->GetSaved();
+  REQUIRE(saved);
+  hits.clear();
+  auto restarted = std::make_shared<ScriptedObject>();
+  auto [restartedHolder, addRestarted] = attach(restarted);
+  restartedHolder->SetSaved(*saved);
+  addRestarted();
+  vm.SendEvent(restarted, "OnLoad", {});
+  requireRange();
+  REQUIRE(counts("limit") == std::vector<int32_t>{ 4 });
+  REQUIRE(counts("count") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("own working") == std::vector<int32_t>{ 3 });
+  REQUIRE(counts("base working") == std::vector<int32_t>{ 30 });
+}
+
+TEST_CASE("An event goes to the script's state, then its empty state, then "
+          "the script it extends (Thornswood #10231)",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  auto handler = [](const std::string& name, const std::string& tag) {
+    return PexFunction{ name, {}, {}, { Report(tag, Int(1)) } };
+  };
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("Form", PexBuilder("Form", "").Build());
+  scripts->Put("ObjectReference",
+               PexBuilder("ObjectReference", "Form").Build());
+  scripts->Put("ThornswoodTriggerBase",
+               PexBuilder("ThornswoodTriggerBase", "ObjectReference")
+                 .Function(handler("OnTriggerEnter", "base enter"))
+                 .Function(handler("OnLoad", "base load"))
+                 .Build());
+  scripts->Put(
+    "ThornswoodTrap",
+    PexBuilder("ThornswoodTrap", "ThornswoodTriggerBase")
+      .AutoState("Armed")
+      .Function(handler("OnActivate", "idle activate"))
+      .Function(handler("OnUpdate", "own update"))
+      .StateFunction("Armed", handler("OnActivate", "armed activate"))
+      .StateFunction("Armed", handler("OnLoad", "armed load"))
+      .Build());
+
+  Server server(scripts);
+  auto& worldState = server.World();
+  auto& vm = worldState.GetPapyrusVm();
+  auto& hits = *server.hits;
+  espm::Script record;
+  record.scriptName = "ThornswoodTrap";
+  auto holder = std::make_shared<ScriptVariablesHolder>(
+    record, espm::LookupResult(), nullptr, nullptr, &worldState);
+  auto object = std::make_shared<ScriptedObject>();
+  vm.AddObject(object, { { "ThornswoodTrap", holder } });
+
+  auto heard = [&](const char* eventName) {
+    hits.clear();
+    vm.SendEvent(object, eventName, {});
+    std::vector<std::string> res;
+    for (auto& hit : hits) {
+      res.push_back(hit.tag);
+    }
+    return res;
+  };
+
+  // The state it is in comes first, and only one part hears the event.
+  REQUIRE(heard("OnActivate") == std::vector<std::string>{ "armed activate" });
+  // The state has none: the script's empty state hears it.
+  REQUIRE(heard("OnUpdate") == std::vector<std::string>{ "own update" });
+  // The script has none: the script it extends hears it.
+  REQUIRE(heard("OnTriggerEnter") == std::vector<std::string>{ "base enter" });
+  // The script's own part hides the one of the script it extends.
+  REQUIRE(heard("OnLoad") == std::vector<std::string>{ "armed load" });
+  // Nobody handles it: nothing runs.
+  REQUIRE(heard("OnHit").empty());
+}
+
 TEST_CASE("A script object's saved state is written and read back whole",
           "[save]")
 {
@@ -1757,6 +2350,73 @@ TEST_CASE("A quest stage runs the fragment of every log entry whose "
             Names{ "Fragment_6", "Fragment_19", "Fragment_8", "Fragment_23",
                    "Fragment_22" });
   }
+}
+
+// THORNSWOOD (Thornswood #8190). A script can ask about the forms of
+// another plugin before anybody connects, including a light one.
+TEST_CASE("Game.GetFormFromFile uses the named plugin's own slot",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  auto& vm = world.GetPapyrusVm();
+  auto find = [&](int32_t id, const char* file) {
+    std::vector<VarValue> arguments{ VarValue(id), VarValue(file) };
+    return vm.CallStatic("Game", "GetFormFromFile", arguments);
+  };
+  std::vector<VarValue> args{ VarValue(0x216a9) };
+  auto global = vm.CallStatic("Game", "GetFormEx", args);
+  REQUIRE(global != VarValue::None());
+  CHECK(find(0x216a9, "SKYRIM.ESM") == global);
+  CHECK(find(0x216a9, "absent.esp") == VarValue::None());
+  CHECK(find(0x216a9, "Skyrim.esm.bak") == VarValue::None());
+  CHECK(find(0x216a9, "") == VarValue::None());
+  CHECK(find(0, "Skyrim.esm") == VarValue::None());
+  CHECK(find(0xffffff, "Skyrim.esm") == VarValue::None());
+  // The local part of this door in Dragonborn.esm is 0x20d66.
+  auto& door = world.GetFormAt<MpObjectReference>(0x4020d66);
+  CHECK(FormIdOf(find(0x20d66, "Dragonborn.esm")) == door.GetFormId());
+  CHECK(FormIdOf(find(0x01020d66, "Dragonborn.esm")) == door.GetFormId());
+  std::vector<VarValue> unexpected{ VarValue(0x216a9), VarValue(42) };
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", unexpected) ==
+        VarValue::None());
+  std::vector<VarValue> badId{ VarValue("not a number"), VarValue("Skyrim.esm") };
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", badId) == VarValue::None());
+  std::vector<VarValue> empty;
+  CHECK(vm.CallStatic("Game", "GetFormFromFile", empty) == VarValue::None());
+}
+
+// THORNSWOOD (Thornswood #8190). The cell's placed actor carries its
+// own base and the same sneak state that movement sends to other people.
+TEST_CASE("An actor tells a script its base and whether it is sneaking",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  world.npcEnabled = true;
+  world.npcAllowEssential = true;
+  world.npcAllowCrimeFaction = true;
+  world.npcSettings["Skyrim.esm"].spawnInInterior = true;
+  auto& enemy = world.GetFormAt<MpActor>(0xb2821);
+  auto& vm = world.GetPapyrusVm();
+  std::vector<VarValue> args;
+  auto actor = enemy.ToGameObject();
+  auto base = vm.CallMethod(actor.get(), "GetActorBase", args);
+  auto record = GetRecordPtr(base);
+  REQUIRE(record.rec);
+  CHECK(record.ToGlobalId(record.rec->GetId()) == enemy.GetBaseId());
+  auto sneaking = [&]() {
+    auto result = vm.CallMethod(actor.get(), "IsSneaking", args);
+    REQUIRE(result.GetType() == VarValue::kType_Bool);
+    return static_cast<bool>(result);
+  };
+  CHECK_FALSE(sneaking());
+  enemy.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking, true);
+  CHECK(sneaking());
+  enemy.SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSneaking, false);
+  CHECK_FALSE(sneaking());
 }
 
 TEST_CASE("A quest stage's log entry can ask a global variable, which "
@@ -3110,4 +3770,45 @@ TEST_CASE("A spell a script casts from a body hurts those around it and not "
   REQUIRE(fight.caster->GetActorValues().healthPercentage == 1.f);
   REQUIRE(body.IsDead());
   DoDisconnect(*fight.partOne, 0);
+}
+
+// THORNSWOOD (Thornswood #8190). An actor's equipped hand must agree
+// with the condition system even if its equipment changes mid-script.
+TEST_CASE("A script reads each hand of a dual wielding actor",
+          "[Papyrus][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  world.npcEnabled = true;
+  world.npcAllowEssential = true;
+  world.npcAllowCrimeFaction = true;
+  world.npcSettings["Skyrim.esm"].spawnInInterior = true;
+  auto& enemy = world.GetFormAt<MpActor>(0xb2821);
+  auto& vm = world.GetPapyrusVm();
+  auto actor = enemy.ToGameObject();
+  auto itemType = [&](int32_t hand) {
+    std::vector<VarValue> args{ VarValue(hand) };
+    auto result = vm.CallMethod(actor.get(), "GetEquippedItemType", args);
+    REQUIRE(result.GetType() == VarValue::kType_Integer);
+    return static_cast<int32_t>(result);
+  };
+  Inventory::ExtraData right;
+  right.worn_ = true;
+  Inventory::ExtraData left;
+  left.wornLeft = true;
+  Equipment equipment;
+  equipment.inv.entries.emplace_back(0x12eb7, 1, right); // sword
+  equipment.inv.entries.emplace_back(0x1397e, 1, left); // dagger
+  enemy.SetEquipment(equipment);
+  CHECK(itemType(0) == 2);
+  CHECK(itemType(1) == 1);
+  CHECK(itemType(-1) == 0);
+  CHECK(itemType(2) == 0);
+
+  Equipment spell;
+  spell.rightSpell = 0x12fcc;
+  enemy.SetEquipment(spell);
+  CHECK(itemType(0) == 0);
+  CHECK(itemType(1) == 9);
 }

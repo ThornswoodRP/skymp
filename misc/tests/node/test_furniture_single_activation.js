@@ -49,7 +49,7 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
   Ex = load('skymp5-client/src/extensions/objectReferenceEx.ts', stub).ObjectReferenceEx;
   const Act = load('skymp5-client/src/services/services/activationService.ts', stub).ActivationService;
   const Remote = load('skymp5-client/src/services/services/remoteServer.ts', stub).RemoteServer;
-  const controller = { on(name, fn) { handlers[name] = fn; }, lookupListener: () => ({}), emitter: {
+  const controller = { on(name, fn) { handlers[name] = fn; }, lookupListener: () => ({ currentMountForView: () => 0 }), emitter: {
     on() {}, emit(name, data) { if (name === 'sendMessage') sent.push(data.message); }
   } };
   new Act(sp, controller);

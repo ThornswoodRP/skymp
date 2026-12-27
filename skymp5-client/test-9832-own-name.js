@@ -31,6 +31,7 @@ const ME = 0xff000101;
 
 function rig() {
   delete globalThis.__thornswoodOwnName;
+  delete globalThis.__thornswoodOwnNameText;
   const w = {
     texts: new Map(), camera: THIRD, sneaking: false, loaded: true, hood: false,
     menus: new Set(), head: [0.5, 0.75, 1], heads: [], idTextNickname: {},
@@ -102,6 +103,25 @@ test('in third person your own name is over your own head, once', () => {
   assert.deepEqual(w.heads[0], [10, 20, 132], 'as far over the head as other names');
 });
 
+// thornswood-front.js draws your character's number under the text this names,
+// so with no id there is no number (Thornswood #10240).
+test('the front is told which text your name is, for as long as it is drawn', () => {
+  const w = rig();
+  const told = () => globalThis.__thornswoodOwnNameText;
+  assert.equal(told(), undefined);
+  w.frame();
+  const [first] = w.texts.keys();
+  assert.equal(told(), first);
+  w.frame(); assert.equal(told(), first);
+  w.sneaking = true; w.frame(); assert.equal(told(), undefined);
+  w.sneaking = false; w.frame();
+  const [second] = w.texts.keys();
+  assert.notEqual(second, first);
+  assert.equal(told(), second);
+  w.open('Main Menu'); assert.equal(told(), undefined);
+  assert.deepEqual(w.idTextNickname, {}, 'and it is not among other people\'s names');
+});
+
 test('it moves with your head and is the same text', () => {
   const w = rig(); w.frame();
   const [id] = w.texts.keys();
@@ -137,16 +157,16 @@ for (const [why, hide, show] of [
   });
 }
 
-for (const menu of ['Main Menu', 'Loading Menu']) {
-  test('it goes as the ' + menu + ' opens, with no frame after it', () => {
-    const w = rig(); w.frame();
-    w.open(menu);
-    assert.equal(w.texts.size, 0);
-    assert.equal(w.frame().length, 0);
-    w.close(menu);
-    assert.equal(w.frame().length, 1);
-  });
-}
+// The Loading Menu is not here: a plugin hears of it only after the load, so
+// the engine draws no text in one (misc/tests/node/test_loading_screen_native).
+test('it goes as the Main Menu opens, with no frame after it', () => {
+  const w = rig(); w.frame();
+  w.open('Main Menu');
+  assert.equal(w.texts.size, 0);
+  assert.equal(w.frame().length, 0);
+  w.close('Main Menu');
+  assert.equal(w.frame().length, 1);
+});
 
 test('a new name, and another character, are written over the old one', () => {
   const w = rig(); w.frame();

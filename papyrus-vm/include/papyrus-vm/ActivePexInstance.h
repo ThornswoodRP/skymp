@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -95,6 +96,12 @@ private:
   Object::PropInfo* GetProperty(const ActivePexInstance& scriptInstance,
                                 std::string nameProperty, uint8_t flag);
 
+  // The script, from this one on towards the ones it extends, that declares
+  // the property, or null.
+  static std::shared_ptr<ActivePexInstance> FindDeclaring(
+    std::shared_ptr<ActivePexInstance> instance,
+    const std::string& propertyName);
+
   bool HasParent(ActivePexInstance* script, std::string castToTypeName);
   bool HasChild(ActivePexInstance* script, std::string castToTypeName);
 
@@ -133,7 +140,8 @@ private:
   std::shared_ptr<ActivePexInstance> parentInstance;
 
   std::shared_ptr<IVariablesHolder> variables;
-  std::vector<std::shared_ptr<VarValue>> identifiersValueNameCache;
+  // By name. References to its values stay good as it grows.
+  std::unordered_map<std::string, VarValue> identifiersValueNameCache;
 
   uint64_t promiseIdx = 0;
   std::map<uint64_t, std::shared_ptr<Viet::Promise<VarValue>>> promises;

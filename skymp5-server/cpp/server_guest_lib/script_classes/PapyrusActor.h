@@ -40,9 +40,15 @@ public:
 
   VarValue SetDontMove(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #8190)
+  VarValue GetActorBase(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue IsSneaking(VarValue self,
+                      const std::vector<VarValue>& arguments) const noexcept;
   VarValue IsDead(VarValue self,
                   const std::vector<VarValue>& arguments) const noexcept;
 
+  VarValue GetEquippedItemType(VarValue self,
+                               const std::vector<VarValue>& arguments);
   VarValue WornHasKeyword(VarValue self,
                           const std::vector<VarValue>& arguments);
 

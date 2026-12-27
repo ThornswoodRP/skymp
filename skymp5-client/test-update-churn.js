@@ -226,8 +226,9 @@ function magicRig() {
   const w = { once: [], sent: [], handlers: {}, now: 1000000, nativeSpell: 0 };
   const player = {
     getFormID: function () { return 0x14; },
-    getEquippedSpell: function (slot) { return slot === 0 ? { id: 0x12fd0 } : null; },
-    getEquippedItemType: function () { return 0; },
+    getEquippedSpell: function (slot) { return !w.weapon && slot === 0 ? { id: 0x12fd0 } : null; },
+    getEquippedItemType: function (slot) { return slot === 1 ? (w.weapon || 0) : 0; },
+    isWeaponDrawn: function () { return !w.sheathed; },
   };
   const sp = {
     Game: { getPlayer: function () { return player; } },
@@ -236,7 +237,7 @@ function magicRig() {
     },
     SpellType: { Left: 0, Right: 1, Voise: 2, Instant: 3 },
     SlotType: { Left: 0, Right: 1 },
-    EquippedItemType: { Staff: 8 },
+    EquippedItemType: { Bow: 7, Staff: 8, Crossbow: 12 },
   };
   const controller = {
     on: function (ev, fn) { (w.handlers[ev] = w.handlers[ev] || []).push(fn); },
@@ -261,7 +262,7 @@ function magicRig() {
   };
   const MagicSyncService = load(MAGICSYNC, stubs).MagicSyncService;
   const spHooks = {
-    hooks: { sendAnimationEvent: { add: function () { } } },
+    hooks: { sendAnimationEvent: { add: function (hook) { w.animHook = hook; } } },
     getActiveConcentrationSpell: function () { return w.nativeSpell; },
   };
   w.magic = new MagicSyncService(spHooks, controller);
@@ -301,6 +302,34 @@ function magicRig() {
     }
   };
   return w;
+}
+
+// #9495. AimPitchCurrent and the bow's own pitch and heading offsets
+// use the animation variables. An archer can have no spell in either hand.
+for (const weapon of [7, 12, 1]) {
+  const w = magicRig();
+  w.weapon = weapon;
+  w.sheathed = true;
+  w.frames(1, 12);
+  yes('no aim packet for a sheathed weapon ' + weapon,
+      w.sent.every((message) => message.t !== 24));
+  w.sheathed = false;
+  w.frames(2, 12);
+  const sends = w.sent.filter((message) => message.t === 24);
+  yes('animation packets for weapon ' + weapon + ' over two seconds',
+      weapon === 1 ? sends.length === 0 : sends.length === 4);
+
+  // Release inside the ordinary 500 ms gap. A failed release is silent.
+  w.frames(1 / 12, 12);
+  w.sent.length = 0;
+  const animEventName = weapon === 12 ? 'crossbowAttackStart' : 'attackRelease';
+  w.animHook.leave({ animEventName, animationSucceeded: false });
+  w.frames(1 / 12, 12);
+  yes('a refused release sends no pose for weapon ' + weapon, w.sent.length === 0);
+  w.animHook.leave({ animEventName, animationSucceeded: true });
+  w.frames(1 / 12, 12);
+  yes('the release sends the current aim on the next update for weapon ' + weapon,
+      weapon === 1 ? w.sent.length === 0 : w.sent.length === 1 && w.sent[0].t === 24);
 }
 
 {

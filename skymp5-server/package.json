@@ -27,7 +27,7 @@
     "crc-32": "^1.2.2",
     "discord.js": "^14.28.1",
     "fetch-retry": "^6.0.0",
-    "koa": "^2.16.4",
+    "koa": "^3.3.1",
     "koa-basic-auth": "^4.0.0",
     "koa-body": "^4.2.0",
     "koa-router": "^12.0.0",

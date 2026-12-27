@@ -1,35 +1,80 @@
 #include "PapyrusFormList.h"
 
 #include "MpObjectReference.h"
+#include "WorldState.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include <algorithm>
+
+namespace {
+uint32_t GetListId(const espm::LookupResult& res)
+{
+  return res.ToGlobalId(res.rec->GetId());
+}
+
+// The form a call names, by its global id: a record, or a reference the
+// server made or keeps (a list may hold references too). 0 for none.
+uint32_t GetFormArgId(const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty() || arguments[0] == VarValue::None()) {
+    return 0;
+  }
+  const auto& arg = GetRecordPtr(arguments[0]);
+  if (arg.rec) {
+    return arg.ToGlobalId(arg.rec->GetId());
+  }
+  if (auto refr = GetFormPtr<MpObjectReference>(arguments[0])) {
+    return refr->GetFormId();
+  }
+  return 0;
+}
+}
+
+WorldState* PapyrusFormList::GetWorldState() const
+{
+  return compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+}
+
+std::vector<uint32_t> PapyrusFormList::GetForms(
+  const espm::LookupResult& formList, WorldState* worldState)
+{
+  std::vector<uint32_t> result;
+  auto formlist = espm::Convert<espm::FLST>(formList.rec);
+  if (!formlist) {
+    return result;
+  }
+
+  if (worldState) {
+    if (auto added =
+          worldState->scriptAddedForms.GetFormList(GetListId(formList))) {
+      result = *added;
+    }
+  }
+
+  espm::CompressedFieldsCache dummyCache;
+  for (auto rawFormId : formlist->GetData(dummyCache).formIds) {
+    result.push_back(formList.ToGlobalId(rawFormId));
+  }
+  return result;
+}
 
 VarValue PapyrusFormList::GetSize(VarValue self,
                                   const std::vector<VarValue>& arguments)
 {
-  espm::CompressedFieldsCache dummyCache;
-
   const auto& res = GetRecordPtr(self);
-  if (auto formlist = espm::Convert<espm::FLST>(res.rec)) {
-    int size = static_cast<int>(formlist->GetData(dummyCache).formIds.size());
-    return VarValue(size);
-  }
-  return VarValue(0);
+  return VarValue(static_cast<int>(GetForms(res, GetWorldState()).size()));
 }
 
 VarValue PapyrusFormList::GetAt(VarValue self,
                                 const std::vector<VarValue>& arguments)
 {
-  espm::CompressedFieldsCache dummyCache;
-
   if (arguments.size() >= 1) {
     int idx = static_cast<int>(arguments[0]);
     const auto& res = GetRecordPtr(self);
-    if (auto formlist = espm::Convert<espm::FLST>(res.rec)) {
-      auto formIds = formlist->GetData(dummyCache).formIds;
-      if (idx >= 0 && static_cast<int>(formIds.size()) > idx) {
-        auto formId = res.ToGlobalId(formIds[idx]);
-        auto record = res.parent->LookupById(formId);
+    auto formIds = GetForms(res, GetWorldState());
+    if (idx >= 0 && static_cast<int>(formIds.size()) > idx) {
+      auto record = res.parent->LookupById(formIds[idx]);
+      if (record.rec) {
         return VarValue(std::make_shared<EspmGameObject>(record));
       }
     }
@@ -40,64 +85,73 @@ VarValue PapyrusFormList::GetAt(VarValue self,
 VarValue PapyrusFormList::Find(VarValue self,
                                const std::vector<VarValue>& arguments) const
 {
-  espm::CompressedFieldsCache dummyCache;
-
-  if (arguments.size() >= 1) {
-    const auto& res = GetRecordPtr(self);
-    if (auto formlist = espm::Convert<espm::FLST>(res.rec)) {
-      const auto& arg = GetRecordPtr(arguments[0]);
-      if (arg.rec != nullptr) {
-        auto formId = arg.ToGlobalId(arg.rec->GetId());
-        auto data = formlist->GetData(dummyCache).formIds;
-        for (int i = 0; i < data.size(); i++) {
-          if (data[i] == formId) {
-            return VarValue(i);
-          }
-        }
-      }
+  auto formId = GetFormArgId(arguments);
+  if (formId) {
+    auto formIds = GetForms(GetRecordPtr(self), GetWorldState());
+    auto it = std::find(formIds.begin(), formIds.end(), formId);
+    if (it != formIds.end()) {
+      return VarValue(static_cast<int>(it - formIds.begin()));
     }
   }
-
-  return VarValue::None();
+  return VarValue(-1);
 }
 
 VarValue PapyrusFormList::HasForm(VarValue self,
                                   const std::vector<VarValue>& arguments) const
 {
-  if (arguments.empty() || arguments[0] == VarValue::None()) {
-    return VarValue(false);
-  }
+  return VarValue(static_cast<int>(Find(self, arguments)) >= 0);
+}
+
+VarValue PapyrusFormList::AddForm(VarValue self,
+                                  const std::vector<VarValue>& arguments)
+{
+  auto worldState = GetWorldState();
   const auto& res = GetRecordPtr(self);
-  const auto formlist = espm::Convert<espm::FLST>(res.rec);
-  if (!formlist) {
-    return VarValue(false);
+  auto formId = GetFormArgId(arguments);
+  if (!worldState || !espm::Convert<espm::FLST>(res.rec) || !formId) {
+    return VarValue::None();
   }
-  // The form asked about, by its global id: a record, or a reference the
-  // server made or keeps (a list may hold references too).
-  uint32_t formId = 0;
-  const auto& arg = GetRecordPtr(arguments[0]);
-  if (arg.rec) {
-    formId = arg.ToGlobalId(arg.rec->GetId());
-  } else if (auto refr = GetFormPtr<MpObjectReference>(arguments[0])) {
-    formId = refr->GetFormId();
+
+  // The game adds a form only once, the record's own included.
+  if (static_cast<int>(Find(self, arguments)) < 0) {
+    worldState->scriptAddedForms.AddToFormList(GetListId(res), formId);
   }
-  if (!formId) {
-    return VarValue(false);
+  return VarValue::None();
+}
+
+VarValue PapyrusFormList::RemoveAddedForm(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  auto worldState = GetWorldState();
+  const auto& res = GetRecordPtr(self);
+  auto formId = GetFormArgId(arguments);
+  if (worldState && espm::Convert<espm::FLST>(res.rec) && formId) {
+    worldState->scriptAddedForms.RemoveFromFormList(GetListId(res), formId);
   }
-  espm::CompressedFieldsCache cache;
-  for (uint32_t listed : formlist->GetData(cache).formIds) {
-    if (res.ToGlobalId(listed) == formId) {
-      return VarValue(true);
-    }
+  return VarValue::None();
+}
+
+VarValue PapyrusFormList::Revert(VarValue self,
+                                 const std::vector<VarValue>& arguments)
+{
+  auto worldState = GetWorldState();
+  const auto& res = GetRecordPtr(self);
+  if (worldState && espm::Convert<espm::FLST>(res.rec)) {
+    worldState->scriptAddedForms.RevertFormList(GetListId(res));
   }
-  return VarValue(false);
+  return VarValue::None();
 }
 
 void PapyrusFormList::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
+  compatibilityPolicy = policy;
+
   AddMethod(vm, "GetSize", &PapyrusFormList::GetSize);
   AddMethod(vm, "GetAt", &PapyrusFormList::GetAt);
   AddMethod(vm, "Find", &PapyrusFormList::Find);
   AddMethod(vm, "HasForm", &PapyrusFormList::HasForm);
+  AddMethod(vm, "AddForm", &PapyrusFormList::AddForm);
+  AddMethod(vm, "RemoveAddedForm", &PapyrusFormList::RemoveAddedForm);
+  AddMethod(vm, "Revert", &PapyrusFormList::Revert);
 }
