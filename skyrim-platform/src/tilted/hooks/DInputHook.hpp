@@ -58,6 +58,15 @@ struct DInputHook
   // written to thornswood-input.log. Called once the game's data has loaded
   // (BrowserApiTilted::WatchMenus); DInputHook.cpp says why.
   static void ForgetMouseMotion() noexcept;
+  // Thornswood #10410: the next mouse read moves nothing, and nothing else.
+  // The game's cursor was just put where the Windows pointer is, and that
+  // already holds the motion waiting in the device.
+  static void SkipMouseMotion() noexcept;
+  // Thornswood #10410: the messages of the game's window (WindowsHook). The
+  // game reads the mouse only near the end of its loading, so until its first
+  // read the presses, the wheel and the moves over the page shown at start
+  // come from here.
+  static void OnWindowMessage(unsigned int message, uintptr_t wParam) noexcept;
   static DInputHook& Get() noexcept;
   // Thornswood: the HWND of the game's own window, the one it gave
   // DirectInput, or null before it has.

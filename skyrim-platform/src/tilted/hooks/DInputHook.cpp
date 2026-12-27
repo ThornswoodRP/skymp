@@ -7,6 +7,7 @@
 
 #include <FunctionHook.hpp>
 #include <HeldKeyRelease.h>
+#include <PagePointer.hpp>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -20,6 +21,18 @@ std::array<uint8_t, 256> g_pressedWas = ([] {
   return r;
 })();
 std::array<bool, 4> g_mousePressedWas = { 0, 0, 0, 0 };
+
+/*
+  Thornswood #10410. Who the presses come from. The game first reads the mouse
+  0.28 to 9.9 s before its data has loaded and not at all before that, so the
+  window's messages carry the presses over the page shown at start until the
+  first read that works. From then on only the reads do, so one press is never
+  taken twice, and g_mousePressedWas is shared, so a button held across the
+  change comes up once. The lock is for that change: the messages come on the
+  thread the window is on, whichever thread the game reads the mouse from.
+*/
+std::mutex g_mouseSource;
+bool g_deviceReadsMouse = false;
 
 /*
   THORNSWOOD PATCH. A meter on the input path.
@@ -76,7 +89,8 @@ static HeldKeyRelease g_heldKeys;
   of the mouse are written down as they happen (the trace below), so one
   start shows which read moved the cursor and what it held.
 */
-static std::atomic<bool> g_forgetMouseMotion = false;
+// Null, or what happened that makes the next read's motion nobody's.
+static std::atomic<const char*> g_forgetMouseMotion = nullptr;
 
 static FILE* InputLog()
 {
@@ -200,6 +214,20 @@ void ProcessKeyboardData(uint8_t* apData)
   }
 }
 
+// In DirectInput's order.
+constexpr IInputListener::MouseButton mouseBtns[] = {
+  IInputListener::MouseButton::Left, IInputListener::MouseButton::Right,
+  IInputListener::MouseButton::Middle
+};
+
+void MouseButtonIs(size_t index, bool pressed)
+{
+  if (pressed != g_mousePressedWas[index]) {
+    g_mousePressedWas[index] = pressed;
+    g_listener->OnMouseStateChange(mouseBtns[index], pressed);
+  }
+}
+
 void ProcessMouseData(DIMOUSESTATE2* apMouseState)
 {
   if (!g_listener)
@@ -219,18 +247,8 @@ void ProcessMouseData(DIMOUSESTATE2* apMouseState)
     }
   }
 
-  static const IInputListener::MouseButton mouseBtns[] = {
-    IInputListener::MouseButton::Left, IInputListener::MouseButton::Right,
-    IInputListener::MouseButton::Middle
-  };
-  for (int i = 0; i < std::size(mouseBtns); ++i) {
-    uint8_t& state = apMouseState->rgbButtons[i];
-    const bool pressed = state & 0x80;
-    if (pressed != g_mousePressedWas[i]) {
-      g_mousePressedWas[i] = pressed;
-      g_listener->OnMouseStateChange(mouseBtns[i], pressed);
-    }
-  }
+  for (int i = 0; i < std::size(mouseBtns); ++i)
+    MouseButtonIs(i, apMouseState->rgbButtons[i] & 0x80);
 }
 
 }
@@ -797,22 +815,37 @@ HRESULT _stdcall FakeIDirectInputDevice8A::GetDeviceState(DWORD outDataLen,
     return ret;
 
   if (outData && outDataLen >= sizeof(DIMOUSESTATE) &&
-      GET_DIDEVICE_TYPE(instanceInfo.dwDevType) == DI8DEVTYPE_MOUSE &&
-      g_forgetMouseMotion.exchange(false)) {
-    auto* motion = static_cast<DIMOUSESTATE*>(outData);
-    if (FILE* f = InputLog()) {
-      fprintf(f,
-              "[mouse] the first read after the game's data loaded held "
-              "%ld,%ld (wheel %ld) of motion; left out\n",
-              motion->lX, motion->lY, motion->lZ);
-      fflush(f);
+      GET_DIDEVICE_TYPE(instanceInfo.dwDevType) == DI8DEVTYPE_MOUSE) {
+    if (const char* after = g_forgetMouseMotion.exchange(nullptr)) {
+      auto* motion = static_cast<DIMOUSESTATE*>(outData);
+      if (FILE* f = InputLog()) {
+        fprintf(f,
+                "[mouse] the first read after %s held %ld,%ld (wheel %ld) of "
+                "motion; left out\n",
+                after, motion->lX, motion->lY, motion->lZ);
+        fflush(f);
+      }
+      motion->lX = motion->lY = motion->lZ = 0;
     }
-    motion->lX = motion->lY = motion->lZ = 0;
   }
 
   DIMOUSESTATE2* mouseState = (DIMOUSESTATE2*)outData;
 
-  ProcessMouseData(mouseState);
+  {
+    std::lock_guard<std::mutex> lock(g_mouseSource);
+    if (!g_deviceReadsMouse &&
+        GET_DIDEVICE_TYPE(instanceInfo.dwDevType) == DI8DEVTYPE_MOUSE) {
+      g_deviceReadsMouse = true;
+      if (FILE* f = InputLog()) {
+        MouseTraceClock(f);
+        fprintf(f,
+                "the game's first read of the mouse; the presses come "
+                "from its reads from here on\n");
+        fflush(f);
+      }
+    }
+    ProcessMouseData(mouseState);
+  }
 
   if (DInputHook::ChromeFocus()) {
     // memset(outData, 0, outDataLen);
@@ -974,7 +1007,58 @@ void DInputHook::ForgetMouseMotion() noexcept
 {
   g_mouseAcquiresLeft = MouseTraceAcquires;
   g_mouseReadsLeft = MouseTraceReads;
-  g_forgetMouseMotion = true;
+  g_forgetMouseMotion = "the game's data loaded";
+}
+
+void DInputHook::SkipMouseMotion() noexcept
+{
+  g_forgetMouseMotion = "the game was handed the cursor";
+}
+
+void DInputHook::OnWindowMessage(unsigned int message,
+                                 uintptr_t wParam) noexcept
+{
+  switch (message) {
+    case WM_MOUSEMOVE:
+    case WM_MOUSEWHEEL:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONUP:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+    case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_MBUTTONUP:
+      break;
+    default:
+      return;
+  }
+
+  if (!g_listener || !PagePointer::Start().Ours())
+    return;
+  std::lock_guard<std::mutex> lock(g_mouseSource);
+  if (g_deviceReadsMouse)
+    return;
+
+  // Which buttons are down after the message, in the order of mouseBtns.
+  const bool down[] = { (wParam & MK_LBUTTON) != 0, (wParam & MK_RBUTTON) != 0,
+                        (wParam & MK_MBUTTON) != 0 };
+
+  if (message == WM_MOUSEMOVE) {
+    // Where to is the pointer's to say (PagePointer), not the message's.
+    g_listener->OnMouseMove(0.f, 0.f);
+    // A button let go outside the window sent no message of its own.
+    for (size_t i = 0; i < std::size(down); ++i) {
+      if (!down[i])
+        MouseButtonIs(i, false);
+    }
+  } else if (message == WM_MOUSEWHEEL) {
+    g_listener->OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wParam));
+  } else {
+    for (size_t i = 0; i < std::size(down); ++i)
+      MouseButtonIs(i, down[i]);
+  }
 }
 
 void DInputHook::Install(std::shared_ptr<IInputListener> listener) noexcept
