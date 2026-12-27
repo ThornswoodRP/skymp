@@ -383,6 +383,14 @@ public:
   static void Unsubscribe(MpObjectReference* emitter,
                           MpObjectReference* listener);
 
+  // THORNSWOOD (Thornswood #8994). A placed thing its scripts, or a script
+  // elsewhere, moved or switched, and the way back to how its plugin places
+  // it: WorldState::PutRoomsBack asks both.
+  void NoteSwitchedByScript();
+  bool IsAnybodyNear() const;
+  bool HasScriptChanges() const;
+  static bool HasScriptChanges(const MpChangeForm& changeForm);
+  void PutBackAsPlaced();
   void SetLastAnimation(const std::string& lastAnimation);
   // THORNSWOOD PATCH (Thornswood #9536). The animation PlayAnimation or
   // PlayAnimationAndWait last played on this reference, as each client that
@@ -612,7 +620,6 @@ protected:
 private:
   void SendOnLoadIfShown(MpActor* arrived = nullptr);
   static bool IsPersonHere(const MpActor* actor);
-  bool IsAnybodyNear() const;
   // Thornswood #8402. Sets the timer of the single update due at dueMs
   // (milliseconds since the Unix epoch), in place of any set before.
   // Thornswood #9664: SavedScripts::updateInterval.

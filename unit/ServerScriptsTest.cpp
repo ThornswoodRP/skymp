@@ -702,6 +702,49 @@ TEST_CASE("A script that activates its own trap hears each press once",
   REQUIRE(presses == 2);
 }
 
+// Thornswood #8771. What a placed thing's record says of the scripts of the
+// thing it is a copy of. In Folgunthur's catacombs the levers' own two scripts
+// are taken off, and the script of the four gates moves them.
+TEST_CASE("A script its place takes off a thing does not run there",
+          "[Papyrus][espm][8771]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  for (const char* name :
+       { "NorLever01SCRIPT", "TrapLever", "defaultPillarPuzzleLever",
+         "HallofStoriesDiskScript" }) {
+    scripts->Put(name,
+                 PexBuilder(name, "ObjectReference")
+                   .Function({ "OnReset", {}, {}, { Report(name, Int(1)) } })
+                   .Build());
+  }
+  Server server(scripts);
+  const auto heard = [&](uint32_t formId) {
+    server.hits->clear();
+    server.World().GetFormAt<MpObjectReference>(formId).SendPapyrusEvent(
+      "OnReset");
+    std::multiset<std::string> res;
+    for (auto& hit : *server.hits) {
+      res.insert(hit.tag);
+    }
+    return res;
+  };
+  using Scripts = std::multiset<std::string>;
+
+  // A lever whose record says nothing, and one that says it keeps both.
+  CHECK(heard(0xbc8b8) == Scripts{ "NorLever01SCRIPT", "TrapLever" });
+  CHECK(heard(0x18025) == Scripts{ "NorLever01SCRIPT", "TrapLever" });
+  // A lever of Folgunthur's gates: both taken off.
+  CHECK(heard(0xadba3) == Scripts{});
+  // Bleak Falls Barrow's lever: TrapLever off, written "traplever" there, and
+  // the puzzle's own script on.
+  CHECK(heard(0xaa8c3) == Scripts{ "defaultPillarPuzzleLever" });
+  // One script written in two cases is one script: "traplever" on another
+  // pillar lever, "hallofstoriesdiskscript" on a claw door's ring.
+  CHECK(heard(0xb6423) == Scripts{ "defaultPillarPuzzleLever", "TrapLever" });
+  CHECK(heard(0x7c259) == Scripts{ "HallofStoriesDiskScript" });
+}
+
 // Thornswood #8493. Bleak Falls Barrow's pillar lever aa8c3 activates four
 // dart traps when it is pulled with the pillars wrong. What DartTrap asks of
 // the engine: its level, and its weapon to go off at one of its ports.
@@ -1435,6 +1478,133 @@ TEST_CASE("A script's variables and its single update survive a restart, "
     server.World().Tick();
     REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
     REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
+  }
+}
+
+// Thornswood #8994. A lever remembered over a restart that it was pulled and
+// stood unpulled in every game: the save kept its script and not its pose. And
+// nothing ever put a dungeon's levers, pillars and gates back for the next
+// group, which the game does as the cell resets.
+TEST_CASE(
+  "A thing a script moved stands so after a restart, until its room is "
+  "put back",
+  "[Papyrus][espm][save][8994]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kLever = 0xbc8b8;
+  const auto leverScripts = [] {
+    auto scripts = std::make_shared<MemoryScriptStorage>();
+    scripts->Put(
+      "NorLever01SCRIPT",
+      PexBuilder("NorLever01SCRIPT", "ObjectReference")
+        .Variable("pulls", "Int")
+        .Function({ "OnInit", {}, {}, { Report("init", Int(1)) } })
+        .Function({ "OnReset", {}, {}, { Report("reset", Int(1)) } })
+        .Function({ "OnLoad", {}, {}, { Report("load", Int(1)) } })
+        .Function(
+          { "OnActivate",
+            { { "who", "ObjectReference" } },
+            { { "played", "Bool" } },
+            { IAdd("pulls", Id("pulls"), Int(1)), Report("pulls", Id("pulls")),
+              CallMethod("PlayAnimation", "self", "played",
+                         { Str("FullPull") }),
+              CallMethod("Disable", "self", "::NoneVar", { Int(0) }) } })
+        .Build());
+    return scripts;
+  };
+  const auto pull = [](Server& server, MpActor& visitor) {
+    VarValue who(visitor.ToGameObject());
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    lever.SendPapyrusEvent("OnActivate", &who, 1);
+  };
+  const auto lastPulls = [](const Server& server) {
+    const auto pulls = server.Reported("pulls");
+    return pulls.empty() ? 0 : static_cast<int32_t>(pulls.back());
+  };
+  WorldFolder folder;
+
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    auto& visitor = server.AddPerson(lever, 0xff000000);
+    pull(server, visitor);
+    pull(server, visitor);
+    REQUIRE(lastPulls(server) == 2);
+    StopWorld(*server.partOne);
+  }
+
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    const auto room =
+      lever.GetCellOrWorld().ToFormId(server.World().espmFiles);
+    CHECK(lever.GetLastAnimation() == std::string("FullPull"));
+    CHECK(lever.IsDisabled());
+
+    // What the gamemode switches is its own to switch back.
+    MpObjectReference* other = nullptr;
+    const auto cell = lever.GetPos();
+    for (auto near : server.World().GetNeighborsByPosition(
+           room, static_cast<int16_t>(cell.x / 4096),
+           static_cast<int16_t>(cell.y / 4096))) {
+      if (near != &lever && !near->AsActor() && !near->IsDisabled()) {
+        other = near;
+      }
+    }
+    REQUIRE(other);
+    other->Disable();
+
+    auto& visitor = server.AddPerson(lever, server.World().GenerateFormId());
+    MpObjectReference::Subscribe(&lever, &visitor);
+    pull(server, visitor);
+    CHECK(lastPulls(server) == 3);
+    CHECK_THROWS_WITH(server.World().PutRoomsBack({ room }),
+                      "Somebody is near bc8b8, so its room is not put back");
+    CHECK(lever.GetLastAnimation() == std::string("FullPull"));
+    CHECK(server.Reported("reset").empty());
+
+    MpObjectReference::Unsubscribe(&lever, &visitor);
+    CHECK(server.World().PutRoomsBack({ room + 1 }) == 0);
+    CHECK(server.World().PutRoomsBack({ room }) == 1);
+    CHECK_FALSE(lever.GetLastAnimation().has_value());
+    CHECK_FALSE(lever.IsDisabled());
+    CHECK(other->IsDisabled());
+    CHECK(server.Reported("init").size() == 1);
+    CHECK(server.Reported("reset").size() == 1);
+
+    // The next one to come finds it as the first did.
+    const auto loads = server.Reported("load").size();
+    MpObjectReference::Subscribe(&lever, &visitor);
+    CHECK(server.Reported("load").size() == loads + 1);
+    CHECK(server.Reported("init").size() == 1);
+    pull(server, visitor);
+    CHECK(lastPulls(server) == 1);
+    StopWorld(*server.partOne);
+  }
+
+  // Saved as pulled once more, and put back before anybody came near it.
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    const auto lookup = GetEspmLoader().GetBrowser().LookupById(kLever);
+    REQUIRE(lookup.rec);
+    REQUIRE(server.World().LookupFormByIdNoLoad(kLever) == nullptr);
+    const auto* saved = server.World().FindDeferredChangeForm(kLever);
+    REQUIRE(saved);
+    CHECK(saved->lastAnimation == "FullPull");
+    CHECK(saved->switchedByScript);
+    const auto room =
+      saved->worldOrCellDesc.ToFormId(server.World().espmFiles);
+    CHECK(server.World().PutRoomsBack({ room }) >= 1);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    CHECK_FALSE(lever.GetLastAnimation().has_value());
+    CHECK_FALSE(lever.IsDisabled());
+    StopWorld(*server.partOne);
   }
 }
 

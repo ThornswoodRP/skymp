@@ -1032,21 +1032,22 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
   bool isTree = t == "TREE" &&
     reinterpret_cast<const espm::TREE*>(base.rec)->GetData(cache).resultItem;
 
-  bool activationMarker = false;
-  // Shroud Hearth's toggle lives on a placed XMarker. Only this supported
-  // script shape can opt a static into the same-cell activation graph.
-  if (t == "STAT" && baseId == 0x3b && !data.activationParents.empty()) {
+  // THORNSWOOD (Thornswood #8771). A static or a moving static whose place
+  // carries a script and names what activates it is part of a lever's or a
+  // trigger's work: Shroud Hearth's toggle marker, the puzzle marker of
+  // Harmugstahl's four levers, the gears of Blackreach's elevator, Nchardak's
+  // waterfalls. The server has to have made it for the press to reach it.
+  bool activatedStatic = false;
+  if ((t == "STAT" || t == "MSTT") && !data.activationParents.empty()) {
     espm::ScriptData scripts;
     record->GetScriptData(&scripts, cache);
-    activationMarker = std::any_of(scripts.scripts.begin(), scripts.scripts.end(),
-      [](const espm::Script& script) {
-        const CIString name(script.scriptName.begin(), script.scriptName.end());
-        return name == CIString("defaultActivateToggleLinkedRefOnce");
-      });
+    activatedStatic = std::any_of(
+      scripts.scripts.begin(), scripts.scripts.end(),
+      [](const espm::Script& script) { return !script.IsRemoved(); });
   }
   const bool serverMakes = isFurniture || isActivator ||
     espm::utils::IsItem(t) || isDoor || isContainer || isFlor || isTree ||
-    activationMarker;
+    activatedStatic;
   const uint32_t formId = espm::utils::GetMappedId(record->GetId(), mapping);
 
   // THORNSWOOD (Thornswood #8917). Noted for a static too: the server does
@@ -1571,6 +1572,56 @@ WorldState::EnableState WorldState::ReadEnableState(uint32_t formId) const
     }
   }
   return state;
+}
+
+size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
+{
+  const std::set<uint32_t> rooms(cellsOrWorlds.begin(), cellsOrWorlds.end());
+  const auto inRooms = [&](const FormDesc& cellOrWorld) {
+    return rooms.count(cellOrWorld.ToFormId(espmFiles)) > 0;
+  };
+
+  std::vector<uint32_t> ids;
+  for (const auto& [formId, form] : forms) {
+    const auto refr = form ? form->AsObjectReference() : nullptr;
+    if (!refr || !refr->HasScriptChanges() ||
+        !inRooms(refr->GetCellOrWorld())) {
+      continue;
+    }
+    if (refr->IsAnybodyNear()) {
+      throw std::runtime_error(fmt::format(
+        "Somebody is near {:x}, so its room is not put back", formId));
+    }
+    ids.push_back(formId);
+  }
+  // Saved before a restart, and nobody has come near since.
+  for (const auto& [formId, changeForm] : pImpl->changeFormsForDeferredLoad) {
+    if (forms.count(formId) == 0 &&
+        MpObjectReference::HasScriptChanges(changeForm) &&
+        inRooms(changeForm.worldOrCellDesc)) {
+      ids.push_back(formId);
+    }
+  }
+  std::sort(ids.begin(), ids.end());
+
+  // All of them first: a script's OnReset may switch another of them.
+  std::vector<uint32_t> putBack;
+  for (const uint32_t id : ids) {
+    const auto& form = LookupFormForScript(id);
+    const auto refr = form ? form->AsObjectReference() : nullptr;
+    if (refr && refr->HasScriptChanges()) {
+      refr->PutBackAsPlaced();
+      putBack.push_back(id);
+    }
+  }
+  for (const char* eventName : { "OnInit", "OnReset" }) {
+    for (const uint32_t id : putBack) {
+      if (const auto& form = LookupFormByIdNoLoad(id)) {
+        form->SendPapyrusEvent(eventName);
+      }
+    }
+  }
+  return putBack.size();
 }
 
 bool WorldState::IsPlacedDisabled(uint32_t formId) const

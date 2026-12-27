@@ -104,10 +104,18 @@ nlohmann::json MpChangeForm::ToJson(const MpChangeForm& changeForm)
     res["templateChain"] = ToStringArray(changeForm.templateChain);
   }
 
-  // TODO: uncomment when add script vars save feature
-  // if (changeForm.lastAnimation.has_value()) {
-  //   res["lastAnimation"] = *changeForm.lastAnimation;
-  // }
+  // THORNSWOOD (Thornswood #8994). Left out until 27 Dec 2026, as script
+  // variables were until 20 Dec. From then on a pulled lever, a turned pillar
+  // and an open gate kept in their scripts what they had done, while every
+  // game drew them as the plugin places them after a restart. An actor's
+  // animation is about where it stands now, and is not kept.
+  if (changeForm.recType == MpChangeForm::REFR &&
+      changeForm.lastAnimation.has_value()) {
+    res["lastAnimation"] = *changeForm.lastAnimation;
+  }
+  if (changeForm.switchedByScript) {
+    res["switchedByScript"] = true;
+  }
 
   if (changeForm.setNodeTextureSet.has_value()) {
     res["setNodeTextureSet"] = *changeForm.setNodeTextureSet;
@@ -238,6 +246,7 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
   static const JsonPointer effects("effects");
   static const JsonPointer templateChain("templateChain");
   static const JsonPointer lastAnimation("lastAnimation");
+  static const JsonPointer switchedByScript("switchedByScript");
   static const JsonPointer setNodeTextureSet("setNodeTextureSet");
   static const JsonPointer setNodeScale("setNodeScale");
   static const JsonPointer displayName("displayName");
@@ -415,6 +424,11 @@ MpChangeForm MpChangeForm::JsonToChangeForm(simdjson::dom::element& element)
     const char* tmp;
     ReadEx(element, lastAnimation, &tmp);
     res.lastAnimation = tmp;
+  }
+
+  if (element.at_pointer(switchedByScript.GetData()).error() ==
+      simdjson::error_code::SUCCESS) {
+    ReadEx(element, switchedByScript, &res.switchedByScript);
   }
 
   if (element.at_pointer(setNodeTextureSet.GetData()).error() ==

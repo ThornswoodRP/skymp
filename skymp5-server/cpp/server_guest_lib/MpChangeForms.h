@@ -121,7 +121,14 @@ public:
   std::vector<FormDesc> templateChain;
 
   // Used for PlayAnimation (object reference)
+  // THORNSWOOD (Thornswood #8994). Saved for a placed thing, with what its
+  // scripts hold: a lever that remembers it was pulled stands pulled.
   std::optional<std::string> lastAnimation;
+
+  // THORNSWOOD (Thornswood #8994). A script switched this reference on or off
+  // (Papyrus Enable and Disable), and not the gamemode. Such a switch is
+  // undone when its room is put back (WorldState::PutRoomsBack). Saved.
+  bool switchedByScript = false;
 
   // Used for SetNodeTextureSet (node, texture set desc)
   std::optional<std::map<std::string, std::string>> setNodeTextureSet;
@@ -210,7 +217,7 @@ public:
       setNodeTextureSet, setNodeScale, displayName,
       PickupExtraToJson(pickupExtra), deleteDatetime, learnedEnchantments,
       droppedBy, quest, destructionDamage, owner, isLocked, lockLevel,
-      lockLatch, scripts);
+      lockLatch, scripts, switchedByScript);
   }
 
   static nlohmann::json ToJson(const MpChangeFormREFR& changeForm);

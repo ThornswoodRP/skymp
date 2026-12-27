@@ -207,6 +207,16 @@ public:
   // who changes character or comes straight back has not left.
   void DetachWhenNobodyNear(uint32_t formId);
 
+  // THORNSWOOD (Thornswood #8994). Puts every placed thing in these cells or
+  // worlds that a script changed back to how the plugins place it, as the
+  // game does when a cell resets: its scripts start over, a lever, a pillar
+  // or a gate stands in its first pose, and what a script switched on or off
+  // is as placed. Each then hears OnInit and OnReset. Actors, containers'
+  // contents, locks and what the gamemode switched are left as they are.
+  // Answers how many were put back. Throws, with nothing changed, while
+  // somebody is near one of them: their game would go on showing the old one.
+  size_t PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds);
+
   // Whether the plugins place the reference switched off: by its own flag, or
   // behind an enable parent that is (Thornswood #9964).
   bool IsPlacedDisabled(uint32_t formId) const;

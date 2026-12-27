@@ -189,6 +189,8 @@ struct MpObjectReference::Impl
 public:
   bool activating = false;
   bool onInitEventSent = false;
+  // Sent as its room was put back (WorldState::PutRoomsBack), nobody near.
+  bool onInitSentPutBack = false;
   bool onLoadEventSent = false;
   // Somebody is near, and the scripts were told so (OnCellAttach).
   bool cellAttached = false;
@@ -724,15 +726,9 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
           return lookupRes.ToGlobalId(info.refrId) ==
             activationSource.GetFormId();
         });
-      if (it == data.activationParents.end()) {
-        if (GetBaseType() == "STAT") {
-          throw std::runtime_error(
-            "This static can be activated only by its authored parent");
-        }
-        if (data.isParentActivationOnly) {
-          throw std::runtime_error(
-            "Only activation parents can activate this object");
-        }
+      if (it == data.activationParents.end() && data.isParentActivationOnly) {
+        throw std::runtime_error(
+          "Only activation parents can activate this object");
       }
     }
   }
@@ -2222,7 +2218,8 @@ void MpObjectReference::Subscribe(MpObjectReference* emitter,
     // THORNSWOOD (Thornswood #8402). Scripts saved before a restart had
     // their OnInit then, and keep what it set.
     const auto& savedScripts = emitter->ChangeForm().scripts;
-    if (!savedScripts || savedScripts->scripts.empty()) {
+    if (!emitter->pImpl->onInitSentPutBack &&
+        (!savedScripts || savedScripts->scripts.empty())) {
       emitter->SendPapyrusEvent("OnInit", nullptr, 0, actorListener);
     }
   }
@@ -2370,12 +2367,61 @@ void MpObjectReference::Unsubscribe(MpObjectReference* emitter,
 
 void MpObjectReference::SetLastAnimation(const std::string& lastAnimation)
 {
-  // Keep the animation for nearby clients. The save format omits it.
+  // Keep the animation for nearby clients. An actor's is not in the save
+  // (MpChangeForm::ToJson).
   EditChangeForm(
     [&](MpChangeForm& changeForm) {
       changeForm.lastAnimation = lastAnimation;
     },
-    Mode::NoRequestSave);
+    AsActor() ? Mode::NoRequestSave : Mode::RequestSave);
+}
+
+void MpObjectReference::NoteSwitchedByScript()
+{
+  if (!ChangeForm().switchedByScript) {
+    EditChangeForm([](MpChangeForm& f) { f.switchedByScript = true; });
+  }
+}
+
+bool MpObjectReference::HasScriptChanges() const
+{
+  return HasScriptChanges(ChangeForm()) && IsEspmForm() && !AsActor();
+}
+
+bool MpObjectReference::HasScriptChanges(const MpChangeForm& changeForm)
+{
+  return changeForm.recType == MpChangeForm::REFR &&
+    (changeForm.scripts || changeForm.lastAnimation ||
+     changeForm.switchedByScript);
+}
+
+void MpObjectReference::PutBackAsPlaced()
+{
+  UnregisterForUpdate();
+  if (pImpl->scriptState) {
+    GetParent()->GetPapyrusVm().RemoveObject(ToGameObject());
+    RemoveScripts();
+    pImpl->scriptState.reset();
+  }
+  pImpl->scriptsInited = false;
+  pImpl->onInitEventSent = false;
+  pImpl->onInitSentPutBack = true;
+  pImpl->onLoadEventSent = false;
+  pImpl->cellAttached = false;
+  activationBlocked = false;
+
+  const bool switched = ChangeForm().switchedByScript;
+  EditChangeForm([](MpChangeForm& f) {
+    f.scripts.reset();
+    f.lastAnimation.reset();
+    f.switchedByScript = false;
+  });
+  if (switched) {
+    GetParent()->IsPlacedDisabled(GetFormId()) ? Disable() : Enable();
+  }
+  if (IsOpen()) {
+    SetOpen(false);
+  }
 }
 
 void MpObjectReference::SetNodeTextureSet(const std::string& node,
@@ -4187,6 +4233,12 @@ void MpObjectReference::InitScripts()
   auto& compressedFieldsCache = GetParent()->GetEspmCache();
 
   std::vector<std::string> scriptNames;
+  const auto findName = [&](const std::string& name) {
+    return std::find_if(scriptNames.begin(), scriptNames.end(),
+                        [&](const std::string& known) {
+                          return !Utils::stricmp(known.data(), name.data());
+                        });
+  };
 
   auto& br = GetParent()->espm->GetBrowser();
   auto base = br.LookupById(baseId);
@@ -4222,11 +4274,20 @@ void MpObjectReference::InitScripts()
     auto& scriptsInStorage =
       GetParent()->GetScriptStorage()->ListScripts(false);
     for (auto& script : scriptData->scripts) {
+      // THORNSWOOD (Thornswood #8771). A placed thing's record can take off a
+      // script its base carries, and 253 of Skyrim.esm's do: a lever of a
+      // puzzle, a plate or a trap's box that its room's own script works. The
+      // name comes after the base's and may be in another case.
+      if (script.IsRemoved()) {
+        if (auto it = findName(script.scriptName); it != scriptNames.end()) {
+          scriptNames.erase(it);
+        }
+        continue;
+      }
       if (scriptsInStorage.count(
             { script.scriptName.begin(), script.scriptName.end() })) {
 
-        if (std::count(scriptNames.begin(), scriptNames.end(),
-                       script.scriptName) == 0) {
+        if (findName(script.scriptName) == scriptNames.end()) {
           scriptNames.push_back(script.scriptName);
         }
       } else if (auto wst = GetParent();

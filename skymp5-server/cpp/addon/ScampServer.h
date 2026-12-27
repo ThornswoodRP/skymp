@@ -144,6 +144,7 @@ public:
   Napi::Value SetNpcPlacementExclusions(const Napi::CallbackInfo& info);
   Napi::Value SetServerMadeNpcPlacements(const Napi::CallbackInfo& info);
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);
+  Napi::Value PutRoomsBack(const Napi::CallbackInfo& info);
   Napi::Value SetKnownNames(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedNpcIds(const Napi::CallbackInfo& info);
   Napi::Value HasForm(const Napi::CallbackInfo& info);

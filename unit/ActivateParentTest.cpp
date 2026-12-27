@@ -84,34 +84,39 @@ TEST_CASE("trapwallwood (54b15) in BleakFalls should be activatable by "
   REQUIRE(listener->numActivates[plate.GetFormId()] == 1);
 }
 
-TEST_CASE("Shroud Hearth's scripted marker receives its trigger activation",
+// Thornswood #8771. A place on a static that carries a script and names what
+// activates it. The server skipped the static, so the press reached nobody.
+TEST_CASE("A scripted static receives its parent's activation",
           "[ActivateParentTest][espm][8771]")
 {
   PartOne& p = GetPartOne();
-  constexpr uint32_t trigger = 0x6f850;
-  constexpr uint32_t marker = 0x6f851;
-  constexpr uint32_t secondTrigger = 0x6f84f;
-  constexpr uint32_t unrelatedStaticMarker = 0x8c3f0; // Harmugstahl
+  // Shroud Hearth's toggle marker and its trigger box, the puzzle marker of
+  // Harmugstahl and one of its four levers, a gear of the elevator between
+  // Mzinchaleft and Blackreach and its button.
+  const auto [parent, child, base] =
+    GENERATE(std::make_tuple(0x6f850u, 0x6f851u, 0x3bu),
+             std::make_tuple(0x5f86eu, 0x8c3f0u, 0x3bu),
+             std::make_tuple(0xf8138u, 0xf812du, 0x8e815u));
+  CAPTURE(parent, child);
+
+  // The gear turns a moment after its button: its record says how long.
+  auto now = std::chrono::system_clock::now();
+  p.worldState.SetTimerClock([&] { return now; });
 
   auto listener = std::make_shared<MyListener>();
   p.AddListener(listener);
-  auto& triggerRef = p.worldState.GetFormAt<MpObjectReference>(trigger);
-  auto& secondTriggerRef =
-    p.worldState.GetFormAt<MpObjectReference>(secondTrigger);
-  const auto& form = p.worldState.LookupFormById(marker);
-
+  auto& parentRef = p.worldState.GetFormAt<MpObjectReference>(parent);
+  const auto& form = p.worldState.LookupFormById(child);
   REQUIRE(form);
   REQUIRE(form->AsObjectReference());
-  CHECK(form->AsObjectReference()->GetBaseId() == 0x3b); // XMarker
-  CHECK_FALSE(p.worldState.LookupFormById(unrelatedStaticMarker));
+  CHECK(form->AsObjectReference()->GetBaseId() == base);
 
-  REQUIRE_THROWS_WITH(form->AsObjectReference()->Activate(secondTriggerRef),
-                      "This static can be activated only by its authored parent");
-
-  triggerRef.Activate(triggerRef);
-  CHECK(listener->numActivates[marker] == 0);
+  parentRef.Activate(parentRef);
+  CHECK(listener->numActivates[child] == 0);
+  now += std::chrono::seconds(1);
   p.Tick();
-  CHECK(listener->numActivates[marker] == 1);
+  CHECK(listener->numActivates[child] == 1);
+  p.worldState.SetTimerClock({});
 }
 
 TEST_CASE("Shroud Hearth's second trigger only detects contact while enabled",
