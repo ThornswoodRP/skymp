@@ -21,20 +21,21 @@
 #include "IsGodModeBinding.h"
 #include "IsHarvestedBinding.h"
 #include "IsLockedBinding.h"
-#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
 #include "LocationalDataBinding.h"
+#include "LockLatchBinding.h"
 #include "NeighborsBinding.h"
+#include "OccupantBinding.h"
 #include "OnlinePlayersBinding.h"
 #include "OwnerBinding.h"
 #include "PercentagesBinding.h"
 #include "PickupNameBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
-#include "RespawnPercentagesBinding.h"
 #include "RelootTimeBinding.h"
+#include "RespawnPercentagesBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
@@ -71,6 +72,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
+  // Thornswood #10249. See MpObjectReference::GetOccupantHere.
+  result["occupant"] = std::make_shared<OccupantBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
   result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();

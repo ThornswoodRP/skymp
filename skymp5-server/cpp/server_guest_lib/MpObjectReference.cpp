@@ -3942,9 +3942,7 @@ void MpObjectReference::ProcessActivateNormal(
   } else if (t == espm::CONT::kType && actorActivator) {
     EnsureBaseContainerAdded(loader);
 
-    constexpr float kOccupationReach = 512.f;
-
-    if (CheckIfObjectCanStartOccupyThis(activationSource, kOccupationReach)) {
+    if (CheckIfObjectCanStartOccupyThis(activationSource, kContainerReach)) {
       if (this->occupant) {
         this->occupant->RemoveEventSink(this->occupantDestroySink);
         this->occupant->RemoveEventSink(this->occupantDisableSink);
@@ -4088,37 +4086,29 @@ void MpObjectReference::ActivateChilds()
   }
 }
 
+MpActor* MpObjectReference::GetOccupantHere(float occupationReach) const
+{
+  if (!this->occupant || this->occupant->IsDisabled()) {
+    return nullptr;
+  }
+  const auto distanceSqr = (this->occupant->GetPos() - GetPos()).SqrLength();
+  if (distanceSqr > occupationReach * occupationReach) {
+    return nullptr;
+  }
+  if (this->occupant->GetCellOrWorld() != GetCellOrWorld()) {
+    return nullptr;
+  }
+  return this->occupant;
+}
+
 bool MpObjectReference::CheckIfObjectCanStartOccupyThis(
   MpObjectReference& activationSource, float occupationReach)
 {
-  if (!this->occupant) {
-    spdlog::info("MpObjectReference::ProcessActivate {:x} - no occupant "
-                 "(activationSource = {:x})",
-                 GetFormId(), activationSource.GetFormId());
-    return true;
-  }
-
-  if (this->occupant->IsDisabled()) {
-    spdlog::info("MpObjectReference::ProcessActivate {:x} - occupant is "
-                 "disabled (activationSource = {:x})",
-                 GetFormId(), activationSource.GetFormId());
-    return true;
-  }
-
-  auto& occupantPos = this->occupant->GetPos();
-  auto distanceToOccupantSqr = (occupantPos - GetPos()).SqrLength();
-  if (distanceToOccupantSqr > occupationReach * occupationReach) {
-    spdlog::info("MpObjectReference::ProcessActivate {:x} - occupant is too "
-                 "far away (activationSource = {:x})",
-                 GetFormId(), activationSource.GetFormId());
-    return true;
-  }
-
-  auto& occupantCellOrWorld = this->occupant->GetCellOrWorld();
-  if (occupantCellOrWorld != GetCellOrWorld()) {
-    spdlog::info("MpObjectReference::ProcessActivate {:x} - occupant is in "
-                 "another cell/world (activationSource = {:x})",
-                 GetFormId(), activationSource.GetFormId());
+  if (!GetOccupantHere(occupationReach)) {
+    spdlog::info(
+      "MpObjectReference::ProcessActivate {:x} - no occupant beside "
+      "it (activationSource = {:x})",
+      GetFormId(), activationSource.GetFormId());
     return true;
   }
 

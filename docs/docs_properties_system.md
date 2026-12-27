@@ -30,4 +30,5 @@ These properties can NOT be modified by a script with `mp.set`.
 - formDesc (`"0"`, `"1"`, `"14:Skyrim.esm"`)
 - equipment
 - isOnline
+- occupant (the form id of whoever has this container open and is still beside it, or 0; nobody else can open it until then)
 - neighbors ([0xff000000, 0xff000001, ...])

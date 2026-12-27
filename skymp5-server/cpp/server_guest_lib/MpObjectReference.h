@@ -129,6 +129,14 @@ public:
   const Inventory& GetInventory() const;
   const bool& IsHarvested() const;
   const bool& IsOpen() const;
+
+  // THORNSWOOD (Thornswood #10249). Who has this container open, while they
+  // are still beside it: within the reach, in its cell or world and in the
+  // game. Nobody else can open it until they close it or leave, and whoever
+  // left without closing it does not hold it. nullptr when nobody does.
+  static constexpr float kContainerReach = 512.f;
+  MpActor* GetOccupantHere(float occupationReach = kContainerReach) const;
+
   const bool& IsDisabled() const;
   const bool& IsDeleted() const;
   const uint32_t& GetCount() const;
