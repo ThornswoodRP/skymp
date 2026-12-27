@@ -1548,11 +1548,11 @@ TEST_CASE(
     // What the gamemode switches is its own to switch back.
     MpObjectReference* other = nullptr;
     const auto cell = lever.GetPos();
-    for (auto near : server.World().GetNeighborsByPosition(
+    for (auto ref : server.World().GetNeighborsByPosition(
            room, static_cast<int16_t>(cell.x / 4096),
            static_cast<int16_t>(cell.y / 4096))) {
-      if (near != &lever && !near->AsActor() && !near->IsDisabled()) {
-        other = near;
+      if (ref != &lever && !ref->AsActor() && !ref->IsDisabled()) {
+        other = ref;
       }
     }
     REQUIRE(other);
