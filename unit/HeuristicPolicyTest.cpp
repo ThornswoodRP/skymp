@@ -58,3 +58,33 @@ TEST_CASE("HeuristicPolicy falls back to the event's own actor",
   REQUIRE(policy.FindDefaultActor(3) == nullptr);
   REQUIRE(policy.FindDefaultActor(99) == nullptr);
 }
+
+// Thornswood #10116. Yngol Barrow starts when the entrant equals
+// Game.GetPlayer(). A placed NPC and a player's character both trigger
+// the box, but the NPC must not pass that test.
+TEST_CASE("A trigger tells its entrant apart from the player",
+          "[HeuristicPolicy]")
+{
+  WorldState world;
+  HeuristicPolicy policy(&world);
+  world.AddForm(std::make_unique<MpActor>(
+                  LocationalData(), FormCallbacks::DoNothing()),
+                0xff000001);
+  auto& player = world.GetFormAt<MpActor>(0xff000001);
+  player.RegisterProfileId(42);
+  MpActor npc(LocationalData(), FormCallbacks::DoNothing());
+
+  for (const char* event : { "OnTriggerEnter", "OnTrigger", "OnTriggerLeave" }) {
+    MpFormGameObject actor(&npc);
+    VarValue arg(&actor);
+    policy.BeforeSendPapyrusEvent(nullptr, event, &arg, 1, 0, nullptr);
+    CHECK(policy.FindDefaultActor(0) == &npc);
+    CHECK(policy.GetDefaultActor("Game", "GetPlayer", 0) == nullptr);
+    CHECK(policy.GetDefaultActor("Actor", "GetLevel", 0) == &npc);
+
+    MpFormGameObject person(&player);
+    arg = VarValue(&person);
+    policy.BeforeSendPapyrusEvent(nullptr, event, &arg, 1, 0, nullptr);
+    CHECK(policy.GetDefaultActor("Game", "GetPlayer", 0) == &player);
+  }
+}

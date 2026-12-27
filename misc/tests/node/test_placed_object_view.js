@@ -41,7 +41,10 @@ setRobes.call({ sp: {} }, [[0x10cff1, 'Skyrim.esm']]);
 assert.deepEqual(robeCalls, [[0x10cff1, 0x0201b8f0, 0xfe001831], [], undefined]);
 console.log('PASS: robe forms follow the client slots and the rule clears at disconnect');
 
-const receive = method('services/services/remoteServer.ts', 'onUpdatePropertyMessage', {});
+// The names onUpdatePropertyMessage puts on a placed reference itself, as written.
+const placedReferenceProps = new Function(fs.readFileSync(path.join(root, 'services/services/remoteServer.ts'), 'utf8')
+  .match(/const placedReferenceProps = [\s\S]*?\]\);/)[0] + ' return placedReferenceProps;')();
+const receive = method('services/services/remoteServer.ts', 'onUpdatePropertyMessage', { placedReferenceProps });
 const moves = [];
 const apply = method('view/formView.ts', 'applyAll', {
   FormView: {}, Actor: { from: () => null }, storage: {},
@@ -183,4 +186,113 @@ console.log('PASS: both existing client views move and rotate once per update an
   assert.equal(dismounts.at(-1),0xff000021,'lease release dismounts the current observer clone');
   const n=activates.length;step();assert.equal(activates.length,n,'released lease cannot remount');
   console.log('PASS: mounted owner, actual horse heartbeat, dismount, observer stream and lease release');
+}
+
+// Thornswood #10234. Riding a horse the plugins placed: the client's own
+// receipt, view and sending code around a stand-in game and server. The
+// rider sits 60 units above the horse's place, and the ground is at 0.
+{
+  let now = 1000;
+  const own = 0xff000100, localHorse = 0x68d74, horseId = 0x100000000 + localHorse, saddle = 60;
+  const FakeDate = { now: () => now };
+  const storage = {};
+  const horse = { z: 0, x: 0, id: localHorse, cleared: 0, getFormID: () => localHorse, is3DLoaded: () => true,
+    clearKeepOffsetFromActor() { this.cleared++; } };
+  const player = { getFormID: () => 0x14 };
+  let applied = 0, animsOff;
+  const forms = [{ idx: 1, refrId: own, movement: {} }, { idx: 2, refrId: horseId, serverNpcHealth: true,
+    isHostedByOther: true, numMovementChanges: 0, movement: { pos: [0, 0, 0], rot: [0, 0, 0], worldOrCell: 60 } }];
+  const RemoteServer = {}, FormView = { moveEveryMs: 2000 };
+  const remote = { worldModel: { forms, playerCharacterFormIdx: 0 },
+    getIdManager: () => ({ getId: (idx) => idx - 1 }), getMyRemoteRefrId: () => own,
+    currentMountForView: () => localHorse, getCarriedOutTeleportSeq: () => 0,
+    getRiddenHorse() { return forms[0].thornswoodMount || 0; },
+    changed(f) { f.numChanges = (f.numChanges || 0) + 1; },
+    skipFormViewCreation: method('services/services/remoteServer.ts', 'skipFormViewCreation', {}),
+    extractUpdatePropertyMessageData: (m) => JSON.parse(m.dataDump) };
+  const tell = (idx, refrId, propName, value) => receive.call(remote,
+    { message: { idx, refrId, propName, dataDump: JSON.stringify(value) } });
+
+  const view = { ...wholeBody, animState: {}, refrId: localHorse, lastHarvestedApply: Infinity, lastOpenApply: Infinity, removeNickname() {}, drawOverHead() {}, noteMoved() {},
+    isHostedHere: method('view/formView.ts', 'isHostedHere', { storage, localIdToRemoteId: (id) => id }),
+    movState: {}, isSetNodeScaleApplied: true, isSetNodeTextureSetApplied: true };
+  const draw = method('view/formView.ts', 'applyAll', { Date: FakeDate, FormView, RemoteServer, storage,
+    SpApiInteractor: { getControllerInstance: () => ({ lookupListener: () => remote }) },
+    Actor: { from: (ref) => ref === horse ? { ...horse, isDead: () => false, getBaseActorValue: () => 1, setActorValue() {},
+      clearKeepOffsetFromActor: () => horse.cleared++ } : null },
+    PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 }, ModelApplyUtils: {}, FormType: { NPC: 43 },
+    setDefaultAnimsDisabled: (_id, off) => { animsOff = off; }, setActorValuePercentage() {},
+    applyMovement(ref, m) { applied++; [ref.x, , ref.z] = m.pos; } });
+
+  const sent = [];
+  const movementKeySource = fs.readFileSync(path.join(root, 'services/services/sendInputsService.ts'), 'utf8')
+    .match(/const movementKey = [\s\S]*?\n};/)[0];
+  const movementKey = new Function(ts.transpileModule(movementKeySource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText + ' return movementKey;')();
+  const sendEnv = { Date: FakeDate, RemoteServer, movementKey, MsgType: { UpdateMovement: 1 }, traceHostedSend() {},
+    getMovement: (ref) => ({ worldOrCell: 60, pos: [horse.x, 0, horse.z + (ref === player ? saddle : 0)], rot: [0, 0, 0],
+      runMode: 'Running', direction: 0, speed: ref === player ? 450 : 0, healthPercentage: 1 }) };
+  const sender = { sp: { storage }, lastMovementSent: new Map(), lastSendMovementMoment: new Map(), moveSeq: 0, ownSpeed: 0,
+    controller: { lookupListener: () => ({ ...remote, getWorldModel: () => remote.worldModel }),
+      emitter: { emit: (_name, e) => sent.push(e.message) } },
+    getInputOwner: (id) => id ? horse : player, getForm: (id) => id ? forms[1] : forms[0],
+    sendAnimation() {}, sendAppearance() {}, sendEquipment() {}, sendActorValuePercentage() {}, sendHostAttempts() {} };
+  for (const name of ['sendMovement', 'sendInputs']) {
+    sender[name] = method('services/services/sendInputsService.ts', name, sendEnv);
+  }
+  // The server takes the horse's place from the horse and tells everybody.
+  const step = () => {
+    now += 140;
+    horse.x += 60;
+    sent.length = 0;
+    sender.sendInputs();
+    for (const m of sent.filter((message) => message._refrId === horseId)) {
+      forms[1].movement = m.data;
+      forms[1].numMovementChanges++;
+    }
+    draw.call(view, horse, forms[1]);
+  };
+
+  forms[1].numMovementChanges++;
+  draw.call(view, horse, forms[1]);
+  assert.equal(applied, 1, 'a horse nobody here rides stands where the server has it');
+  assert.equal(animsOff, true);
+  tell(1, own, 'thornswoodMount', horseId);
+  tell(2, localHorse, 'thornswoodRider', own);
+  assert.equal(forms[1].thornswoodRider, own, 'a placed horse learns who rides it');
+  // What the server sent before it had the horse's own move: the rider's height.
+  forms[1].movement = { pos: [0, 0, saddle], rot: [0, 0, 0], worldOrCell: 60 };
+  forms[1].numMovementChanges++;
+  for (let i = 0; i < 50; i++) step();
+  assert.equal(horse.z, 0, 'the ridden horse stays on the ground');
+  assert.equal(applied, 1, 'nothing but the rider moves the ridden horse in the rider\'s game');
+  assert.equal(animsOff, false);
+  assert.deepEqual(sent.map((m) => [m._refrId, m.data.pos[2], m.data.speed]), [[undefined, saddle, 450], [horseId, 0, 450]],
+    'the horse is sent at its own height, after its rider and as fast');
+  tell(1, own, 'thornswoodMount', null);
+  tell(2, localHorse, 'thornswoodRider', null);
+  forms[1].numMovementChanges++;
+  step();
+  assert.deepEqual(sent.map((m) => m._refrId), [undefined], 'a horse got off is sent no more');
+  assert.equal(applied, 2, 'and is the server\'s to move again');
+  tell(2, 0x68d75, 'thornswoodRider', own);
+  assert.equal(forms[1].thornswoodRider, null, 'a property of the form that had this idx before is not put on this one');
+
+  // Off again by the same press: the game's own dismount is blocked with the horse's activation.
+  const messages = [], dismounts = [];
+  let mount = 0;
+  const press = method('services/services/activationService.ts', 'onActivate', {
+    LastInvService: 'inv', RemoteServer: 'remote', getInventory() {}, localIdToRemoteId: (id) => id, logTrace() {}, logError() {},
+    ServerLocks: { latched: () => false, get: () => undefined }, MsgType: { Activate: 2 } });
+  const service = { sp: { Game: { getPlayer: () => ({ dismount: () => dismounts.push(mount) }) } },
+    controller: { lookupListener: (name) => name === 'remote' ? { currentMountForView: (id) => id === 0x14 ? mount : 0 } : {},
+      emitter: { emit: (_name, e) => messages.push(e.message.data.target) } } };
+  const target = { getFormID: () => localHorse, getOpenState: () => 0, isLocked: () => false };
+  const use = () => press.call(service, { caster: { getFormID: () => 0x14 }, target });
+  use();
+  assert.deepEqual([messages, dismounts], [[localHorse], []], 'getting on is asked of the server');
+  mount = localHorse;
+  use();
+  assert.deepEqual([messages, dismounts], [[localHorse], [localHorse]], 'a press on the ridden horse gets the rider off');
+  console.log('PASS: a ridden placed horse keeps its own height, is sent by its rider and lets them off');
 }

@@ -239,6 +239,13 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     return;
   }
 
+  // THORNSWOOD (Thornswood #10234). A ridden horse is moved by its rider's
+  // game and stays the server's in everything else, so it is not a hosted NPC.
+  if (myActor && partOne.mounts.UpdateHorse(partOne, *myActor,
+                                            rawMsgData.userId, msg)) {
+    return;
+  }
+
   // THORNSWOOD (Thornswood #6247). Moves come when they change, not every
   // 130 ms, so a move that was overtaken on the way must not land after the
   // newer one: nothing would come after it to put the actor right.
@@ -281,7 +288,6 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
     // Relaying before the distance/world checks let refused client samples
     // displace the remote view despite the server correcting the sender.
     RelayMove(*actor, msg, rawMsgData.userId);
-    if (actor == myActor) partOne.mounts.UpdateHorse(partOne, *actor, msg);
     if (actor == myActor) {
       HeavyArmourSwimming::Reconcile(*actor, msg.data.worldOrCell,
         NiPoint3{msg.data.pos[0], msg.data.pos[1], msg.data.pos[2]});

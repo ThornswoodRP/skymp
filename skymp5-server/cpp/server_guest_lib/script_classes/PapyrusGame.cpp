@@ -6,6 +6,7 @@
 #include "libespm/Combiner.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include <algorithm>
 
 VarValue PapyrusGame::ForceThirdPerson(VarValue self,
                                        const std::vector<VarValue>& arguments)
@@ -35,18 +36,9 @@ VarValue PapyrusGame::IncrementStat(VarValue self,
 }
 
 namespace {
-bool ExistsInFormList(const VarValue& formList, uint32_t baseId)
+bool ExistsInFormList(const std::vector<uint32_t>& formIds, uint32_t baseId)
 {
-  int n = static_cast<int>(PapyrusFormList().GetSize(formList, {}));
-  for (int i = 0; i < n; ++i) {
-    VarValue element = PapyrusFormList().GetAt(formList, { VarValue(i) });
-    auto elementRec = GetRecordPtr(element);
-    if (elementRec.rec &&
-        baseId == elementRec.ToGlobalId(elementRec.rec->GetId())) {
-      return true;
-    }
-  }
-  return false;
+  return std::find(formIds.begin(), formIds.end(), baseId) != formIds.end();
 }
 }
 
@@ -101,10 +93,13 @@ VarValue PapyrusGame::FindClosestReferenceOfAnyTypeInListFromRef(
     auto arCenter = GetFormPtr<MpObjectReference>(arguments[1]);
     double afRadius = static_cast<double>(arguments[2].CastToFloat());
 
+    // What scripts added to the list counts too (Thornswood #10115).
+    const auto formIds = PapyrusFormList::GetForms(
+      GetRecordPtr(arBaseObjects), arCenter ? arCenter->GetParent() : nullptr);
     return FindClosestReferenceHelper(
       arCenter, afRadius, [&](MpObjectReference* neighbour) {
         auto baseId = neighbour->GetBaseId();
-        return ExistsInFormList(arBaseObjects, baseId);
+        return ExistsInFormList(formIds, baseId);
       });
   }
   return VarValue::None();
@@ -213,10 +208,49 @@ VarValue PapyrusGame::GetForm(
   return GetFormInternal(self, arguments, false);
 }
 
+// THORNSWOOD (Thornswood #8190). A script can name a plugin whether or
+// not it is installed. The file supplies its own slot, including when the
+// game gives it a light index instead of a top byte.
+VarValue PapyrusGame::GetFormFromFile(
+  VarValue self, const std::vector<VarValue>& arguments) const
+{
+  if (arguments.size() != 2 ||
+      arguments[0].GetType() != VarValue::kType_Integer ||
+      arguments[1].GetType() != VarValue::kType_String) {
+    return VarValue::None();
+  }
+  const auto file = static_cast<const char*>(arguments[1]);
+  if (!file || !*file) {
+    return VarValue::None();
+  }
+  const auto& files = compatibilityPolicy->GetWorldState()->espmFiles;
+  const auto id = static_cast<uint32_t>(static_cast<int>(arguments[0]));
+  const auto form = files.ResolveFromFile(file, id);
+  if (!form) {
+    return VarValue::None();
+  }
+  std::vector<VarValue> global{ VarValue(static_cast<int32_t>(*form)) };
+  return GetFormEx(self, global);
+}
+
 VarValue PapyrusGame::GetFormEx(
   VarValue self, const std::vector<VarValue>& arguments) const noexcept
 {
   return GetFormInternal(self, arguments, true);
+}
+
+// THORNSWOOD (Thornswood #8190). A camera effect belongs only to the
+// player who caused this event. No player at server start has a camera.
+VarValue PapyrusGame::ShakeCamera(VarValue self,
+                                  const std::vector<VarValue>& arguments)
+{
+  if (auto actor = compatibilityPolicy->FindDefaultActor(self.GetMetaStackId())) {
+    auto args = SpSnippetFunctionGen::SerializeArguments(
+      arguments, actor->GetParent(), actor);
+    SpSnippet(GetName(), "ShakeCamera", args)
+      .Execute(actor, SpSnippetMode::kNoReturnResult);
+  }
+  return VarValue::None();
 }
 
 VarValue PapyrusGame::ShakeController(VarValue self,
@@ -252,6 +286,8 @@ void PapyrusGame::Register(VirtualMachine& vm,
   AddStatic(vm, "GetCameraState", &PapyrusGame::GetCameraState);
   AddStatic(vm, "GetForm", &PapyrusGame::GetForm);
   AddStatic(vm, "GetFormEx", &PapyrusGame::GetFormEx);
+  AddStatic(vm, "GetFormFromFile", &PapyrusGame::GetFormFromFile);
+  AddStatic(vm, "ShakeCamera", &PapyrusGame::ShakeCamera);
   AddStatic(vm, "ShakeController", &PapyrusGame::ShakeController);
   AddStatic(vm, "TriggerScreenBlood", &PapyrusGame::TriggerScreenBlood);
 }

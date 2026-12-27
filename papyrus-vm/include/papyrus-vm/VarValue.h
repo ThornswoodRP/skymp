@@ -24,6 +24,9 @@ private:
 
   std::shared_ptr<IGameObject> owningObject;
   int32_t stackId = -1;
+  // THORNSWOOD (Thornswood #10229). The game's own player reference
+  // is a different character on each running stack.
+  bool playerReference = false;
 
   // THORNSWOOD (Thornswood #8379). The object this value names, watched: the
   // script machine lets go of removed objects, so a value naming one that
@@ -80,6 +83,15 @@ public:
   explicit VarValue(std::shared_ptr<IGameObject> object);
 
   VarValue(uint8_t type, const char* value);
+
+  static VarValue PlayerReference()
+  {
+    VarValue value;
+    value.playerReference = true;
+    return value;
+  }
+
+  bool IsPlayerReference() const { return playerReference; }
 
   static VarValue None() { return VarValue(); }
 
