@@ -14,6 +14,9 @@ public:
 
   const char* GetName() const override;
 
+  // [containerRefrId, actorId, baseId, count, entry]: entry is the stack the
+  // actor puts in, as mp.get(actorId, 'inventory') writes it, with count of
+  // it.
   std::string GetArgumentsJsonArray() const override;
 
 private:
@@ -21,5 +24,5 @@ private:
 
   MpActor* actor = 0;
   MpObjectReference* sourceRefr = 0;
-  const Inventory::Entry& entry; // splits to baseId and count
+  const Inventory::Entry& entry;
 };

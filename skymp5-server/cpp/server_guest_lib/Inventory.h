@@ -334,6 +334,9 @@ public:
   */
   std::vector<Entry> ResolveReferences(const std::vector<Entry>& wanted) const;
   Inventory WithoutReferences() const;
+  // One entry as the gamemode is shown it in mp.get(id, 'inventory'), for the
+  // events that name a stack (onTakeItem, onPutItem).
+  static nlohmann::json EntryToGamemodeJson(const Entry& entry);
   std::vector<uint32_t> References() const;
 
   // written with every reference of before that it lacks given back to an
