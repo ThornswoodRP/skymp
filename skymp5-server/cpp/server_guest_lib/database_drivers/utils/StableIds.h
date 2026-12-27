@@ -1,5 +1,6 @@
 #pragma once
 #include "libespm/LoadOrder.h"
+#include <array>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
@@ -60,10 +61,44 @@
 // plugin taken out on purpose is named in forgetPlugins, and then what came
 // from it is dropped (an item, a spell, a head part, an effect), each one
 // said in the notes the driver logs.
+//
+// A FORM THAT IS ITSELF A FORGOTTEN PLUGIN'S (Thornswood #9569). The form's
+// own keys name plugins too, and the world turns them into ids as it loads
+// (WorldState::LoadChangeForm, FormDesc::ToFormId), which throws for a
+// plugin that is not loaded, so one such form stopped the whole server
+// starting. Decode now answers for the form as a whole:
+//   - formDesc, baseDesc or a templateChain entry of a forgotten plugin's:
+//     the record the form is a change of is gone, so the form is dropped
+//     (Form::Drop), with what it held;
+//   - a form that is not a character standing in a forgotten plugin's cell
+//     or world: the place is gone, so the form is dropped;
+//   - a character (profileId 0 or more) standing in one: put at their spawn
+//     point, as if they had respawned;
+//   - a spawn point in one: a character's becomes the server's first start
+//     point (startPoints in the settings, the place a new character starts),
+//     anything else's becomes where it stands.
+// Each is said in the notes. A character whose place is gone when the server
+// names no start point stops the load, saying so.
 class StableIds
 {
 public:
-  StableIds(espm::LoadOrder loadOrder, std::vector<std::string> forgetPlugins);
+  // Where a character goes when every place the save gives them is gone.
+  struct Place
+  {
+    std::string cellOrWorld; // a descriptor, "3c:Skyrim.esm"
+    std::array<float, 3> pos{};
+    float angleZ = 0.f;
+  };
+
+  StableIds(espm::LoadOrder loadOrder, std::vector<std::string> forgetPlugins,
+            std::optional<Place> startPoint = std::nullopt);
+
+  // What Decode says of a change form as a whole.
+  enum class Form
+  {
+    Keep,
+    Drop // it is a forgotten plugin's, or stood in one's place
+  };
 
   // What Encode or Decode did that the log should say.
   using Notes = std::vector<std::string>;
@@ -73,8 +108,8 @@ public:
 
   // In place, before MpChangeForm::JsonToChangeForm reads it. Throws when a
   // descriptor names a plugin that is neither loaded nor forgotten, or names
-  // no form.
-  void Decode(nlohmann::json& changeForm, Notes& notes) const;
+  // no form. A form it answers Drop for is not to be loaded at all.
+  Form Decode(nlohmann::json& changeForm, Notes& notes) const;
 
   // In place, on an inventory ({"entries": [...]}) kept anywhere else: the
   // gamemode's own saves keep whole pack entries (a merchant's stock, a
@@ -116,6 +151,14 @@ private:
                                    const std::string& where, RawIds raw,
                                    Notes& notes) const;
 
+  // The forgotten plugin a form's own key names, if it names one.
+  std::optional<std::string> Forgotten(const nlohmann::json& changeForm,
+                                       const char* key) const;
+  // The form's own keys: Keep, or Drop with the reason in the notes.
+  Form DecodePlace(nlohmann::json& changeForm, const std::string& form,
+                   Notes& notes) const;
+
   const espm::LoadOrder loadOrder;
   const std::set<std::string> forgetPlugins;
+  const std::optional<Place> startPoint;
 };
