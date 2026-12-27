@@ -285,6 +285,7 @@ jobs:
       - name: The interface installs from its lockfile and builds (Thornswood 5015)
         run: |
           yarn --cwd skymp5-front install --frozen-lockfile --ignore-scripts
+          node skymp5-front/test-scope-to-root.js
           echo 'module.exports = { outputPath: "./dist" };' > skymp5-front/config.js
           yarn --cwd skymp5-front build
           test -s skymp5-front/dist/build.js
