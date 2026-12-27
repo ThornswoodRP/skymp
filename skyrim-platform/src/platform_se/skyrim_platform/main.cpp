@@ -325,6 +325,10 @@ public:
   {
     pCursorX = &RE::MenuScreenData::GetSingleton()->mousePos.x;
     pCursorY = &RE::MenuScreenData::GetSingleton()->mousePos.y;
+    // A frame draws the arrow where the game has the cursor in that frame.
+    static CEFUtils::DX11RenderHandler::CursorPlace place{ pCursorX,
+                                                           pCursorY };
+    CEFUtils::DX11RenderHandler::GameCursor() = &place;
   }
 
   void Init(std::shared_ptr<OverlayService> service_,
@@ -421,41 +425,28 @@ public:
     const auto at = Cursor();
     if (at.shown)
       if (auto app = service->GetMyChromiumApp()) {
-        app->InjectMouseWheel(at.x, at.y, delta, GetCefModifiers_(0));
+        app->InjectMouseWheel(at.x, at.y, delta, MouseModifiers());
       }
   }
 
+  // The mouse moved. The game's cursor has not yet: it adds this motion to
+  // its own after this read, and OnUpdate hands the page where it then is.
   void OnMouseMove(float deltaX, float deltaY) noexcept override
   {
-    const auto at = Cursor();
     if (!CEFUtils::PagePointer::Start().Ours()) {
       auto ui = RE::UI::GetSingleton();
-      if (!ui)
-        return;
-
-      if (!ui->IsMenuOpen(RE::CursorMenu::MENU_NAME)) {
-        if (click.held)
-          ++click.movesDropped;
-        return;
-      }
-    }
-
-    if (click.held) {
-      if (!IsBrowserFocused())
+      if (click.held && ui && !ui->IsMenuOpen(RE::CursorMenu::MENU_NAME))
         ++click.movesDropped;
-      else if (GetCefModifiers_(0) & EVENTFLAG_LEFT_MOUSE_BUTTON)
-        ++click.movesWithButton;
-      else
-        ++click.movesWithoutButton;
+      return;
     }
 
+    const auto at = Cursor();
     if (at.shown)
       if (auto app = service->GetMyChromiumApp()) {
         // The page's focus too: nothing else hands it over before the game
         // first reads the mouse (Thornswood #10410).
         app->RunTasks();
-        app->InjectMouseMove(at.x, at.y, GetCefModifiers_(0),
-                             IsBrowserFocused());
+        SendMouseMove(*app, at);
       }
   }
 
@@ -496,7 +487,7 @@ public:
             btn = cef_mouse_button_type_t::MBT_RIGHT;
             break;
         }
-        app->InjectMouseButton(at.x, at.y, btn, !down, GetCefModifiers_(0));
+        app->InjectMouseButton(at.x, at.y, btn, !down, MouseModifiers());
       }
   }
 
@@ -514,6 +505,7 @@ public:
       // Thornswood #10410: the page's cursor is the Windows pointer until the
       // Cursor Menu is up, and the render handler draws it there.
     } else if (!cursorMenu) {
+      moveSent = {};
       if (auto app = service->GetMyChromiumApp()) {
         app->InjectMouseMove(-1.f, -1.f, GetCefModifiers_(0), false);
       }
@@ -523,17 +515,26 @@ public:
       // move after it, since a press lands there either way.
       if (auto app = service->GetMyChromiumApp()) {
         app->PlaceCursor(*pCursorX, *pCursorY);
+        // Once a frame, when the cursor is somewhere new. A move used to go
+        // out as the device was read, with the place from before that motion,
+        // so when the hand stopped the page had the cursor one step short of
+        // where it was drawn, and lit the button beside the one under it.
+        const auto at = Cursor();
+        if (!moveSent.shown || at.x != moveSent.x || at.y != moveSent.y ||
+            moveSentFocused != IsBrowserFocused())
+          SendMouseMove(*app, at);
       }
     }
     if (auto app = service->GetMyChromiumApp())
       app->RunTasks();
 
     // Repeat the character until the key isn't released, and only while the
-    // page has the keyboard (Thornswood #1920, PageHeldKeys).
+    // page has the keyboard (Thornswood #1920, PageHeldKeys), as fast as
+    // Windows is set to repeat keys and not once a frame.
     const bool focused = IsBrowserFocused();
     const clock_t now = clock();
     for (int i = 0; i < 256; ++i) {
-      if (pageKeys.Repeats(i, focused, now, CLOCKS_PER_SEC / 2)) {
+      if (pageKeys.Repeats(i, focused, now, keyDelay, keyEvery)) {
         if (i == VK_BACK || i == VK_RIGHT || i == VK_LEFT) {
           InjectKey(MapVirtualKeyA(i, MAPVK_VK_TO_VSC), true);
           InjectKey(MapVirtualKeyA(i, MAPVK_VK_TO_VSC), false);
@@ -578,6 +579,57 @@ private:
     spdlog::info("cursor, handed to the game: at {:.0f},{:.0f}{}",
                  pCursorX ? *pCursorX : -1.f, pCursorY ? *pCursorY : -1.f,
                  at.shown ? "" : ", the pointer was outside the window");
+  }
+
+  // The keys held down, and the buttons the page has been told are down: a
+  // drag is moves that say so, and Windows' own state can be a read ahead of
+  // or behind what the page was handed.
+  uint32_t MouseModifiers() const
+  {
+    uint32_t modifiers = GetCefModifiers_(0) &
+      ~(EVENTFLAG_LEFT_MOUSE_BUTTON | EVENTFLAG_MIDDLE_MOUSE_BUTTON |
+        EVENTFLAG_RIGHT_MOUSE_BUTTON);
+    if (presses.PageHolds(static_cast<size_t>(MouseButton::Left)))
+      modifiers |= EVENTFLAG_LEFT_MOUSE_BUTTON;
+    if (presses.PageHolds(static_cast<size_t>(MouseButton::Middle)))
+      modifiers |= EVENTFLAG_MIDDLE_MOUSE_BUTTON;
+    if (presses.PageHolds(static_cast<size_t>(MouseButton::Right)))
+      modifiers |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
+    return modifiers;
+  }
+
+  void SendMouseMove(CEFUtils::MyChromiumApp& app,
+                     const StartCursor::Place& at)
+  {
+    const bool focused = IsBrowserFocused();
+    const uint32_t modifiers = MouseModifiers();
+    app.InjectMouseMove(at.x, at.y, modifiers, focused);
+    moveSent = at;
+    moveSentFocused = focused;
+    if (!click.held)
+      return;
+    if (!focused)
+      ++click.movesDropped;
+    else if (modifiers & EVENTFLAG_LEFT_MOUSE_BUTTON)
+      ++click.movesWithButton;
+    else
+      ++click.movesWithoutButton;
+  }
+
+  // Windows' own setting: the wait before a held key repeats, 250 to 1000 ms,
+  // and then 2.5 to 30 times a second.
+  static clock_t KeyDelay()
+  {
+    int steps = 1;
+    SystemParametersInfoA(SPI_GETKEYBOARDDELAY, 0, &steps, 0);
+    return CLOCKS_PER_SEC / 4 * (steps + 1);
+  }
+
+  static clock_t KeyEvery()
+  {
+    DWORD speed = 31;
+    SystemParametersInfoA(SPI_GETKEYBOARDSPEED, 0, &speed, 0);
+    return static_cast<clock_t>(CLOCKS_PER_SEC / (2.5 + 27.5 * speed / 31));
   }
 
   /*
@@ -669,6 +721,11 @@ private:
   PagePresses presses;
   float* pCursorX = nullptr;
   float* pCursorY = nullptr;
+  // The last move the page was sent, and whether it had the focus then.
+  StartCursor::Place moveSent;
+  bool moveSentFocused = false;
+  const clock_t keyDelay = KeyDelay();
+  const clock_t keyEvery = KeyEvery();
   bool switchLayoutDownWas = false;
   LeftClick click;
 };

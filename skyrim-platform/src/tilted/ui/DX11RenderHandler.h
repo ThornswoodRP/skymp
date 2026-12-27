@@ -58,6 +58,20 @@ struct DX11RenderHandler : MyRenderHandler
     return g_cursorDrawn;
   }
 
+  // Thornswood: where the game keeps its menu cursor, given once by
+  // MyInputListener, so a frame draws the page's arrow where the cursor is
+  // when that frame is drawn. The game writes it, on its own thread.
+  struct CursorPlace
+  {
+    const float* x;
+    const float* y;
+  };
+  static std::atomic<const CursorPlace*>& GameCursor()
+  {
+    static std::atomic<const CursorPlace*> g_gameCursor{ nullptr };
+    return g_gameCursor;
+  }
+
   // Thornswood #9329: the picture of the character the page asks to keep.
   static PortraitPicture& Portrait()
   {
