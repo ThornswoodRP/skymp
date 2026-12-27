@@ -117,6 +117,9 @@ struct MpActor::Impl
   // Thornswood #8986. See MpActor::BeginServerSwing.
   uint64_t serverSwing = 0;
   std::chrono::system_clock::time_point serverSwingEnd{};
+  // Thornswood #10192. See MpActor::NoteServerShot: weapon, and until when.
+  std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
+    serverShots;
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -1021,10 +1024,38 @@ std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
   return pImpl->serverSwingEnd;
 }
 
+void MpActor::NoteServerShot(uint32_t weaponId,
+                             std::chrono::system_clock::time_point until)
+{
+  const auto now = GetParent()->GetTimerNow();
+  auto& shots = pImpl->serverShots;
+  shots.erase(std::remove_if(shots.begin(), shots.end(),
+                             [&](const auto& s) { return s.second < now; }),
+              shots.end());
+  shots.emplace_back(weaponId, until);
+}
+
+bool MpActor::TakeServerShot(uint32_t weaponId)
+{
+  const auto now = GetParent()->GetTimerNow();
+  auto& shots = pImpl->serverShots;
+  const auto shot =
+    std::find_if(shots.begin(), shots.end(), [&](const auto& s) {
+      return s.first == weaponId && s.second >= now;
+    });
+  if (shot == shots.end()) return false;
+  shots.erase(shot);
+  return true;
+}
+
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
 {
   if (!IsServerControlled() || IsDead() || IsDisabled() || !IsWeaponDrawn()) return;
-  SetLastAnimEvent(animation);
+  // Somebody who comes near later gets the last event, but not a shot: that
+  // arrow is long gone (Thornswood #10192).
+  AnimationData kept = animation;
+  kept.aimedAt.reset();
+  SetLastAnimEvent(kept);
   UpdateAnimationMessage message;
   message.idx = GetIdx();
   message.data = animation;
@@ -1116,6 +1147,10 @@ void MpActor::EquipBestWeapon()
     if (isEquipped && isWeap) {
       continue;
     }
+    if (isEquipped && !IsCreatedAsPlayer() &&
+        espm::GetRecordType(entry.baseId, GetParent()) == espm::AMMO::kType) {
+      continue;
+    }
     newEq.inv.AddItems({ entry });
   }
 
@@ -1138,6 +1173,39 @@ void MpActor::EquipBestWeapon()
   if (bestEntry.count > 0) {
     bestEntry.SetWorn(Inventory::Worn::Right);
     newEq.inv.AddItems({ bestEntry });
+  }
+
+  // THORNSWOOD (Thornswood #10192). An NPC with a bow or a crossbow wears the
+  // best arrows or bolts it carries for it. An NPC's arrows come with its
+  // record's items, not its outfit, so until 23 Dec 2026 they lay in its pack
+  // and nothing put them on: no game's copy of the archer had an arrow to put
+  // on the string, and a shot counted no arrow's damage (ShotAmmo).
+  if (!IsCreatedAsPlayer() && bestEntry.count > 0) {
+    const auto bow = espm::Convert<espm::WEAP>(
+      loader.GetBrowser().LookupById(bestEntry.baseId).rec);
+    const auto dnam = bow ? bow->GetData(cache).weapDNAM : nullptr;
+    const bool isCrossbow =
+      dnam && dnam->animType == espm::WEAP::AnimType::Crossbow;
+    if (dnam &&
+        (isCrossbow || dnam->animType == espm::WEAP::AnimType::Bow)) {
+      Inventory::Entry bestAmmo;
+      float bestAmmoDamage = 0.f;
+      for (auto& entry : inv.entries) {
+        const auto ammo = espm::Convert<espm::AMMO>(
+          loader.GetBrowser().LookupById(entry.baseId).rec);
+        if (!ammo || !entry.count) continue;
+        const auto data = ammo->GetData(cache);
+        if (data.isBolt != isCrossbow || !data.projectile) continue;
+        if (!bestAmmo.count || data.damage > bestAmmoDamage) {
+          bestAmmo = entry;
+          bestAmmoDamage = data.damage;
+        }
+      }
+      if (bestAmmo.count > 0) {
+        bestAmmo.SetWorn(Inventory::Worn::Right);
+        newEq.inv.AddItems({ bestAmmo });
+      }
+    }
   }
 
   SetEquipment(newEq);
