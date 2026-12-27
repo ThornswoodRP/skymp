@@ -164,6 +164,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS greeting-lines-test)
   add_test(NAME greeting_lines COMMAND greeting-lines-test)
 
+  # An arrow a server NPC shoots flies at whoever the server says (Thornswood
+  # #10192).
+  add_executable(shot-aim-test "${CMAKE_SOURCE_DIR}/misc/tests/shot_aim_test.cpp")
+  target_include_directories(shot-aim-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS shot-aim-test)
+  add_test(NAME shot_aim COMMAND shot-aim-test)
+
   # Only a change of the person's own pack reaches the scripts as
   # containerChanged (Thornswood #9069, upstream skymp issue 1314).
   add_executable(person-container-changes-test "${CMAKE_SOURCE_DIR}/misc/tests/person_container_changes_test.cpp")

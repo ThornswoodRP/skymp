@@ -2153,3 +2153,309 @@ TEST_CASE("A server NPC with no timing for its attack does not swing",
   f.Clock().Advance(std::chrono::milliseconds(2000));
   REQUIRE(f.damage->calls == 0);
 }
+
+// Thornswood #10192. A server NPC shoots its bow: the draw, the arrow let go
+// at the target, and the hit, which the target's own game reports.
+namespace {
+constexpr uint32_t kShotBow = 0x13985;        // Hunting Bow
+constexpr uint32_t kShotIronArrow = 0x1397d;  // 8 damage
+constexpr uint32_t kShotSteelArrow = 0x1397f; // 10 damage
+constexpr uint32_t kShotSteelBolt = 0x2000bb3; // Dawnguard.esm, a crossbow's
+
+struct ShotFixture : CombatFixture
+{
+  // The most a shot can be held once drawn (fCombatRangedAttackHoldTimeMax).
+  static constexpr std::chrono::milliseconds kLongestHold{ 1500 };
+
+  ShotFixture()
+  {
+    Npc().AddItem(kShotBow, 1);
+    Npc().AddItem(kShotSteelArrow, 20);
+    HoldBow();
+    Time();
+    Human().SetPos({ 0, 1000, 0 });
+    Npc().ForceSubscriptionsUpdate();
+    p.Messages().clear();
+  }
+  void HoldBow(uint32_t ammo = kShotSteelArrow)
+  {
+    Inventory::ExtraData extra;
+    extra.worn_ = true;
+    Equipment equipment;
+    equipment.inv.entries.emplace_back(kShotBow, 1, extra);
+    if (ammo) equipment.inv.entries.emplace_back(ammo, 20, extra);
+    Npc().SetEquipment(equipment);
+  }
+  // Drawn after 1 s, and the arrow gone at once; a release runs 0.5 s.
+  void Time()
+  {
+    const auto row = [](float length, float hit) {
+      return nlohmann::json{ { "bow",
+                               { { "length", length },
+                                 { "hits", nlohmann::json::array({ hit }) },
+                                 { "speed", "clip" } } } };
+    };
+    nlohmann::json table;
+    table[ActorCombatValues::BehaviorGraph(Npc())] = {
+      { "bowAttackStart", row(1.f, 0.3f) }, { "attackRelease", row(0.5f, 0.f) }
+    };
+    p.worldState.attackTimings.Replace(table);
+  }
+  uint32_t Shoot(uint32_t target = kCombatHuman)
+  {
+    return p.GetActionListener().ServerNpcShoot(kCombatNpc, target);
+  }
+  // The attack events sent of the NPC since the messages were last cleared.
+  std::vector<AnimationData> Sent()
+  {
+    std::vector<AnimationData> events;
+    for (const auto& sent : p.Messages()) {
+      auto animation =
+        dynamic_cast<UpdateAnimationMessage*>(sent.message.get());
+      if (animation && animation->idx == Npc().GetIdx()) {
+        events.push_back(animation->data);
+      }
+    }
+    return events;
+  }
+  // The person's game says the NPC's arrow hit them.
+  void Report(nlohmann::json change = nlohmann::json::object())
+  {
+    nlohmann::json data{ { "aggressor", kCombatNpc },
+                         { "isBashAttack", false },
+                         { "isHitBlocked", false },
+                         { "isPowerAttack", true },
+                         { "isSneakAttack", true },
+                         { "projectile", 0x34181 },
+                         { "source", kShotBow },
+                         { "target", 0x14 } };
+    data.update(change);
+    DoMessage(p, 0, nlohmann::json{ { "t", MsgType::OnHit }, { "data", data } });
+  }
+};
+}
+
+TEST_CASE("A server NPC draws its bow and lets an arrow go at its target",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 2000.f);
+  const auto takes = f.Shoot();
+  // 1 s to draw, 0.25 to 1.5 s held, 0.5 s to let go.
+  REQUIRE(takes >= 1750);
+  REQUIRE(takes <= 3000);
+  REQUIRE(f.Sent().size() == 1);
+  REQUIRE(f.Sent()[0].animEventName == "bowAttackStart");
+  REQUIRE_FALSE(f.Sent()[0].aimedAt);
+  // Asked again meanwhile, it is still at this shot.
+  f.Clock().Advance(std::chrono::milliseconds(100));
+  const auto left = f.Shoot();
+  REQUIRE(left > 0);
+  REQUIRE(left <= takes - 100);
+  REQUIRE(f.Sent().size() == 1);
+  // Never before the bow is drawn and held a moment.
+  f.Clock().Advance(std::chrono::milliseconds(1100));
+  REQUIRE(f.Sent().size() == 1);
+  f.Clock().Advance(f.kLongestHold);
+  REQUIRE(f.Sent().size() == 2);
+  REQUIRE(f.Sent()[1].animEventName == "attackRelease");
+  REQUIRE(f.Sent()[1].numChanges == f.Sent()[0].numChanges + 1);
+  REQUIRE(f.Sent()[1].aimedAt == kCombatHuman);
+  // Somebody coming near later is not told to aim a shot that is over.
+  REQUIRE(f.Npc().GetLastAnimEvent()->animEventName == "attackRelease");
+  REQUIRE_FALSE(f.Npc().GetLastAnimEvent()->aimedAt);
+  // Nobody is hurt by the server's word alone.
+  f.Clock().Advance(std::chrono::seconds(5));
+  REQUIRE(f.damage->calls == 0);
+  // And it may shoot again.
+  REQUIRE(f.Shoot() >= 1750);
+}
+
+TEST_CASE("An arrow a server NPC shot hits once, when the person's game says so",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  // Nothing was shot yet.
+  f.Report();
+  REQUIRE(f.damage->calls == 0);
+  REQUIRE(f.Shoot());
+  f.Report();
+  REQUIRE(f.damage->calls == 0);
+  f.Clock().Advance(std::chrono::seconds(1) + f.kLongestHold);
+
+  SECTION("The hit is a plain shot of that bow, whatever else it claims")
+  {
+    f.Report({ { "attackEvent", "attackPowerStartForward" } });
+    REQUIRE(f.damage->calls == 1);
+    REQUIRE(f.damage->last.aggressor == kCombatNpc);
+    REQUIRE(f.damage->last.target == kCombatHuman);
+    REQUIRE(f.damage->last.source == kShotBow);
+    REQUIRE_FALSE(f.damage->last.isBashAttack);
+    REQUIRE_FALSE(f.damage->last.isPowerAttack);
+    REQUIRE_FALSE(f.damage->last.isSneakAttack);
+    REQUIRE_FALSE(f.damage->last.attackEvent);
+    REQUIRE(f.Human().GetActorValues().healthPercentage < 1.f);
+    // One arrow, one hit.
+    f.Report();
+    REQUIRE(f.damage->calls == 1);
+  }
+  SECTION("It counts the arrow's damage and the bow's")
+  {
+    f.Report();
+    const float steel = 1.f - f.Human().GetActorValues().healthPercentage;
+    f.Human().SetPercentages({ 1, 1, 1 });
+    f.HoldBow(0);
+    f.Npc().NoteServerShot(kShotBow, f.Clock().now + std::chrono::seconds(1));
+    f.Report();
+    const float bare = 1.f - f.Human().GetActorValues().healthPercentage;
+    REQUIRE(bare > 0.f);
+    REQUIRE(steel > bare * 1.5f);
+  }
+  SECTION("Only of the weapon that shot") { f.Report({ { "source", kDagger } }); REQUIRE(f.damage->calls == 0); }
+  SECTION("Only a shot, not a bash") { f.Report({ { "isBashAttack", true } }); REQUIRE(f.damage->calls == 0); }
+  SECTION("Only of themselves, not of another actor")
+  {
+    f.Report({ { "target", 0x1a66e } });
+    REQUIRE(f.damage->calls == 0);
+  }
+  SECTION("Not long after the arrow is gone")
+  {
+    f.Clock().Advance(std::chrono::seconds(60));
+    f.Report();
+    REQUIRE(f.damage->calls == 0);
+  }
+}
+
+TEST_CASE("A server NPC's shot ends with a stagger, and its arrow goes at nobody when the target is gone",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  REQUIRE(f.Shoot());
+  f.p.Messages().clear();
+  SECTION("Staggered over the draw")
+  {
+    REQUIRE(f.Npc().StaggerServerNpc());
+    f.Clock().Advance(std::chrono::seconds(5));
+    REQUIRE(f.Sent().size() == 1);
+    REQUIRE(f.Sent()[0].animEventName == "staggerStart");
+  }
+  SECTION("The target died meanwhile")
+  {
+    f.Human().SetIsDead(true);
+    f.Clock().Advance(std::chrono::seconds(5));
+    REQUIRE(f.Sent().size() == 1);
+    REQUIRE(f.Sent()[0].animEventName == "attackRelease");
+    REQUIRE_FALSE(f.Sent()[0].aimedAt);
+  }
+  f.Report();
+  REQUIRE(f.damage->calls == 0);
+}
+
+TEST_CASE("A server NPC without a shot to make does not begin one",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  SECTION("No arrows") { f.HoldBow(0); REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 0.f); }
+  SECTION("Bolts do not fit a bow")
+  {
+    f.Npc().AddItem(kShotSteelBolt, 5);
+    f.HoldBow(kShotSteelBolt);
+    REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 0.f);
+  }
+  SECTION("A dagger in hand") { f.Arm(f.Npc()); }
+  SECTION("No draw in the attack timings") { TimeAttacksOf(f.Npc()); }
+  SECTION("Too far off") { f.Human().SetPos({ 0, 2100, 0 }); }
+  SECTION("Dead target") { f.Human().SetIsDead(true); }
+  SECTION("Not the server's NPC") { f.Npc().SetServerControlled(false); }
+  f.p.Messages().clear();
+  REQUIRE(f.Shoot() == 0);
+  REQUIRE(f.Sent().empty());
+}
+
+TEST_CASE("A server NPC gets its bow out before it draws",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  f.Npc().SheatheServerWeapon();
+  f.p.Messages().clear();
+  REQUIRE(f.Shoot() == 1500);
+  REQUIRE(f.Npc().IsWeaponDrawn());
+  const auto wait = f.Shoot();
+  REQUIRE(wait > 0);
+  REQUIRE(wait <= 1500);
+  REQUIRE(f.Sent().empty());
+  f.Npc().DrawServerWeapon(std::chrono::steady_clock::now() - std::chrono::seconds(2));
+  REQUIRE(f.Shoot() >= 1750);
+  REQUIRE(f.Sent().size() == 1);
+}
+
+TEST_CASE("A server NPC's arrow at another NPC lands after its flight",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  constexpr uint32_t targetId = 0xff000101;
+  // Near enough that no archer's scatter misses.
+  f.p.worldState.AddForm(
+    std::make_unique<MpActor>(
+      LocationalData{ { 0, 200, 0 }, {}, FormDesc::Tamriel() },
+      f.p.CreateFormCallbacks(), f.Npc().GetBaseId()),
+    targetId);
+  auto& target = f.p.worldState.GetFormAt<MpActor>(targetId);
+  target.SetPercentages({ 1, 1, 1 });
+  target.SetServerControlled(true);
+  REQUIRE(f.Shoot(targetId));
+  f.Clock().Advance(std::chrono::milliseconds(1200));
+  REQUIRE(f.damage->calls == 0);
+  f.Clock().Advance(f.kLongestHold);
+  REQUIRE(f.Sent().back().aimedAt == targetId);
+  f.Clock().Advance(std::chrono::milliseconds(100));
+  REQUIRE(f.damage->calls == 1);
+  REQUIRE(f.damage->last.target == targetId);
+  REQUIRE(f.damage->last.source == kShotBow);
+  REQUIRE_FALSE(f.damage->last.isBashAttack);
+  REQUIRE(target.GetActorValues().healthPercentage < 1.f);
+}
+
+TEST_CASE("An NPC with a bow wears the best arrows it carries for it",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  f.Npc().SetInventory(Inventory());
+  f.Npc().SetEquipment(Equipment());
+  const auto worn = [&](MpActor& actor) {
+    std::set<uint32_t> ids;
+    for (const auto& entry : actor.GetEquipment().inv.entries) {
+      if (entry.GetWorn() != Inventory::Worn::None) ids.insert(entry.baseId);
+    }
+    return ids;
+  };
+  SECTION("Arrows for a bow, never bolts")
+  {
+    f.Npc().AddItem(kShotBow, 1);
+    f.Npc().AddItem(kShotIronArrow, 30);
+    f.Npc().AddItem(kShotSteelArrow, 12);
+    f.Npc().AddItem(kShotSteelBolt, 9);
+    f.Npc().EquipBestWeapon();
+    REQUIRE(worn(f.Npc()) == std::set<uint32_t>{ kShotBow, kShotSteelArrow });
+    // Again, as the next start does.
+    f.Npc().EquipBestWeapon();
+    REQUIRE(worn(f.Npc()) == std::set<uint32_t>{ kShotBow, kShotSteelArrow });
+    REQUIRE(f.Npc().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 12);
+  }
+  SECTION("Bolts for a crossbow")
+  {
+    constexpr uint32_t kCrossbow = 0x2000801;
+    f.Npc().AddItem(kCrossbow, 1);
+    f.Npc().AddItem(kShotSteelArrow, 12);
+    f.Npc().AddItem(kShotSteelBolt, 9);
+    f.Npc().EquipBestWeapon();
+    REQUIRE(worn(f.Npc()) == std::set<uint32_t>{ kCrossbow, kShotSteelBolt });
+  }
+  SECTION("None with a blade in hand")
+  {
+    f.Npc().AddItem(kDagger, 1);
+    f.Npc().AddItem(kShotSteelArrow, 12);
+    f.Npc().EquipBestWeapon();
+    REQUIRE(worn(f.Npc()) == std::set<uint32_t>{ kDagger });
+  }
+}

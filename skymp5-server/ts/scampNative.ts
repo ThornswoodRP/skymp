@@ -204,6 +204,9 @@ export interface ScampServer {
     /** Process-local body revision, stable at death; revoked by revival, reload or ownership changes. */
     runtimeLifeIdentity: string;
     meleeReach: number; meleeAllowance: number;
+    /** Thornswood #10192. How far off it can shoot the bow or crossbow it
+     * holds, 0 when it can't. */
+    shotRange: number;
     canSwim: boolean; canFly: boolean; immobile: boolean;
     /** Thornswood #7312. The forward walk and run of the race's movement
      * types, or the defaults'; absent for people. */
@@ -217,6 +220,11 @@ export interface ScampServer {
     source: number; target: number; reaction: number;
   }[];
   serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #10192. Shoots the NPC's bow or crossbow at the target.
+   * Returns for how many milliseconds it stands doing that (getting the bow
+   * out, or drawing, holding and letting go), also when it began before; 0
+   * when it has no shot to make. */
+  serverNpcShoot(aggressorId: number, targetId: number): number;
   /** Thornswood #8986. How long each attack runs and when its blows land,
    *  by behaviour project and event, as JSON text: the content build's
    *  table, set whole. A server NPC swings only an attack it names. */
