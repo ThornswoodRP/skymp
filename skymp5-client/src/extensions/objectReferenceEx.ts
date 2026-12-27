@@ -60,12 +60,21 @@ export class ObjectReferenceEx {
   private static listedRefs = new Set<number>();
 
   static resetServerFirstActivation(): void {
-    // Restore the ordinary rules on references that are still live before
-    // forgetting which IDs belonged to the old connection.
     ObjectReferenceEx.setServerFirstBases([]);
-    ObjectReferenceEx.listedRefs.clear();
   }
 
+  /*
+    THORNSWOOD (Thornswood #10233). THE GAME IS ASKED IN AN UPDATE, NEVER HERE.
+
+    The lists change here at once and touch nothing in the game, because every
+    caller runs in the tick: the server's packet, a lost connection and a new
+    one. No game function can be called there (CallNativeApi throws "can't be
+    called in this context"), and the references were looked up here all the
+    same, so a lost connection stopped on that throw before a new one was
+    asked for: the game stood in an empty world until it was closed. The
+    references already standing are dealt with in the next update, where the
+    game answers.
+  */
   static setServerFirstBases(baseIds: number[], referenceIds: number[] = []): void {
     ObjectReferenceEx.serverFirstBases = new Set(baseIds);
     ObjectReferenceEx.serverFirstReferences = new Set(referenceIds);
@@ -73,10 +82,30 @@ export class ObjectReferenceEx {
     if (sp.storage) {
       sp.storage.thornswoodServerFirstReferences = ObjectReferenceEx.serverFirstReferences;
     }
+    if (ObjectReferenceEx.dealAgainAsked) {
+      return;
+    }
+    ObjectReferenceEx.dealAgainAsked = true;
+    sp.once("update", () => {
+      ObjectReferenceEx.dealAgainAsked = false;
+      ObjectReferenceEx.dealWithListedRefs();
+    });
+  }
+
+  private static dealAgainAsked = false;
+
+  /*
+    A reference that outlives its connection stays remembered: coming back
+    into a world that is still loaded loads no cell again, so nothing else
+    would block it for the new connection's list. One that is gone, or whose
+    id something else has now, is forgotten.
+  */
+  private static dealWithListedRefs(): void {
     ObjectReferenceEx.listedRefs.forEach((refrId) => {
       const refr = sp.ObjectReference.from(sp.Game.getFormEx(refrId));
       const base = refr ? refr.getBaseObject() : null;
-      if (!refr || !base) {
+      const type = base ? base.getType() : undefined;
+      if (!refr || !base || (type !== FormType.Furniture && type !== FormType.Activator)) {
         ObjectReferenceEx.listedRefs.delete(refrId);
         return;
       }

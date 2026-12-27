@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NetworkingInterface.h"
 #include <cstdint>
 #include <chrono>
 #include <unordered_map>
@@ -22,7 +23,10 @@ public:
   uint32_t HorseFor(uint32_t riderId) const;
   bool CanAttack(const MpActor& actor) const;
   bool EnabledHorse(const MpActor& actor) const;
-  void UpdateHorse(PartOne& server, MpActor& rider, const UpdateMovementMessage& movement);
+  // The horse's own place, from the game of the person riding it. False when
+  // the move is not of the horse this rider holds.
+  bool UpdateHorse(PartOne& server, MpActor& rider, Networking::UserId userId,
+                   const UpdateMovementMessage& movement);
 
 private:
   struct Reservation

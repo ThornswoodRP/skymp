@@ -490,13 +490,19 @@ export class FormView {
     }
     if (refr) {
       const actor = Actor.from(refr);
-      if (actor && !this.localImmortal) {
+      // THORNSWOOD (Thornswood #9534). Death is a reliable property.
+      // The last move can still say alive. Replaying that move after two
+      // seconds asked for a respawn, and a delayed spawn could put deferred
+      // kill and a million health back on a body. Leave corpse updates and
+      // loot to the normal neighbour scripts.
+      const deadNpc = !!actor && model.serverNpcHealth && model.isDead;
+      if (actor && !this.localImmortal && !deadNpc) {
         actor.startDeferredKill();
         actor.setActorValue("health", 1000000);
         actor.setActorValue("magicka", 1000000);
         this.localImmortal = true;
       }
-      const leftOver = this.applyAll(refr, model);
+      const leftOver = deadNpc ? false : this.applyAll(refr, model);
 
       const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
       gamemodeUpdateService.updateNeighbor(refr, model, this.state);
@@ -682,9 +688,14 @@ export class FormView {
 
     const alreadyHosted = this.isHostedHere();
     this.wasHostedHere = alreadyHosted;
-    setDefaultAnimsDisabled(this.refrId, alreadyHosted ? false : true);
+    // THORNSWOOD (Thornswood #10234). The horse this character rides is moved
+    // by this game, like an NPC it hosts.
+    const riddenHere = !!model.thornswoodRider && model.thornswoodRider ===
+      SpApiInteractor.getControllerInstance().lookupListener(RemoteServer).getMyRemoteRefrId();
+    const movedHere = alreadyHosted || riddenHere;
+    setDefaultAnimsDisabled(this.refrId, movedHere ? false : true);
 
-    if (alreadyHosted) {
+    if (movedHere) {
       Actor.from(refr)?.clearKeepOffsetFromActor();
     }
 
@@ -733,15 +744,10 @@ export class FormView {
             model.movement.isWeapDrawn = forcedWeapDrawn;
           }
           try {
-            // A rider attached to a horse already has an engine transform,
-            // and the owner's game drives its own mounted horse locally.
-            let mountedLocally = false;
-            if (model.thornswoodMount || model.thornswoodRider) {
-              const server = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer);
-              mountedLocally = !!(model.thornswoodMount && server.currentMountForView(refr.getFormID())) ||
-                !!(model.thornswoodRider && model.thornswoodRider === server.getMyRemoteRefrId());
-            }
-            if (!mountedLocally) {
+            // A rider attached to a horse already has an engine transform.
+            const attached = !!model.thornswoodMount && !!SpApiInteractor.getControllerInstance()
+              .lookupListener(RemoteServer).currentMountForView(refr.getFormID());
+            if (!attached && !riddenHere) {
               applyMovement(refr, model.movement, !!model.isMyClone,
                 !model.serverNpcHealth, !!model.serverNpcHealth);
             }

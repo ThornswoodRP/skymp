@@ -72,8 +72,8 @@ check('its sink answers nothing of the Cursor Menu, which is the game\'s (#6215)
       !!sink && (!/CursorMenu/.test(code(sink)) ||
         (!!cursorBranch && /^\s*LogCursor\([^;]*\);\s*$/.test(cursorBranch))) &&
       !/AddMessage|QueueFocusMenu|SetFocused|ChromeFocus/.test(code(sink)));
-check('its sink hands the Loading Menu to OnLoadingMenu',
-      !!sink && /LoadingMenu::MENU_NAME\)\s*\{\s*BrowserApiTilted::OnLoadingMenu\(event->opening\)/.test(code(sink)));
+check('its sink hands the Loading Menu to the loading screen',
+      !!sink && /LoadingMenu::MENU_NAME\)\s*\{[^}]*TellCover\(LoadingScreen::Cover::Menu::Loading, event->opening\)/.test(code(sink)));
 
 const handler = code(read('EventHandler.cpp'));
 const loaded = handler.slice(handler.indexOf('case SKSE::MessagingInterface::kDataLoaded'));
@@ -82,6 +82,6 @@ const t = loaded.indexOf('TickHandler::GetSingleton()->Update()');
 check('kDataLoaded starts WatchMenus before the first tick runs a plugin', w >= 0 && t >= 0 && w < t);
 const menuEvent = body(handler, 'EventHandler::ProcessEvent(\n  const RE::MenuOpenCloseEvent*');
 check("the plugins' lazy menu sink no longer calls the browser itself (no double calls)",
-      !!menuEvent && !/OnCursorMenu|OnLoadingMenu|QueueFocusMenu/.test(menuEvent));
+      !!menuEvent && !/OnCursorMenu|OnLoadingScreen|QueueFocusMenu/.test(menuEvent));
 
 if (failed) { console.log(failed + ' check(s) failed'); process.exitCode = 1; }

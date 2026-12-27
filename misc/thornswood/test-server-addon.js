@@ -38,6 +38,7 @@ const RUNS = [
   { test: 'skymp5-server/tests/actorKnowledge.js', args: ['order'] },
   { test: 'skymp5-server/tests/equipmentRepair.js', args: ['order'] },
   { test: 'skymp5-server/tests/godMode.js', args: ['order', 'folder'] },
+  { test: 'skymp5-server/tests/hasForm.js', args: ['order'] },
   { test: 'skymp5-server/tests/inventoryReceipt.js', args: ['order'] },
   { test: 'skymp5-server/tests/localizedNames.js', args: ['folder'] },
   { test: 'skymp5-server/tests/manifestWhole.js', args: ['folder'] },

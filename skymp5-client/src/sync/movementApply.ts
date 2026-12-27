@@ -89,7 +89,12 @@ const keepOffsetFromActor = (ac: Actor, m: Movement) => {
   }
 
   if (m.runMode === "Standing") {
-    return ac.keepOffsetFromActor(ac, 0, 0, 0, 0, 0, offsetAngle, 1, 1);
+    // THORNSWOOD (Thornswood #9495). An archer can change aim without
+    // taking a step. TranslateTo only runs for a move or a large turn.
+    // Keep the pitch relative to the copy here, just like its heading.
+    const pitch = m.isWeapDrawn && !m.isDead
+      ? headingDifference(m.rot[0], ac.getAngleX()) : 0;
+    return ac.keepOffsetFromActor(ac, 0, 0, 0, pitch, 0, offsetAngle, 1, 1);
   }
   const offset = [
     3 * Math.sin((m.direction / 180) * Math.PI),

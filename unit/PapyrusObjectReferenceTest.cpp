@@ -63,6 +63,25 @@ auto GetDummyMessageData()
 };
 }
 
+// Thornswood #10116. An update restored without its visitor must not
+// treat the absent target as being within arm's reach.
+TEST_CASE("An absent target is farther away than one beside the caller",
+          "[Papyrus][ObjectReference][10116]")
+{
+  PartOne server;
+  auto& source = CreateMpObjectReference(server, 0xff000000);
+  auto& target = CreateMpObjectReference(server, 0xff000001);
+  PapyrusObjectReference papyrus;
+  auto distance = [&](VarValue other) {
+    return static_cast<double>(
+      papyrus.GetDistance(source.ToVarValue(), { other }));
+  };
+  CHECK(distance(VarValue::None()) == 1'000'000'000.0);
+  CHECK(distance(target.ToVarValue()) == 0.0);
+  target.SetPos({ 3, 4, 0 });
+  CHECK(distance(target.ToVarValue()) == 5.0);
+}
+
 TEST_CASE("IsEnabled reports the reference's server state",
           "[Papyrus][ObjectReference][8771]")
 {

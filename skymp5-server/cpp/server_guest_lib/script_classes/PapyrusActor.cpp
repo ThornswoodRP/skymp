@@ -1,8 +1,12 @@
 #include "PapyrusActor.h"
 
 #include "ActorCombatValues.h"
+#include "ConditionsEvaluator.h"
+#include "condition_functions/GetEquippedItemType.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
+#include "PapyrusFormList.h"
+#include "PapyrusObjectReference.h"
 #include "PerkEntryPoints.h"
 #include "SoulTrap.h"
 #include "SpSnippetFunctionGen.h"
@@ -193,10 +197,8 @@ VarValue PapyrusActor::IsEquipped(VarValue self,
 
   std::vector<uint32_t> formIds;
 
-  if (auto formlist = espm::Convert<espm::FLST>(form.rec)) {
-    formIds =
-      espm::GetData<espm::FLST>(formlist->GetId(), selfRefr->GetParent())
-        .formIds;
+  if (espm::Convert<espm::FLST>(form.rec)) {
+    formIds = PapyrusFormList::GetForms(form, selfRefr->GetParent());
   } else {
     formIds.emplace_back(form.ToGlobalId(form.rec->GetId()));
   }
@@ -446,6 +448,25 @@ VarValue PapyrusActor::SetDontMove(VarValue self,
   return VarValue::None();
 }
 
+// THORNSWOOD (Thornswood #8190). Actor.GetActorBase is the actor's
+// ObjectReference.GetBaseObject. IsSneaking reads the same state the
+// movement update sends and the theft check asks.
+VarValue PapyrusActor::GetActorBase(VarValue self,
+                                    const std::vector<VarValue>& arguments)
+{
+  if (!GetFormPtr<MpActor>(self)) {
+    return VarValue::None();
+  }
+  return PapyrusObjectReference().GetBaseObject(self, arguments);
+}
+
+VarValue PapyrusActor::IsSneaking(
+  VarValue self, const std::vector<VarValue>& arguments) const noexcept
+{
+  auto actor = GetFormPtr<MpActor>(self);
+  return VarValue(actor && actor->GetAnimationVariableBool("IsSneaking"));
+}
+
 VarValue PapyrusActor::IsDead(
   VarValue self, const std::vector<VarValue>& arguments) const noexcept
 {
@@ -453,6 +474,23 @@ VarValue PapyrusActor::IsDead(
     return VarValue(_this->IsDead());
   }
   return VarValue::None();
+}
+
+// THORNSWOOD (Thornswood #8190). Scripts and conditions must use
+// the same hand order and the same weapon, spell and shield codes.
+VarValue PapyrusActor::GetEquippedItemType(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty() || arguments[0].GetType() != VarValue::kType_Integer) {
+    return VarValue(0);
+  }
+  const auto hand = static_cast<int32_t>(arguments[0]);
+  auto actor = GetFormPtr<MpActor>(self);
+  if (!actor || hand < 0 || hand > 1) {
+    return VarValue(0);
+  }
+  ConditionFunctions::GetEquippedItemType condition;
+  return VarValue(static_cast<int32_t>(condition.Execute(*actor, hand, 0, {})));
 }
 
 VarValue PapyrusActor::WornHasKeyword(VarValue self,
@@ -1053,6 +1091,9 @@ void PapyrusActor::Register(
   AddMethod(vm, "UnequipItem", &PapyrusActor::UnequipItem);
   AddMethod(vm, "SetDontMove", &PapyrusActor::SetDontMove);
   AddMethod(vm, "IsDead", &PapyrusActor::IsDead);
+  AddMethod(vm, "GetActorBase", &PapyrusActor::GetActorBase);
+  AddMethod(vm, "IsSneaking", &PapyrusActor::IsSneaking);
+  AddMethod(vm, "GetEquippedItemType", &PapyrusActor::GetEquippedItemType);
   AddMethod(vm, "WornHasKeyword", &PapyrusActor::WornHasKeyword);
   AddMethod(vm, "AddToFaction", &PapyrusActor::AddToFaction);
   AddMethod(vm, "IsInFaction", &PapyrusActor::IsInFaction);

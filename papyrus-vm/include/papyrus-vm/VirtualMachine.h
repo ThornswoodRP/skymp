@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <utility>
 
 using NativeFunction =
   std::function<VarValue(VarValue self, std::vector<VarValue> arguments)>;
@@ -131,6 +132,11 @@ public:
   bool DynamicCast(const VarValue& object, const CIString& className) const;
 
 private:
+  // The part of a script, or of a script it extends, that handles an event in
+  // the state the script is in, or null when none does.
+  std::pair<ActivePexInstance*, FunctionInfo> FindEventHandler(
+    ActivePexInstance* instance, const char* eventName);
+
   // The script a static call runs in, or null when it can't be run.
   std::shared_ptr<ActivePexInstance> GetInstanceForStaticCalls(
     const std::string& className, const std::string& functionName);

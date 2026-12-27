@@ -28,9 +28,10 @@ struct SavedScript
   // The state the script is in, "" for the empty state.
   std::string state;
   // Each variable the script holds, by name, ascending: a property's is
-  // "::Name_var". The value is JSON text (ScriptVariablesHolder.cpp,
-  // EncodeScriptValue): a form, a quest and an alias are kept by descriptor,
-  // so a load order change does not move them.
+  // "::Name_var", and one a script it extends holds under a name that is
+  // already here is "name@script". The value is JSON text
+  // (ScriptVariablesHolder.cpp, EncodeScriptValue): a form, a quest and an
+  // alias are kept by descriptor, so a load order change does not move them.
   std::vector<std::pair<std::string, std::string>> variables;
 
   auto ToTuple() const { return std::tie(name, state, variables); }

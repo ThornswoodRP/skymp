@@ -53,6 +53,31 @@ MpChangeForm CreateChangeForm(const char* descStr)
   return res;
 }
 
+// #9985. The save worker sleeps between batches. Measure time spent
+// waiting for it separately from the work done by the owner's tick.
+template <class Done, class Tick>
+static void WaitForSave(const std::string& name, Done done, Tick tick)
+{
+  using namespace std::chrono;
+  const auto start = steady_clock::now();
+  auto ticking = steady_clock::duration::zero();
+  int turns = 0;
+  while (!done()) {
+    std::this_thread::sleep_for(milliseconds(1));
+    const auto before = steady_clock::now();
+    tick();
+    const auto now = steady_clock::now();
+    ticking += now - before;
+    ++turns;
+    if (now - start >= seconds(2) && !done()) {
+      FAIL(name << " still waiting after "
+                << duration_cast<milliseconds>(now - start).count()
+                << " ms, " << turns << " ticks taking "
+                << duration_cast<milliseconds>(ticking).count() << " ms");
+    }
+  }
+}
+
 void UpsertSync(
   Viet::ISaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>& st,
   std::vector<std::optional<MpChangeForm>> changeForms)
@@ -60,14 +85,8 @@ void UpsertSync(
   bool finished = false;
   st.Upsert(std::move(changeForms), [&] { finished = true; });
 
-  int i = 0;
-  while (!finished) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    st.Tick();
-    ++i;
-    if (i > 2000)
-      throw std::runtime_error("Timeout exceeded");
-  }
+  WaitForSave(st.GetName() + " upsert callback", [&] { return finished; },
+              [&] { st.Tick(); });
 }
 
 void WaitForNextUpsert(
@@ -76,15 +95,9 @@ void WaitForNextUpsert(
 {
   uint32_t n = st.GetNumFinishedUpserts();
 
-  int i = 0;
-  while (n == st.GetNumFinishedUpserts()) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    wst.Tick(); // should include st.Tick()
-
-    ++i;
-    if (i > 2000)
-      throw std::runtime_error("Timeout exceeded");
-  }
+  WaitForSave(st.GetName() + " world update",
+              [&] { return n != st.GetNumFinishedUpserts(); },
+              [&] { wst.Tick(); });
 }
 
 TEST_CASE("ChangeForm with spaces is saved correctly", "[save]")

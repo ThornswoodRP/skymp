@@ -179,14 +179,14 @@ uint32_t ThornswoodConditionOf(const Inventory::Entry& entry)
 /*
   THORNSWOOD PATCH (Thornswood #8611). A WORN PIECE HITS AND HOLDS LESS.
 
-  Patrick, 13 December 2026 (answer C on q-8611-wear-penalty): a piece below
+  Patrick, 22 December 2026 (#8611): a piece below
   100% condition loses weapon damage or its own armour rating evenly with
-  its wear, up to a quarter at 0%. At 50% a weapon does an eighth less damage
-  and an armour piece gives an eighth less of its rating. From 100% to 119%
+  its wear, up to 15% at 0%. At 50% a weapon loses 7.5% of its damage
+  and an armour piece loses 7.5% of its rating. From 100% to 119%
   a piece is as its record has it, and 120% keeps its 5% (#1384). How fast a
   piece wears and when it breaks are the gamemode's and do not change.
 */
-constexpr float kThornswoodMostWornLoss = 0.25f;
+constexpr float kThornswoodMostWornLoss = 0.15f;
 
 float ThornswoodConditionMultOf(const Inventory::Entry& entry)
 {
@@ -832,7 +832,7 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
                       : espm::ActorValue::LightArmor);
     const float skillMult = least + (most - least) * skill * 0.01f;
     // THORNSWOOD PATCH (#1384, #3151, #8611): 5% more of this piece's own
-    // rating at 120% condition, up to a quarter less as it wears below 100%,
+    // rating at 120% condition, up to 15% less as it wears below 100%,
     // and a tenth less or more for crude or masterwork. The piece's
     // enchantment is not its rating: it is on the wearer's DamageResist,
     // with every other constant effect the wearer has (Thornswood #8416).

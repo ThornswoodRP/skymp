@@ -11,9 +11,26 @@ import { WorldView } from "../../view/worldView";
 import { noteServerSpells } from "../../sync/spell";
 
 export class SpSnippetService extends ClientListener {
+  // THORNSWOOD (Thornswood #8190). The same effect can play twice on
+  // one source. Server handles name plays, not local engine instance IDs.
+  private readonly soundInstances = new Map<number, number>();
+
+  private stopSound(handle: number): void {
+    const instance = this.soundInstances.get(handle);
+    if (instance !== undefined) {
+      this.soundInstances.delete(handle);
+      this.sp.Sound.stopInstance(instance);
+    }
+  }
+
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
     this.controller.emitter.on("spSnippetMessage", (e) => this.onSpSnippetMessage(e));
+    const stopAll = () => {
+      this.soundInstances.forEach((_, handle) => this.stopSound(handle));
+    };
+    this.controller.emitter.on("connectionAccepted", stopAll);
+    this.controller.emitter.on("connectionDisconnect", stopAll);
     this.spAny = sp as Record<string, any>;
   }
 
@@ -64,6 +81,33 @@ export class SpSnippetService extends ClientListener {
   private async run(snippet: SpSnippetMessage): Promise<unknown> {
     const functionLowerCase = snippet.function.toLowerCase();
     const classLowerCase = snippet.class.toLowerCase();
+
+    // The server sends a handle after the source. Only the source goes
+    // to Sound.play. Remember its result before a stop in the same frame.
+    if (classLowerCase === "sound") {
+      if (functionLowerCase === "stopinstance") {
+        this.stopSound(snippet.arguments[0]);
+        return;
+      }
+      if (functionLowerCase === "play" && snippet.arguments.length === 2) {
+        const [origin, handle] = snippet.arguments;
+        const id = remoteIdToLocalId(snippet.selfId);
+        const sound = this.sp.Sound.from(this.sp.Game.getFormEx(id));
+        const source = this.deserializeArg(origin);
+        if (!sound || !source || !Number.isInteger(handle) || handle <= 0) return;
+        this.stopSound(handle);
+        const instance = sound.play(source);
+        if (Number.isInteger(instance) && instance >= 0) {
+          // Match PapyrusSound's bound for one-shots without a stop call.
+          if (this.soundInstances.size >= 4096) {
+            const oldest = this.soundInstances.keys().next().value;
+            if (oldest !== undefined) this.soundInstances.delete(oldest);
+          }
+          this.soundInstances.set(handle, instance);
+        }
+        return;
+      }
+    }
 
     // THORNSWOOD (#8180). A spell the server puts on this person is one it
     // owns, so the next spawn (a character switch) takes it off again before
