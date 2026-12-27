@@ -59,6 +59,14 @@ int main()
               // It stands where they look, whatever side the hole is on.
               const float side = std::atan2(camera.x, camera.y) - facing - turned;
               CHECK(std::abs(std::sin(side)) < 0.001f && std::cos(side) > 0.f);
+              // Closer: the head stays where it was and the feet leave the hole.
+              const float head = Body(camera, lens, height).head;
+              for (const float zoom : { 1.5f, kMostZoom }) {
+                const Pose closer = Place(hole, lens, height, facing, turned, zoom);
+                const Seen seen = Body(closer, lens, height);
+                CHECK(Settled(hole, seen, zoom) && !Settled(hole, seen));
+                CHECK(std::abs(seen.head - head) < 0.001f && seen.feet > hole.y + hole.height / 2);
+              }
             }
 
   // The first frame, before the lens is known, is the package's own: straight
@@ -86,6 +94,8 @@ int main()
   CHECK(!Settled(page, { page.x + 0.05f, page.y - half, page.y + half }));
   CHECK(!Settled(page, { page.x, page.y - 2 * half, page.y + 2 * half }));
   CHECK(!Settled(page, { nan, page.y - half, page.y + half }));
+
+  CHECK(IsZoom(1.f) && IsZoom(kMostZoom) && !IsZoom(0.9f) && !IsZoom(kMostZoom + 1) && !IsZoom(nan));
 
   // No hole at these.
   CHECK(!IsValid(Hole{}));

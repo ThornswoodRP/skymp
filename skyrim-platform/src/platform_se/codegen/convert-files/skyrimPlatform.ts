@@ -100,8 +100,9 @@ export declare function updateRoomPreview(sessionId: string, action: "ray" | "pr
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
  * It is the game's free camera, held before the character's own body: nothing the person presses moves it
  * (Thornswood #9833). With the middle, width and height of a hole in the page, in shares of the screen and
- * y from the top, the character stands in that hole, and without one in the left half of the screen. */
-export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number): "live" | "pending" | "closed" | "unavailable"
+ * y from the top, the character stands in that hole, and without one in the left half of the screen.
+ * zoom is from 1, the whole of them, to 4, their head and shoulders. */
+export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number, zoom?: number): "live" | "pending" | "closed" | "unavailable"
 /** Writes the character in that hole to Data/Platform/thornswood-portrait-<profile>.jpg with the next frame,
  * without the page over it. False, and nothing is written, until they fill the hole. Call in update. */
 export declare function saveCharacterPortrait(profile: number): boolean

@@ -63,12 +63,23 @@ inline bool IsValid(const Lens& lens)
     lens.across > 0.05f && lens.across < 20.f && lens.up > 0.05f && lens.up < 20.f;
 }
 
-inline bool Settled(const Hole& hole, const Seen& seen)
+// How much larger than whole the character may be drawn: at the most the hole
+// holds their head and shoulders.
+inline constexpr float kMostZoom = 4.f;
+
+inline bool IsZoom(float zoom)
+{
+  return std::isfinite(zoom) && zoom >= 1.f && zoom <= kMostZoom;
+}
+
+// The head stays where it is drawn when they are whole, so the feet leave the
+// hole first and closer always ends at the face.
+inline bool Settled(const Hole& hole, const Seen& seen, float zoom = 1.f)
 {
   return std::isfinite(seen.x) && std::isfinite(seen.head) && std::isfinite(seen.feet) &&
     std::abs(seen.x - hole.x) < kClose &&
-    std::abs((seen.head + seen.feet) / 2 - hole.y) < kClose &&
-    std::abs((seen.feet - seen.head) - hole.height * kFill) < kClose;
+    std::abs(seen.head - (hole.y - hole.height * kFill / 2)) < kClose &&
+    std::abs((seen.feet - seen.head) - hole.height * kFill * zoom) < kClose * zoom;
 }
 
 // Straight before the character, or as far around them as the page has turned
@@ -90,14 +101,15 @@ inline Lens LensFrom(float drawnX, float drawnY)
 // The camera stands on the line the character looks along, so the page shows
 // their face and not their cheek however far to the side the hole is, and
 // looks past them by as much as the hole is from the middle of the screen.
-// height: the character's, in game units.
-inline Pose Place(const Hole& hole, const Lens& lens, float height, float facing, float turned)
+// height: the character's, in game units. zoom: 1 is the whole of them.
+inline Pose Place(const Hole& hole, const Lens& lens, float height, float facing, float turned,
+                  float zoom = 1.f)
 {
-  const float depth = height / (hole.height * kFill * 2 * lens.up);
+  const float depth = height / (hole.height * kFill * 2 * lens.up * zoom);
   const float aside = std::atan((2 * hole.x - 1) * lens.across);
   const float away = depth / std::cos(aside);
   const float side = facing + turned;
   return { std::sin(side) * away, std::cos(side) * away,
-           (2 * hole.y - 1) * lens.up * depth, side + kHalfTurn - aside };
+           (2 * hole.y - 1) * lens.up * depth + height / 2 * (1 - 1 / zoom), side + kHalfTurn - aside };
 }
 }

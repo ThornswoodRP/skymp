@@ -119,6 +119,7 @@ struct PortraitSnapshot
   // the camera looks, the lens the game draws with and whether the last frame
   // drew them in the hole.
   PortraitFrame::Hole hole;
+  float zoom = 1.f;
   float yaw = 0.f;
   PortraitFrame::Lens lens;
   bool settled = false;
@@ -427,10 +428,11 @@ void FramePortrait(RE::PlayerCharacter* actor, RE::NiAVObject* body, float turne
   if (view) {
     if (const auto lens = LensOfLastFrame(view, portrait->yaw)) portrait->lens = *lens;
     const auto seen = SeenOnScreen(view, feet, height);
-    portrait->settled = seen && PortraitFrame::Settled(portrait->hole, *seen);
+    portrait->settled = seen && PortraitFrame::Settled(portrait->hole, *seen, portrait->zoom);
   }
   const auto pose = PortraitFrame::IsValid(portrait->lens)
-    ? PortraitFrame::Place(portrait->hole, portrait->lens, height, actor->GetAngleZ(), turned)
+    ? PortraitFrame::Place(portrait->hole, portrait->lens, height, actor->GetAngleZ(), turned,
+                           portrait->zoom)
     : PortraitFrame::Before(actor->GetAngleZ(), turned);
   portrait->free->translation =
     feet + RE::NiPoint3(0.f, 0.f, height / 2) + RE::NiPoint3(pose.x, pose.y, pose.z);
@@ -489,6 +491,10 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
       static_cast<float>(NapiHelper::ExtractDouble(info[4], "height")) };
     if (!PortraitFrame::IsValid(hole)) return refuse();
   }
+  const float zoom = info.Length() > 5 && !info[5].IsUndefined()
+    ? static_cast<float>(NapiHelper::ExtractDouble(info[5], "zoom"))
+    : 1.f;
+  if (!PortraitFrame::IsZoom(zoom)) return refuse();
   // The interior editor and portrait never own the camera at the same time.
   if (roomCamera) return answer("unavailable");
   // The pinned camera state layout describes SE/AE, not VR.
@@ -522,6 +528,7 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
   }
   if (!body) return refuse();
   portrait->hole = hole;
+  portrait->zoom = zoom;
   FramePortrait(actor, body, static_cast<float>(angle) - kPi);
   if (portrait->settled) portrait->live = true;
   return answer(portrait->live ? "live" : "pending");
@@ -534,7 +541,7 @@ Napi::Value CameraApi::SetCharacterPortraitCamera(const Napi::CallbackInfo& info
 Napi::Value CameraApi::SaveCharacterPortrait(const Napi::CallbackInfo& info)
 {
   const auto profile = NapiHelper::ExtractUInt32(info[0], "profile");
-  const bool ready = portrait && portrait->live && portrait->settled;
+  const bool ready = portrait && portrait->live && portrait->settled && portrait->zoom == 1.f;
   if (ready) {
     const auto& hole = portrait->hole;
     CEFUtils::DX11RenderHandler::Portrait().Ask(
