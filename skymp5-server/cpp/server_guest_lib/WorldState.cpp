@@ -1584,8 +1584,7 @@ size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
   std::vector<uint32_t> ids;
   for (const auto& [formId, form] : forms) {
     const auto refr = form ? form->AsObjectReference() : nullptr;
-    if (!refr || !refr->HasScriptChanges() ||
-        !inRooms(refr->GetCellOrWorld())) {
+    if (!refr || !refr->HasRoomChanges() || !inRooms(refr->GetCellOrWorld())) {
       continue;
     }
     if (refr->IsAnybodyNear()) {
@@ -1597,7 +1596,7 @@ size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
   // Saved before a restart, and nobody has come near since.
   for (const auto& [formId, changeForm] : pImpl->changeFormsForDeferredLoad) {
     if (forms.count(formId) == 0 &&
-        MpObjectReference::HasScriptChanges(changeForm) &&
+        MpObjectReference::HasRoomChanges(changeForm) &&
         inRooms(changeForm.worldOrCellDesc)) {
       ids.push_back(formId);
     }
@@ -1609,7 +1608,7 @@ size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
   for (const uint32_t id : ids) {
     const auto& form = LookupFormForScript(id);
     const auto refr = form ? form->AsObjectReference() : nullptr;
-    if (refr && refr->HasScriptChanges()) {
+    if (refr && refr->HasRoomChanges()) {
       refr->PutBackAsPlaced();
       putBack.push_back(id);
     }

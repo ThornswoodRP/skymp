@@ -384,12 +384,12 @@ public:
                           MpObjectReference* listener);
 
   // THORNSWOOD (Thornswood #8994). A placed thing its scripts, or a script
-  // elsewhere, moved or switched, and the way back to how its plugin places
-  // it: WorldState::PutRoomsBack asks both.
+  // elsewhere, moved or switched, or that somebody broke (#8918), and the way
+  // back to how its plugin places it: WorldState::PutRoomsBack asks both.
   void NoteSwitchedByScript();
   bool IsAnybodyNear() const;
-  bool HasScriptChanges() const;
-  static bool HasScriptChanges(const MpChangeForm& changeForm);
+  bool HasRoomChanges() const;
+  static bool HasRoomChanges(const MpChangeForm& changeForm);
   void PutBackAsPlaced();
   void SetLastAnimation(const std::string& lastAnimation);
   // THORNSWOOD PATCH (Thornswood #9536). The animation PlayAnimation or
@@ -423,7 +423,7 @@ public:
   // destruction first took it to a stage, as Skyrim brings it back when its
   // cell resets: DoReloot mends it, shows it again where a stage disabled it,
   // and sends it OnReset. One with no reloot time of its own stays as
-  // destruction left it.
+  // destruction left it until its room is put back (WorldState::PutRoomsBack).
   // The actor a script names as the cause of what this reference does
   // (SetActorCause): its explosions are that actor's. 0 for none.
   void SetActorCause(uint32_t actorId);
@@ -708,6 +708,9 @@ private:
   void SendDestructionProperty();
   // Thornswood #8918: what a reloot does to a reference destruction used.
   void PutDestructionBack();
+  // Whole again, and shown where a stage disabled it; false when it was not
+  // broken.
+  bool MendDestruction();
 
   // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
   struct LockState

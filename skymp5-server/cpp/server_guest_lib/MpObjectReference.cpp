@@ -2383,16 +2383,22 @@ void MpObjectReference::NoteSwitchedByScript()
   }
 }
 
-bool MpObjectReference::HasScriptChanges() const
+bool MpObjectReference::HasRoomChanges() const
 {
-  return HasScriptChanges(ChangeForm()) && IsEspmForm() && !AsActor();
+  return HasRoomChanges(ChangeForm()) && IsEspmForm() && !AsActor();
 }
 
-bool MpObjectReference::HasScriptChanges(const MpChangeForm& changeForm)
+bool MpObjectReference::HasRoomChanges(const MpChangeForm& changeForm)
 {
-  return changeForm.recType == MpChangeForm::REFR &&
-    (changeForm.scripts || changeForm.lastAnimation ||
-     changeForm.switchedByScript);
+  const bool broken = changeForm.destructionDamage > 0.f;
+  // A broken thing with a reloot of its own comes back by that, not with its
+  // room: a worked-out ore vein has its ore's time (Thornswood #9001).
+  if (changeForm.recType != MpChangeForm::REFR ||
+      (broken && changeForm.nextRelootDatetime)) {
+    return false;
+  }
+  return broken || changeForm.scripts || changeForm.lastAnimation ||
+    changeForm.switchedByScript;
 }
 
 void MpObjectReference::PutBackAsPlaced()
@@ -2419,6 +2425,7 @@ void MpObjectReference::PutBackAsPlaced()
   if (switched) {
     GetParent()->IsPlacedDisabled(GetFormId()) ? Disable() : Enable();
   }
+  MendDestruction();
   if (IsOpen()) {
     SetOpen(false);
   }
@@ -3073,12 +3080,20 @@ float MpObjectReference::DestructionSelfDamagePerSecond() const
 
 void MpObjectReference::PutDestructionBack()
 {
+  if (MendDestruction() &&
+      GetParent()->LookupFormById(GetFormId()).get() == this) {
+    SendPapyrusEvent("OnReset");
+  }
+}
+
+bool MpObjectReference::MendDestruction()
+{
   if (!(GetDestructionDamage() > 0.f)) {
-    return;
+    return false;
   }
   auto worldState = GetParent();
   if (!worldState || !worldState->HasEspm()) {
-    return;
+    return false;
   }
 
   // Whether a stage it reached disabled it, read before it is mended.
@@ -3094,7 +3109,7 @@ void MpObjectReference::PutDestructionBack()
     }
   }
 
-  spdlog::info("MpObjectReference::PutDestructionBack {:x} - stage {} "
+  spdlog::info("MpObjectReference::MendDestruction {:x} - stage {} "
                "mended{}",
                GetFormId(), GetDestructionStage(),
                disabledByDestruction ? ", shown again" : "");
@@ -3116,10 +3131,7 @@ void MpObjectReference::PutDestructionBack()
       }
     }
   }
-
-  if (worldState->LookupFormById(GetFormId()).get() == this) {
-    SendPapyrusEvent("OnReset");
-  }
+  return true;
 }
 
 std::set<MpObjectReference*> MpObjectReference::GetListeners() const

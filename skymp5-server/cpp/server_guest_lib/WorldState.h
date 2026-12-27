@@ -210,9 +210,11 @@ public:
   // THORNSWOOD (Thornswood #8994). Puts every placed thing in these cells or
   // worlds that a script changed back to how the plugins place it, as the
   // game does when a cell resets: its scripts start over, a lever, a pillar
-  // or a gate stands in its first pose, and what a script switched on or off
-  // is as placed. Each then hears OnInit and OnReset. Actors, containers'
-  // contents, locks and what the gamemode switched are left as they are.
+  // or a gate stands in its first pose, what a script switched on or off is
+  // as placed, and what was broken (an oil pool, a lamp, a web) is whole.
+  // Each then hears OnInit and OnReset. Actors, containers' contents, locks,
+  // what the gamemode switched and a broken thing with a reloot time of its
+  // own are left as they are.
   // Answers how many were put back. Throws, with nothing changed, while
   // somebody is near one of them: their game would go on showing the old one.
   size_t PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds);

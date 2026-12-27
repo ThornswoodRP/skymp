@@ -245,10 +245,13 @@ export interface ScampServer {
    * people who know them (setKnownNames); every other game is told Stranger.
    * Actors with no profile keep their names. Off is upstream: every name. */
   setNamesKnownOnly(on: boolean): void;
-  /** Thornswood #8994. Puts every placed thing a script changed in these
-   * cells or worlds ("27d1c:Skyrim.esm") back to how the plugins place it.
+  /**
+   * Thornswood #8994. Puts every placed thing a script changed or somebody
+   * broke in these cells or worlds ("27d1c:Skyrim.esm") back to how the
+   * plugins place it. A broken thing given a "relootTime" waits for that.
    * Answers how many. Throws, with nothing changed, while somebody is near
-   * one of them. */
+   * one of them.
+   */
   putRoomsBack(cellOrWorldDescs: string[]): number;
   /** Thornswood #7476. The whole set of actors whose names this listener's
    * game is told, at most 1000. Games already showing one of the people whose
