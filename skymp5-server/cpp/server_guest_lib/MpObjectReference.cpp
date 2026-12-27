@@ -2630,6 +2630,16 @@ void MpObjectReference::SetLocked(bool locked)
   if (!MayHaveLock(*this)) {
     return;
   }
+  // THORNSWOOD (Thornswood #10362). A lock shuts what it is put on, both
+  // halves of a load door with it, before any game hears of the lock. The
+  // server used to keep a door it locked as open: each game shut it with the
+  // lock, was told it was open and swung it again, several times a second.
+  if (locked) {
+    SetOpen(false);
+    if (auto* partner = LoadedLockPartner()) {
+      partner->SetOpen(false);
+    }
+  }
   const auto lock = ReadLock();
   // Already so, or no lock to open. A plugin's lock that is asked to lock
   // is kept as turned all the same: a lock the server locks is the pair's,
