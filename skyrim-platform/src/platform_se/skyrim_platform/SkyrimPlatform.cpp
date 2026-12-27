@@ -24,6 +24,7 @@
 #include "MapCenterApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
+#include "ShotAimApi.h"
 #include "ScriptCallApi.h"
 #include "LoadGameApi.h"
 #include "MagicApi.h"
@@ -393,6 +394,7 @@ private:
       BookTextApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
+      ShotAimApi::Register(env, e);
       MagicApi::Register(env, e);
       ConstEnumApi::Register(env, e);
       CallNativeApi::Register(env, e, getNativeCallRequirements);

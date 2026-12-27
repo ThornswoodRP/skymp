@@ -285,6 +285,7 @@ jobs:
       - name: The interface installs from its lockfile and builds (Thornswood 5015)
         run: |
           yarn --cwd skymp5-front install --frozen-lockfile --ignore-scripts
+          node skymp5-front/test-scope-to-root.js
           echo 'module.exports = { outputPath: "./dist" };' > skymp5-front/config.js
           yarn --cwd skymp5-front build
           test -s skymp5-front/dist/build.js
@@ -511,6 +512,17 @@ jobs:
           ARTIFACT_RETENTION_DAYS: "7"
           PARALLEL: "true"
           VCPKG_LINK: "true"
+
+      # The crash_reporting test traces the crash it makes and keeps the trace
+      # only when Windows wrote no dump for it (Thornswood #8428).
+      - name: Keep the trace of a crash that left no dump
+        if: failure() && hashFiles('build/crash-reporting-tests/*.etl') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crash-with-no-dump-${{ github.run_attempt }}
+          path: build/crash-reporting-tests/*.etl
+          if-no-files-found: error
+          retention-days: 14
 
       # How many compiles the store answered, read after every build so a
       # cache that stopped working shows in the log (the header, THE

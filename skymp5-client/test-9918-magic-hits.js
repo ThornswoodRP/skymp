@@ -11,6 +11,9 @@
 // events as the game raises them: for one landing, one for each effect on
 // each target and one more for the projectile, all in the same moment.
 //
+// Checks 9 to 12 are Thornswood #10192: an arrow a server NPC shot at me is
+// told by my game, and nobody else's.
+//
 // HITSERVICE=<file> runs it against another copy; against the code before the
 // change, checks 1, 3, 5, 6 and 7 fail.
 'use strict';
@@ -39,10 +42,13 @@ function toJs(src) {
 }
 
 const FormType = { Static: 34, MovableStatic: 36 };
-const WeaponType = { Sword: 1, Staff: 8 };
+const WeaponType = { Sword: 1, Bow: 7, Staff: 8, Crossbow: 9 };
 const modules = {
   skyrimPlatform: { FormType, WeaponType, storage: {} },
-  '../../view/worldViewMisc': { localIdToRemoteId: (id) => id },
+  '../../view/worldViewMisc': {
+    localIdToRemoteId: (id) => id,
+    getViewFromStorage: () => ({ isServerNpcCopy: (id) => id === 0xff000200 }),
+  },
   './clientListener': { ClientListener: class { } },
   '../../messages': { MsgType: { OnHit: 'OnHit' } },
   '../messages/hitMessage': {},
@@ -85,9 +91,9 @@ function told(...events) {
     on: (name, f) => { if (name === 'hit') { hear = f; } },
     emitter: { emit: (name, e) => { if (name === 'sendMessage') { sent.push(e.message.data); } } },
   });
-  for (const [aggressor, target, source, later] of events) {
+  for (const [aggressor, target, source, later, projectile, isBashAttack] of events) {
     now += later || 0;
-    hear({ aggressor, target, source, projectile: null });
+    hear({ aggressor, target, source, projectile: projectile || null, isBashAttack: !!isBashAttack });
   }
   return sent.map((d) => [d.target, d.source]);
 }
@@ -115,6 +121,19 @@ same('7. a staff whose bolt catches three wolves is told for all three',
   told(...wolves.map((w) => [actor(0x14, staff), w, staffBolt])), hits(staffBolt, ...wolves));
 same('8. no staff in hand, or the enchantment of a sword: nothing is told',
   told([me, wolves[0], staffBolt], [actor(0x14, fireSword), wolves[0], swordFire]), []);
+
+const bow = form('weapon', 0x302ca, { getWeaponType: () => WeaponType.Bow, getEnchantment: () => null });
+const arrow = form('projectile', 0x34181);
+const archer = actor(0xff000200, bow);
+const notServers = actor(0xff000201, bow);
+same('9. an arrow a server NPC shot at me is told',
+  told([archer, me, bow, 0, arrow]), hits(bow, me));
+same('10. one that hit somebody else on my screen is not mine to tell',
+  told([archer, wolves[0], bow, 0, arrow]), []);
+same('11. a server NPC\'s bash or sword is the server\'s own to deal',
+  told([archer, me, bow, 0, null, true], [archer, me, sword]), []);
+same('12. nor is an arrow of a copy the server does not run and this game does not host',
+  told([notServers, me, bow, 0, arrow]), []);
 
 console.log(failed ? failed + ' failed' : 'all passed');
 process.exit(failed ? 1 : 0);

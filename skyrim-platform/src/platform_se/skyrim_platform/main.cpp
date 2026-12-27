@@ -12,7 +12,6 @@
 #include "FridaHooks.h"
 #include "GameAudioRoute.h"
 #include "GameplayMenuUnpaused.h"
-#include "GreetingOnce.h"
 #include "MagicApi.h"
 #include "InteractionLoadCancel.h"
 #include "DoorFade.h"
@@ -21,6 +20,7 @@
 #include "PrecipitationOcclusion.h"
 #include "PersonBases.h"
 #include "PersonCombat.h"
+#include "ShotAimApi.h"
 #include "PickpocketPrompt.h"
 #include "ProcessEndHook.h"
 #include "SpeedMultHandler.h"
@@ -92,7 +92,6 @@ void OnUpdate(IVM* vm, StackID stackId)
 {
   UpdateDumpFunctions();
   MagicApi::CapturePlayerConcentration();
-  GreetingOnce::Update();
 
   g_nativeCallRequirements.stackId = stackId;
   g_nativeCallRequirements.vm = vm;
@@ -247,9 +246,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any actor's AI runs, so a person's character never starts
   // Skyrim's combat (Thornswood #8574).
   PersonCombat::Install();
-  // Before any actor's AI runs, so an NPC says each hello once while somebody
-  // stands near them (Thornswood #9537).
-  GreetingOnce::Install();
+  // Before any weapon is fired, so an arrow the server's archer shoots flies
+  // at whoever the server says (Thornswood #10192).
+  ShotAimApi::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).

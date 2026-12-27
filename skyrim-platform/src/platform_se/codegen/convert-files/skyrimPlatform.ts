@@ -32,6 +32,8 @@ export declare function setScriptVariable(formId: number, scriptName: string, va
 export type ScriptValue = boolean | number | string | Form | null | (boolean | number | string | Form | null)[]
 // Thornswood #4507: the killmoves Skyrim's own condition code judges fit for actor `attackerFormId` on actor `targetFormId`, under the killmove roots of a normal or a power attack, in the order the game takes them, leaving ShouldAttackKill and the KillMove global to the server. Empty when none fit or either actor is not loaded.
 export declare function getFittingKillMoves(attackerFormId: number, targetFormId: number, isPowerAttack: boolean): number[]
+// Thornswood #10192: the next shot of the bow or crossbow in actor `shooterFormId`'s hands is aimed at actor `targetFormId`, with the arrow's fall and the target's movement counted in, as the game aims an NPC's. It is for one shot. 0 takes it away.
+export declare function setShotTarget(shooterFormId: number, targetFormId: number): void
 // Thornswood #1385: while ignored, the game does not hold form `formId` to its carry weight (Actor::IsOverEncumbered answers no), so being overloaded never makes it walk.
 export declare function setOverEncumberedIgnored(formId: number, ignored: boolean): void
 export declare function isOverEncumberedIgnored(formId: number): boolean
@@ -98,9 +100,11 @@ export declare function updateRoomPreview(sessionId: string, action: "ray" | "pr
   baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
 
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
- * With the middle, width and height of a hole in the page, in shares of the screen and y from the top,
- * the camera moves until the character fills it (Thornswood #9329). */
-export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number): "live" | "pending" | "closed" | "unavailable"
+ * It is the game's free camera, held before the character's own body: nothing the person presses moves it
+ * (Thornswood #9833). With the middle, width and height of a hole in the page, in shares of the screen and
+ * y from the top, the character stands in that hole, and without one in the left half of the screen.
+ * zoom is from 1, the whole of them, to 4, their head and shoulders. */
+export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number, zoom?: number): "live" | "pending" | "closed" | "unavailable"
 /** Writes the character in that hole to Data/Platform/thornswood-portrait-<profile>.jpg with the next frame,
  * without the page over it. False, and nothing is written, until they fill the hole. Call in update. */
 export declare function saveCharacterPortrait(profile: number): boolean

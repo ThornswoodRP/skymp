@@ -23,7 +23,10 @@
 //      promoted, or holds extra data no plugin can, may stay;
 //   3. the check finds one when it is there: a kept reference form given the
 //      form flags, and a kept quest form once its quest is in the list;
-//   4. the player's own forms (0x14, 0x7) are never one, whatever the list says.
+//   4. no placed actor of the masters carries any state, whatever the list says
+//      (Thornswood #8366): the list is one content build's, and each new
+//      build changes other actors. One given a place is found;
+//   5. the player's own forms (0x14, 0x7) are never one, whatever the list says.
 //
 // TEMPLATE=<file> runs it against another save; against the template before
 // #7515 check 2 fails with 1607, and before #8365 with 489.
@@ -80,6 +83,9 @@ const over = save && list ? T.overrides(save, list.records) : [];
 yes('no change form in it carries state over a record the kept list holds (' + over.length + ')',
   !!save && !!list && over.length === 0);
 for (const f of over.slice(0, 20)) console.log('      ' + T.name(save, f) + ' type ' + f.type + ' flags 0x' + (f.flags >>> 0).toString(16));
+const actors = save ? T.placedActors(save) : [];
+yes('no placed actor of the masters carries state of the saved game (' + actors.length + ')', !!save && actors.length === 0);
+for (const f of actors.slice(0, 20)) console.log('      ' + T.name(save, f) + ' flags 0x' + (f.flags >>> 0).toString(16));
 const lingering = save && list ? T.stoppedQuestData(save, list.records) : null;
 yes('no stopped quest has a saved quest-static reference',
   !!lingering && lingering.removed === 0);
@@ -110,6 +116,18 @@ if (save && list) {
     const without = new Set(list.records);
     without.delete(T.refKey(save, kept));
     yes('...and not against a list without its reference', T.overrides(planted, without).length === over.length);
+  }
+  // A placed actor's form that says nothing a plugin says, given a place, on no list.
+  const actor = save.forms.find((f) => f.type === 1 && f.formId !== T.PLAYER_REF && T.refKey(save, f) !== null &&
+    ((f.flags & ~T.SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) === 0);
+  yes('the template keeps a placed actor\'s promoted-only form to plant on', !!actor);
+  if (actor) {
+    const flat = Buffer.from(save.flat);
+    flat.writeUInt32LE((actor.flags | 0x2) >>> 0, actor.at + 3); // CHANGE_REFR_MOVE
+    const head = Buffer.from(flat.subarray(0, save.shotEnd));
+    head.writeUInt16LE(0, save.compressionAt);
+    yes('...and it is found once it carries a place',
+      T.placedActors(T.read(Buffer.concat([head, flat.subarray(save.shotEnd)]))).length === actors.length + 1);
   }
   // A quest the template keeps, because the plugins leave it alone.
   const quest = save.forms.find((f) => f.type === 8 && !list.records.has(T.refKey(save, f)));
