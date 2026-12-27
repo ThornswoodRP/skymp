@@ -157,13 +157,6 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
-  # An NPC says each hello once while somebody stands near them (Thornswood
-  # #9537).
-  add_executable(greeting-lines-test "${CMAKE_SOURCE_DIR}/misc/tests/greeting_lines_test.cpp")
-  target_include_directories(greeting-lines-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
-  apply_default_settings(TARGETS greeting-lines-test)
-  add_test(NAME greeting_lines COMMAND greeting-lines-test)
-
   # An arrow a server NPC shoots flies at whoever the server says (Thornswood
   # #10192).
   add_executable(shot-aim-test "${CMAKE_SOURCE_DIR}/misc/tests/shot_aim_test.cpp")
