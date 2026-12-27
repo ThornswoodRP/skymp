@@ -157,6 +157,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
+  # Skyrim gives nobody a bounty (Thornswood #10415), run on the game's own
+  # bytes.
+  add_executable(no-bounty-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/no_bounty_patch_test.cpp")
+  target_include_directories(no-bounty-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS no-bounty-patch-test)
+  add_test(NAME no_bounty_patch COMMAND no-bounty-patch-test)
+
   # An arrow a server NPC shoots flies at whoever the server says (Thornswood
   # #10192).
   add_executable(shot-aim-test "${CMAKE_SOURCE_DIR}/misc/tests/shot_aim_test.cpp")

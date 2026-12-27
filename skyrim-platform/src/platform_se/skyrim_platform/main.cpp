@@ -13,6 +13,7 @@
 #include "GameAudioRoute.h"
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
+#include "NoBounty.h"
 #include "InteractionLoadCancel.h"
 #include "DoorFade.h"
 #include "DrawGroupTrace.h"
@@ -246,6 +247,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any actor's AI runs, so a person's character never starts
   // Skyrim's combat (Thornswood #8574).
   PersonCombat::Install();
+  // Before any crime can happen, so none of them puts a Skyrim bounty on
+  // anybody (Thornswood #10415).
+  NoBounty::Install();
   // Before any weapon is fired, so an arrow the server's archer shoots flies
   // at whoever the server says (Thornswood #10192).
   ShotAimApi::Install();
