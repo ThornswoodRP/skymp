@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -585,6 +586,71 @@ void FollowTheReport(DWORD pid, const fs::path& dir, ULONGLONG endedTick,
   PrintWerSetup();
 }
 
+// A trace of every process, file and registry call on the machine while the
+// crash after Allow runs, thrown away when the dump is there and kept when it
+// is not (Thornswood #8428). WER leaves no dump about once in 170 builds and
+// what it logs does not say why: event 1000 is written, WerFault.exe is gone
+// and no report exists. Repeating the crash away from the build does not show
+// it (3,447 crashes on two hosted runners on 23 and 27 Dec 2026, none missed,
+// with WerSvc running or stopped, the machine idle or busy), so the trace is
+// taken here, where it happens. The build's workflow keeps the file.
+// On a CI machine only: a trace is of the whole machine.
+class CrashTrace
+{
+public:
+  explicit CrashTrace(const fs::path& folder)
+    : file(folder / "crash-with-no-dump.etl")
+  {
+    if (GetEnvironmentVariableA("CI", nullptr, 0) == 0) {
+      return;
+    }
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    fs::remove(file, ec);
+    // Microsoft-Windows-Kernel-Process: process, image. -File: names,
+    // creates, writes, deletes and how each ended. -Registry: opens, reads.
+    fs::path providers = folder / "trace-providers.txt";
+    {
+      std::ofstream out(providers);
+      out << "{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716} 0x50 0x5\n"
+             "{EDD08927-9CC4-4E65-B970-C2560FB5C289} 0x1EF0 0x5\n"
+             "{70EB4F03-C1DE-4F73-A051-33D13D5413BD} 0x7F00 0x5\n";
+    }
+    said =
+      Run("logman start thornswood-8428 -pf \"" + providers.string() +
+          "\" -o \"" + file.string() + "\" -bs 1024 -nb 64 256 -ets 2>&1");
+    running = fs::exists(file, ec);
+  }
+
+  // Ends the trace, and says in every run whether there was one, so a trace
+  // that stopped working shows before the day it is needed.
+  void End(bool keep)
+  {
+    if (!running) {
+      if (!said.empty()) {
+        std::cout << "      no trace of the crash, logman said: " << said
+                  << "\n";
+      }
+      return;
+    }
+    running = false;
+    Run("logman stop thornswood-8428 -ets 2>&1");
+    std::error_code ec;
+    auto size = fs::file_size(file, ec);
+    std::cout << "      a trace of the crash, " << (ec ? 0 : size / 1024)
+              << " KB, " << (keep ? "kept: " + file.string() : "not kept")
+              << "\n";
+    if (!keep) {
+      fs::remove(file, ec);
+    }
+  }
+
+private:
+  fs::path file;
+  std::string said;
+  bool running = false;
+};
+
 // What Windows recorded about crashes in the last two minutes: the
 // Application log's "Application Error" (1000) and "Windows Error Reporting"
 // (1001) events, newest first, and whether the WER service is running.
@@ -737,8 +803,10 @@ int main(int argc, char** argv)
           "and leaves no dump although LocalDumps is armed, as on the box (" +
             std::to_string(dumps) + " dumps)");
 
+    CrashTrace trace(root);
     CrashOnce(L"crash-as-addon", root / "as-addon", code, dumps, pid, ended,
               atCount, werAtCount);
+    trace.End(dumps != 1);
     Check(code == EXCEPTION_ACCESS_VIOLATION,
           "after Allow the same crash ends it with 0xC0000005 (exit code " +
             std::to_string(code) + ")");
