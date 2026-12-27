@@ -390,6 +390,23 @@ function refKey(save, f) {
   return (f.formId & 0xffffff).toString(16) + ':' + save.plugins[top].toLowerCase();
 }
 
+// THE ACTORS PLACED IN THE WORLD (Thornswood #8366). A list of what the
+// plugins change is only true of the content build it was read from. Between
+// the build of 13 Dec 2026 and the one of 23 Dec the plugins took on 136 more
+// of the masters' placed actors, and the template still held a place, a drawn
+// leveled actor or a pack for each, which win over the plugins: the third
+// time in three weeks, each one a new list, a new template, a new engine and
+// a new pin after people already had the content. Nothing in a starting save
+// needs any of it. The server says which actors there are, where they stand
+// and what they hold, and the plugins say the rest. So every masters' placed
+// actor's form that says something a plugin says goes, on the list or not,
+// and no content build can meet one again. The four actors the saved game
+// made itself (0xff ids) are no plugin's, and stay.
+function placedActors(save) {
+  return save.forms.filter((f) => f.type === TYPE_ACHR && f.formId !== PLAYER_REF && refKey(save, f) !== null &&
+    ((f.flags & ~SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) !== 0);
+}
+
 // The change forms whose saved state the game would apply over a record in
 // records (a Set of "hex:plugin", plugin in lower case).
 function overrides(save, records) {
@@ -453,7 +470,7 @@ function stoppedQuestData(save, stopped) {
 }
 
 module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, PLAYER_REF, read, locks, name, without, rewrite,
-  hands, bareHands, handProblems, overrides, refKey, stoppedQuestData, SAYS_NOTHING_A_PLUGIN_SAYS, PLAYER_BASE };
+  hands, bareHands, handProblems, overrides, placedActors, refKey, stoppedQuestData, SAYS_NOTHING_A_PLUGIN_SAYS, PLAYER_BASE };
 
 if (require.main === module) {
   const buf = fs.readFileSync(TEMPLATE);
@@ -470,7 +487,9 @@ if (require.main === module) {
   console.log(over.length + ' change form(s) carry state over a record Thornswood\'s plugins change' +
     (over.length ? ': ' + over.slice(0, 20).map((f) => name(save, f) + ' (0x' + (f.flags >>> 0).toString(16) + ')').join(', ') +
       (over.length > 20 ? ' and ' + (over.length - 20) + ' more' : '') : ''));
-  const drop = [...new Set([...found, ...over])];
+  const actors = placedActors(save);
+  console.log(actors.length + ' placed actor(s) of the masters carry state of the saved game');
+  const drop = [...new Set([...found, ...over, ...actors])];
   const bad = drop.length > 0 || held.length > 0 || quests.removed > 0;
   if (process.argv.includes('--write')) {
     if (!bad) { console.log('nothing to write'); process.exit(0); }
@@ -478,14 +497,14 @@ if (require.main === module) {
     if (held.length) { const b = bareHands(save); replace.set(b.form, b.bytes); }
     const out = rewrite(save, drop, replace, quests);
     const again = read(out);
-    if (locks(again).length || handProblems(again).length || overrides(again, list.records).length ||
+    if (locks(again).length || handProblems(again).length || overrides(again, list.records).length || placedActors(again).length ||
         stoppedQuestData(again, list.records).removed ||
         again.forms.length !== save.forms.length - drop.length) {
       throw new Error('the rewritten save does not read back as the template without them');
     }
     fs.writeFileSync(TEMPLATE, out);
-    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, nothing over a record ' +
-      'Thornswood\'s plugins change, the player\'s pack and graphs bare)');
+    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, no placed actor\'s state, nothing over a ' +
+      'record Thornswood\'s plugins change, the player\'s pack and graphs bare)');
     process.exit(0);
   }
   process.exit(bad ? 1 : 0);
