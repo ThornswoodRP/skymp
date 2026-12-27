@@ -21,6 +21,8 @@ export declare function blockPapyrusEvents(block: boolean): void
 export declare function setMenuOpenKeyBlocked(userEvent: string, code: number, blocked: boolean, exceptMenus?: string[]): void
 // Thornswood #4566: opens the game's own Book Menu on the book record `bookFormId`, showing `text` in place of the record's words. The words are kept until that menu closes. False, opening nothing, when it is not a book or the game is not ready.
 export declare function openBookWithText(bookFormId: number, text: string): boolean
+// Thornswood #8872: while `refused`, the game opens nothing when the book record `bookFormId` is read, from the pack or from the world, and `bookMenuRefused` says which copy it was. openBookWithText still opens it. False, refusing nothing, when it is not a book or the game's opens could not be hooked.
+export declare function setBookMenuRefused(bookFormId: number, refused: boolean): boolean
 // Thornswood #4511: runs function `functionName` of the script `scriptName` attached to form `formId`, a script's own Papyrus function and not only a native one, with `args` (strings and booleans only). Resolves true once the function has returned, false when it could not be started (no such form, script or function, or the arguments do not match).
 export declare function runScriptFunction(formId: number, scriptName: string, functionName: string, args?: (string | boolean)[]): Promise<boolean>
 // Thornswood #4511: the property `propertyName` of the script `scriptName` attached to form `formId`, as it is now: a boolean, number, string, form, or an array of one of those, null for a None object or array. Undefined when the script is not attached or has no such property.
@@ -428,6 +430,15 @@ export interface BookReadEvent {
   book: Book
 }
 
+// Thornswood #8872: the game was kept from opening a book (setBookMenuRefused).
+export interface BookMenuRefusedEvent {
+  bookId: number
+  // The name this copy carries, empty when it has none of its own.
+  name: string
+  // The book's reference in the world, 0 when it was read in a menu.
+  refId: number
+}
+
 export interface SellEvent {
   target: ObjectReference
   seller: ObjectReference
@@ -813,6 +824,9 @@ export declare function once(eventName: 'locationChanged', callback: (event: Loc
 
 export declare function on(eventName: 'bookRead', callback: (event: BookReadEvent) => void): EventHandle
 export declare function once(eventName: 'bookRead', callback: (event: BookReadEvent) => void): EventHandle
+
+export declare function on(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
+export declare function once(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
 
 export declare function on(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle
 export declare function once(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle

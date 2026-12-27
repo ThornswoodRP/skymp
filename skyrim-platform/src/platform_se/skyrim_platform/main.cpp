@@ -1,5 +1,6 @@
 #include <NirnLabUIPlatformAPI/API.h>
 
+#include "BookMenuRefusalApi.h"
 #include "BrowserApi.h"
 #include "BrowserApiNirnLab.h"
 #include "CallNativeApi.h"
@@ -254,6 +255,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any weapon is fired, so an arrow the server's archer shoots flies
   // at whoever the server says (Thornswood #10192).
   ShotAimApi::Install();
+  // Before any book can be read, so the scripts can keep the game from
+  // opening a book whose words are the server's (Thornswood #8872).
+  BookMenuRefusalApi::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).

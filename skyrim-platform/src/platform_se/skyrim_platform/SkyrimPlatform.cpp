@@ -22,6 +22,7 @@
 #include "CraftingEditorApi.h"
 #include "DungeonGeometryApi.h"
 #include "MapCenterApi.h"
+#include "BookMenuRefusalApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
 #include "ShotAimApi.h"
@@ -392,6 +393,7 @@ private:
       MapCenterApi::Register(env, e);
       CompassDotsApi::Register(env, e);
       BookTextApi::Register(env, e);
+      BookMenuRefusalApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
       ShotAimApi::Register(env, e);
@@ -464,6 +466,7 @@ private:
     jsPromiseTaskQueue.Clear();
     nativeCallRequirements.jsThrQ->Clear();
     ScriptCallApi::Clear();
+    BookMenuRefusalApi::Clear();
     settingsByPluginName.clear();
     settingsByPluginNameCache.reset();
   }
