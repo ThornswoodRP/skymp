@@ -22,6 +22,9 @@ export enum AnimationEventName {
 export interface Animation {
   animEventName: string;
   numChanges: number;
+  // Thornswood #10192. Whom a server NPC's shot is aimed at, by the server's
+  // form id, on the event that lets the arrow go.
+  aimedAt?: number;
 }
 
 export interface AnimationApplyState {

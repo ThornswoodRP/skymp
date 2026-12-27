@@ -15,6 +15,9 @@ WEAP::Data WEAP::GetData(
         result.weapData = reinterpret_cast<const WeapData*>(data);
       } else if (!std::memcmp(type, "DNAM", 4)) {
         result.weapDNAM = reinterpret_cast<const DNAM*>(data);
+        if (dataSize >= 0x24) {
+          std::memcpy(&result.rangeMax, data + 0x20, sizeof(float));
+        }
         if (dataSize >= 0x5c) {
           std::memcpy(&result.resist, data + 0x58, 4);
         }

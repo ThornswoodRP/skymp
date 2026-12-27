@@ -15,8 +15,12 @@ import { logTrace } from "../../logging";
 // where it lies (ArrowLandedMessage). The server puts that one arrow there
 // for everybody, as an item anybody near can pick up once
 // (MpActor::PlaceLandedArrow). An arrow in a body is not told about and
-// stays as the game has it. An NPC's arrows are not a person's and stay as
-// each game draws them.
+// stays as the game has it.
+//
+// Thornswood #10192. An arrow an NPC the server runs shot is taken away on
+// every screen too, and none is put down for it: each game drew its own, and
+// the server gives nobody the arrows an NPC shoots. The arrows of an NPC a
+// game runs itself stay as each game draws them.
 export class ArrowLandedService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
@@ -31,8 +35,9 @@ export class ArrowLandedService extends ClientListener {
         const shooterId = e.shooter.getFormID();
         const mine = shooterId === player.getFormID();
         const worldView = this.controller.lookupListener(WorldView);
-        const aPerson = mine || (shooterId >= 0xff000000 && worldView.isPersonCopy(shooterId));
-        if (!aPerson) {
+        const drawnHere = mine || (shooterId >= 0xff000000 &&
+            (worldView.isPersonCopy(shooterId) || worldView.isServerNpcCopy(shooterId)));
+        if (!drawnHere) {
             return;
         }
 
@@ -42,7 +47,7 @@ export class ArrowLandedService extends ClientListener {
         }
 
         if (!mine) {
-            return logTrace(this, "Took away another person's landed arrow", shooterId.toString(16));
+            return logTrace(this, "Took away somebody else's landed arrow", shooterId.toString(16));
         }
 
         // Thornswood #8569. A spell's arrow-type projectile has no ammo

@@ -20,6 +20,7 @@
 #include "PrecipitationOcclusion.h"
 #include "PersonBases.h"
 #include "PersonCombat.h"
+#include "ShotAimApi.h"
 #include "PickpocketPrompt.h"
 #include "ProcessEndHook.h"
 #include "SpeedMultHandler.h"
@@ -245,6 +246,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any actor's AI runs, so a person's character never starts
   // Skyrim's combat (Thornswood #8574).
   PersonCombat::Install();
+  // Before any weapon is fired, so an arrow the server's archer shoots flies
+  // at whoever the server says (Thornswood #10192).
+  ShotAimApi::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).

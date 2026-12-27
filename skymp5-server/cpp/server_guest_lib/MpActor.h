@@ -135,6 +135,14 @@ public:
   uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
   bool IsServerSwingCurrent(uint64_t swing) const;
   std::chrono::system_clock::time_point GetServerSwingEnd() const;
+  // Thornswood #10192. The arrows a server NPC has in the air: noted as each
+  // leaves the bow, with the weapon it left and when it is gone for good.
+  // TakeServerShot uses one up, when a hit with that weapon is reported, and
+  // says whether there was one, so an arrow hits once and never without
+  // having been shot.
+  void NoteServerShot(uint32_t weaponId,
+                      std::chrono::system_clock::time_point until);
+  bool TakeServerShot(uint32_t weaponId);
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
