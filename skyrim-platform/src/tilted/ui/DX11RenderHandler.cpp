@@ -1,12 +1,13 @@
 #include "DInputHook.hpp"
+#include "PagePointer.hpp"
 #include "TextToDraw.h"
 #include <DX11RenderHandler.h>
-#include <LoadingScreen.h>
 #include <DirectXColors.h>
 #include <DirectXTK/DDSTextureLoader.h>
 #include <DirectXTK/ScreenGrab.h>
 #include <DirectXTK/SimpleMath.h>
 #include <DirectXTK/WICTextureLoader.h>
+#include <LoadingScreen.h>
 #include <OverlayClient.h>
 #include <algorithm>
 #include <cmrc/cmrc.hpp>
@@ -37,15 +38,14 @@ DX11RenderHandler::~DX11RenderHandler() = default;
 void DX11RenderHandler::Render(
   const ObtainTextsToDrawFunction& obtainTextsToDraw)
 {
-  // Thornswood #7481: nothing is drawn until this frame says otherwise.
-  CursorDrawn() = false;
-
   // We need the context first
   if (!m_pImmediateContext) {
     Create();
 
-    if (!m_pImmediateContext)
+    if (!m_pImmediateContext) {
+      CursorDrawn() = false;
       return;
+    }
   }
 
   GetRenderTargetSize();
@@ -118,19 +118,42 @@ void DX11RenderHandler::Render(
   }
 
   bool& focusFlag = CEFUtils::DInputHook::ChromeFocus();
+  bool cursorDrawn = false;
 
   if (Visible() && focusFlag) {
-    if (m_pCursorTexture && m_cursorX >= 0 && m_cursorY >= 0) {
+    // Thornswood #10410: the Windows pointer until the game has a cursor of
+    // its own, then the game's (StartCursor.h).
+    float x = m_cursorX;
+    float y = m_cursorY;
+    if (PagePointer::Start().Ours()) {
+      const auto place = PagePointer::Now();
+      x = place.shown ? place.x : -1.f;
+      y = place.shown ? place.y : -1.f;
+    }
+    if (m_pCursorTexture && x >= 0 && y >= 0) {
       m_pSpriteBatch->Draw(
-        m_pCursorTexture.Get(),
-        DirectX::SimpleMath::Vector2(m_cursorX - 24, m_cursorY - 25), nullptr,
-        DirectX::Colors::White, 0.f, DirectX::SimpleMath::Vector2(0, 0),
-        m_width / 1920.f);
-      CursorDrawn() = true;
+        m_pCursorTexture.Get(), DirectX::SimpleMath::Vector2(x - 24, y - 25),
+        nullptr, DirectX::Colors::White, 0.f,
+        DirectX::SimpleMath::Vector2(0, 0), m_width / 1920.f);
+      cursorDrawn = true;
+      static bool firstCursorTold = false;
+      if (!firstCursorTold) {
+        firstCursorTold = true;
+        spdlog::info("cursor, first drawn: at {:.0f},{:.0f} of the page "
+                     "({}x{}), {}",
+                     x, y, m_width, m_height,
+                     PagePointer::Start().Ours() ? "the Windows pointer"
+                                                 : "the game's menu cursor");
+      }
     }
   }
 
   m_pSpriteBatch->End();
+
+  // Thornswood #7481. Said once a frame, when it is known: the thread that
+  // reads the mouse is not always this one, and a press it took while a frame
+  // was being drawn must not find the cursor gone (#10410).
+  CursorDrawn() = cursorDrawn;
 }
 
 void DX11RenderHandler::Reset()
@@ -397,6 +420,10 @@ void DX11RenderHandler::GetRenderTargetSize()
       if ((m_width != desc.Width || m_height != desc.Height) && m_pParent) {
         m_width = desc.Width;
         m_height = desc.Height;
+
+        DXGI_SWAP_CHAIN_DESC chain{};
+        if (SUCCEEDED(m_pRenderer->GetSwapChain()->GetDesc(&chain)))
+          PagePointer::SetPage(chain.OutputWindow, m_width, m_height);
 
         if (isCreateLock) {
           // We now know the size of the viewport, we can let CEF get it

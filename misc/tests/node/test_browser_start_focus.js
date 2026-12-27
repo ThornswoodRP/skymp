@@ -1,18 +1,19 @@
 'use strict';
-// Thornswood: the browser is shown at start but not focused before the game's
-// data has loaded; from that moment the Loading Menu reaches the page, the
-// page's focus menu is registered (#6215 replaced CursorFocus with it), and a
-// page shown at start takes the focus (#6200).
+// Thornswood: the browser is shown and focused at start, with a cursor of its
+// own until the game has one (#10410); from the moment the game's data has
+// loaded the Loading Menu reaches the page and the page's focus menu is
+// registered (#6215 replaced CursorFocus with it).
 //
-// 31 Oct 2026, dev 20261031-143003-dev: [Browser] ShowAtStart focused the page
-// at 14:59:44, fifteen seconds before the game's data loaded and twenty-five
-// before any plugin ran. The Cursor Menu's events reached CursorFocus only
-// through EventHandler's MenuOpenCloseEvent sink, which is added once a plugin
-// subscribes to menuOpen or menuClose. So the page held the game's input with
-// the Cursor Menu closed: no cursor drawn, no mouse move reaching the page,
-// and a click landing at the middle of the screen (1720,720 of 3440x1440, the
-// game's untouched cursor position), where it picked the character drawn
-// there. These checks read the sources, since the functions need the game.
+// 31 Oct 2026, dev 20261031-143003-dev: ShowAtStart focused the page fifteen
+// seconds before the game's data loaded, with nothing to give it a cursor. No
+// cursor was drawn, no mouse move reached the page, and a click landed at the
+// middle of the screen (1720,720 of 3440x1440, the game's untouched cursor
+// position), where it picked the character drawn there (#5140). So it was
+// shown without the focus, and the choice stood for 7 to 10 seconds with no
+// cursor and took no click (#10410, 24 Dec 2026). Now the page has the focus
+// and the Windows pointer as its cursor, and the first time the game's Cursor
+// Menu is up the game's cursor is put there. These checks read the sources,
+// since the functions need the game; StartCursorTest.cpp runs the rules.
 const fs = require('node:fs'), path = require('node:path');
 const dir = path.join(__dirname, '../../../skyrim-platform/src/platform_se/skyrim_platform');
 const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
@@ -39,7 +40,9 @@ const tilted = read('BrowserApiTilted.cpp');
 const show = body(tilted, 'void BrowserApiTilted::ShowAtStart()');
 check('Tilted ShowAtStart exists', !!show);
 check('Tilted ShowAtStart shows the page', !!show && /Visible\(\)\s*=\s*true/.test(code(show)));
-check('Tilted ShowAtStart does not focus it', !!show && !/SetFocusedImpl|ChromeFocus|Queue\(/.test(code(show)));
+check('Tilted ShowAtStart focuses it', !!show && /SetFocusedImpl\(true\)/.test(code(show)));
+check('  with a cursor of its own from before the focus',
+      !!show && /PagePointer::Start\(\)\.Begin\(\);[\s\S]*SetFocusedImpl\(true\)/.test(code(show)));
 
 const nirn = read('BrowserApiNirnLab.cpp');
 const ctor = body(nirn, 'BrowserApiNirnLab::BrowserApiNirnLab()');
@@ -49,21 +52,45 @@ check('NirnLab start does not focus it', !!ctor && !/wantedIsFocused\s*=\s*true/
 const watch = body(tilted, 'void BrowserApiTilted::WatchMenus()');
 check('WatchMenus adds a sink of its own to the UI', !!watch && /AddEventSink\(&g_menuSink\)/.test(code(watch)));
 
-// #6200, 16 to 25 Nov 2026: the game's Cursor Menu came up with the main menu
-// under the page shown at start, and the plugin focused the page 1.4 to 22
-// seconds later; in 17 of 54 starts the game's cursor had moved where nobody
-// could see it, in 10 to an edge. So the page shown at start takes the focus
-// in WatchMenus, after the focus menu is registered so the game keeps its
-// cursor up for it, and only when nothing has focused or hidden it already.
-check('ShowAtStart notes that it showed the page', !!show && /g_shownAtStart\s*=\s*true/.test(code(show)));
+// The focus is taken before there is a focus menu, so WatchMenus opens the
+// menu for it once it is registered and the game keeps its cursor up for it.
 const w6200 = watch ? code(watch) : '';
 const reg = w6200.indexOf('g_focusMenuRegistered = true');
-const take = w6200.search(/if \(g_shownAtStart && IsVisible\(\) && !focus\)\s*\{[^}]*SetFocusedImpl\(true\);[^}]*\}/);
-check('WatchMenus focuses a page shown at start that is still shown and not focused', take >= 0);
-check('  after the focus menu is registered, so the game keeps its cursor up for it', reg >= 0 && take > reg);
-check('  and through SetFocusedImpl, which says so in the log and queues the focus menu',
-      /QueueFocusMenu\(newFocus\)/.test(code(body(tilted, 'void SetFocusedImpl(bool newFocus)') || '')));
-check('it is the only focus WatchMenus or ShowAtStart takes', (w6200.match(/SetFocusedImpl\(/g) || []).length === 1);
+const open = w6200.search(/if \(focus\)\s*\{\s*QueueFocusMenu\(true\);/);
+check('WatchMenus opens the focus menu for the focus taken at start', open >= 0);
+check('  after it is registered', reg >= 0 && open > reg);
+check('  and takes no focus of its own', !/SetFocusedImpl/.test(w6200));
+
+// #10410: whose cursor it is, and who the presses come from.
+const src = path.join(dir, '../..');
+const main = code(fs.readFileSync(path.join(src, 'platform_se/skyrim_platform/main.cpp'), 'utf8'));
+const update = body(main, 'void OnUpdate() noexcept override') || '';
+check('the game is handed the cursor only once its Cursor Menu is up',
+      /if \(cursorMenu\)\s*HandOverStartCursor\(\);/.test(update) &&
+      (main.match(/HandOverStartCursor\(\)/g) || []).length === 2);
+check('  and until then a closed Cursor Menu does not take the page\'s away',
+      /if \(CEFUtils::PagePointer::Start\(\)\.Ours\(\)\) \{\s*\} else if \(!cursorMenu\)/.test(update));
+const hand = body(main, 'void HandOverStartCursor()') || '';
+const at = (t) => hand.indexOf(t);
+check('  it is put where the page\'s is, and drawn there, before it is the game\'s',
+      at('*pCursorX = at.x;') >= 0 && at('PlaceCursor(') > at('*pCursorX = at.x;') &&
+      at('Start().HandOver()') > at('PlaceCursor('));
+check('  and the motion the pointer has already made does not move it again',
+      at('SkipMouseMotion()') > 0);
+check('the window\'s messages reach the input hook and still the game',
+      /SetCallback\([\s\S]*?OnWindowMessage\(message, wParam\);\s*return 0;/.test(main));
+const hook = code(fs.readFileSync(path.join(src, 'tilted/hooks/DInputHook.cpp'), 'utf8'));
+const msg = body(hook, 'void DInputHook::OnWindowMessage(') || '';
+check('they count only while the page has its own cursor',
+      /!PagePointer::Start\(\)\.Ours\(\)\)\s*return;/.test(msg));
+check('  and only until the game reads the mouse itself, so no press comes twice',
+      /lock_guard<std::mutex> lock\(g_mouseSource\);\s*if \(g_deviceReadsMouse\)\s*return;/.test(msg) &&
+      /lock\(g_mouseSource\);\s*if \(!g_deviceReadsMouse &&[\s\S]*?g_deviceReadsMouse = true;[\s\S]*?ProcessMouseData\(mouseState\);/.test(hook));
+const render = body(code(fs.readFileSync(path.join(src, 'tilted/ui/DX11RenderHandler.cpp'), 'utf8')), 'void DX11RenderHandler::Render(') || '';
+check('a frame says once whether it drew the cursor, when it has been drawn',
+      (render.match(/CursorDrawn\(\) =/g) || []).length === 2 &&
+      render.lastIndexOf('CursorDrawn() = cursorDrawn;') > render.indexOf('m_pSpriteBatch->End();'));
+
 const sink = body(tilted, 'class MenuSink');
 // It may log where the cursor is when the Cursor Menu opens or closes
 // (#6200), and nothing more: no show, hide or focus from its events.

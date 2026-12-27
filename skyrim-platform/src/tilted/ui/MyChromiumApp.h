@@ -4,6 +4,7 @@
 #include "OverlayClient.h"
 #include "ProcessMessageListener.h"
 #include <Meta.hpp>
+#include <atomic>
 #include <functional>
 #include <include/cef_app.h>
 #include <mutex>
@@ -76,7 +77,8 @@ private:
   CefRefPtr<OverlayClient> m_pGameClient;
   std::unique_ptr<RenderProvider> m_pRenderProvider;
   std::wstring m_processName;
-  mutable int m_wasFocused = -1;
+  // Asked by whichever thread hands the page its input (Thornswood #10410).
+  std::atomic<int> m_wasFocused = -1;
   const std::shared_ptr<ProcessMessageListener> onProcessMessage;
 
   mutable struct

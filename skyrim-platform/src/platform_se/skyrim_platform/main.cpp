@@ -40,6 +40,7 @@
 #include "TextApi.h"
 #include "TextsCollection.h"
 #include <chrono>
+#include <hooks/PagePointer.hpp>
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;
 
@@ -421,23 +422,26 @@ public:
   {
     if (!IsBrowserFocused())
       return;
-    if (pCursorX && pCursorY)
+    const auto at = Cursor();
+    if (at.shown)
       if (auto app = service->GetMyChromiumApp()) {
-        app->InjectMouseWheel(*pCursorX, *pCursorY, delta,
-                              GetCefModifiers_(0));
+        app->InjectMouseWheel(at.x, at.y, delta, GetCefModifiers_(0));
       }
   }
 
   void OnMouseMove(float deltaX, float deltaY) noexcept override
   {
-    auto ui = RE::UI::GetSingleton();
-    if (!ui)
-      return;
+    const auto at = Cursor();
+    if (!CEFUtils::PagePointer::Start().Ours()) {
+      auto ui = RE::UI::GetSingleton();
+      if (!ui)
+        return;
 
-    if (!ui->IsMenuOpen(RE::CursorMenu::MENU_NAME)) {
-      if (click.held)
-        ++click.movesDropped;
-      return;
+      if (!ui->IsMenuOpen(RE::CursorMenu::MENU_NAME)) {
+        if (click.held)
+          ++click.movesDropped;
+        return;
+      }
     }
 
     if (click.held) {
@@ -449,9 +453,12 @@ public:
         ++click.movesWithoutButton;
     }
 
-    if (pCursorX && pCursorY)
+    if (at.shown)
       if (auto app = service->GetMyChromiumApp()) {
-        app->InjectMouseMove(*pCursorX, *pCursorY, GetCefModifiers_(0),
+        // The page's focus too: nothing else hands it over before the game
+        // first reads the mouse (Thornswood #10410).
+        app->RunTasks();
+        app->InjectMouseMove(at.x, at.y, GetCefModifiers_(0),
                              IsBrowserFocused());
       }
   }
@@ -471,13 +478,15 @@ public:
     // drawn, and its up only with its down (PagePresses.h).
     if (!presses.Press(static_cast<size_t>(mouseButton), down,
                        CEFUtils::DX11RenderHandler::CursorDrawn())) {
-      if (mouseButton == MouseButton::Left && pCursorX && pCursorY)
+      if (mouseButton == MouseButton::Left)
         LogLeftWithheld(down);
       return;
     }
-    if (mouseButton == MouseButton::Left && pCursorX && pCursorY)
+    if (mouseButton == MouseButton::Left)
       LogLeftButton(down);
-    if (pCursorX && pCursorY)
+    // A button the page was handed comes up in it wherever it is let go.
+    const auto at = Cursor();
+    if (at.shown || !down)
       if (auto app = service->GetMyChromiumApp()) {
         cef_mouse_button_type_t btn;
         switch (mouseButton) {
@@ -491,8 +500,7 @@ public:
             btn = cef_mouse_button_type_t::MBT_RIGHT;
             break;
         }
-        app->InjectMouseButton(*pCursorX, *pCursorY, btn, !down,
-                               GetCefModifiers_(0));
+        app->InjectMouseButton(at.x, at.y, btn, !down, GetCefModifiers_(0));
       }
   }
 
@@ -502,7 +510,14 @@ public:
     if (!ui)
       return;
 
-    if (!ui->IsMenuOpen(RE::CursorMenu::MENU_NAME)) {
+    const bool cursorMenu = ui->IsMenuOpen(RE::CursorMenu::MENU_NAME);
+    if (cursorMenu)
+      HandOverStartCursor();
+
+    if (CEFUtils::PagePointer::Start().Ours()) {
+      // Thornswood #10410: the page's cursor is the Windows pointer until the
+      // Cursor Menu is up, and the render handler draws it there.
+    } else if (!cursorMenu) {
       if (auto app = service->GetMyChromiumApp()) {
         app->InjectMouseMove(-1.f, -1.f, GetCefModifiers_(0), false);
       }
@@ -534,6 +549,41 @@ public:
   }
 
 private:
+  // Where the page's cursor is: the Windows pointer over the page shown at
+  // start until the game's Cursor Menu is up (StartCursor.h, Thornswood
+  // #10410), and the game's menu cursor from then on.
+  StartCursor::Place Cursor() const
+  {
+    if (CEFUtils::PagePointer::Start().Ours())
+      return CEFUtils::PagePointer::Now();
+    if (!pCursorX || !pCursorY)
+      return {};
+    return { true, *pCursorX, *pCursorY };
+  }
+
+  // Thornswood #10410: the game has a cursor now. It is put where the page's
+  // is, so nothing jumps, and the page follows the game's from here on. A
+  // pointer outside the window leaves the game's where the game put it.
+  void HandOverStartCursor()
+  {
+    if (!CEFUtils::PagePointer::Start().Ours())
+      return;
+    const auto at = CEFUtils::PagePointer::Now();
+    if (at.shown && pCursorX && pCursorY) {
+      *pCursorX = at.x;
+      *pCursorY = at.y;
+      CEFUtils::DInputHook::SkipMouseMotion();
+    }
+    // Placed before it is handed over, so no frame between the two draws the
+    // place the game's cursor had before.
+    if (auto app = service->GetMyChromiumApp(); app && pCursorX && pCursorY)
+      app->PlaceCursor(*pCursorX, *pCursorY);
+    CEFUtils::PagePointer::Start().HandOver();
+    spdlog::info("cursor, handed to the game: at {:.0f},{:.0f}{}",
+                 pCursorX ? *pCursorX : -1.f, pCursorY ? *pCursorY : -1.f,
+                 at.shown ? "" : ", the pointer was outside the window");
+  }
+
   /*
     THORNSWOOD #6713 measurement. Somebody found the help panel's buttons
     hard to click and could not move the Settings slider, and no log says
@@ -568,8 +618,9 @@ private:
     auto ui = RE::UI::GetSingleton();
     const bool cursorMenu =
       ui && ui->IsMenuOpen(RE::CursorMenu::MENU_NAME);
-    const int x = static_cast<int>(*pCursorX);
-    const int y = static_cast<int>(*pCursorY);
+    const auto at = Cursor();
+    const int x = static_cast<int>(at.x);
+    const int y = static_cast<int>(at.y);
     if (down) {
       click = LeftClick();
       click.held = true;
@@ -602,8 +653,9 @@ private:
     auto ui = RE::UI::GetSingleton();
     const bool cursorMenu =
       ui && ui->IsMenuOpen(RE::CursorMenu::MENU_NAME);
-    const int x = static_cast<int>(*pCursorX);
-    const int y = static_cast<int>(*pCursorY);
+    const auto at = Cursor();
+    const int x = static_cast<int>(at.x);
+    const int y = static_cast<int>(at.y);
     if (down) {
       spdlog::info("browser mouse: left down at {},{} not sent, no cursor "
                    "was drawn on the frame before it; Cursor Menu {}",
@@ -686,6 +738,13 @@ public:
     CEFUtils::D3D11Hook::Install();
     CEFUtils::DInputHook::Install(myInputListener);
     CEFUtils::WindowsHook::Install();
+    // Thornswood #10410: the presses over the page shown at start, until the
+    // game reads the mouse itself. 0 lets the game's own procedure run.
+    CEFUtils::WindowsHook::Get().SetCallback(
+      [](HWND, UINT message, WPARAM wParam, LPARAM) -> LRESULT {
+        CEFUtils::DInputHook::OnWindowMessage(message, wParam);
+        return 0;
+      });
 
     CEFUtils::DInputHook::Get().SetToggleKeys({ VK_F6 });
     CEFUtils::DInputHook::Get().SetEnabled(true);
