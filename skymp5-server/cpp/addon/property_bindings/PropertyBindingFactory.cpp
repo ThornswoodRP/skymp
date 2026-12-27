@@ -12,6 +12,7 @@
 #include "DyingHealthBinding.h"
 #include "EatItemScaleBinding.h"
 #include "EquipmentBinding.h"
+#include "GoodsShownBinding.h"
 #include "HitModsBinding.h"
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
@@ -27,7 +28,6 @@
 #include "LocationalDataBinding.h"
 #include "LockLatchBinding.h"
 #include "NeighborsBinding.h"
-#include "OccupantBinding.h"
 #include "OnlinePlayersBinding.h"
 #include "OwnerBinding.h"
 #include "PercentagesBinding.h"
@@ -59,6 +59,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["dyingHealth"] = std::make_shared<DyingHealthBinding>();
   result["eatItemScale"] = std::make_shared<EatItemScaleBinding>();
   result["equipment"] = std::make_shared<EquipmentBinding>();
+  // Thornswood #10249. See MpObjectReference::SetGoodsShownTo.
+  result["goodsShown"] = std::make_shared<GoodsShownBinding>();
   result["inventory"] = std::make_shared<InventoryBinding>();
   result["isDead"] = std::make_shared<IsDeadBinding>();
   result["isGodMode"] = std::make_shared<IsGodModeBinding>();
@@ -72,8 +74,6 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["lockLatch"] = std::make_shared<LockLatchBinding>();
   result["locationalData"] = std::make_shared<LocationalDataBinding>();
   result["neighbors"] = std::make_shared<NeighborsBinding>();
-  // Thornswood #10249. See MpObjectReference::GetOccupantHere.
-  result["occupant"] = std::make_shared<OccupantBinding>();
   result["onlinePlayers"] = std::make_shared<OnlinePlayersBinding>();
   result["owner"] = std::make_shared<OwnerBinding>();
   result["percentages"] = std::make_shared<PercentagesBinding>();

@@ -6,11 +6,12 @@
 #include <nlohmann/json.hpp>
 
 TakeItemEvent::TakeItemEvent(MpActor* actor_, MpObjectReference* sourceRefr_,
-                             const Inventory::Entry& entry_)
+                             const Inventory::Entry& entry_, bool shown_)
   : actor(actor_)
   , sourceRefr(sourceRefr_)
   , entry(entry_)
-  , owner(sourceRefr_->OwnerOfTaken(entry_, *actor_, false))
+  , shown(shown_)
+  , owner(shown_ ? 0 : sourceRefr_->OwnerOfTaken(entry_, *actor_, false))
 {
 }
 
@@ -34,6 +35,7 @@ std::string TakeItemEvent::GetArgumentsJsonArray() const
   result += std::to_string(owner);
   result += ",";
   result += Inventory::EntryToGamemodeJson(entry).dump();
+  result += shown ? ",true" : ",false";
   result += "]";
   return result;
 }
@@ -43,17 +45,18 @@ void TakeItemEvent::OnFireSuccess(WorldState* worldState)
   const auto mark = sourceRefr->AsActor();
   const auto markId = mark && mark->IsCreatedAsPlayer() ? mark->GetFormId() : 0;
   const auto actorId = actor->GetFormId();
-  // Thornswood #9080: the item arrives with who it was taken from.
-  auto* source = sourceRefr;
-  auto* taker = actor;
-  sourceRefr->RemoveItems({ entry }, actor,
-                          [source, taker](Inventory::Entry& arriving) {
-                            const auto owner =
-                              source->OwnerOfTaken(arriving, *taker, false);
-                            arriving.owner = owner
-                              ? std::optional<uint32_t>(owner)
-                              : std::nullopt;
-                          });
+  if (shown) {
+    sourceRefr->GiveShownGoods(*actor, entry);
+  } else {
+    // Thornswood #9080: the item arrives with who it was taken from.
+    auto* source = sourceRefr;
+    auto* taker = actor;
+    sourceRefr->RemoveItems(
+      { entry }, actor, [source, taker](Inventory::Entry& arriving) {
+        const auto owner = source->OwnerOfTaken(arriving, *taker, false);
+        arriving.owner = owner ? std::optional<uint32_t>(owner) : std::nullopt;
+      });
+  }
   if (entry.count == 0) {
     return;
   }

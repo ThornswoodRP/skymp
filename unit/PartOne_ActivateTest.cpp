@@ -577,8 +577,6 @@ TEST_CASE("Activate BarrelFood01 in Whiterun (open/close)", "[PartOne][espm]")
   auto refrId = 0x20570;
   auto& ref = partOne.worldState.GetFormAt<MpObjectReference>(refrId);
 
-  REQUIRE(!ref.GetOccupantHere());
-
   // Open/close container
   DoMessage(partOne, 0,
             nlohmann::json{ { "t", MsgType::Activate },
@@ -587,8 +585,6 @@ TEST_CASE("Activate BarrelFood01 in Whiterun (open/close)", "[PartOne][espm]")
                                 { "target", refrId },
                                 { "isSecondActivation", false } } } });
   REQUIRE(ref.IsOpen());
-  REQUIRE(ref.GetOccupantHere() ==
-          &partOne.worldState.GetFormAt<MpActor>(0xff000000));
   DoMessage(partOne, 0,
             nlohmann::json{ { "t", MsgType::Activate },
                             { "data",
@@ -596,7 +592,6 @@ TEST_CASE("Activate BarrelFood01 in Whiterun (open/close)", "[PartOne][espm]")
                                 { "target", refrId },
                                 { "isSecondActivation", true } } } });
   REQUIRE(!ref.IsOpen());
-  REQUIRE(!ref.GetOccupantHere());
 
   DoMessage(partOne, 0,
             nlohmann::json{ { "t", MsgType::Activate },
@@ -605,12 +600,6 @@ TEST_CASE("Activate BarrelFood01 in Whiterun (open/close)", "[PartOne][espm]")
                                 { "target", refrId },
                                 { "isSecondActivation", false } } } });
   REQUIRE(ref.IsOpen());
-
-  // Whoever walked off without closing it does not hold it
-  auto& ac = partOne.worldState.GetFormAt<MpActor>(0xff000000);
-  ac.SetPos({ 21272.0000, -5816.0000, -3608.0000 });
-  REQUIRE(ref.IsOpen());
-  REQUIRE(!ref.GetOccupantHere());
 
   DoDisconnect(partOne, 0);
   partOne.DestroyActor(0xff000000);

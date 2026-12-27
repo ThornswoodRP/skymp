@@ -14,6 +14,7 @@ These properties can be modified by a script with `mp.set`.
 - angle (`[0,0,0]`)
 - worldOrCellDesc (`"3c:Skyrim.esm"`)
 - inventory
+- goodsShown (goods a container shows to one actor besides what it holds, `{ actor, entries }` with entries as in inventory; set in `onActivate`, sent to that actor as the container opens, in no save, and gone when they close it or leave; a take of one asks `onTakeItem`, whose seventh argument is then `true`, and goes into their pack)
 - appearance
 - isOpen
 - isDisabled
@@ -30,5 +31,4 @@ These properties can NOT be modified by a script with `mp.set`.
 - formDesc (`"0"`, `"1"`, `"14:Skyrim.esm"`)
 - equipment
 - isOnline
-- occupant (the form id of whoever has this container open and is still beside it, or 0; nobody else can open it until then)
 - neighbors ([0xff000000, 0xff000001, ...])

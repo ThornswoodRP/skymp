@@ -129,14 +129,6 @@ public:
   const Inventory& GetInventory() const;
   const bool& IsHarvested() const;
   const bool& IsOpen() const;
-
-  // THORNSWOOD (Thornswood #10249). Who has this container open, while they
-  // are still beside it: within the reach, in its cell or world and in the
-  // game. Nobody else can open it until they close it or leave, and whoever
-  // left without closing it does not hold it. nullptr when nobody does.
-  static constexpr float kContainerReach = 512.f;
-  MpActor* GetOccupantHere(float occupationReach = kContainerReach) const;
-
   const bool& IsDisabled() const;
   const bool& IsDeleted() const;
   const uint32_t& GetCount() const;
@@ -255,6 +247,18 @@ public:
   // form without it. True when there was one. See
   // PartOne::ForgetSavedValuesOf.
   bool ForgetSavedPropertyValue(const std::string& propertyName);
+  // THORNSWOOD (Thornswood #10249). Goods this container shows to one actor
+  // besides what it holds, for things the gamemode keeps a record of itself:
+  // a dungeon's loot, a body's, a hold's drop box. They are sent with the
+  // contents as the actor opens it, in no save, and nobody else sees them.
+  // Taking one asks onTakeItem, and a yes puts it in the taker's pack. Set
+  // while the gamemode answers the press (onActivate); a new press, closing
+  // it and leaving the game each clear them. Empty goods clear them too.
+  void SetGoodsShownTo(uint32_t actorId, const Inventory& goods);
+  Inventory GetGoodsShownTo(uint32_t actorId) const;
+  std::map<uint32_t, Inventory> GetGoodsShown() const;
+  // The take itself, once onTakeItem has let it go on (TakeItemEvent).
+  void GiveShownGoods(MpActor& taker, const Inventory::Entry& entry);
   void SetTeleportFlag(bool value);
   void SetPosAndAngleSilent(const NiPoint3& pos, const NiPoint3& rot);
   void SendPlacedTransform();
@@ -654,6 +658,17 @@ private:
                            uint32_t baseId, uint32_t count,
                            uint32_t owner = 0);
   void ActivateChilds();
+  // THORNSWOOD (Thornswood #10249). Who has this open: any number of actors
+  // for a container, one (occupant) for a seat or somebody's pack.
+  bool HasOpen(const MpActor& actor) const;
+  void AddOpener(MpActor& actor);
+  // Both answer whether the actor had it open. RemoveOpener is for an actor
+  // that closes it, ForgetOpener for one that is leaving the game, whose
+  // sinks are being walked.
+  bool RemoveOpener(MpActor& actor);
+  bool ForgetOpener(MpActor& actor);
+  uint32_t CountShownTo(const MpActor& actor,
+                        const Inventory::Entry& entry) const;
   bool CheckIfObjectCanStartOccupyThis(MpObjectReference& activationSource,
                                        float occupationReach);
 
