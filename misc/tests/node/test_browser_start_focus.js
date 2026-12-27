@@ -91,6 +91,27 @@ check('a frame says once whether it drew the cursor, when it has been drawn',
       (render.match(/CursorDrawn\(\) =/g) || []).length === 2 &&
       render.lastIndexOf('CursorDrawn() = cursorDrawn;') > render.indexOf('m_pSpriteBatch->End();'));
 
+// The arrow and the place a press lands: 20 pixels apart on 24 Dec 2026, at
+// 3440x1440 (PageCursor.h; PageCursorTest.cpp runs the sizes).
+check(
+  'the arrow is drawn around its tip, so its size does not move it off the point',
+  /Draw\(\s*m_pCursorTexture\.Get\(\), DirectX::SimpleMath::Vector2\(x, y\), nullptr,\s*DirectX::Colors::White, 0\.f,\s*DirectX::SimpleMath::Vector2\(PageCursor::kTipX, PageCursor::kTipY\),\s*PageCursor::Scale\(/
+    .test(render));
+check(
+  '  where the game has its cursor in that frame, once the cursor is the game\'s',
+  /if \(PagePointer::Start\(\)\.Ours\(\)\) \{[\s\S]*?\} else if \(const auto game = GameCursor\(\)\.load\(\);[\s\S]*?x = \*game->x;\s*y = \*game->y;/
+    .test(render));
+const move =
+  body(main,
+       'void OnMouseMove(float deltaX, float deltaY) noexcept override') ||
+  '';
+check(
+  'the page is told of a move when the cursor has moved, not as the device is read',
+  /if \(!CEFUtils::PagePointer::Start\(\)\.Ours\(\)\) \{[^}]*return;\s*\}/
+      .test(move) &&
+    /at\.x != moveSent\.x \|\| at\.y != moveSent\.y[\s\S]*?SendMouseMove\(\*app, at\);/
+      .test(update));
+
 const sink = body(tilted, 'class MenuSink');
 // It may log where the cursor is when the Cursor Menu opens or closes
 // (#6200), and nothing more: no show, hide or focus from its events.

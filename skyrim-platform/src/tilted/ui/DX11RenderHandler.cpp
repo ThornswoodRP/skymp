@@ -1,4 +1,5 @@
 #include "DInputHook.hpp"
+#include "PageCursor.h"
 #include "PagePointer.hpp"
 #include "TextToDraw.h"
 #include <DX11RenderHandler.h>
@@ -129,12 +130,21 @@ void DX11RenderHandler::Render(
       const auto place = PagePointer::Now();
       x = place.shown ? place.x : -1.f;
       y = place.shown ? place.y : -1.f;
+    } else if (const auto game = GameCursor().load();
+               game && x >= 0 && y >= 0) {
+      // Where the game has it in this very frame. m_cursorX and Y were read
+      // before the frame's motion was added, so the arrow drawn there was
+      // always a frame behind the hand; they still say whether it is shown.
+      x = *game->x;
+      y = *game->y;
     }
     if (m_pCursorTexture && x >= 0 && y >= 0) {
       m_pSpriteBatch->Draw(
-        m_pCursorTexture.Get(), DirectX::SimpleMath::Vector2(x - 24, y - 25),
-        nullptr, DirectX::Colors::White, 0.f,
-        DirectX::SimpleMath::Vector2(0, 0), m_width / 1920.f);
+        m_pCursorTexture.Get(), DirectX::SimpleMath::Vector2(x, y), nullptr,
+        DirectX::Colors::White, 0.f,
+        DirectX::SimpleMath::Vector2(PageCursor::kTipX, PageCursor::kTipY),
+        PageCursor::Scale(static_cast<float>(m_width),
+                          static_cast<float>(m_height)));
       cursorDrawn = true;
       static bool firstCursorTold = false;
       if (!firstCursorTold) {
@@ -300,53 +310,52 @@ void DX11RenderHandler::OnPaint(CefRefPtr<CefBrowser> browser,
 
   if (type == PET_VIEW && width > 0 && height > 0 &&
       static_cast<uint32_t>(width) == m_width &&
-      static_cast<uint32_t>(height) == m_height)
+      static_cast<uint32_t>(height) == m_height) {
+    std::vector<PageFrame::Rect> changed;
+    changed.reserve(dirtyRects.size());
+    for (const auto& r : dirtyRects)
+      changed.push_back({ r.x, r.y, r.width, r.height });
     m_frame.Page(bytes, static_cast<uint32_t>(width),
-                 static_cast<uint32_t>(height));
+                 static_cast<uint32_t>(height), changed);
+  }
 }
 
-// The newest picture into the page's texture, on the immediate context.
-// Called from Render with m_textureLock held.
+// What changed of the page since the last frame, into the page's texture, on
+// the immediate context. Called from Render with m_textureLock held. A new
+// texture takes the whole page.
 void DX11RenderHandler::Upload()
 {
-  m_frame.Take(m_width, m_height, [&](const uint8_t* view) {
-    // Made only once a picture of this size is waiting, so a new texture is
-    // never drawn before it holds one.
-    if (!m_pTexture)
-      CreateRenderTexture();
-    if (!m_pTexture)
-      return false;
+  const bool took = m_frame.Take(
+    m_width, m_height, !m_pTexture,
+    [&](const uint8_t* pixels, size_t pitch, const PageFrame::Rect& at) {
+      // Made only once a picture of this size is waiting, so a new texture is
+      // never drawn before it holds one.
+      if (!m_pTexture)
+        CreateRenderTexture();
+      if (!m_pTexture)
+        return false;
 
-    D3D11_MAPPED_SUBRESOURCE mappedResource;
-    if (FAILED(m_pImmediateContext->Map(m_pTexture.Get(), 0,
-                                        D3D11_MAP_WRITE_DISCARD, 0,
-                                        &mappedResource))) {
-      // No mapping: the texture is made again next frame, and the picture
-      // stays to be taken then.
-      m_pTexture.Reset();
-      m_pTextureView.Reset();
-      return false;
-    }
+      D3D11_BOX box;
+      box.left = static_cast<UINT>(at.x);
+      box.top = static_cast<UINT>(at.y);
+      box.right = static_cast<UINT>(at.x + at.width);
+      box.bottom = static_cast<UINT>(at.y + at.height);
+      box.front = 0;
+      box.back = 1;
+      m_pImmediateContext->UpdateSubresource(m_pTexture.Get(), 0, &box, pixels,
+                                             static_cast<UINT>(pitch), 0);
+      return true;
+    });
 
-    const auto pDest = static_cast<uint8_t*>(mappedResource.pData);
-    const size_t row = static_cast<size_t>(m_width) * 4;
-    const size_t pitch = mappedResource.RowPitch;
-    for (uint32_t y = 0; y < m_height; ++y)
-      std::memcpy(pDest + y * pitch, view + y * row, row);
-
-    m_pImmediateContext->Unmap(m_pTexture.Get(), 0);
-
-    // Thornswood #3129: when the page first has a picture to draw, so the
-    // log says how long the game's own menu picture was the only one up.
-    static bool firstPictureTold = false;
-    if (!firstPictureTold) {
-      firstPictureTold = true;
-      spdlog::info("browser (tilted): the page drew its first picture "
-                   "({}x{}), shown: {}",
-                   m_width, m_height, Visible() ? "yes" : "no");
-    }
-    return true;
-  });
+  // Thornswood #3129: when the page first has a picture to draw, so the
+  // log says how long the game's own menu picture was the only one up.
+  static bool firstPictureTold = false;
+  if (took && !firstPictureTold) {
+    firstPictureTold = true;
+    spdlog::info("browser (tilted): the page drew its first picture "
+                 "({}x{}), shown: {}",
+                 m_width, m_height, Visible() ? "yes" : "no");
+  }
 }
 
 // Thornswood #9329: the part of the game's own frame the page asked for, into
@@ -454,9 +463,10 @@ void DX11RenderHandler::CreateRenderTexture()
   textDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   textDesc.SampleDesc.Count = 1;
   textDesc.SampleDesc.Quality = 0;
-  textDesc.Usage = D3D11_USAGE_DYNAMIC;
+  // Written a part at a time (Upload), which a dynamic texture cannot be.
+  textDesc.Usage = D3D11_USAGE_DEFAULT;
   textDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  textDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  textDesc.CPUAccessFlags = 0;
   textDesc.MiscFlags = 0;
 
   if (FAILED(m_pDevice->CreateTexture2D(&textDesc, nullptr,
