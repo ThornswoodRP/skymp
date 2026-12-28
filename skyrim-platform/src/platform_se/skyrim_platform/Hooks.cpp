@@ -1,5 +1,6 @@
 #include "Hooks.h"
 #include "ArrowLandedHook.h"
+#include "BoundNativeNames.h"
 #include "CompassDotsHook.h"
 #include "EventHandler.h"
 #include "FootfallHook.h"
@@ -25,6 +26,7 @@ std::mutex g_mutex;
 std::vector<std::tuple<std::string, std::string, RE::BSScript::IFunction*,
                        uintptr_t, uintptr_t, uintptr_t>>
   g_boundNatives;
+BoundNativeNames g_boundNativeNames;
 }
 
 /**
@@ -115,6 +117,7 @@ void BindNativeMethod(RE::BSScript::Internal::VirtualMachine* thisArg,
     std::lock_guard<std::mutex> lock(hook::internal::g_mutex);
     hook::internal::g_boundNatives.push_back(
       { className, funcName, func, moduleBase, funcOffset, isLongSignature });
+    hook::internal::g_boundNativeNames.Add(className, funcName);
   }
 
   _BindNativeMethod(thisArg, func);
@@ -126,6 +129,13 @@ Hooks::GetBoundNatives()
 {
   std::lock_guard<std::mutex> lock(hook::internal::g_mutex);
   return hook::internal::g_boundNatives;
+}
+
+std::vector<std::string> Hooks::GetBoundNativeNames(
+  const std::string& className)
+{
+  std::lock_guard<std::mutex> lock(hook::internal::g_mutex);
+  return hook::internal::g_boundNativeNames.Get(className);
 }
 
 void Hooks::Install()

@@ -39,47 +39,16 @@ std::string GetEmbeddedJavaScriptSources(const char* pathInAssets)
   return std::string(begin, begin + size);
 }
 
-std::vector<std::string> SP3ListStaticFunctionsImpl(
-  const std::string& className)
+std::vector<std::string> ListFunctions(const std::string& className,
+                                       bool globals)
 {
-  auto boundNatives = Hooks::GetBoundNatives();
-  std::vector<std::string> staticFunctions;
-
-  for (auto [classNameOfFunc, funcName, func, _, __, ___] : boundNatives) {
-    if (!stricmp(classNameOfFunc.data(), className.data())) {
-
-      auto& vmProvider = VmProvider::GetSingleton();
-      FunctionInfo_* functionInfo =
-        vmProvider.GetFunctionInfo(className, funcName);
-
-      if (functionInfo && functionInfo->IsGlobal()) {
-        staticFunctions.push_back(funcName);
-      }
-    }
-  }
-
-  return staticFunctions;
-}
-
-std::vector<std::string> SP3ListMethodsImpl(const std::string& className)
-{
-  std::vector<std::string> methods;
-  auto boundNatives = Hooks::GetBoundNatives();
-
-  for (auto [classNameOfFunc, funcName, func, _, __, ___] : boundNatives) {
-    if (!stricmp(classNameOfFunc.data(), className.data())) {
-
-      auto& vmProvider = VmProvider::GetSingleton();
-      FunctionInfo_* functionInfo =
-        vmProvider.GetFunctionInfo(className, funcName);
-
-      if (functionInfo && !functionInfo->IsGlobal()) {
-        methods.push_back(funcName);
-      }
-    }
-  }
-
-  return methods;
+  auto names = Hooks::GetBoundNativeNames(className);
+  auto& provider = VmProvider::GetSingleton();
+  std::erase_if(names, [&](const std::string& name) {
+    auto* info = provider.GetFunctionInfo(className, name);
+    return !info || info->IsGlobal() != globals;
+  });
+  return names;
 }
 }
 
@@ -147,7 +116,7 @@ Napi::Value Sp3Api::SP3ListClasses(const Napi::CallbackInfo& info)
   auto boundNatives = Hooks::GetBoundNatives();
 
   std::set<std::string> classes;
-  for (auto [className, funcName, func, _, __, ___] : boundNatives) {
+  for (const auto& [className, funcName, func, _, __, ___] : boundNatives) {
     classes.insert(className);
   }
 
@@ -160,25 +129,20 @@ Napi::Value Sp3Api::SP3ListClasses(const Napi::CallbackInfo& info)
   std::set<std::string> classesFromScripts;
 
   for (auto& cl : classes) {
-    auto methods = sp3api::internal::SP3ListMethodsImpl(cl);
-    auto staticFunctions = sp3api::internal::SP3ListStaticFunctionsImpl(cl);
+    for (const auto& functionName : Hooks::GetBoundNativeNames(cl)) {
+      if (auto info = provider.GetFunctionInfo(cl, functionName)) {
+        // Add return type and argument types to the set
+        const char* returnType = info->GetReturnType().className;
+        if (returnType && strlen(returnType) > 0) {
+          classesFromScripts.insert(returnType);
+        }
 
-    for (auto& functionsVector : { methods, staticFunctions }) {
-      for (auto& functionName : functionsVector) {
-        if (auto info = provider.GetFunctionInfo(cl, functionName)) {
-          // Add return type and argument types to the set
-          const char* returnType = info->GetReturnType().className;
-          if (returnType && strlen(returnType) > 0) {
-            classesFromScripts.insert(returnType);
-          }
-
-          // Add argument types to the set
-          size_t argCount = info->GetParamCount();
-          for (size_t i = 0; i < argCount; i++) {
-            const char* argType = info->GetParamType(i).className;
-            if (argType && strlen(argType) > 0) {
-              classesFromScripts.insert(argType);
-            }
+        // Add argument types to the set
+        size_t argCount = info->GetParamCount();
+        for (size_t i = 0; i < argCount; i++) {
+          const char* argType = info->GetParamType(i).className;
+          if (argType && strlen(argType) > 0) {
+            classesFromScripts.insert(argType);
           }
         }
       }
@@ -235,7 +199,7 @@ Napi::Value Sp3Api::SP3ListStaticFunctions(const Napi::CallbackInfo& info)
   auto className = NapiHelper::ExtractString(info[0], "className");
 
   auto staticFunctions =
-    sp3api::internal::SP3ListStaticFunctionsImpl(className);
+    sp3api::internal::ListFunctions(className, /*globals=*/true);
 
   Napi::Array result = Napi::Array::New(info.Env(), staticFunctions.size());
   uint32_t i = 0;
@@ -251,7 +215,7 @@ Napi::Value Sp3Api::SP3ListMethods(const Napi::CallbackInfo& info)
 {
   auto className = NapiHelper::ExtractString(info[0], "className");
 
-  auto methods = sp3api::internal::SP3ListMethodsImpl(className);
+  auto methods = sp3api::internal::ListFunctions(className, /*globals=*/false);
 
   Napi::Array result = Napi::Array::New(info.Env(), methods.size());
   uint32_t i = 0;
