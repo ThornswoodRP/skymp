@@ -192,6 +192,7 @@ struct MpActor::Impl
   };
   std::array<SpellStream, 2> spellStreams;
   uint64_t lastSpellStreamId = 0;
+  SpellWards::State spellWards; // Thornswood #10535
   // THORNSWOOD (Thornswood #9889). See SetGhost.
   bool ghost = false;
 
@@ -425,6 +426,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
   pImpl->spellPerks.clear();
   pImpl->spellsInFlight.clear();
   pImpl->spellStreams = {};
+  pImpl->spellWards = {};
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -1834,6 +1836,11 @@ bool MpActor::IsSpellStreaming(size_t hand, uint64_t streamId) const
 {
   const auto& stream = pImpl->spellStreams.at(hand);
   return streamId != 0 && stream.id == streamId && !stream.landsUntil;
+}
+
+SpellWards::State& MpActor::EditSpellWards()
+{
+  return pImpl->spellWards;
 }
 
 void MpActor::EndSpellStream(size_t hand,

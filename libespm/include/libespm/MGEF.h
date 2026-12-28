@@ -97,6 +97,9 @@ public:
     // none. DATA at 0x0C and 0x10.
     ActorValue magicSkill = espm::ActorValue::None;
     ActorValue resistValue = espm::ActorValue::None;
+    // Thornswood #10535. What one point of the effect for ten seconds costs
+    // to cast (DATA at 0x04).
+    float baseCost = 0.f;
 
     [[nodiscard]] inline bool IsFlagSet(Flags flag) const
     {

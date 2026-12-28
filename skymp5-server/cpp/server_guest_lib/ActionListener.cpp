@@ -2,6 +2,7 @@
 #include "SpellLanding.h"
 #include "SpellHolds.h"
 #include "SpellValues.h"
+#include "SpellWards.h"
 #include <functional>
 #include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
@@ -31,6 +32,7 @@
 #include "gamemode_events/UpdateAppearanceAttemptEvent.h"
 #include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
+#include "gamemode_events/WardHitEvent.h"
 #include "script_objects/EspmGameObject.h"
 #include "libespm/MGEF.h"
 #include "libespm/PROJ.h"
@@ -3134,7 +3136,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
       flightSeconds = std::max(flightSeconds, flight.range / flight.speed);
     }
   }
-  if (!landsWithHit) {
+  // Thornswood #10535. A ward is a stream too: it stands while it is held.
+  const bool isWard = SpellWards::IsWard(lookup, caster);
+  if (!landsWithHit && !isWard) {
     return;
   }
   const auto now = world.GetTimerNow();
@@ -3145,6 +3149,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     if (const auto streamId =
           caster.BeginSpellStream(hand, spellId, durationMult, flight)) {
       SpellValues::HoldStream(caster, hand, *streamId, lookup);
+      if (isWard) {
+        SpellWards::Raise(caster, hand, *streamId, lookup);
+      }
     }
   } else {
     caster.RecordSpellInFlight(spellId, durationMult, now + flight, now);
@@ -3506,6 +3513,29 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
   float damage =
     partOne.CalculateDamage(*aggressor, *targetActorPtr, spellCastData);
   damage = damage <= 0.f ? 0.f : damage;
+
+  // Thornswood #10535. The ward its target holds in front stops it first.
+  const auto met = ShouldBeBlocked(*aggressor, *targetActorPtr)
+    ? SpellWards::Meet(*aggressor, *targetActorPtr, hitData.source, damage)
+    : std::nullopt;
+  const auto sayMet = [&] {
+    WardHitEvent(targetActorPtr->GetFormId(), aggressor->GetFormId(),
+                 hitData.source, met->stopped, met->left)
+      .Fire(&partOne.worldState);
+  };
+  if (met) {
+    targetActorPtr->RecordServerCombatTarget(aggressor->GetFormId());
+    if (!met->Broke()) {
+      // Its cast has landed, on the ward.
+      static_cast<void>(aggressor->TakeSpellLanding(
+        hitData.source, targetActorPtr->GetFormId(),
+        partOne.worldState.GetTimerNow()));
+      sayMet();
+      return;
+    }
+    damage = met->damage;
+  }
+
   BlowEvent::Kind kind;
   kind.spell = true;
   damage = AskOnBlow(partOne.worldState, *targetActorPtr, *aggressor,
@@ -3540,6 +3570,9 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
 
   LandSpellEffects(*aggressor, *targetActorPtr, hitData.source,
                    [&] { return lease.Current(); });
+  if (met && lease.Current() && !targetActorPtr->IsDead()) {
+    sayMet();
+  }
 }
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,
