@@ -433,36 +433,39 @@ std::optional<std::string> QuestGameObject::FillCreated(AliasGameObject& alias)
 
 void QuestGameObject::DeleteCreated()
 {
-  auto& worldState = quests.GetWorldState();
   for (auto madeId : created) {
-    auto made = std::dynamic_pointer_cast<MpObjectReference>(
-      worldState.LookupFormById(madeId));
-    if (!made || made->IsDeleted()) {
-      continue;
-    }
-    const uint32_t holderId = worldState.GetItemHolder(madeId).value_or(0);
-    auto holder = holderId
-      ? std::dynamic_pointer_cast<MpObjectReference>(
-          worldState.LookupFormById(holderId))
-      : nullptr;
-    if (holder) {
-      // Taken out of the inventory it was created in to nowhere, which
-      // deletes it (MpObjectReference::NoteLostItems).
-      for (auto& entry : holder->GetInventory().entries) {
-        if (entry.reference == madeId) {
-          holder->RemoveItems({ entry });
-          break;
-        }
-      }
-    }
-    if (!made->IsDeleted()) {
-      worldState.ForgetItemHolder(madeId);
-      made->Delete();
-    }
-    spdlog::info("{}: created {:x} is deleted, as the quest did not start",
-                 GetStringID(), madeId);
+    DeleteMade(madeId, "as the quest did not start");
   }
   created.clear();
+}
+
+void QuestGameObject::DeleteMade(uint32_t madeId, const char* why)
+{
+  auto& worldState = quests.GetWorldState();
+  auto made = std::dynamic_pointer_cast<MpObjectReference>(
+    worldState.LookupFormById(madeId));
+  if (!made || made->IsDeleted()) {
+    return;
+  }
+  const uint32_t holderId = worldState.GetItemHolder(madeId).value_or(0);
+  auto holder = holderId ? std::dynamic_pointer_cast<MpObjectReference>(
+                             worldState.LookupFormById(holderId))
+                         : nullptr;
+  if (holder) {
+    // Taken out of the inventory it was created in to nowhere, which
+    // deletes it (MpObjectReference::NoteLostItems).
+    for (auto& entry : holder->GetInventory().entries) {
+      if (entry.reference == madeId) {
+        holder->RemoveItems({ entry });
+        break;
+      }
+    }
+  }
+  if (!made->IsDeleted()) {
+    worldState.ForgetItemHolder(madeId);
+    made->Delete();
+  }
+  spdlog::info("{}: created {:x} is deleted, {}", GetStringID(), madeId, why);
 }
 
 std::optional<std::string> QuestGameObject::FillExternal(
@@ -1004,6 +1007,52 @@ void QuestGameObject::Reset()
   }
 }
 
+void QuestGameObject::PutBack(const std::set<uint32_t>& rooms)
+{
+  if (GetState() == QuestState()) {
+    return; // it has not run since it was last put back
+  }
+
+  auto& worldState = quests.GetWorldState();
+  const auto goesWithTheRooms = [&](uint32_t madeId) {
+    auto made = std::dynamic_pointer_cast<MpObjectReference>(
+      worldState.LookupFormById(madeId));
+    if (!made || made->IsDeleted()) {
+      return false;
+    }
+    if (const auto actor = made->AsActor()) {
+      return actor->GetProfileId() < 0;
+    }
+    auto where = made;
+    if (const auto holderId = worldState.GetItemHolder(madeId).value_or(0)) {
+      where = std::dynamic_pointer_cast<MpObjectReference>(
+        worldState.LookupFormById(holderId));
+      const auto carrier = where ? where->AsActor() : nullptr;
+      if (!where || (carrier && carrier->GetProfileId() >= 0)) {
+        return false;
+      }
+    }
+    return rooms.count(
+             where->GetCellOrWorld().ToFormId(worldState.espmFiles)) > 0;
+  };
+
+  // Its aliases are emptied as it stops, so what they created is read first.
+  // They hold it over a restart too, which the list of a start does not.
+  std::vector<uint32_t> goes;
+  for (auto& alias : aliases) {
+    const uint32_t id = alias->GetFilledId();
+    if (alias->GetRecord().hasCreateAt && id >= 0xff000000 &&
+        goesWithTheRooms(id)) {
+      goes.push_back(id);
+    }
+  }
+  Stop();
+  Reset();
+  for (const uint32_t id : goes) {
+    DeleteMade(id, "as the quest is put back with its rooms");
+  }
+}
+
 bool QuestGameObject::SetStage(int32_t stage, MpActor* setBy)
 {
   auto found = std::find_if(stages.begin(), stages.end(), [&](auto& s) {
@@ -1212,6 +1261,39 @@ void Quests::LoadSaved(uint32_t questFormId, const QuestState& state)
                     quest.GetStringID()));
     }
     quest.ApplySaved(state);
+  }
+}
+
+void Quests::LetGoOfReusedItemIds()
+{
+  for (auto& [questFormId, state] : savedStates) {
+    const auto quest = Get(questFormId);
+    if (!quest) {
+      continue;
+    }
+    for (auto& alias : quest->GetAliases()) {
+      const uint32_t id = alias->GetFilledId();
+      if (id < 0xff000000 || !alias->GetRecord().hasCreateAt) {
+        continue;
+      }
+      const auto made = std::dynamic_pointer_cast<MpObjectReference>(
+        worldState.LookupFormById(id));
+      // An item it created is in an inventory or lies in the world, an actor
+      // is nobody's character, and anything else was never left out.
+      const auto base = worldState.GetEspm().GetBrowser().LookupById(
+        quest->ToGlobalId(alias->GetRecord().aliasCreatedObject));
+      const bool createdItem = base.rec &&
+        (espm::utils::IsItem(base.rec->GetType()) ||
+         base.rec->GetType() == espm::LVLI::kType);
+      const auto actor = made ? made->AsActor() : nullptr;
+      if (createdItem ? made && !actor && worldState.GetItemHolder(id)
+                      : made && (!actor || actor->GetProfileId() < 0)) {
+        continue;
+      }
+      spdlog::warn("{} lets go of {:x}, which a restart had let go of",
+                   alias->GetStringID(), id);
+      alias->Clear();
+    }
   }
 }
 

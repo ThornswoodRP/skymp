@@ -295,6 +295,17 @@ for rooms nobody is in.
 mp.putRoomsBack(["161eb:Skyrim.esm", "371de:Skyrim.esm"]);
 ```
 
+`mp.putRoomsBack(cellOrWorldDescs, questDescs)` puts these quests back with
+them, for a dungeon whose own quest its things ask (Yngol Barrow's helmet
+opens the way out only while its quest has not reached stage 50). Each is as if
+it had never run: stopped, with no stage done. A key or a book it created goes
+if it is still in those rooms, and stays with a person who carries it. One that
+starts with the game starts again.
+
+```typescript
+mp.putRoomsBack(["151f5:Skyrim.esm"], ["434a3:Skyrim.esm"]);
+```
+
 ## Names a game is told
 
 `mp.setNamesKnownOnly(on)` decides whose names each game is told. Off is

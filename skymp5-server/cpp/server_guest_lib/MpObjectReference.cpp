@@ -1101,6 +1101,17 @@ void MpObjectReference::NoteLostItems(const std::vector<uint32_t>& before,
   }
 }
 
+void MpObjectReference::LetGoOfItemReference(uint32_t itemRefId)
+{
+  EditChangeForm([&](MpChangeFormREFR& changeForm) {
+    for (auto& entry : changeForm.inv.entries) {
+      if (entry.reference == itemRefId) {
+        entry.reference.reset();
+      }
+    }
+  });
+}
+
 void MpObjectReference::SendContainerChanged(uint32_t itemRefId,
                                              uint32_t newHolderId,
                                              uint32_t oldHolderId)

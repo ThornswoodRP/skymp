@@ -1574,7 +1574,8 @@ WorldState::EnableState WorldState::ReadEnableState(uint32_t formId) const
   return state;
 }
 
-size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
+size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds,
+                                const std::vector<uint32_t>& questIds)
 {
   const std::set<uint32_t> rooms(cellsOrWorlds.begin(), cellsOrWorlds.end());
   const auto inRooms = [&](const FormDesc& cellOrWorld) {
@@ -1603,6 +1604,19 @@ size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
   }
   std::sort(ids.begin(), ids.end());
 
+  std::vector<std::shared_ptr<QuestGameObject>> quests;
+  for (const uint32_t questId : questIds) {
+    auto quest = GetQuests().Get(questId);
+    if (!quest) {
+      throw std::runtime_error(
+        fmt::format("{:x} is no quest, so no room is put back", questId));
+    }
+    quests.push_back(std::move(quest));
+  }
+  for (const auto& quest : quests) {
+    quest->PutBack(rooms);
+  }
+
   // All of them first: a script's OnReset may switch another of them.
   std::vector<uint32_t> putBack;
   for (const uint32_t id : ids) {
@@ -1618,6 +1632,11 @@ size_t WorldState::PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds)
       if (const auto& form = LookupFormByIdNoLoad(id)) {
         form->SendPapyrusEvent(eventName);
       }
+    }
+  }
+  for (const auto& quest : quests) {
+    if (quest->IsStartGameEnabled()) {
+      quest->Start(nullptr);
     }
   }
   return putBack.size();
@@ -2281,6 +2300,41 @@ std::optional<uint32_t> WorldState::GetItemHolder(uint32_t itemRefId) const
 void WorldState::ForgetItemHolder(uint32_t itemRefId)
 {
   pImpl->itemHolders.erase(itemRefId);
+}
+
+void WorldState::LetGoOfReusedItemIds()
+{
+  if (!HasEspm()) {
+    return;
+  }
+  const auto isTheItem = [&](uint32_t id, uint32_t baseId) {
+    const auto it = forms.find(id);
+    const auto ref =
+      it == forms.end() ? nullptr : it->second->AsObjectReference();
+    return ref && !ref->AsActor() && ref->GetBaseId() == baseId;
+  };
+  const auto heldNow = pImpl->itemHolders;
+  for (const auto& [itemRefId, holderId] : heldNow) {
+    const auto holder = holderId
+      ? std::dynamic_pointer_cast<MpObjectReference>(LookupFormById(holderId))
+      : nullptr;
+    if (!holder) {
+      continue;
+    }
+    const auto& entries = holder->GetInventory().entries;
+    const auto entry = std::find_if(
+      entries.begin(), entries.end(),
+      [&](const auto& held) { return held.reference == itemRefId; });
+    if (entry == entries.end() || isTheItem(itemRefId, entry->baseId)) {
+      continue;
+    }
+    ForgetItemHolder(itemRefId);
+    holder->LetGoOfItemReference(itemRefId);
+    spdlog::warn("{:x} holds an ordinary item in place of its own {:x}, which "
+                 "a restart had let go of",
+                 holderId, itemRefId);
+  }
+  GetQuests().LetGoOfReusedItemIds();
 }
 
 MagicEffectScripts& WorldState::GetMagicEffectScripts()

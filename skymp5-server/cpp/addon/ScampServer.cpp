@@ -3030,27 +3030,34 @@ Napi::Value ScampServer::SetServerMadeNpcPlacements(const Napi::CallbackInfo& in
 // THORNSWOOD (Thornswood #8994). See WorldState::PutRoomsBack.
 Napi::Value ScampServer::PutRoomsBack(const Napi::CallbackInfo& info)
 {
-  try {
-    if (!info[0].IsArray()) {
-      throw std::invalid_argument("Rooms must be an array of descs");
+  // The gamemode keeps its rooms in lower case, and a plugin is the same
+  // plugin in any case.
+  const auto readDescs = [&](const Napi::Value& value, const char* what) {
+    if (!value.IsArray()) {
+      throw std::invalid_argument(std::string(what) +
+                                  "s must be an array of descs");
     }
-    const auto input = info[0].As<Napi::Array>();
-    std::vector<uint32_t> rooms;
-    rooms.reserve(input.Length());
+    const auto input = value.As<Napi::Array>();
+    std::vector<uint32_t> ids;
+    ids.reserve(input.Length());
     for (uint32_t i = 0; i < input.Length(); ++i) {
-      // The gamemode keeps its rooms in lower case, and a plugin is the same
-      // plugin in any case.
-      const auto text = NapiHelper::ExtractString(input.Get(i), "room");
-      const auto room = FormDesc::FromString(text);
+      const auto text = NapiHelper::ExtractString(input.Get(i), what);
+      const auto desc = FormDesc::FromString(text);
       const auto formId = partOne->worldState.espmFiles.ResolveFromFile(
-        room.file, room.shortFormId);
+        desc.file, desc.shortFormId);
       if (!formId) {
         throw std::invalid_argument(text + " is in no loaded file");
       }
-      rooms.push_back(*formId);
+      ids.push_back(*formId);
     }
+    return ids;
+  };
+  try {
+    const auto rooms = readDescs(info[0], "room");
+    const auto quests = info[1].IsUndefined() ? std::vector<uint32_t>()
+                                              : readDescs(info[1], "quest");
     return Napi::Number::New(info.Env(),
-                             partOne->worldState.PutRoomsBack(rooms));
+                             partOne->worldState.PutRoomsBack(rooms, quests));
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());
   }

@@ -670,6 +670,11 @@ void PartOne::AttachSaveStorage(
 
   int n = 0;
   int numPlayerCharacters = 0;
+  std::vector<MpChangeForm> items;
+  const auto load = [&](const MpChangeForm& changeForm) {
+    n++;
+    worldState.LoadChangeForm(changeForm, CreateFormCallbacks());
+  };
   saveStorage->IterateSync([&](MpChangeForm changeForm) {
     // Do not let players become NPCs
     if (changeForm.profileId != -1 && !changeForm.isDisabled) {
@@ -690,16 +695,12 @@ void PartOne::AttachSaveStorage(
       auto lookupRes = GetEspm().GetBrowser().LookupById(baseId);
 
       if (lookupRes.rec && espm::utils::IsItem(lookupRes.rec->GetType())) {
-        pImpl->logger->info("Skipping FF item {} (type is {}), will likely "
-                            "overwrite at some point",
-                            changeForm.formDesc.ToString(),
-                            lookupRes.rec->GetType().ToString());
+        items.push_back(std::move(changeForm));
         return;
       }
     }
 
-    n++;
-    worldState.LoadChangeForm(changeForm, CreateFormCallbacks());
+    load(changeForm);
     if (changeForm.profileId >= 0) {
       ++numPlayerCharacters;
     }
@@ -708,6 +709,28 @@ void PartOne::AttachSaveStorage(
       pImpl->logger->info("Loaded {} ChangeForms", n);
     }
   });
+
+  // THORNSWOOD (Thornswood #10116). A thing somebody dropped is gone after a
+  // restart, and its id is free. One that is its own reference (Thornswood
+  // #8404) is not: a quest made it, and an inventory or the world holds it by
+  // that id. Left out, its id went to the next form the server made, so the
+  // key in somebody's pack was that form, and using the key up deleted it.
+  // Who holds what is known once every other form is read.
+  for (const auto& item : items) {
+    const auto formId = item.formDesc.ToFormId(worldState.espmFiles);
+    if (worldState.GetItemHolder(formId) ||
+        (!item.isDisabled && item.pickupExtra &&
+         item.pickupExtra->reference == formId)) {
+      load(item);
+    } else {
+      pImpl->logger->info("Skipping FF item {}, will likely overwrite at some "
+                          "point",
+                          item.formDesc.ToString());
+    }
+  }
+  // ONCE, the first start with the lines above: what the starts before them
+  // let go. Out in the next release.
+  worldState.LetGoOfReusedItemIds();
 
   // Every active sailing has a durable ticket. The simulation recreates
   // its vessel when passengers return after a restart. Retire the saved

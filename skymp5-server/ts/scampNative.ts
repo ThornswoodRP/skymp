@@ -250,9 +250,10 @@ export interface ScampServer {
    * broke in these cells or worlds ("27d1c:Skyrim.esm") back to how the
    * plugins place it. A broken thing given a "relootTime" waits for that.
    * Answers how many. Throws, with nothing changed, while somebody is near
-   * one of them.
+   * one of them. The quests named go back with them, as if they had never run
+   * (Thornswood #10116).
    */
-  putRoomsBack(cellOrWorldDescs: string[]): number;
+  putRoomsBack(cellOrWorldDescs: string[], questDescs?: string[]): number;
   /** Thornswood #7476. The whole set of actors whose names this listener's
    * game is told, at most 1000. Games already showing one of the people whose
    * name changed are sent it at once. */

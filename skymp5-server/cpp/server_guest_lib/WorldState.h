@@ -217,7 +217,12 @@ public:
   // own are left as they are.
   // Answers how many were put back. Throws, with nothing changed, while
   // somebody is near one of them: their game would go on showing the old one.
-  size_t PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds);
+  // The quests named go back with them (Thornswood #10116): what a dungeon's
+  // own quest remembers is as much its state as a lever is, and its things'
+  // scripts ask it. Each is as if it had never run before those scripts start
+  // over, and one that starts with the game starts once they have.
+  size_t PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds,
+                      const std::vector<uint32_t>& questIds = {});
 
   // Whether the plugins place the reference switched off: by its own flag, or
   // behind an enable parent that is (Thornswood #9964).
@@ -283,6 +288,11 @@ public:
   void SetItemHolder(uint32_t itemRefId, uint32_t holderId);
   std::optional<uint32_t> GetItemHolder(uint32_t itemRefId) const;
   void ForgetItemHolder(uint32_t itemRefId);
+  // THORNSWOOD (Thornswood #10116). ONCE, after the saved world is read: an
+  // item an inventory holds as its own reference, whose reference a restart
+  // left out, is an ordinary item from now on, and a quest's alias lets go of
+  // it. Its id may be anybody's by now. Out in the next release.
+  void LetGoOfReusedItemIds();
 
   // THORNSWOOD (Thornswood #8376). The game's global variables, which
   // scripts and conditions share. Needs espm.

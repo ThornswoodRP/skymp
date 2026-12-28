@@ -1608,6 +1608,171 @@ TEST_CASE(
   }
 }
 
+// THORNSWOOD (Thornswood #10116). Yngol Barrow's helmet opens the way out only
+// while the barrow's quest has not reached stage 50, so with the quest left
+// where the first group took it, nobody after them got out that way. A
+// dungeon's quest goes back with its rooms.
+TEST_CASE("A dungeon's quest goes back with its rooms, over a restart too",
+          "[Papyrus][espm][save][10116]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kAngarvunde = 0x7ede5;    // does not start by itself
+  constexpr uint32_t kAngarvundeRoom = 0x152c1;
+  constexpr uint32_t kYngvild = 0x7d8fb;       // starts with the game
+  constexpr uint32_t kYngvildFirstRoom = 0x151f4;
+  constexpr uint32_t kYngvildLastRoom = 0x227b9;
+  constexpr int32_t kAngarvundeKey = 11;
+  constexpr int32_t kYngvildKey = 4;
+  constexpr uint32_t kMedresi = 0x3b5b8;       // the barrow's key is on her
+  constexpr uint32_t kArondil = 0x37d81;       // and the ruin's on him
+  const auto withNpcs = [](Server& server, WorldFolder& folder) {
+    server.World().npcEnabled = true;
+    server.World().npcAllowEssential = true;
+    server.World().npcAllowCrimeFaction = true;
+    server.partOne->AttachSaveStorage(folder.Open());
+  };
+  const auto isGone = [](Server& server, uint32_t id) {
+    auto form = std::dynamic_pointer_cast<MpObjectReference>(
+      server.World().LookupFormById(id));
+    return !form || form->IsDeleted();
+  };
+  WorldFolder folder;
+  uint32_t key = 0;
+  uint32_t wizKey = 0;
+
+  {
+    Server server(std::make_shared<MemoryScriptStorage>());
+    withNpcs(server, folder);
+    auto& quests = server.World().GetQuests();
+    auto barrow = quests.Get(kAngarvunde);
+    REQUIRE_FALSE(barrow->IsStartGameEnabled());
+    REQUIRE(barrow->Start(nullptr));
+    key = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+    REQUIRE(key >= 0xff000000);
+    auto ruin = quests.Get(kYngvild);
+    REQUIRE(ruin->IsStartGameEnabled());
+    REQUIRE(ruin->Start(nullptr));
+    wizKey = ruin->GetAlias(kYngvildKey)->GetFilledId();
+    REQUIRE(wizKey >= 0xff000000);
+    StopWorld(*server.partOne);
+  }
+
+  Server server(std::make_shared<MemoryScriptStorage>());
+  withNpcs(server, folder);
+  auto& world = server.World();
+  auto& quests = world.GetQuests();
+  quests.StartQuests();
+  auto barrow = quests.Get(kAngarvunde);
+  auto ruin = quests.Get(kYngvild);
+  REQUIRE(barrow->IsRunning());
+  REQUIRE(barrow->GetAlias(kAngarvundeKey)->GetFilledId() == key);
+  REQUIRE(ruin->GetAlias(kYngvildKey)->GetFilledId() == wizKey);
+  // The quests that started since made keys and books of their own, and took
+  // neither key's id for one.
+  REQUIRE(world.GetItemHolder(key) == kMedresi);
+  REQUIRE(world.GetItemHolder(wizKey) == kArondil);
+  REQUIRE_FALSE(isGone(server, key));
+  REQUIRE_FALSE(isGone(server, wizKey));
+
+  // Rooms put back alone leave the quests as they are, and what is no quest
+  // changes nothing.
+  world.PutRoomsBack({ kAngarvundeRoom });
+  CHECK(barrow->IsRunning());
+  CHECK_THROWS_WITH(
+    world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde, kAngarvundeRoom }),
+    "152c1 is no quest, so no room is put back");
+  CHECK(barrow->IsRunning());
+
+  // The barrow's is as if it had never run, and the key it made is gone.
+  world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde });
+  CHECK_FALSE(barrow->IsRunning());
+  CHECK(barrow->GetState() == QuestState());
+  CHECK(isGone(server, key));
+  CHECK_FALSE(world.GetItemHolder(key));
+  REQUIRE(barrow->Start(nullptr));
+  const uint32_t secondKey = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+  CHECK(secondKey >= 0xff000000);
+  CHECK(secondKey != key);
+
+  // Somebody carries the ruin's key, so it stays theirs. The quest starts
+  // with the game, so it starts again and makes the next one.
+  const auto holderId = world.GetItemHolder(wizKey);
+  REQUIRE(holderId);
+  REQUIRE(*holderId);
+  auto& holder = world.GetFormAt<MpObjectReference>(*holderId);
+  auto& person = server.AddPerson(holder, 0xff0ffff0);
+  auto held = std::find_if(
+    holder.GetInventory().entries.begin(), holder.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == wizKey; });
+  REQUIRE(held != holder.GetInventory().entries.end());
+  holder.RemoveItems({ Inventory::Entry(*held) }, &person);
+  REQUIRE(world.GetItemHolder(wizKey) == person.GetFormId());
+  world.PutRoomsBack({ kYngvildFirstRoom, kYngvildLastRoom }, { kYngvild });
+  CHECK(ruin->IsRunning());
+  CHECK_FALSE(isGone(server, wizKey));
+  CHECK(world.GetItemHolder(wizKey) == person.GetFormId());
+  const uint32_t nextKey = ruin->GetAlias(kYngvildKey)->GetFilledId();
+  CHECK(nextKey >= 0xff000000);
+  CHECK(nextKey != wizKey);
+  StopWorld(*server.partOne);
+}
+
+// THORNSWOOD (Thornswood #10116). ONCE, and out with LetGoOfReusedItemIds in
+// the next release: a server that let go of the key gave its id to a person.
+TEST_CASE("A person whose id was a quest's key is not taken for the key",
+          "[Papyrus][espm][save][10116]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kAngarvunde = 0x7ede5;
+  constexpr uint32_t kAngarvundeRoom = 0x152c1;
+  constexpr uint32_t kMedresi = 0x3b5b8;
+  constexpr int32_t kAngarvundeKey = 11;
+  WorldFolder folder;
+  uint32_t key = 0;
+  const auto withNpcs = [&](Server& server) {
+    server.World().npcEnabled = true;
+    server.World().npcAllowEssential = true;
+    server.World().npcAllowCrimeFaction = true;
+    server.partOne->AttachSaveStorage(folder.Open());
+  };
+  {
+    Server server(std::make_shared<MemoryScriptStorage>());
+    withNpcs(server);
+    auto barrow = server.World().GetQuests().Get(kAngarvunde);
+    REQUIRE(barrow->Start(nullptr));
+    key = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+    REQUIRE(server.World().GetItemHolder(key) == kMedresi);
+    StopWorld(*server.partOne);
+  }
+  {
+    MpChangeForm person;
+    person.recType = MpChangeForm::ACHR;
+    person.formDesc = FormDesc(key - 0xff000000, "");
+    person.baseDesc = FormDesc(0x7, "Skyrim.esm");
+    person.worldOrCellDesc = FormDesc(kAngarvundeRoom, "Skyrim.esm");
+    person.profileId = 7;
+    FileDatabase(folder.root.string(), spdlog::default_logger())
+      .Upsert({ person });
+  }
+
+  Server server(std::make_shared<MemoryScriptStorage>());
+  withNpcs(server);
+  auto& world = server.World();
+  auto& quests = world.GetQuests();
+  auto barrow = quests.Get(kAngarvunde);
+  CHECK(barrow->GetAlias(kAngarvundeKey)->GetFilledId() == 0);
+  CHECK_FALSE(world.GetItemHolder(key));
+  auto& medresi = world.GetFormAt<MpObjectReference>(kMedresi);
+  CHECK(medresi.GetInventory().References().empty());
+  CHECK(medresi.GetInventory().GetItemCount(0x8715f) == 1);
+
+  world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde });
+  auto& person = world.GetFormAt<MpActor>(key);
+  CHECK_FALSE(person.IsDeleted());
+  CHECK(person.GetProfileId() == 7);
+  StopWorld(*server.partOne);
+}
+
 // Thornswood #10228. The dev server crashed as somebody began in Windhelm:
 // Fish.esm's critter spawner sets fMaxPlayerDistance, which CritterSpawn, the
 // script it extends, declares, and reads it back when it loads.

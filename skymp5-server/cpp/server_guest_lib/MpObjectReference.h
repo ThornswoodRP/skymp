@@ -367,6 +367,10 @@ public:
   static bool MoveOwnItem(WorldState& world, uint32_t itemRefId,
                           MpObjectReference* to);
 
+  // The item with its own reference itemRefId here is an ordinary one from
+  // now on. WorldState::LetGoOfReusedItemIds, and out with it.
+  void LetGoOfItemReference(uint32_t itemRefId);
+
   // Puts the base record's contents in the inventory once (a container's
   // when it is first opened, an actor's at Init). Public for a quest that
   // creates an item in a container nobody opened yet (Thornswood #8404):
