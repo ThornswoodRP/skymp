@@ -1612,6 +1612,25 @@ void ActionListener::OnCustomEvent(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::OnFallLanding(const RawMessageData& rawMsgData,
+                                   const FallLandingMessage& msg)
+{
+  auto* actor = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (actor && actor->GetIdx() == msg.idx) {
+    actor->ReportFall(msg.seq, msg.teleportSeq,
+                      FallReports::Landing{ msg.before, msg.maximum }, {});
+  }
+}
+
+void ActionListener::OnFallHealth(const RawMessageData& rawMsgData,
+                                  const FallHealthMessage& msg)
+{
+  auto* actor = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (actor && actor->GetIdx() == msg.idx) {
+    actor->ReportFall(msg.seq, msg.teleportSeq, {}, msg.after);
+  }
+}
+
 void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
                                     const ChangeValuesMessage& msg)
 {

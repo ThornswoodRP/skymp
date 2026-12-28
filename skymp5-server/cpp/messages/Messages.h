@@ -12,6 +12,7 @@
 #include "DestroyActorMessage.h"
 #include "DropItemMessage.h"
 #include "DropNamedItemMessage.h"
+#include "FallDamageMessages.h"
 #include "FinishSpSnippetMessage.h"
 #include "GameClockMessage.h"
 #include "HitMessage.h"
@@ -57,6 +58,8 @@
   REGISTER_MESSAGE(UpdateMovementMessage)                                     \
   REGISTER_MESSAGE(UpdateAnimationMessage)                                    \
   REGISTER_MESSAGE(DeathStateContainerMessage)                                \
+  REGISTER_MESSAGE(FallLandingMessage)                                        \
+  REGISTER_MESSAGE(FallHealthMessage)                                         \
   REGISTER_MESSAGE(ChangeValuesMessage)                                       \
   REGISTER_MESSAGE(TeleportMessage)                                           \
   REGISTER_MESSAGE(UpdatePropertyMessage)                                     \

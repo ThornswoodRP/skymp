@@ -502,6 +502,13 @@ export interface SceneActionEvent {
   quest: Quest
 }
 
+// Thornswood #8899. The local character's health in points around one fall.
+export interface FallDamageEvent {
+  before: number
+  after: number
+  maximum: number
+}
+
 export interface PlayerBowShotEvent {
   weapon: Weapon
   ammo: Ammo
@@ -884,6 +891,9 @@ export declare function once(eventName: 'destructionStageChanged', callback: (ev
 
 export declare function on(eventName: 'sceneAction', callback: (event: SceneActionEvent) => void): EventHandle
 export declare function once(eventName: 'sceneAction', callback: (event: SceneActionEvent) => void): EventHandle
+
+export declare function on(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle
+export declare function once(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle
 
 export declare function on(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
 export declare function once(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle

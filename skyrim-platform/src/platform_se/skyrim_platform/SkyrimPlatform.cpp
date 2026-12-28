@@ -12,6 +12,7 @@
 #include "ArrowLandedHook.h"
 #include "EventsApi.h"
 #include "ExceptionPrinter.h"
+#include "FallDamageHook.h"
 #include "FileInfoApi.h"
 #include "FileReadApi.h"
 #include "FileUtils.h"
@@ -233,6 +234,8 @@ private:
     playerWoodChopSink.Update();
     // THORNSWOOD PATCH (Thornswood #8993)
     ArrowLandedHook::SendLandings(env);
+    // Let the owner report the landing before ordinary vitals (#8899).
+    FallDamageHook::Send(env);
     EventsApi::SendEvent("update", {});
   }
 
@@ -464,6 +467,7 @@ private:
     CameraApi::ClearLoadedObservation();
     CameraApi::ClearPlacement();
     playerWoodChopSink.Clear();
+    FallDamageHook::Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();
     taskQueue.Clear();

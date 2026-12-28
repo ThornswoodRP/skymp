@@ -26,6 +26,7 @@
 #include "gamemode_events/DropItemEvent.h"
 #include "gamemode_events/DyingEvent.h"
 #include "gamemode_events/EatItemEvent.h"
+#include "gamemode_events/FallDamageEvent.h"
 #include "gamemode_events/ReadBookEvent.h"
 #include "gamemode_events/RespawnEvent.h"
 #include "libespm/IterateFields.h"
@@ -211,6 +212,7 @@ struct MpActor::Impl
   // THORNSWOOD (#6247). See TakeClientMove and NumberRelayedMove.
   Networking::UserId lastMoveUser = Networking::InvalidUserId;
   uint32_t lastMoveSeq = 0;
+  FallReports falls;
   uint32_t lastRelayedMoveSeq = 0;
   uint64_t runtimeIdentity = 0;
   uint64_t runtimeLifeIdentity = 0;
@@ -437,6 +439,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
                            false);
+  pImpl->falls.Discard();
   pImpl->selfHealing = {};
   pImpl->boundWeapons = {};
   pImpl->spellPerks.clear();
@@ -2022,6 +2025,9 @@ std::optional<float> MpActor::TakeSpellLanding(
 
 void MpActor::SetGhost(bool ghost)
 {
+  if (ghost) {
+    pImpl->falls.Discard();
+  }
   pImpl->ghost = ghost;
 }
 
@@ -2692,7 +2698,64 @@ void MpActor::SetGodMode(bool value)
 {
   if (value && (IsDead() || pImpl->isRespawning || !GetRuntimeIdentity()))
     throw std::invalid_argument("Cannot protect a dead or unavailable actor");
+  if (value) {
+    pImpl->falls.Discard();
+  }
   pImpl->godModeRuntime = value ? GetRuntimeIdentity() : 0;
+}
+
+// Thornswood #8899. The two reports have their own owner and sequence.
+// Never infer a fall from a change of health or a nearby animation.
+void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
+                         std::optional<FallReports::Landing> landing,
+                         std::optional<float> health)
+{
+  if (teleportSeq != pImpl->newestTeleportSeq || !GetRuntimeIdentity() ||
+      GetUserId() == Networking::InvalidUserId) {
+    return;
+  }
+  const bool unavailable = IsDead() || IsRespawning() || IsDisabled();
+  const bool protectedActor = IsGodMode() || IsGhost();
+  const auto current = GetActorValues().healthPercentage;
+  const auto fall = pImpl->falls.Take(seq, landing, health, current,
+                                      unavailable || protectedActor);
+  if (!fall) {
+    // As for a protected ChangeValues loss, tell the owner what was kept.
+    if (!unavailable && protectedActor && health && std::isfinite(*health) &&
+        *health >= 0.f) {
+      NetSendChangeValues(GetActorValues(),
+                          std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+    }
+    return;
+  }
+
+  // A restore temporarily guards ordinary attribute snapshots, even when
+  // only stamina was restored. Take the measured drop, but never overwrite
+  // freshly restored health with an older starting value.
+  const auto healthAfter = fall->staleStart && ShouldSkipRestoration()
+    ? std::max(fall->health, static_cast<float>(current - fall->loss))
+    : fall->health;
+  if (healthAfter >= current) {
+    return;
+  }
+
+  // This is a finite decrease only. SetPercentage would replace a lethal
+  // zero with the gamemode's downed floor, so report the accepted loss first.
+  // A listener can remove the actor or start another life synchronously.
+  const auto keepAlive = GetParent()->LookupFormById(GetFormId());
+  const auto runtime = GetRuntimeIdentity();
+  FallDamageEvent event(GetFormId(), fall->loss);
+  event.Fire(GetParent());
+  if (!HasRuntimeIdentity(runtime) || IsDead() || IsRespawning() ||
+      GetActorValues().healthPercentage != current) {
+    return;
+  }
+  SetPercentage(espm::ActorValue::Health, healthAfter);
+  if (healthAfter > fall->health && HasRuntimeIdentity(runtime) &&
+      !IsDead() && !IsRespawning()) {
+    NetSendChangeValues(GetActorValues(),
+                        std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  }
 }
 
 void MpActor::SetPercentage(espm::ActorValue av, float percentage)
@@ -4077,6 +4140,7 @@ std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
   }
   // Numbers come from the WorldState so they never repeat in one server run,
   // even when a connection is moved from one actor to another.
+  pImpl->falls.Discard();
   pImpl->newestTeleportSeq = ++worldState->lastTeleportSeq;
   return pImpl->newestTeleportSeq;
 }
@@ -4110,6 +4174,7 @@ void MpActor::ForgetClientMoves()
 {
   pImpl->lastMoveUser = Networking::InvalidUserId;
   pImpl->lastMoveSeq = 0;
+  pImpl->falls = {};
 }
 
 uint32_t MpActor::NumberRelayedMove()

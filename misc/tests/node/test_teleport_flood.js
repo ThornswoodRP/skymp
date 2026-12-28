@@ -99,7 +99,11 @@ try {
     sources.push(path.join(work, 'LoadOrder.cpp'));
   }
 
+  // Use the actual fall receiver when replaying a revision that has it.
+  const hasFalls = !rev || /\bFallReports\s+falls\s*;/.test(actor);
+  if (hasFalls) fs.writeFileSync(path.join(work, 'FallReports.h'), read('FallReports.h'));
   fs.writeFileSync(path.join(work, 'TeleportNumbering.h'),
+    `#define FALL_REPORTS_IN_SOURCE ${hasFalls ? 1 : 0}\n` +
     `#define TELEPORT_NUMBERING_IN_SOURCE ${numbered ? 1 : 0}\n` +
     `#define ESPM_LOAD_ORDER_IN_SOURCE ${loadOrder ? 1 : 0}\n`);
   console.log(`server code from ${root}${rev ? ' at ' + rev : ''} (teleport numbering ${numbered ? 'present' : 'absent'}, ` +

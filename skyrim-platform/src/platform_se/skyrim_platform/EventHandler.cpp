@@ -4,6 +4,7 @@
 #include "CastDurationsGame.h"
 #include "EventManager.h"
 #include "EventsApi.h"
+#include "FallDamageHook.h"
 #include "FavoritesMenuUnpaused.h"
 #include "GameplayMenuUnpaused.h"
 #include "InvisibilityLeftToServer.h"
@@ -116,6 +117,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("skyrimLoaded");
     } break;
     case SKSE::MessagingInterface::kNewGame:
+      FallDamageHook::Clear();
       MountApi::ForgetStorm();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
@@ -125,6 +127,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
+      FallDamageHook::Clear();
       MountApi::BeforeLoad();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
@@ -134,6 +137,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("preLoadGame");
       break;
     case SKSE::MessagingInterface::kPostLoadGame:
+      FallDamageHook::Clear();
       GameplayMenuUnpaused::PostLoad(msg->data);
       SendSimpleEventOnTick("postLoadGame");
       break;
