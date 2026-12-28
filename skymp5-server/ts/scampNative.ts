@@ -183,6 +183,8 @@ export interface ScampServer {
   setCraftingEditorOverrides(snapshotJson: string): void;
   configureDungeonReward(refrId: number, commandJson: string): void;
   setNpcCombatStats(actorId: number, statsJson: string | null): void;
+  /** Thornswood #10494. A person who rose: undead to the server, and harmless to undead. */
+  setRisen(actorId: number, risen: boolean): void;
   getPersistenceCapabilities(): {
     version: number; durableFences: boolean; dungeonRewards: boolean; dungeonRuntimeVersion: number;
     cellDesignOriginalMovementVersion: number; cellDesignObjectIdentityVersion: number; npcCombatStats: boolean;

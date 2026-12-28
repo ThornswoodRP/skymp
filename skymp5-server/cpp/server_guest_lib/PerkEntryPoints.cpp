@@ -108,6 +108,9 @@ std::optional<std::vector<ConditionRecord>> WithDagger(
 
 // An actor's keywords: its race's and its base record's (through its
 // templates, Use Keywords), each in global ids.
+// Skyrim.esm's ActorTypeUndead, which the game's IsUndead asks for.
+constexpr uint32_t kActorTypeUndead = 0x13796;
+
 std::vector<uint32_t> ActorKeywords(const MpActor& actor)
 {
   WorldState* worldState = actor.GetParent();
@@ -123,6 +126,10 @@ std::vector<uint32_t> ActorKeywords(const MpActor& actor)
     nullptr);
   if (own) {
     keywords.insert(keywords.end(), own->begin(), own->end());
+  }
+  // Thornswood #10494: somebody who rose is undead while it lasts.
+  if (actor.IsRisen()) {
+    keywords.push_back(kActorTypeUndead);
   }
   return keywords;
 }
@@ -184,9 +191,6 @@ bool WornHasKeyword(const MpActor& actor, uint32_t keywordId)
   }
   return false;
 }
-
-// Skyrim.esm's ActorTypeUndead, which the game's IsUndead asks for.
-constexpr uint32_t kActorTypeUndead = 0x13796;
 
 // Whether the actor is somebody's summoned creature: the gamemode marks each
 // one it places for a caster (thornswoodNpcSummon, summons.ts in the

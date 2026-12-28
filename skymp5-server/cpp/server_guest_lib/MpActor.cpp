@@ -3,6 +3,7 @@
 #include <cmath>
 #include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
+#include "PerkEntryPoints.h"
 #include "Quests.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
@@ -3728,6 +3729,10 @@ void MpActor::SetIsDead(bool isDead)
 
 void MpActor::RestoreActorValue(espm::ActorValue av, float value)
 {
+  if (av == espm::ActorValue::Health && IsRisen()) {
+    DamageActorValue(av, value); // Thornswood #10494: healing burns the dead.
+    return;
+  }
   ModifyActorValuePercentage(
     av, std::abs(value) / GetMaximumValues().GetValue(av));
 }
@@ -3849,6 +3854,27 @@ std::optional<float> NpcOwnHealthOf(const nlohmann::json& stats)
   }
   return number;
 }
+}
+
+namespace {
+constexpr const char* kRisenProperty = "_skympRisen";
+}
+
+void MpActor::SetRisen(bool risen)
+{
+  SetPropertyValueDump(kRisenProperty, risen ? "true" : "null", false, false);
+}
+
+bool MpActor::IsRisen() const
+{
+  return GetDynamicFields().GetValueDump(kRisenProperty) == "true";
+}
+
+bool MpActor::CanHarm(const MpActor& target) const
+{
+  constexpr uint32_t kActorTypeUndead = 0x13796; // Skyrim.esm
+  return !IsRisen() || !target.GetParent() || !target.GetParent()->HasEspm() ||
+    !PerkEntryPoints::HasKeyword(target, kActorTypeUndead);
 }
 
 void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
@@ -4356,6 +4382,14 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       restored whatever came: Imp Stool or Nightshade would have healed.
     */
     const bool detrimental = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+    if (detrimental && causeId) {
+      // Thornswood #10494: a risen person's poison does nothing to undead.
+      const auto causeForm = worldState->LookupFormByIdNoLoad(causeId);
+      const MpActor* cause = causeForm ? causeForm->AsActor() : nullptr;
+      if (cause && !cause->CanHarm(*this)) {
+        return;
+      }
+    }
     float magnitude = effect.magnitude;
     if (hasSweetpie) {
       // this coefficient (workaround) has been added for sake of game

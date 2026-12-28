@@ -204,7 +204,7 @@ size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
 
     if (auto* actor = target->AsActor()) {
       if (actor->IsCreatedAsPlayer() || actor->IsDead() ||
-          !(healthDamage > 0.f)) {
+          !(healthDamage > 0.f) || (cause && !cause->CanHarm(*actor))) {
         continue;
       }
       auto values = actor->GetChangeForm().actorValues;

@@ -21,6 +21,7 @@
     setNpcCombatStats(actorId, statsJson | null)  MpActor::SetNpcCombatStats
                                        {healthMultiplier or health,
                                         damageMultiplier}
+    setRisen(actorId, bool)            MpActor::SetRisen, Thornswood's own
     getPersistenceCapabilities()       what this build supports, see below
     beginPersistenceFence([formId...]) -> ticket
     pollPersistenceFence(ticket)       -> bool, throws once invalidated
@@ -435,6 +436,18 @@ Napi::Value ScampServer::SetNpcCombatStats(const Napi::CallbackInfo& info)
         NapiHelper::ExtractString(info[1], "stats"));
     }
     partOne->worldState.GetFormAt<MpActor>(id).SetNpcCombatStats(stats);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SetRisen(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "actorId");
+    const auto risen = NapiHelper::ExtractBoolean(info[1], "risen");
+    partOne->worldState.GetFormAt<MpActor>(id).SetRisen(risen);
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
