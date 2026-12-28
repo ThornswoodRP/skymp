@@ -43,6 +43,7 @@ export declare function setOverEncumberedIgnored(formId: number, ignored: boolea
 export declare function isOverEncumberedIgnored(formId: number): boolean
 // Thornswood #2848: every `every`th cast this machine makes for form `formId` of a spell that holds (a spell cast and let go, with an effect that lasts a time and none that takes health) holds `mult` times its usual time. every=0 takes it off.
 export declare function setCastDurationEvery(formId: number, every: number, mult: number): void
+export declare function setCastDurationSchool(formId: number, school: number, mult: number): void
 export declare function sendIpcMessage(targetSystemName: string, message: ArrayBuffer): void
 export declare function encodeUtf8(text: string): ArrayBuffer
 export declare function decodeUtf8(buffer: ArrayBuffer): string
