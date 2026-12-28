@@ -21,6 +21,9 @@ public:
   bool HoldsHorse(uint32_t horseId) const;
   bool IsMounted(uint32_t riderId) const;
   uint32_t HorseFor(uint32_t riderId) const;
+  // Thornswood #9823. Whether the horse this rider holds was running, or
+  // faster, when it last moved.
+  bool IsGalloping(uint32_t riderId) const;
   bool CanAttack(const MpActor& actor) const;
   bool EnabledHorse(const MpActor& actor) const;
   // The horse's own place, from the game of the person riding it. False when
@@ -37,6 +40,7 @@ private:
     bool confirmed = false;
     bool wasServerControlled = false;
     std::chrono::steady_clock::time_point deadline;
+    bool galloping = false;
   };
   std::unordered_map<uint32_t, Reservation> riders;
 };

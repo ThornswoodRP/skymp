@@ -60,6 +60,11 @@ struct HitMessage : public MessageBase<HitMessage>
     // (MpActor::IsBlockJustRaised). The server's own finding, never read from
     // a hit's message, so it is not serialized.
     bool isPerfectBlock = false;
+    // THORNSWOOD (Thornswood #10192's shots, and the draw of a person's own).
+    // How far the bow was drawn for this shot, 1 all the way. The server's
+    // own, from the shot its shooter told it of (MpActor::TakeShotPower):
+    // never read from a hit's message, so it is not serialized.
+    float shotPower = 1.f;
   };
 
   Data data;

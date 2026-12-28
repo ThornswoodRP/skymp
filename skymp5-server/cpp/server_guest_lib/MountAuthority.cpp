@@ -86,6 +86,12 @@ uint32_t MountAuthority::HorseFor(uint32_t riderId) const
   return it == riders.end() ? 0 : it->second.horseId;
 }
 
+bool MountAuthority::IsGalloping(uint32_t riderId) const
+{
+  const auto it = riders.find(riderId);
+  return it != riders.end() && it->second.confirmed && it->second.galloping;
+}
+
 bool MountAuthority::CanAttack(const MpActor& actor) const
 {
   // No attacks during the transition itself. The saddle unlock is separate.
@@ -213,6 +219,8 @@ bool MountAuthority::UpdateHorse(PartOne& server, MpActor& rider,
     const auto speeds = horse->GetServerMovementSpeeds();
     const float speed = std::clamp(movement.data.speed, 0.f, speeds.run);
     horse->UpdateServerMovement(position, rotation, speed);
+    found->second.galloping = movement.data.runMode == "Running" ||
+      movement.data.runMode == "Sprinting";
   } catch (const std::exception& error) {
     spdlog::warn("Mounted horse movement refused: {}", error.what());
     Release(server, rider.GetFormId());

@@ -1,4 +1,5 @@
 #include "PartOne.h"
+#include "HitMods.h"
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -878,6 +879,11 @@ BlowDamage PartOne::CalculateBlow(const MpActor& aggressor,
   BlowDamage blow =
     pImpl->damageFormula->CalculateBlow(aggressor, target, hitData);
   blow.Scale(aggressor.GetNpcDamageMultiplier());
+  // THORNSWOOD PATCH (Thornswood #9823): Mounted, a blow from the saddle.
+  // See HitMods.h.
+  if (mounts.IsMounted(aggressor.GetFormId())) {
+    blow.Scale(HitMods::Of(aggressor, HitMods::kMountedMult, 1.f));
+  }
   if (blow.landed > 0.f || blow.stopped > 0.f) {
     blow.Scale(worldState.CombatDirectionMultiplier(aggressor, target));
   }

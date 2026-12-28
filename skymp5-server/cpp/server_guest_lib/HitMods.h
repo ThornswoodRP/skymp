@@ -34,6 +34,21 @@ class MpActor;
     bluntArmourMult        how much of the target's armour counts against a
                            mace or a warhammer (0.75: a quarter is ignored)
     bowArmourMult          and against an arrow or a bolt (Lethal Aim)
+    mountedMult            every weapon blow this actor deals while it rides
+                           a horse it holds (MountAuthority) is multiplied by
+                           it (Mounted, a twentieth more a point). PartOne
+                           applies it, because the horse is PartOne's
+    fullDrawMult           a shot from a bow this actor drew all the way, or
+                           from a crossbow, is multiplied by it (Deadeye)
+    powerSweepAngle        a power attack of this actor with a two-handed
+                           weapon that lands on somebody lands on everybody
+                           else within its reach and this many degrees to
+                           either side of where it faces (Cleave;
+                           ActionListener::SweepBlow)
+    dualWieldSpeedMult     how many times faster this actor may strike while
+                           each hand holds a weapon (Dual wield, a twentieth
+                           more a point). Its own game plays the swings that
+                           fast; this moves the pace the server holds them to
 
   A name not in this list, a number that is not finite and one under 0 are
   refused with a throw that names them, and the actor keeps what it had. In
@@ -54,6 +69,10 @@ inline constexpr std::string_view kSwordCriticalChance =
   "swordCriticalChance";
 inline constexpr std::string_view kBluntArmourMult = "bluntArmourMult";
 inline constexpr std::string_view kBowArmourMult = "bowArmourMult";
+inline constexpr std::string_view kMountedMult = "mountedMult";
+inline constexpr std::string_view kFullDrawMult = "fullDrawMult";
+inline constexpr std::string_view kPowerSweepAngle = "powerSweepAngle";
+inline constexpr std::string_view kDualWieldSpeedMult = "dualWieldSpeedMult";
 
 // The property's names, as above.
 const std::vector<std::string_view>& Names();
