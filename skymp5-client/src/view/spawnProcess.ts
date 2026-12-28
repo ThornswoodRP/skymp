@@ -80,11 +80,14 @@ export class SpawnProcess {
   */
   private isPerson: boolean;
 
+  readonly done?: Promise<void>;
+
   constructor(
     appearance: Appearance | null,
     pos: NiPoint3,
     refrId: number,
     private callback: () => void,
+    private current?: () => boolean,
   ) {
     this.spawnPos = pos;
     this.isPerson = !!appearance;
@@ -96,10 +99,19 @@ export class SpawnProcess {
     }
 
     traceSpawnStart(refrId, pos);
-    refr.setPosition(...pos).then(() => this.enable(appearance, refrId));
+    this.done = refr.setPosition(...pos).then(() => this.enable(appearance, refrId));
+  }
+
+  // A departing view cannot cancel a native call already in progress.
+  // Stop before the next one, including before telling the view it is ready.
+  private released(refrId: number): boolean {
+    if (!this.current || this.current()) return false;
+    traceSpawnEnd("released", refrId);
+    return true;
   }
 
   private enable(appearance: Appearance | null, refrId: number) {
+    if (this.released(refrId)) return;
     const refr = ObjectReference.from(Game.getFormEx(refrId));
     if (!refr || refr.getFormID() !== refrId) {
       traceSpawnEnd("gone-moved", refrId);
@@ -111,10 +123,11 @@ export class SpawnProcess {
     if (ac && appearance) {
       applyTints(ac, appearance);
     }
-    refr.enable(false).then(() => this.resurrect(refrId));
+    return refr.enable(false).then(() => this.resurrect(refrId));
   }
 
   private resurrect(refrId: number) {
+    if (this.released(refrId)) return;
     const refr = ObjectReference.from(Game.getFormEx(refrId));
     if (!refr || refr.getFormID() !== refrId) {
       traceSpawnEnd("gone-enabled", refrId);
@@ -138,6 +151,7 @@ export class SpawnProcess {
     THORNSWOOD. The last word on where it stands. See the note at the top.
   */
   private settle(refrId: number, step: string) {
+    if (this.released(refrId)) return;
     const refr = ObjectReference.from(Game.getFormEx(refrId));
     if (!refr || refr.getFormID() !== refrId) {
       // Gone between calls. There is nothing to place and nothing to call back
@@ -153,6 +167,7 @@ export class SpawnProcess {
     }
 
     return refr.setPosition(...this.spawnPos).then(() => {
+      if (this.released(refrId)) return;
       traceSpawnEnd("settled", refrId);
       this.callback();
     });

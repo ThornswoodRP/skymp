@@ -337,11 +337,9 @@ export class FormView {
         // a different base, e.g. leveled). It is switched off in its plugin
         // until it is taken (Thornswood #8886).
         const adopted = FormView.findKeptPlacedRef(model.refrId, base);
-        let adoptedNow = false;
         if (adopted) {
           refr = adopted;
-          this.adoptedRefrId = adopted.getFormID();
-          adoptedNow = true;
+          this.adoption = { id: adopted.getFormID() };
         } else if (model.movement) {
           refr = spawnMethod.spawn(base, model.movement.pos, model.movement.rot);
         } else {
@@ -415,7 +413,7 @@ export class FormView {
 
         this.ready = false;
 
-        let spawnPos;
+        let spawnPos: [number, number, number];
         if (model.movement) {
           spawnPos = model.movement.pos;
           // printConsole("Spawn NPC at movement.pos");
@@ -431,16 +429,27 @@ export class FormView {
             remote: model.refrId || 0,
             local: refr.getFormID(),
             base: base.getFormID(),
-            method: adoptedNow ? "adopted" : (spawnUsingStubMethod ? "stub" : "placeAtMe"),
+            method: adopted ? "adopted" : (spawnUsingStubMethod ? "stub" : "placeAtMe"),
             reason: respawnReason,
             target: spawnPos,
             hostedByOther: !!model.isHostedByOther,
             isDead: !!model.isDead,
           });
-          (adoptedNow ? spawnMethodOriginal : spawnMethod).triggerSpawnProcess(refr, spawnPos, model.appearance || null, () => {
+          const onReady = () => {
             this.ready = true;
             this.spawnMoment = Date.now();
-          });
+          };
+          const adoption = this.adoption;
+          const appearance = model.appearance || null;
+          if (adoption) {
+            const cleaner = SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService);
+            const current = () => this.adoption === adoption;
+            cleaner.runPlaced(adoption.id, () => {
+              if (current()) return new SpawnProcess(appearance, spawnPos, adoption.id, onReady, current).done;
+            });
+          } else {
+            spawnMethod.triggerSpawnProcess(refr, spawnPos, appearance, onReady);
+          }
         } else {
           printConsole("Unable to triggerSpawnProcess for null refr");
         }
@@ -542,11 +551,6 @@ export class FormView {
       });
     }
 
-    // THORNSWOOD PATCH (Thornswood #2483). An adopted placed reference is
-    // not ours to delete. Give back its cleaner protection now, and switch
-    // it off next frame unless this view has taken it again by then, so the
-    // plugin's copy never stands uncontrolled after the server lets it go.
-    // A placed NPC outlives this view, and is free until a view says not.
     const frozenId = this.frozenOn;
     if (frozenId) {
       this.frozenOn = 0;
@@ -571,24 +575,29 @@ export class FormView {
       });
     }
 
-    const adoptedId = this.adoptedRefrId;
+    // Thornswood #10617. Keep this view's protection through the last
+    // native call. A replacement may already own the very same placed ID.
+    const adoptedId = this.adoption?.id;
     const localHealRate = this.npcLocalHealRate;
     if (adoptedId) {
-      this.adoptedRefrId = 0;
-      SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService).modWcProtection(adoptedId, -1);
-      once("update", () => {
-        if (this.adoptedRefrId === adoptedId) {
-          return;
-        }
-        const ac = Actor.from(Game.getFormEx(adoptedId));
-        if (ac) {
+      this.adoption = undefined;
+      const cleaner = SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService);
+      once("update", () => cleaner.runPlaced(adoptedId, () => {
+        const release = () => cleaner.modWcProtection(adoptedId, -1);
+        try {
+          if (cleaner.getWcProtection(adoptedId) > 1) return release();
+          const ac = Actor.from(Game.getFormEx(adoptedId));
+          if (!ac) return release();
           if (localHealRate !== undefined) {
             ac.setActorValue("healRate", localHealRate);
           }
           TESModPlatform.setWeaponDrawnMode(ac, -1);
-          ac.disableNoWait(false);
+          return ac.disable(false).then(release, error => { release(); throw error; });
+        } catch (error) {
+          release();
+          throw error;
         }
-      });
+      }));
     }
 
     this.localImmortal = false;
@@ -1184,7 +1193,7 @@ export class FormView {
   }
 
   private refrId = 0;
-  private adoptedRefrId = 0;
+  private adoption?: { id: number };
   private ready = false;
   // Whether the loaded placed reference has been through dealWithRef (#7470).
   private dealtWith = false;

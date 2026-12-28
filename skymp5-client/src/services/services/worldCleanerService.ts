@@ -2,7 +2,7 @@ import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { NiPoint3 } from "../../sync/movement";
 import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 import { Actor } from "skyrimPlatform";
-import { logTrace } from "../../logging";
+import { logError, logTrace } from "../../logging";
 
 export class WorldCleanerService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
@@ -18,6 +18,29 @@ export class WorldCleanerService extends ClientListener {
 
   getWcProtection(actorId: number): number {
     return this.protection.get(actorId) || 0;
+  }
+
+  // Thornswood #10617. A view can change during any latent native call.
+  // Only the next operation on that same placed ID needs to wait. Callers
+  // look the actor up again when their turn starts.
+  private pending = new Map<number, Promise<void>>();
+
+  runPlaced(actorId: number, action: () => void | Promise<void>): void {
+    const tail = this.pending.get(actorId);
+    let work: void | Promise<void>;
+    try {
+      work = tail ? tail.then(action) : action();
+    } catch (error) {
+      logError(this, "Placed actor", actorId.toString(16), error);
+      return;
+    }
+    if (!work) return;
+
+    const done = work.catch(error => logError(this, "Placed actor", actorId.toString(16), error));
+    this.pending.set(actorId, done);
+    done.then(() => {
+      if (this.pending.get(actorId) === done) this.pending.delete(actorId);
+    });
   }
 
   private onGameLoad() {
@@ -53,7 +76,7 @@ export class WorldCleanerService extends ClientListener {
     const actorId = actor.getFormID();
 
     const currentProtection = this.protection.get(actorId) || 0;
-    if (currentProtection > 0) {
+    if (currentProtection > 0 || this.pending.has(actorId)) {
       return;
     }
 
@@ -65,7 +88,7 @@ export class WorldCleanerService extends ClientListener {
       // Deleting actor in dialogue crashes Skyrim
       // https://github.com/skyrim-multiplayer/issue-tracker/issues/13
       this.sayRemoved(actor, "in dialogue, so moved to 0, 0, 0 and hidden");
-      actor.setPosition(0, 0, 0);
+      this.runPlaced(actorId, () => actor.setPosition(0, 0, 0));
       actor.disableNoWait(true); // Seems to not crash
       return;
     }
@@ -101,7 +124,7 @@ export class WorldCleanerService extends ClientListener {
     }
 
     this.sayRemoved(actor, "not the server's");
-    actor.disable(false).then(() => {
+    this.runPlaced(actorId, () => actor.disable(false).then(() => {
       const ac = this.sp.Actor.from(this.sp.Game.getFormEx(actorId));
       if (!ac || this.isActorInDialogue(ac)) {
         return;
@@ -114,7 +137,7 @@ export class WorldCleanerService extends ClientListener {
         return;
       }
       ac.delete();
-    });
+    }));
   }
 
   // THORNSWOOD PATCH (Thornswood #8169, #7947). The cleaner removed every
