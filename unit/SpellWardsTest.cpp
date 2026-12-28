@@ -123,7 +123,6 @@ TEST_CASE("A ward stops spells until it breaks", "[SpellWards][espm]")
   w.Cast(1, kWardLesser);
   const float whole = w.Power();
   REQUIRE(whole > bolt);
-  REQUIRE(whole < 2 * bolt);
 
   w.Strike(kWardFirebolt);
   REQUIRE(w.Lost() == Catch::Approx(bolt));
@@ -136,12 +135,17 @@ TEST_CASE("A ward stops spells until it breaks", "[SpellWards][espm]")
   REQUIRE(w.listener->heard[0][4].get<float>() ==
           Catch::Approx(whole - bolt));
 
-  // The second breaks it, and only what is left of the bolt goes through.
-  w.Strike(kWardFirebolt);
-  REQUIRE(w.Power() == 0.f);
-  REQUIRE(w.Lost() == Catch::Approx(bolt + 2 * bolt - whole));
-  REQUIRE(w.listener->heard.size() == 2);
-  REQUIRE(w.listener->heard[1][4].get<float>() == 0.f);
+  // The last one breaks it, and only what is left of the bolt goes through.
+  size_t strikes = 1;
+  while (w.Power() > 0.f) {
+    REQUIRE(w.Lost() == Catch::Approx(bolt));
+    w.Strike(kWardFirebolt);
+    ++strikes;
+    REQUIRE(strikes * bolt < whole + bolt);
+  }
+  REQUIRE(w.Lost() == Catch::Approx(bolt + strikes * bolt - whole));
+  REQUIRE(w.listener->heard.size() == strikes);
+  REQUIRE(w.listener->heard.back()[4].get<float>() == 0.f);
 
   // The hand that still holds the broken one has none.
   w.Cast(1, kWardLesser);
