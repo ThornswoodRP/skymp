@@ -54,6 +54,18 @@ static Bytes Flat(const Bytes& file)
   return c.flat;
 }
 
+// The starting template can come from Node's default zlib encoder, but
+// the game writes level 1 (#10612). Keep every header and body byte from
+// the independent reader and compare the writer's entire level 1 file.
+static Bytes ExpectedWrite(const Bytes& input, const F::Container& parsed)
+{
+  if (parsed.compression != 1) return input;
+  const auto body = parsed.flat.begin() + parsed.headerEnd;
+  Bytes expected(parsed.flat.begin(), body);
+  F::AppendBody(expected, Bytes(body, parsed.flat.end()), parsed.compression);
+  return expected;
+}
+
 // LZ4 block from liblz4 1.9.4 (python-lz4 4.4.5, lz4.block.compress with
 // store_size=False) of the input Lz4Input() builds: literal and match lengths
 // past 15, an overlapping match and a long run.
@@ -124,6 +136,15 @@ void SpecialEdition(const Bytes& templateBytes, const std::string& work)
       const std::string inPath = work + "/se-" + std::to_string(compression) + ".ess";
       F::WriteFile(inPath, input);
       const auto in = F::Parse(input);
+      if (compression == S::COMPRESSION_ZLIB) {
+        // A valid stream followed by junk must not pass as a different
+        // encoding of the same save, even if the declared length includes it.
+        Bytes trailing = input;
+        trailing.push_back(0);
+        const uint32_t length = F::U32(input, in.headerEnd + 4) + 1;
+        std::memcpy(trailing.data() + in.headerEnd + 4, &length, sizeof(length));
+        CHECK(Throws([&] { F::Parse(trailing); }));
+      }
       CHECK(F::CheckOffsets(in).empty());
 
       std::shared_ptr<S> save = R(inPath).GetStructure();
@@ -146,7 +167,7 @@ void SpecialEdition(const Bytes& templateBytes, const std::string& work)
       CHECK(F::CheckOffsets(out).empty());
       CHECK(out.pluginInfoRead == out.pluginInfoSize);
       if (compression != S::COMPRESSION_LZ4) {
-        CHECK(written == input); // byte for byte, compressed body included
+        CHECK(written == ExpectedWrite(input, in));
       }
       CHECK(Flat(written) == Flat(input));
       if (plain.empty()) plain = Flat(input);
@@ -248,10 +269,10 @@ static int Run(int argc, char** argv)
   std::printf("template: save version %u, form version %u, compression %u, %zu plugins, %zu light plugins\n",
               templ.version, templ.formVersion, templ.compression, templ.plugins.size(), templ.lightPlugins.size());
 
-  // The template, read and written back, is the same file.
+  // The template, read and written back, is the same save at the game's compression level.
   auto save = SaveFile_::Reader(templatePath).GetStructure();
   if (templ.compression != 2) {
-    CHECK(WriteAndLoad(save, work + "/template-out.ess") == templateBytes);
+    CHECK(WriteAndLoad(save, work + "/template-out.ess") == ExpectedWrite(templateBytes, templ));
   }
   CHECK(F::CheckOffsets(templ).empty());
   std::printf("%s template round trip\n", failures ? "...." : "ok  ");
