@@ -71,6 +71,10 @@ struct MpActor::Impl
   uint32_t respawnTimerIndex = 0;
   bool isRespawning = false;
   bool isBlockActive = false;
+  // See MpActor::IsBlockJustRaised.
+  std::optional<std::chrono::system_clock::time_point> blockRaisedAt;
+  std::optional<std::chrono::system_clock::time_point> blockLoweredAt;
+  bool blockRaisedRested = false;
   std::chrono::steady_clock::time_point lastAttributesUpdateTimePoint;
   struct HitMemory
   {
@@ -225,6 +229,8 @@ struct MpActor::Impl
   // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
   std::map<std::string, float> gamemodeHitMods;
   std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
+  // Thornswood #9823. See RememberSwing.
+  std::optional<float> staminaAtSwing;
 };
 
 namespace {
@@ -2140,6 +2146,7 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // Thornswood #9823. And what its perks do to a hit, the same way.
   pImpl->gamemodeHitMods.clear();
   pImpl->lastBlockedHitAt.reset();
+  pImpl->staminaAtSwing.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -3571,6 +3578,32 @@ void MpActor::CarryWithFerry(const NiPoint3& position)
   SendToUser(owner, true);
 }
 
+void MpActor::RememberSwing()
+{
+  pImpl->staminaAtSwing =
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina;
+}
+
+float MpActor::GetStaminaAtSwing() const
+{
+  return pImpl->staminaAtSwing.value_or(
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina);
+}
+
+void MpActor::StandStill()
+{
+  SetIsBlockActive(false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_bInJumpState,
+                           false);
+  auto move = GetServerMovementMessage();
+  move.data.moveSeq = NumberRelayedMove();
+  move.data.settled = true;
+  SendServerStateToObservers(move, true);
+}
+
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
@@ -3790,7 +3823,7 @@ void MpActor::RefreshPlayerBase(const BaseActorValues& base)
   }, Mode::NoRequestSave);
 }
 
-BaseActorValues MpActor::GetBaseValues()
+BaseActorValues MpActor::GetBaseValues() const
 {
   auto values = GetRecordValues();
   values.health = GetNpcHealthFrom(values.health);
@@ -3950,7 +3983,7 @@ std::optional<float> MpActor::GetNpcOwnHealth() const
   return NpcOwnHealthOf(saved);
 }
 
-BaseActorValues MpActor::GetMaximumValues()
+BaseActorValues MpActor::GetMaximumValues() const
 {
   /*
     THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
@@ -4295,7 +4328,33 @@ bool MpActor::PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
 
 void MpActor::SetIsBlockActive(bool active)
 {
+  if (active == pImpl->isBlockActive) {
+    return;
+  }
   pImpl->isBlockActive = active;
+  WorldState* worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const auto now = worldState->GetTimerNow();
+  if (active) {
+    pImpl->blockRaisedAt = now;
+    pImpl->blockRaisedRested = !pImpl->blockLoweredAt ||
+      now - *pImpl->blockLoweredAt >= kPerfectBlockRest;
+  } else {
+    pImpl->blockLoweredAt = now;
+  }
+}
+
+bool MpActor::IsBlockJustRaised() const
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !pImpl->isBlockActive || !pImpl->blockRaisedAt ||
+      !pImpl->blockRaisedRested) {
+    return false;
+  }
+  return worldState->GetTimerNow() - *pImpl->blockRaisedAt <=
+    kPerfectBlockWindow;
 }
 
 bool MpActor::IsBlockActive() const

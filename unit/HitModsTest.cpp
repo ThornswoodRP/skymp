@@ -102,7 +102,7 @@ TEST_CASE("THORNSWOOD: hitMods takes only its own names and fair numbers",
     { { "sneakAttackMult", 1.5 }, { "afterBlockSeconds", 2 } });
   REQUIRE(mods.size() == 2);
   REQUIRE(mods.at("sneakAttackMult") == Catch::Approx(1.5f));
-  REQUIRE(HitMods::Names().size() == 6);
+  REQUIRE(HitMods::Names().size() == 9);
 
   REQUIRE_THROWS_AS(HitMods::FromNames({ { "noSuchMod", 1 } }),
                     std::runtime_error);
@@ -286,5 +286,78 @@ TEST_CASE("THORNSWOOD: the tree's per-point values change a blow",
     ActorCombatValues::AddsFromNames({ { "BlockMod", 50 } }));
   REQUIRE(t.Blow(blow) < blocked);
   t.target->SetGamemodeValueAdds({});
+  t.target->SetIsBlockActive(false);
+}
+
+TEST_CASE("THORNSWOOD: a sword strikes critical hits more often, and a mace, "
+          "a hammer and an arrow count less of the armour",
+          "[HitMods][TES5DamageFormula]")
+{
+  constexpr uint32_t kIronMace = 0x13982, kIronWarhammer = 0x13981,
+                     kIronBattleaxe = 0x13980, kIronGreatsword = 0x1359d;
+  ModsPair t(GetPartOne());
+  const auto add = [&](uint32_t weapon, uint32_t roll) {
+    ModsPair::Wear(*t.attacker, { ModsWorn(weapon) });
+    const auto hit = ModsPair::Hit(weapon);
+    return TES5DamageFormula([roll] { return roll; })
+             .CalculateDamage(*t.attacker, *t.target, hit) -
+      t.Blow(hit);
+  };
+  REQUIRE(add(kModsIronSword, 0) == 0.f);
+  t.attacker->SetGamemodeHitMods(
+    HitMods::FromNames({ { "swordCriticalChance", 20 } }));
+  REQUIRE(add(kModsIronSword, 199) > 0.f);
+  REQUIRE(add(kModsIronSword, 200) == 0.f);
+  REQUIRE(add(kIronGreatsword, 199) > 0.f);
+  REQUIRE(add(kIronMace, 0) == 0.f);
+  REQUIRE(add(kModsIronDagger, 0) == 0.f);
+
+  // An iron cuirass on a person: 25 x the Nord's 1.06, rounded up 27, at
+  // 0.12% x 3.6, and 3% for the piece.
+  const float cut = 27.f * 0.0012f * 3.6f + 0.03f;
+  const auto through = [&](uint32_t weapon) {
+    ModsPair::Wear(*t.attacker, { ModsWorn(weapon) });
+    const auto hit = ModsPair::Hit(weapon);
+    ModsPair::Wear(*t.target, {});
+    const float bare = t.Blow(hit);
+    ModsPair::Wear(*t.target, { ModsWorn(kModsIronCuirass) });
+    return t.Blow(hit) / bare;
+  };
+  t.attacker->SetGamemodeHitMods({});
+  REQUIRE(through(kIronMace) == Catch::Approx(1.f - cut));
+  t.attacker->SetGamemodeHitMods(HitMods::FromNames(
+    { { "bluntArmourMult", 0.75 }, { "bowArmourMult", 0.5 } }));
+  REQUIRE(through(kIronMace) == Catch::Approx(1.f - cut * 0.75f));
+  REQUIRE(through(kIronWarhammer) == Catch::Approx(1.f - cut * 0.75f));
+  REQUIRE(through(kModsHuntingBow) == Catch::Approx(1.f - cut * 0.5f));
+  // The other weapons meet all of it, a battleaxe too.
+  REQUIRE(through(kIronBattleaxe) == Catch::Approx(1.f - cut));
+  REQUIRE(through(kModsIronSword) == Catch::Approx(1.f - cut));
+}
+
+TEST_CASE("THORNSWOOD: a block is just raised for a third of a second, and "
+          "not when it was up a moment before",
+          "[HitMods]")
+{
+  ModsPair t(GetPartOne());
+  REQUIRE(!t.target->IsBlockJustRaised());
+  t.target->SetIsBlockActive(true);
+  REQUIRE(t.target->IsBlockJustRaised());
+  t.time += 300ms;
+  // Said again while it is up: the block is no newer for it.
+  t.target->SetIsBlockActive(true);
+  REQUIRE(t.target->IsBlockJustRaised());
+  t.time += 50ms;
+  REQUIRE(!t.target->IsBlockJustRaised());
+  // Tapped again at once.
+  t.target->SetIsBlockActive(false);
+  t.time += 500ms;
+  t.target->SetIsBlockActive(true);
+  REQUIRE(!t.target->IsBlockJustRaised());
+  // After a second's rest.
+  t.target->SetIsBlockActive(false);
+  t.time += 1000ms;
+  t.target->SetIsBlockActive(true);
+  REQUIRE(t.target->IsBlockJustRaised());
   t.target->SetIsBlockActive(false);
 }

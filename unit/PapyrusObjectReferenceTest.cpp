@@ -325,6 +325,49 @@ TEST_CASE("GetAnimationVariableBool", "[Papyrus][ObjectReference][espm]")
             ac.ToVarValue(), { VarValue("bInJumpState") }) == VarValue(true));
 }
 
+TEST_CASE("PushActorAway runs in the pushed person's own game",
+          "[Papyrus][ObjectReference][espm]")
+{
+  PartOne p;
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.CreateActor(0xff000001, { 0, 0, 0 }, 0, 0x3c);
+  DoConnect(p, 1);
+  p.SetUserActor(1, 0xff000000);
+  auto& person = p.worldState.GetFormAt<MpActor>(0xff000000);
+  auto& giant = p.worldState.GetFormAt<MpActor>(0xff000001);
+  const auto pushes = [&] {
+    p.Tick();
+    std::vector<nlohmann::json> found;
+    for (const auto& m : p.Messages()) {
+      if (m.j["t"] == MsgType::SpSnippet &&
+          m.j["function"] == "PushActorAway") {
+        CHECK(m.userId == 1);
+        found.push_back(m.j);
+      }
+    }
+    p.Messages().clear();
+    return found;
+  };
+  pushes();
+
+  PapyrusObjectReference().PushActorAway(
+    person.ToVarValue(), { person.ToVarValue(), VarValue(0.f) });
+  auto sent = pushes();
+  REQUIRE(sent.size() == 1);
+  CHECK(sent[0]["class"] == "ObjectReference");
+  CHECK(sent[0]["selfId"] == 0x14);
+  CHECK(sent[0]["arguments"][0]["formId"] == 0x14);
+  CHECK(sent[0]["arguments"][0]["type"] == "Actor");
+
+  // Nobody's own character has no game to fall in.
+  PapyrusObjectReference().PushActorAway(
+    person.ToVarValue(), { giant.ToVarValue(), VarValue(0.f) });
+  CHECK(pushes().empty());
+
+  CHECK_THROWS(PapyrusObjectReference().PushActorAway(person.ToVarValue(),
+                                                      { person.ToVarValue() }));
+}
+
 TEST_CASE("IsSprinting follows accepted ordered movement",
           "[Papyrus][ObjectReference][MovementValidation]")
 {
