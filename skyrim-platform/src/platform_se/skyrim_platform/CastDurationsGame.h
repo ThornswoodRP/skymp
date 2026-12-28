@@ -13,6 +13,12 @@ namespace CastDurationsGame {
 // (the skill perks block in game/gamemode.js), so both count the same casts.
 bool Holds(const RE::MagicItem* spell);
 
+// THORNSWOOD PATCH (Thornswood #9823). The spell's school, as the actor value
+// of its skill: the one skill every effect of it is of (MGEF DATA at 0x0C),
+// or 0 when its effects are of different skills or of none. The server reads
+// a cast's school by the same rule from the same record.
+uint32_t School(const RE::MagicItem* spell);
+
 // The game's cast event, for a cast this machine made. Returns how many
 // times their usual time its effects hold, and gives that to the ones of
 // them the game had already started.

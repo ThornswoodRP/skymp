@@ -1,4 +1,10 @@
 #include "ActionListener.h"
+#include "SpellLanding.h"
+#include "SpellHolds.h"
+#include "SpellValues.h"
+#include "SpellWards.h"
+#include <functional>
+#include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
 #include "AnimationSystem.h"
 #include "ConditionsEvaluator.h"
@@ -6,9 +12,9 @@
 #include "CropRegeneration.h"
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
-#include "HeavyArmourSwimming.h"
 #include "HitData.h"
 #include "HitMods.h"
+#include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
 #include "MagicEffectScripts.h"
 #include "MathUtils.h"
@@ -17,28 +23,25 @@
 #include "MsgType.h"
 #include "Overloaded.h"
 #include "PerkEntryPoints.h"
-#include "SpellHolds.h"
-#include "SpellLanding.h"
-#include "SpellValues.h"
-#include "SpellcastingRobes.h"
 #include "WeaponCharge.h"
 #include "WeaponMagic.h"
 #include "WorldState.h"
 #include "gamemode_events/BlowEvent.h"
+#include "gamemode_events/EffectBanishEvent.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
-#include "gamemode_events/EffectBanishEvent.h"
-#include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/SpellCastEvent.h"
 #include "gamemode_events/UpdateAppearanceAttemptEvent.h"
+#include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
 #include "gamemode_events/WeaponPoisonedEvent.h"
+#include "gamemode_events/WardHitEvent.h"
+#include "script_objects/EspmGameObject.h"
 #include "libespm/MGEF.h"
 #include "libespm/PROJ.h"
+#include "libespm/espm.h"
 #include "libespm/RACE.h"
 #include "libespm/SPEL.h"
-#include "libespm/espm.h"
-#include "script_objects/EspmGameObject.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1788,22 +1791,24 @@ float DualWieldSpeed(const MpActor& actor)
     : 1.f;
 }
 
+// The least time between two blows of one hand with the hit's weapon.
+float SecondsBetweenBlows(const MpActor& actor, const HitData& hitData)
+{
+  const auto weapon =
+    espm::GetData<espm::WEAP>(hitData.source, actor.GetParent()).weapDNAM;
+  if (!weapon) {
+    throw std::runtime_error(fmt::format(
+      "Cannot get weapon speed from source: {0:x}", hitData.source));
+  }
+  const float swing = 1.1f / weapon->speed;
+  return swing * (weapon->speed <= 0.75f ? 0.55f : 0.7f) /
+    DualWieldSpeed(actor);
+}
+
 bool CanHit(const MpActor& actor, const HitData& hitData,
             const std::chrono::duration<float>& timePassed)
 {
-  WorldState* espmProvider = actor.GetParent();
-  auto weapDNAM =
-    espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
-
-  if (weapDNAM) {
-    float speedMult = weapDNAM->speed;
-    return timePassed.count() * DualWieldSpeed(actor) >=
-      (1.1 * (1 / speedMult)) -
-      (1.1 * (1 / speedMult) * (speedMult <= 0.75 ? 0.45 : 0.3));
-  }
-
-  throw std::runtime_error(
-    fmt::format("Cannot get weapon speed from source: {0:x}", hitData.source));
+  return timePassed.count() >= SecondsBetweenBlows(actor, hitData);
 }
 
 // Thornswood #8647. Each hand swings on its own clock, so a dual wielder's
@@ -2843,6 +2848,22 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     return;
   }
 
+  // THORNSWOOD (Thornswood #10537). A scroll's bolt names the scroll, which
+  // its cast used up. Its hits are those of a cast the server let through,
+  // one on each target.
+  if (sourceInEspm.rec &&
+      sourceInEspm.rec->GetType() == espm::SCRL::kType) {
+    if (aggressor->HasSpellLanding(hitData.source, targetRef->GetFormId(),
+                                   partOne.worldState.GetTimerNow())) {
+      OnSpellHit(aggressor, targetRef, hitData);
+    } else {
+      spdlog::info("ActionListener::OnHit {:x} - scroll {:x} on {:x} has no "
+                   "cast left to land",
+                   hitData.aggressor, hitData.source, hitData.target);
+    }
+    return;
+  }
+
   const bool isUnarmed = IsUnarmedAttack(hitData.source);
 
   const bool boundWeapon = aggressor == myActor &&
@@ -3053,20 +3074,14 @@ void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
 {
   auto& world = *caster.GetParent();
   auto& cache = world.GetEspmCache();
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
-    return;
-  }
-  const auto data = spell->GetData(cache);
-  const auto* settings = data.spellItem;
-  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
-      settings->castType != espm::SPEL::CastType::FireAndForget ||
-      settings->delivery != espm::SPEL::Delivery::Self) {
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType != espm::SPEL::CastType::FireAndForget ||
+      cast->delivery != espm::SPEL::Delivery::Self) {
     return;
   }
 
   const auto& browser = world.GetEspm().GetBrowser();
-  for (const auto& effect : data.effects) {
+  for (const auto& effect : cast->effects) {
     const auto* item = effect.effectItem;
     if (!item || !item->duration || !effect.validConditions) {
       continue;
@@ -3193,7 +3208,12 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
       flightSeconds = std::max(flightSeconds, flight.range / flight.speed);
     }
   }
-  if (!landsWithHit) {
+  // Thornswood #10535. A ward is a stream too: it stands while it is held.
+  const bool isWard = SpellWards::IsWard(lookup, caster);
+  // Thornswood #10537. A scroll is gone once it is cast, so its cast is all
+  // that says its hits are its caster's.
+  if (!landsWithHit && !isWard &&
+      lookup.rec->GetType() != espm::SCRL::kType) {
     return;
   }
   const auto now = world.GetTimerNow();
@@ -3204,6 +3224,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     if (const auto streamId =
           caster.BeginSpellStream(hand, spellId, durationMult, flight)) {
       SpellValues::HoldStream(caster, hand, *streamId, lookup);
+      if (isWard) {
+        SpellWards::Raise(caster, hand, *streamId, lookup);
+      }
     }
   } else {
     caster.RecordSpellInFlight(spellId, durationMult, now + flight, now);
@@ -3443,23 +3466,38 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     IsHeldStaffEnchantment(
       *caster, spellCastData.castingSource == SpellType::Left ? 0 : 1, spell);
 
+  // THORNSWOOD (Thornswood #10537). A scroll is the item itself: it needs no
+  // spell known and no robe, only the scroll in a hand and in the pack.
+  const bool isScroll =
+    spell.rec && spell.rec->GetType() == espm::SCRL::kType;
+  if (isScroll &&
+      (!ownHand || !caster->HoldsScroll(spellCastData.spell) ||
+       caster->GetInventory().GetItemCount(spellCastData.spell) == 0)) {
+    spdlog::info("ActionListener::OnSpellCast {:x} - scroll {:x} is not in "
+                 "their hand and pack",
+                 caster->GetFormId(), spellCastData.spell);
+    return;
+  }
+  // Neither is a spell of the caster's own.
+  const bool itemCast = staffCast || isScroll;
+
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
-  if (!staffCast && caster->HasAuthoritativeSpellList() &&
+  if (!itemCast && caster->HasAuthoritativeSpellList() &&
       !caster->IsSpellLearned(spellCastData.spell)) {
     spdlog::warn("ActionListener::OnSpellCast {:x} - spell {:x} is not active",
                  caster->GetFormId(), spellCastData.spell);
     return;
   }
 
-  if (!staffCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
+  if (!itemCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
     spdlog::info("ActionListener::OnSpellCast - spell {0:x} not "
                  "found in equipment",
                  spellCastData.spell);
     return;
   }
 
-  if (!staffCast && caster == myActor &&
+  if (!itemCast && caster == myActor &&
       !SpellcastingRobes::CanCast(spell, equipment,
                                   partOne.worldState.GetSpellcastingRobesFor(
                                     caster->GetFormId()),
@@ -3489,6 +3527,14 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
                            partOne.worldState.GetTimerNow());
   }
 
+  if (isScroll) {
+    // Its game has used it up already.
+    caster->RemoveItems(caster->GetInventory().ResolveRemoval(
+                          { Inventory::Entry(spellCastData.spell, 1) }),
+                        nullptr);
+    GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
+  }
+
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
     : equipment.rightSpell;
@@ -3499,7 +3545,7 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
   }
   // A staff's enchantment runs its scripts as a spell does.
-  if (staffCast ||
+  if (itemCast ||
       (ownHand && equipped == spellCastData.spell &&
        caster->IsSpellLearned(spellCastData.spell))) {
     StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
@@ -3576,6 +3622,29 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
   float damage =
     partOne.CalculateDamage(*aggressor, *targetActorPtr, spellCastData);
   damage = damage <= 0.f ? 0.f : damage;
+
+  // Thornswood #10535. The ward its target holds in front stops it first.
+  const auto met = ShouldBeBlocked(*aggressor, *targetActorPtr)
+    ? SpellWards::Meet(*aggressor, *targetActorPtr, hitData.source, damage)
+    : std::nullopt;
+  const auto sayMet = [&] {
+    WardHitEvent(targetActorPtr->GetFormId(), aggressor->GetFormId(),
+                 hitData.source, met->stopped, met->left)
+      .Fire(&partOne.worldState);
+  };
+  if (met) {
+    targetActorPtr->RecordServerCombatTarget(aggressor->GetFormId());
+    if (!met->Broke()) {
+      // Its cast has landed, on the ward.
+      static_cast<void>(aggressor->TakeSpellLanding(
+        hitData.source, targetActorPtr->GetFormId(),
+        partOne.worldState.GetTimerNow()));
+      sayMet();
+      return;
+    }
+    damage = met->damage;
+  }
+
   BlowEvent::Kind kind;
   kind.spell = true;
   damage = AskOnBlow(partOne.worldState, *targetActorPtr, *aggressor,
@@ -3610,6 +3679,9 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
 
   LandSpellEffects(*aggressor, *targetActorPtr, hitData.source,
                    [&] { return lease.Current(); });
+  if (met && lease.Current() && !targetActorPtr->IsDead()) {
+    sayMet();
+  }
 }
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,
@@ -3706,17 +3778,16 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     }
   } else if (!pacedByServer &&
              !CanHit(*aggressor, hitData, timePassedAnyTarget)) {
-    WorldState* espmProvider = targetActor.GetParent();
-    auto weapDNAM =
-      espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
-    float expectedAttackTime = (1.1 * (1 / weapDNAM->speed)) -
-      (1.1 * (1 / weapDNAM->speed) * (weapDNAM->speed <= 0.75 ? 0.45 : 0.3));
-    spdlog::debug(
-      "OnWeaponHit - Target {0:x} is not available for attack due to fast "
-      "attack speed. Weapon: {1:x}. Elapsed time: {2}. Expected attack time: "
-      "{3}",
-      hitData.target, hitData.source, timePassedAnyTarget.count(),
-      expectedAttackTime);
+    // Thornswood #8650. A line the servers keep: until 28 Dec 2026 this was a
+    // debug line, so nobody could count the swings that came to nothing.
+    spdlog::info("weapon hit refused as too fast: {:x} hit {:x} (base {:x}) "
+                 "with {:x}{}{}, {:.2f} s after the last, needs {:.2f} s",
+                 aggressor->GetFormId(), hitData.target,
+                 targetActor.GetBaseId(), hitData.source,
+                 hitData.isPowerAttack ? ", power" : "",
+                 hitData.isBashAttack ? ", bash" : "",
+                 timePassedAnyTarget.count(),
+                 SecondsBetweenBlows(*aggressor, hitData));
     return;
   }
 

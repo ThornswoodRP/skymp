@@ -35,6 +35,12 @@
   by OnOwnCast, with the duration the game gave them, and the caller gives
   the ones that have not run yet this cast's answer.
 
+  A caster can also hold a rule for a school (SetSchool, Thornswood #9823:
+  a point in Alteration makes that school's spells last longer): every cast
+  of a spell that holds, of that school, holds that many times as long, on
+  top of what SetEvery gives it. The school is the skill the game gives the
+  spell (MagicItem::GetAssociatedSkill), passed in as its actor value.
+
   Nothing here knows the game, which is what lets unit\platform_lib_tests
   test it.
 */
@@ -55,14 +61,22 @@ public:
   // Every `every`th cast of a spell that holds by this caster holds `mult`
   // times its usual time. every=0 takes the rule off, and forgets the count.
   void SetEvery(uint32_t casterFormId, uint32_t every, float mult);
+
+  // Every cast of a spell that holds, of school `school` (an actor value),
+  // by this caster holds `mult` times its usual time, on top of SetEvery's.
+  // mult=1 takes it off.
+  void SetSchool(uint32_t casterFormId, uint32_t school, float mult);
+
+  // The caster holds a SetEvery or a SetSchool rule.
   bool HasRule(uint32_t casterFormId) const;
 
   // A cast this machine made: returns how many times its usual time each of
   // its effects holds. A caster with no rule gets 1 and changes nothing.
   // started gets the effects of this spell by this caster that began since
-  // its last cast of it.
+  // its last cast of it. school is the spell's school as an actor value, 0
+  // when it has none.
   float OnOwnCast(uint32_t casterFormId, uint32_t spellFormId, bool holds,
-                  std::vector<Started>* started);
+                  std::vector<Started>* started, uint32_t school = 0);
 
   // A cast another machine made, played on this one, with the server's
   // answer for it.
@@ -86,8 +100,12 @@ private:
     uint32_t counted = 0; // casts that hold since the last one that held longer
   };
 
+  bool HasRuleLocked(uint32_t casterFormId) const;
+  void ForgetCasts(uint32_t casterFormId);
+
   mutable std::mutex m;
   std::map<uint32_t, Rule> rules;
+  std::map<Key, float> schools; // caster, school
   std::map<Key, float> latest;
   std::map<Key, std::vector<Started>> startedSinceCast;
 };

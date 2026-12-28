@@ -122,6 +122,11 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
     concentration = staffData.enchantmentItem &&
       staffData.enchantmentItem->castType ==
         espm::SPEL::CastType::Concentration;
+  } else if (const auto* scrollRecord = espm::Convert<espm::SCRL>(spell.rec)) {
+    // Thornswood #10537.
+    const auto* settings = scrollRecord->GetData(cache).spellItem;
+    concentration = settings &&
+      settings->castType == espm::SPEL::CastType::Concentration;
   } else {
     return res;
   }
@@ -1168,9 +1173,10 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     espmProvider->GetEspm().GetBrowser().LookupById(spellCastData.spell);
   if (!spell.rec ||
       (spell.rec->GetType() != espm::SPEL::kType &&
-       spell.rec->GetType() != espm::ENCH::kType)) {
+       spell.rec->GetType() != espm::ENCH::kType &&
+       spell.rec->GetType() != espm::SCRL::kType)) {
     throw std::runtime_error(fmt::format(
-      "Expected record {:#x} to be SPEL or ENCH", spellCastData.spell));
+      "Expected record {:#x} to be SPEL, ENCH or SCRL", spellCastData.spell));
   }
 
   // THORNSWOOD (the package's spell damage panel): the effects and their

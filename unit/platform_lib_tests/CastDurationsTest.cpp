@@ -117,3 +117,80 @@ TEST_CASE("A multiplier that is not a number is the game's own",
   d.SetEvery(kPlayer, 1, std::numeric_limits<float>::infinity());
   REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr) == 1.f);
 }
+
+// THORNSWOOD PATCH (Thornswood #9823): a point in a school makes that
+// school's spells hold longer. 18 is Alteration's actor value, 19
+// Conjuration's.
+namespace {
+constexpr uint32_t kAlteration = 18;
+constexpr uint32_t kConjuration = 19;
+}
+
+TEST_CASE("Every cast of a school's spell that holds holds by its rule",
+          "[CastDurations]")
+{
+  CastDurations d;
+  d.SetSchool(kPlayer, kAlteration, 1.25f);
+  REQUIRE(d.HasRule(kPlayer));
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr, kAlteration) ==
+            1.25f);
+  }
+  REQUIRE(d.OnEffectStart(kPlayer, kOakflesh, kPlayer, 1, 60.f) == 1.25f);
+}
+
+TEST_CASE("A school's rule leaves other schools and casts that do not hold",
+          "[CastDurations]")
+{
+  CastDurations d;
+  d.SetSchool(kPlayer, kAlteration, 1.25f);
+  REQUIRE(d.OnOwnCast(kPlayer, kCandlelight, true, nullptr, kConjuration) ==
+          1.f);
+  REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, false, nullptr, kAlteration) ==
+          1.f);
+  REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr, 0) == 1.f);
+  // Another caster has no rule of its own.
+  REQUIRE(d.OnOwnCast(kOther, kOakflesh, true, nullptr, kAlteration) == 1.f);
+}
+
+TEST_CASE("A school's rule and the every-Nth rule multiply",
+          "[CastDurations]")
+{
+  CastDurations d;
+  d.SetEvery(kPlayer, 2, 2.f);
+  d.SetSchool(kPlayer, kAlteration, 1.5f);
+  REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr, kAlteration) ==
+          1.5f);
+  REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr, kAlteration) ==
+          3.f);
+  // A cast of another school still counts toward every second one.
+  REQUIRE(d.OnOwnCast(kPlayer, kCandlelight, true, nullptr, kConjuration) ==
+          1.f);
+  REQUIRE(d.OnOwnCast(kPlayer, kCandlelight, true, nullptr, kConjuration) ==
+          2.f);
+}
+
+TEST_CASE("Taking one rule off keeps the other", "[CastDurations]")
+{
+  CastDurations d;
+  d.SetEvery(kPlayer, 1, 2.f);
+  d.SetSchool(kPlayer, kAlteration, 1.5f);
+  d.SetEvery(kPlayer, 0, 1.f);
+  REQUIRE(d.HasRule(kPlayer));
+  REQUIRE(d.OnOwnCast(kPlayer, kOakflesh, true, nullptr, kAlteration) ==
+          1.5f);
+  d.SetSchool(kPlayer, kAlteration, 1.f);
+  REQUIRE_FALSE(d.HasRule(kPlayer));
+  REQUIRE(d.OnEffectStart(kPlayer, kOakflesh, kPlayer, 1, 60.f) == 1.f);
+}
+
+TEST_CASE("A school's multiplier that is not a number takes the rule off",
+          "[CastDurations]")
+{
+  CastDurations d;
+  d.SetSchool(kPlayer, kAlteration, -2.f);
+  REQUIRE_FALSE(d.HasRule(kPlayer));
+  d.SetSchool(kPlayer, kAlteration,
+              std::numeric_limits<float>::quiet_NaN());
+  REQUIRE_FALSE(d.HasRule(kPlayer));
+}
