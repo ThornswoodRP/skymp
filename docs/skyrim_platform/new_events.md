@@ -313,6 +313,7 @@ More info and samples for these will be added later:
 - `spellCast`
 - `spellsLearned`
 - `switchRaceComplete`
+- `tomeRead`: this character read a spell tome while `setTomeReadsAsked` was on, and the game did nothing for it. Carries `bookId`
 - `trackedStats`
 - translation event group
   - `translationAlmostCompleted`

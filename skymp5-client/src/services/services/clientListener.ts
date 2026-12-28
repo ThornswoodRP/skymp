@@ -78,6 +78,15 @@ declare module "skyrimPlatform" {
     }
     function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
     function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
+    // Thornswood #4618. While asked, the game does nothing for a spell tome
+    // this character reads, and tomeRead names it. False when the game's
+    // reads could not be hooked.
+    function setTomeReadsAsked(asked: boolean): boolean;
+    interface TomeReadEvent {
+        bookId: number;
+    }
+    function on(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle;
+    function once(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle;
     // Thornswood #9057. A hook script: JavaScript source defining enter(ctx)
     // and/or leave(ctx), run on the game thread that sends the event, so the
     // game never waits for this thread. It sees its ctx, hooksStorage and its

@@ -1,6 +1,7 @@
 #include <NirnLabUIPlatformAPI/API.h>
 
 #include "BookMenuRefusalApi.h"
+#include "TomeReadApi.h"
 #include "BrowserApi.h"
 #include "BrowserApiNirnLab.h"
 #include "CallNativeApi.h"
@@ -258,6 +259,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // Before any book can be read, so the scripts can keep the game from
   // opening a book whose words are the server's (Thornswood #8872).
   BookMenuRefusalApi::Install();
+  // Before any book can be read, so the server rules on a spell tome before
+  // the game teaches its spell and takes it (Thornswood #4618).
+  TomeReadApi::Install();
   // After the C++ start-up list filled the actor value handler table, before
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).

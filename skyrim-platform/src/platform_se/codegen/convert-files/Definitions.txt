@@ -18,6 +18,8 @@ export declare function setMenuOpenKeyBlocked(userEvent: string, code: number, b
 export declare function openBookWithText(bookFormId: number, text: string): boolean
 // Thornswood #8872: while `refused`, the game opens nothing when the book record `bookFormId` is read, from the pack or from the world, and `bookMenuRefused` says which copy it was. openBookWithText still opens it. False, refusing nothing, when it is not a book or the game's opens could not be hooked.
 export declare function setBookMenuRefused(bookFormId: number, refused: boolean): boolean
+// Thornswood #4618: while `asked`, the game does nothing for a spell tome this character reads: no spell is taught, the tome stays in the pack, and `tomeRead` says which it was. Every other book reads as before. False, changing nothing, when the game's reads could not be hooked.
+export declare function setTomeReadsAsked(asked: boolean): boolean
 // Thornswood #4511: runs function `functionName` of the script `scriptName` attached to form `formId`, a script's own Papyrus function and not only a native one, with `args` (strings and booleans only). Resolves true once the function has returned, false when it could not be started (no such form, script or function, or the arguments do not match).
 export declare function runScriptFunction(formId: number, scriptName: string, functionName: string, args?: (string | boolean)[]): Promise<boolean>
 // Thornswood #4511: the property `propertyName` of the script `scriptName` attached to form `formId`, as it is now: a boolean, number, string, form, or an array of one of those, null for a None object or array. Undefined when the script is not attached or has no such property.
@@ -391,6 +393,11 @@ export interface BookReadEvent {
   book: Book
 }
 
+// Thornswood #4618: a spell tome was read, and the game did nothing for it (setTomeReadsAsked).
+export interface TomeReadEvent {
+  bookId: number
+}
+
 // Thornswood #8872: the game was kept from opening a book (setBookMenuRefused).
 export interface BookMenuRefusedEvent {
   bookId: number
@@ -760,6 +767,9 @@ export declare function once(eventName: 'bookRead', callback: (event: BookReadEv
 
 export declare function on(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
 export declare function once(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
+
+export declare function on(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle
+export declare function once(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle
 
 export declare function on(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle
 export declare function once(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle
