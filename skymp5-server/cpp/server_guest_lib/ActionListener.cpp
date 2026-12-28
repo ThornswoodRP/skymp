@@ -3436,6 +3436,10 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   if (!lease.Current()) return;
   if (IsHitBlockedByServer(*aggressor, *targetActorPtr, hitData)) {
     hitData.isHitBlocked = true;
+    // THORNSWOOD: a person's block raised just in time. An arrow is blocked
+    // here only by a shield, so a weapon never stops one this way.
+    hitData.isPerfectBlock = targetActorPtr->IsCreatedAsPlayer() &&
+      targetActorPtr->IsBlockJustRaised();
   }
   SendPapyrusOnHitEvent(aggressor, targetRef, hitData);
   if (!lease.Current()) return;
@@ -3508,6 +3512,7 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   kind.bash = hitData.isBashAttack;
   kind.sneak = hitData.isSneakAttack;
   kind.blocked = hitData.isHitBlocked;
+  kind.perfect = hitData.isPerfectBlock;
   const float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
                                  hitData.source, blow, kind);
   if (!lease.Current()) return;
@@ -3582,7 +3587,10 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     hitData.attackEvent ? *hitData.attackEvent : std::string(),
     hitData.isPowerAttack ? ", power" : "",
     hitData.isBashAttack ? ", bash" : "",
-    hitData.isHitBlocked ? ", blocked" : "", damage, healthPercentage * 100.f,
+    hitData.isPerfectBlock     ? ", blocked perfectly"
+      : hitData.isHitBlocked ? ", blocked"
+                             : "",
+    damage, healthPercentage * 100.f,
     currentActorValues.healthPercentage * 100.f, outBaseHealth);
 }
 

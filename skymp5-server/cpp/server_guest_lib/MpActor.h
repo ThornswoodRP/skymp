@@ -497,6 +497,13 @@ public:
   uint32_t ArrowsInFlight(uint32_t ammoId) const;
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
+  // THORNSWOOD (decided by Patrick, 27 Dec 2026: a perfect block). Whether
+  // the block is up and was raised within the last third of a second. A block
+  // raised again within a second of the last one is an ordinary block, so
+  // tapping the key does not make every block a perfect one.
+  bool IsBlockJustRaised() const;
+  static constexpr std::chrono::milliseconds kPerfectBlockWindow{ 333 };
+  static constexpr std::chrono::milliseconds kPerfectBlockRest{ 1000 };
   NiPoint3 GetViewDirection() const;
   void IncreaseBlockCount() noexcept;
   void ResetBlockCount() noexcept;

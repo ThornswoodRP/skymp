@@ -93,6 +93,15 @@ struct BlowFixture
   ActorValues Values() { return Target().GetChangeForm().actorValues; }
   float Most() { return Target().GetMaximumValues().health; }
 
+  // A block that has been up for a while, so an ordinary one.
+  void HoldBlock()
+  {
+    const auto now = std::chrono::system_clock::now();
+    p.worldState.SetTimerClock([now] { return now - std::chrono::seconds(5); });
+    Target().SetIsBlockActive(true);
+    p.worldState.SetTimerClock({});
+  }
+
   void Hold(const std::vector<uint32_t>& items)
   {
     Equipment eq;
@@ -122,8 +131,9 @@ struct BlowFixture
   std::shared_ptr<BlowListener> listener;
 };
 
-// Iron Dagger 4, the Player record's One-Handed 20 (1.1), Expert on a person.
-constexpr float kBlowDaggerDamage = 4.4f * 1.5f;
+// Iron Dagger 4, the Player record's One-Handed 20 (1.1), Expert between two
+// people.
+constexpr float kBlowDaggerDamage = 4.4f * 0.75f;
 }
 
 TEST_CASE("onBlow is told what a blow takes, before it is taken", "[Blow]")
@@ -159,7 +169,7 @@ TEST_CASE("onBlow is told what a blow takes, before it is taken", "[Blow]")
 TEST_CASE("onBlow is told what a block kept off, from the same blow", "[Blow]")
 {
   BlowFixture f;
-  f.Target().SetIsBlockActive(true);
+  f.HoldBlock();
   // Block 20 and no shield: 1.3 x the dagger's 4 x 0.2% + 0.3.
   const float blockedPart = 0.3104f;
   const auto before = f.p.worldState.GetCombatRuleOverrides();
@@ -195,7 +205,7 @@ TEST_CASE("onBlow hears of a shot a block stops whole", "[Blow]")
   }());
   f.Target().SetGamemodeHitMods(
     HitMods::FromNames({ { "blockStopsShots", 1 } }));
-  f.Target().SetIsBlockActive(true);
+  f.HoldBlock();
   f.Strike(kBlowBow);
 
   REQUIRE(f.listener->told.size() == 1);
@@ -315,4 +325,49 @@ TEST_CASE("onBlow is asked about a spell's hit, and not about a refused blow",
     f.p.GetActionListener().OnHit(raw, hit);
     CHECK(f.listener->told.size() == 1);
   }
+}
+
+TEST_CASE("A block raised just in time stops everything, and onBlow says so",
+          "[Blow]")
+{
+  BlowFixture f;
+  auto now = std::chrono::system_clock::now();
+  f.p.worldState.SetTimerClock([&now] { return now; });
+  f.Target().SetIsBlockActive(false);
+  now += std::chrono::seconds(5);
+  f.Target().SetIsBlockActive(true);
+
+  SECTION("In time")
+  {
+    now += std::chrono::milliseconds(200);
+    f.Strike();
+    REQUIRE(f.listener->told.size() == 1);
+    const auto& blow = f.listener->told[0][3];
+    CHECK(blow["blocked"] == true);
+    CHECK(blow["perfect"] == true);
+    CHECK(blow["damage"] == 0.f);
+    CHECK(blow["stopped"].get<float>() == Catch::Approx(kBlowDaggerDamage));
+    CHECK(f.Values().healthPercentage == 1.f);
+  }
+  SECTION("Held for longer it is an ordinary block")
+  {
+    now += std::chrono::milliseconds(400);
+    f.Strike();
+    REQUIRE(f.listener->told.size() == 1);
+    const auto& blow = f.listener->told[0][3];
+    CHECK(blow["blocked"] == true);
+    CHECK(blow["perfect"] == false);
+    CHECK(blow["damage"].get<float>() > 0.f);
+  }
+  SECTION("A weapon raised in time stops no arrow")
+  {
+    f.Hold({ kBlowBow, kBlowArrow });
+    now += std::chrono::milliseconds(200);
+    f.Strike(kBlowBow);
+    REQUIRE(f.listener->told.size() == 1);
+    CHECK(f.listener->told[0][3]["perfect"] == false);
+    CHECK(f.listener->told[0][3]["damage"].get<float>() > 0.f);
+  }
+  f.Target().SetIsBlockActive(false);
+  f.p.worldState.SetTimerClock({});
 }

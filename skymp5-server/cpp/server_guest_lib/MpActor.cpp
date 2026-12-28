@@ -71,6 +71,10 @@ struct MpActor::Impl
   uint32_t respawnTimerIndex = 0;
   bool isRespawning = false;
   bool isBlockActive = false;
+  // See MpActor::IsBlockJustRaised.
+  std::optional<std::chrono::system_clock::time_point> blockRaisedAt;
+  std::optional<std::chrono::system_clock::time_point> blockLoweredAt;
+  bool blockRaisedRested = false;
   std::chrono::steady_clock::time_point lastAttributesUpdateTimePoint;
   struct HitMemory
   {
@@ -4274,7 +4278,33 @@ bool MpActor::PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
 
 void MpActor::SetIsBlockActive(bool active)
 {
+  if (active == pImpl->isBlockActive) {
+    return;
+  }
   pImpl->isBlockActive = active;
+  WorldState* worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const auto now = worldState->GetTimerNow();
+  if (active) {
+    pImpl->blockRaisedAt = now;
+    pImpl->blockRaisedRested = !pImpl->blockLoweredAt ||
+      now - *pImpl->blockLoweredAt >= kPerfectBlockRest;
+  } else {
+    pImpl->blockLoweredAt = now;
+  }
+}
+
+bool MpActor::IsBlockJustRaised() const
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !pImpl->isBlockActive || !pImpl->blockRaisedAt ||
+      !pImpl->blockRaisedRested) {
+    return false;
+  }
+  return worldState->GetTimerNow() - *pImpl->blockRaisedAt <=
+    kPerfectBlockWindow;
 }
 
 bool MpActor::IsBlockActive() const
