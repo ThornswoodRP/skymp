@@ -400,6 +400,7 @@ struct Carried {
   std::vector<PlacementPart> parts;
   RE::NiPointer<RE::NiNode> parent;
   RE::NiPointer<RE::NiNode> node;
+  std::vector<uint32_t> hiddenIds;
   std::vector<RE::ObjectRefHandle> hidden;
 };
 Carried carried;
@@ -458,6 +459,13 @@ PreviewResult CarryOnGameTask(const PlacementRequest& request)
   if (carried.generation != request.generation) {
     EndCarriedOnGameTask(request.generation);
     carried.generation = request.generation;
+  }
+  // A thing that streams out and back is another reference here, so the page
+  // may name others than before.
+  if (carried.hiddenIds != request.hidden) {
+    DrawHidden(true);
+    carried.hidden.clear();
+    carried.hiddenIds = request.hidden;
     for (const auto id : request.hidden)
       if (auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) carried.hidden.push_back(ref->GetHandle());
   }
