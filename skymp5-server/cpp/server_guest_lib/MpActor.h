@@ -306,8 +306,10 @@ public:
   float GetMagickaRespawnPercentage() const;
   float GetStaminaRespawnPercentage() const;
 
-  bool ShouldSkipRestoration() const noexcept;
-  void UpdateNextRestorationTime(std::chrono::seconds duration) noexcept;
+  bool ShouldSkipRestoration(
+    espm::ActorValue av = espm::ActorValue::Health) const noexcept;
+  void UpdateNextRestorationTime(espm::ActorValue av,
+                                 std::chrono::seconds duration) noexcept;
   void BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
                         float magickaPerSecond,
                         std::chrono::system_clock::time_point now);
