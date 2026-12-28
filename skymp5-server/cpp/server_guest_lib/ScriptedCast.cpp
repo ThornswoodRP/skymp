@@ -122,7 +122,7 @@ void Cast(MpActor& caster, MpObjectReference& target, uint32_t spellId)
       SpellLanding::Note(*worldState, effectId, landed[reachedId]);
       SpellEffects::Cast how;
       how.spellId = spellId;
-      how.byScript = true;
+      how.personsGame = SpellValues::PersonsGame::LeavesIt;
       how.bothStillHere = [&] { return here(casterForm) && here(form); };
       if (harmful && !kind) {
         LandHarm(caster, *actor, how, effectId, *item);

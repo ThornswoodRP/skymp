@@ -226,7 +226,7 @@ bool IsRestorationRefused(const MpActor& caster)
 
 void Land(MpActor& caster, MpActor& target, uint32_t spellId,
           uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult,
-          bool byScript)
+          PersonsGame personsGame)
 {
   auto& world = *caster.GetParent();
   const auto effect = espm::GetData<espm::MGEF>(effectId, &world).data;
@@ -280,7 +280,8 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
     MpActor& gains = harmful ? caster : target;
     const float seconds = SecondsOf(landed);
     if (harmful && effect.primaryAV != espm::ActorValue::Health &&
-        target.GetUserId() == Networking::InvalidUserId) {
+        (personsGame == PersonsGame::LeavesIt ||
+         target.GetUserId() == Networking::InvalidUserId)) {
       target.DamageActorValue(effect.primaryAV, landed.magnitude * seconds);
     }
     const float healed = &target == &caster || harmful
@@ -291,7 +292,7 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
     return;
   }
 
-  if (TakenByOwnGame(target, effect)) {
+  if (personsGame == PersonsGame::TakesIt && TakenByOwnGame(target, effect)) {
     return;
   }
   // Two spells of one kind on one value don't add up: the later one takes
@@ -303,7 +304,8 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   const bool atOnce = landed.duration == 0 &&
     effect.effectType == EffectType::ValueMod &&
     !effect.IsFlagSet(Flags::Recover) && IsPool(effect.primaryAV);
-  if (atOnce && !harmful && &target == &caster && !byScript) {
+  if (atOnce && !harmful && &target == &caster &&
+      personsGame == PersonsGame::TakesIt) {
     // The caster's own game healed them as it sent the cast, so none of its
     // vitals from before the heal can follow it here, as they can for
     // somebody else's (UpdateNextRestorationTime).

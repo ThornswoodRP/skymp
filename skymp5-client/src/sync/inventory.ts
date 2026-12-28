@@ -75,10 +75,15 @@ export interface MadeEnchantment {
 export interface Extra {
   made?: Made;
   madeEnchantment?: MadeEnchantment;
+  // Thornswood #10529: what is in the poison on the blade when somebody brewed
+  // it. poisonId is worked out from it, so two of one poisonId are the same.
+  madePoison?: Made;
   health?: number;
   enchantmentId?: number;
   maxCharge?: number;
   removeEnchantmentOnUnequip?: boolean;
+  // Thornswood #10528: the charge a weapon has left, in points for all its
+  // name. Absent is a full one, 0 an empty one.
   chargePercent?: number;
   name?: string;
   soul?: 0 | 1 | 2 | 3 | 4 | 5;
@@ -211,7 +216,16 @@ const madeEqual = (a?: Made, b?: Made): boolean =>
 const madeEnchantmentEqual = (a?: MadeEnchantment, b?: MadeEnchantment): boolean =>
   (!a && !b) || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
 
-const extrasEqual = (a: Entry, b: Entry, ignoreWorn = false) => {
+/*
+  THORNSWOOD (Thornswood #10528). The charge a weapon has left tells two pieces
+  apart in one pack, so moving the used one moves the used one. Between the
+  server's pack and the game's it is no difference (ignoreCharge): the server
+  counts it, the game takes its own cost off at every blow it sees, and
+  WeaponChargeService sets the weapon in the hand to the server's count where it
+  lies. As a difference it would take the sword off the body and add it again
+  after a blow.
+*/
+const extrasEqual = (a: Entry, b: Entry, ignoreWorn = false, ignoreCharge = false) => {
   return (
     madeEqual(a.made, b.made) &&
     madeEnchantmentEqual(a.madeEnchantment, b.madeEnchantment) &&
@@ -219,7 +233,7 @@ const extrasEqual = (a: Entry, b: Entry, ignoreWorn = false) => {
     a.enchantmentId === b.enchantmentId &&
     a.maxCharge === b.maxCharge &&
     !!a.removeEnchantmentOnUnequip === !!b.removeEnchantmentOnUnequip &&
-    (a.chargePercent ?? 0) === (b.chargePercent ?? 0) &&
+    (ignoreCharge || (a.chargePercent ?? undefined) === (b.chargePercent ?? undefined)) &&
     namesEqual(a, b) &&
     a.soul === b.soul &&
     a.poisonId === b.poisonId &&
@@ -229,14 +243,14 @@ const extrasEqual = (a: Entry, b: Entry, ignoreWorn = false) => {
   );
 };
 
-export const inventoryEntriesEqual = (a: Entry, b: Entry, ignoreWorn = false): boolean =>
-  a.baseId === b.baseId && extrasEqual(a, b, ignoreWorn);
+export const inventoryEntriesEqual = (a: Entry, b: Entry, ignoreWorn = false, ignoreCharge = false): boolean =>
+  a.baseId === b.baseId && extrasEqual(a, b, ignoreWorn, ignoreCharge);
 
 // Thornswood #1651. The same piece under another name: what a rename by the
 // server leaves behind.
-export const inventoryEntriesEqualExceptName = (a: Entry, b: Entry, ignoreWorn = false): boolean =>
+export const inventoryEntriesEqualExceptName = (a: Entry, b: Entry, ignoreWorn = false, ignoreCharge = false): boolean =>
   a.baseId === b.baseId &&
-  extrasEqual({ ...a, name: undefined }, { ...b, name: undefined }, ignoreWorn);
+  extrasEqual({ ...a, name: undefined }, { ...b, name: undefined }, ignoreWorn, ignoreCharge);
 
 export const hasExtras = (e: Entry): boolean => {
   return !extrasEqual(e, { baseId: 0, count: 0 });
@@ -436,6 +450,15 @@ const addMadeEnchantment = (e: Entry): void => {
   }
 };
 
+// Thornswood #10529: and one with a brewed poison on its blade carries what is
+// in the poison.
+const addMadePoison = (e: Entry): void => {
+  const poison = e.poisonId ? madePotions().get(e.poisonId) : undefined;
+  if (poison) {
+    e.madePoison = JSON.parse(JSON.stringify(poison));
+  }
+};
+
 const extractExtraData = (
   refr: ObjectReference,
   extraList: BaseExtraList | null,
@@ -501,6 +524,16 @@ const extractExtraData = (
       }
     }
   });
+
+  // Thornswood #10528. The game writes a charge on a full weapon, and on worn
+  // pieces that have none to run out.
+  if (out.chargePercent !== undefined) {
+    const most = out.enchantmentId
+      ? out.maxCharge : Weapon.from(item)?.getEnchantmentValue();
+    if (!most || out.chargePercent >= most) {
+      delete out.chargePercent;
+    }
+  }
 };
 
 // Thornswood #9080. The client is typed by the npm skyrim-platform, which
@@ -552,13 +585,13 @@ const indexedBase = (entry: Entry): number | undefined => {
     ? value : undefined;
 };
 
-const squash = (inv: Inventory, ignoreWorn = false): Inventory => {
+const squash = (inv: Inventory, ignoreWorn = false, ignoreCharge = false): Inventory => {
   const res = new Array<Entry>();
   type Row = { entry: Entry; order: number };
   type Bucket = { all: Row[]; broad: Row[]; names: Map<string, Row[]> };
   const bases = new Map<number, Bucket>();
   inv.entries.forEach((e) => {
-    const matches = (x: Entry): boolean => e.baseId === x.baseId && extrasEqual(x, e, ignoreWorn);
+    const matches = (x: Entry): boolean => e.baseId === x.baseId && extrasEqual(x, e, ignoreWorn, ignoreCharge);
     const base = indexedBase(e);
     let same: Entry | undefined;
     if (base === undefined) {
@@ -651,6 +684,7 @@ const getExtraContainerChangesAsInventory = (
     });
   }
   entries.forEach(addMadeEnchantment);
+  entries.forEach(addMadePoison);
 
   let res: Inventory = { entries };
   res = squash(res);
@@ -706,14 +740,15 @@ export const removeSimpleItemsAsManyAsPossible = (
 export const getDiff = (
   lhs: Inventory,
   rhs: Inventory,
-  ignoreWorn: boolean
+  ignoreWorn: boolean,
+  ignoreCharge = false
 ): Inventory => {
-  const lhsCopy: Inventory = squash(JSON.parse(JSON.stringify(lhs)), ignoreWorn);
-  const rhsCopy: Inventory = squash(JSON.parse(JSON.stringify(rhs)), ignoreWorn);
+  const lhsCopy: Inventory = squash(JSON.parse(JSON.stringify(lhs)), ignoreWorn, ignoreCharge);
+  const rhsCopy: Inventory = squash(JSON.parse(JSON.stringify(rhs)), ignoreWorn, ignoreCharge);
 
   rhsCopy.entries.forEach((e) => {
     const sameFromLeft = lhsCopy.entries.find(
-      (x) => x.baseId === e.baseId && extrasEqual(x, e, ignoreWorn)
+      (x) => x.baseId === e.baseId && extrasEqual(x, e, ignoreWorn, ignoreCharge)
     );
     if (sameFromLeft) {
       sameFromLeft.count -= e.count;
@@ -820,6 +855,7 @@ const getInventoryLists = (refr: ObjectReference, baseId: number): InventoryList
         e.made = JSON.parse(JSON.stringify(made));
       }
       addMadeEnchantment(e);
+      addMadePoison(e);
       lists.push(e);
       plain -= e.count;
     });
@@ -860,7 +896,7 @@ const takeAway = (refr: ObjectReference, entries: Entry[]): void => {
         wanted -= n;
       }
       order.forEach((i) => {
-        if (wanted === 0 || left[i] === 0 || !inventoryEntriesEqual(lists[i], e, true)) {
+        if (wanted === 0 || left[i] === 0 || !inventoryEntriesEqual(lists[i], e, true, true)) {
           return;
         }
         const n = Math.min(wanted, left[i]);
@@ -983,9 +1019,13 @@ export const applyInventory = (
     if (e.madeEnchantment && e.enchantmentId) {
       ensureMadeEnchantment(e.enchantmentId, e.madeEnchantment);
     }
+    // Thornswood #10529: and the poison on a blade, whose bottle is gone.
+    if (e.madePoison && e.poisonId) {
+      ensureMadePotion(e.poisonId, e.madePoison);
+    }
   });
   const actual = getInventory(refr);
-  let diff = getDiff(newInventory, actual, ignoreWorn).entries;
+  let diff = getDiff(newInventory, actual, ignoreWorn, true).entries;
 
   let res = true;
 
@@ -1013,7 +1053,7 @@ export const applyInventory = (
   }>();
   const candidatesFor = (added: Entry): Entry[] => diff.filter((x) =>
       x.count < 0 && !planned.has(x) && !namesEqual(x, added) &&
-      inventoryEntriesEqualExceptName(x, added, ignoreWorn));
+      inventoryEntriesEqualExceptName(x, added, ignoreWorn, true));
   const plan = (added: Entry, sources: Entry[], repair = false): void => {
     // A repair can squash several old conditions into one target count.
     // Plan only whole source differences whose total exactly matches it.
@@ -1030,7 +1070,7 @@ export const applyInventory = (
     // and the game renames by its own.
     const to = added.name ? cropName(added.name) : f.getName();
     sources.forEach((removed) => {
-      const held = actual.entries.find((x) => inventoryEntriesEqual(x, removed, true));
+      const held = actual.entries.find((x) => inventoryEntriesEqual(x, removed, true, true));
       const from = (held || removed).name || "";
       const key = JSON.stringify([added.baseId, from, to]);
       let batch = renames.get(key);
@@ -1188,7 +1228,7 @@ export const applyInventory = (
           : null,
         e.maxCharge ? e.maxCharge : 0,
         !!e.removeEnchantmentOnUnequip,
-        e.chargePercent ? e.chargePercent : 0,
+        e.chargePercent ?? -1,
         e.name ? cropName(e.name) : plainName ? "" : f.getName(),
         e.soul ? e.soul : 0,
         e.poisonId ? Potion.from(Game.getFormEx(e.poisonId)) : null,

@@ -34,7 +34,7 @@ const tome = form(TOME, BOOK, {}), novel = form(NOVEL, BOOK), ale = form(ALE, PO
 const stubs = {
   './clientListener': { ClientListener: class { } },
   '../../messages': { MsgType: { OnEquip: 11 } },
-  skyrimPlatform: { FormType: { Book: BOOK, Potion: POTION, Ingredient: 30 }, Book: { from: (f) => (f.getType() === BOOK ? f : null) } },
+  skyrimPlatform: { FormType: { Book: BOOK, Potion: POTION, Ingredient: 30 }, Potion: { from: () => null }, Book: { from: (f) => (f.getType() === BOOK ? f : null) } },
 };
 const js = toJs(fs.readFileSync(FILE, 'utf8'));
 

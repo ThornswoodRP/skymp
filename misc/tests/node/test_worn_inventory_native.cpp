@@ -108,7 +108,8 @@ void AddItemEx(IVM*, StackID, RE::StaticFunctionTag*, RE::TESObjectREFR*, RE::TE
 #include "WornInventoryUnderTest.inc"
 void add(RE::Actor& actor, RE::TESForm& item, bool worn, bool left = false, const char* name = "", int count = 1, float health = 1) {
   TESModPlatform::g_worn = worn; TESModPlatform::g_wornLeft = left;
-  TESModPlatform::AddItemEx(nullptr, 0, nullptr, &actor, &item, count, health, nullptr, 0, false, 0, {name}, 0, nullptr, 0);
+  TESModPlatform::AddItemEx(nullptr, 0, nullptr, &actor, &item, count, health,
+                            nullptr, 0, false, -1, { name }, 0, nullptr, 0);
 }
 int main() {
   RE::BGSEquipSlot right(0x13f42), left(0x13f43), both(0x13f45);
@@ -135,7 +136,8 @@ int main() {
   RE::UI::GetSingleton()->paused = true;
   add(actor, spare, true); assert(queue.pending == 0);
   RE::UI::GetSingleton()->paused = false;
-  TESModPlatform::AddItemEx(nullptr, 0, nullptr, &actor, &spare, 1, 1, nullptr, 0, false, 0, {""}, 0, nullptr, 0);
+  TESModPlatform::AddItemEx(nullptr, 0, nullptr, &actor, &spare, 1, 1, nullptr,
+                            0, false, -1, { "" }, 0, nullptr, 0);
   queue.flush(); assert(!actor.worn.count(4)); // Rejected calls cannot leak worn state.
   add(actor, shirt, true, false, "My shirt", -1, 1.5f); queue.flush();
   assert(actor.bag[1] == 0 && !actor.worn.count(1)); // No post-removal armor extra use.

@@ -22,7 +22,9 @@
 #include "OpenContainerMessage.h"
 #include "OpenLockMessage.h"
 #include "PlayerBowShotMessage.h"
+#include "PoisonWeaponMessage.h"
 #include "PutItemMessage.h"
+#include "RefillWeaponMessage.h"
 #include "SetInventoryMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "SpSnippetMessage.h"
@@ -38,6 +40,7 @@
 #include "UpdateGameModeDataMessage.h"
 #include "UpdateMovementMessage.h"
 #include "UpdatePropertyMessage.h"
+#include "WeaponChargeMessage.h"
 
 #define REGISTER_MESSAGES                                                     \
   REGISTER_MESSAGE(ActivateMessage)                                           \
@@ -65,6 +68,9 @@
   REGISTER_MESSAGE(ArrowLandedMessage)                                        \
   REGISTER_MESSAGE(OpenLockMessage)                                           \
   REGISTER_MESSAGE(BreakLockpickMessage)                                      \
+  REGISTER_MESSAGE(PoisonWeaponMessage)                                       \
+  REGISTER_MESSAGE(WeaponChargeMessage)                                       \
+  REGISTER_MESSAGE(RefillWeaponMessage)                                       \
   REGISTER_MESSAGE(TrapHitMessage)                                            \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <functional>
 
+#include "SpellValues.h"
 #include "libespm/SPEL.h"
 
 class MpActor;
@@ -24,8 +25,9 @@ struct Cast
   float durationMult = 1.f;
   // One more moment of a stream.
   bool streamed = false;
-  // A script cast it (ScriptedCast), and nobody's own game did.
-  bool byScript = false;
+  // Whether the person's own game does its part of it too. It has no part in
+  // what a script cast (ScriptedCast) or a weapon's enchantment.
+  SpellValues::PersonsGame personsGame = SpellValues::PersonsGame::TakesIt;
   // Whether caster and target are both still who they were. Asked after each
   // thing that may take one out of the world.
   std::function<bool()> bothStillHere;

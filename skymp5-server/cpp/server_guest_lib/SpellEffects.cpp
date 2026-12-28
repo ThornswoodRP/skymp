@@ -76,7 +76,7 @@ bool Land(MpActor& caster, MpActor& target, const Cast& cast,
   auto seconds = SecondsOf(item, cast.durationMult);
   if (SpellValues::ChangesValue(effect)) {
     SpellValues::Land(caster, target, cast.spellId, effectId, item,
-                      cast.durationMult, cast.byScript);
+                      cast.durationMult, cast.personsGame);
     if (!cast.bothStillHere()) {
       return false;
     }

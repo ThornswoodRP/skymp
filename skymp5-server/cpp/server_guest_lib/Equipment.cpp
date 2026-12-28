@@ -2,6 +2,7 @@
 #include "archives/JsonInputArchive.h"
 #include "archives/JsonOutputArchive.h"
 #include "archives/SimdJsonInputArchive.h"
+#include <algorithm>
 #include <fmt/format.h>
 #include <optional>
 #include <spdlog/spdlog.h>
@@ -198,4 +199,76 @@ bool Equipment::TakeNamesFromPack(const Inventory& pack,
     }
   }
   return changed;
+}
+
+bool Equipment::TakeMagicFromPack(const Inventory& pack)
+{
+  bool leftOut = false;
+  for (auto& entry : inv.entries) {
+    const auto stackWith = [&](const auto& matches) {
+      const auto it = std::find_if(pack.entries.begin(), pack.entries.end(),
+                                   [&](const Inventory::Entry& stack) {
+                                     return stack.count > 0 &&
+                                       stack.baseId == entry.baseId &&
+                                       matches(stack);
+                                   });
+      return it == pack.entries.end() ? nullptr : &*it;
+    };
+    if (entry.madeEnchantment) {
+      const auto* stack = stackWith([&](const Inventory::Entry& stack) {
+        return stack.madeEnchantment &&
+          stack.enchantmentId == entry.enchantmentId;
+      });
+      if (stack) {
+        entry.madeEnchantment = stack->madeEnchantment;
+      } else {
+        entry.madeEnchantment.reset();
+        entry.enchantmentId.reset();
+        leftOut = true;
+      }
+    }
+    if (entry.poisonId || entry.madePoison) {
+      const auto* stack = stackWith([&](const Inventory::Entry& stack) {
+        return stack.poisonId && stack.poisonId == entry.poisonId &&
+          stack.enchantmentId == entry.enchantmentId;
+      });
+      if (stack) {
+        entry.poisonCount = stack->poisonCount;
+        entry.madePoison = stack->madePoison;
+      } else {
+        entry.poisonId.reset();
+        entry.poisonCount.reset();
+        entry.madePoison.reset();
+        leftOut = true;
+      }
+    }
+  }
+  return leftOut;
+}
+
+std::vector<Inventory::Worn> Equipment::TakeChargeFromPack(
+  const Inventory& pack)
+{
+  std::vector<Inventory::Worn> res;
+  for (auto& entry : inv.entries) {
+    const Inventory::Entry* nearest = nullptr;
+    for (const auto& stack : pack.entries) {
+      if (stack.count > 0 && stack.baseId == entry.baseId &&
+          stack.enchantmentId == entry.enchantmentId &&
+          (!nearest ||
+           stack.ChargeApart(entry) < nearest->ChargeApart(entry))) {
+        nearest = &stack;
+      }
+    }
+    if (!nearest) {
+      continue;
+    }
+    if (nearest->ChargeApart(entry) > 0.f &&
+        entry.GetWorn() != Inventory::Worn::None) {
+      res.push_back(entry.GetWorn());
+    }
+    entry.chargePercent = nearest->chargePercent;
+    entry.maxCharge = nearest->maxCharge;
+  }
+  return res;
 }

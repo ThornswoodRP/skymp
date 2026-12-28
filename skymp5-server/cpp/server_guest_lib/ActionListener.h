@@ -71,6 +71,16 @@ public:
   virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
                                const BreakLockpickMessage& msg);
 
+  // THORNSWOOD (Thornswood #10529). The person put a poison on the weapon in
+  // their hand; the server takes the bottle and keeps the poison on it.
+  virtual void OnPoisonWeapon(const RawMessageData& rawMsgData,
+                              const PoisonWeaponMessage& msg);
+
+  // THORNSWOOD (Thornswood #10528). The person used a filled soul gem on an
+  // enchanted weapon; the server spends the gem and fills the weapon.
+  virtual void OnRefillWeapon(const RawMessageData& rawMsgData,
+                              const RefillWeaponMessage& msg);
+
   // THORNSWOOD (Thornswood #8991). A trap's moving part touched the person;
   // the trap's scripts hear OnTrapHitStart, OnTrapHit or OnTrapHitStop.
   virtual void OnTrapHit(const RawMessageData& rawMsgData,

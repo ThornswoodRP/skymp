@@ -24,6 +24,8 @@
 #include "MsgType.h"
 #include "Overloaded.h"
 #include "PerkEntryPoints.h"
+#include "WeaponCharge.h"
+#include "WeaponMagic.h"
 #include "WorldState.h"
 #include "gamemode_events/BlowEvent.h"
 #include "gamemode_events/CustomEvent.h"
@@ -32,6 +34,7 @@
 #include "gamemode_events/UpdateAppearanceAttemptEvent.h"
 #include "gamemode_events/EquipItemAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
+#include "gamemode_events/WeaponPoisonedEvent.h"
 #include "gamemode_events/WardHitEvent.h"
 #include "script_objects/EspmGameObject.h"
 #include "libespm/MGEF.h"
@@ -654,6 +657,15 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                  actorFormId);
   }
 
+  if (isAllowed && data.TakeMagicFromPack(inventory)) {
+    spdlog::warn("ActionListener::OnUpdateEquipment {:x} - the game reported "
+                 "an enchantment or a poison the pack does not have on that "
+                 "piece, so it is left out",
+                 actorFormId);
+  }
+  const auto otherCharge = isAllowed ? data.TakeChargeFromPack(inventory)
+                                     : std::vector<Inventory::Worn>();
+
   // THORNSWOOD. The gear strip.
   //
   // This ORs together the biped slot flags of everything worn and refuses the
@@ -844,6 +856,9 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
                  "worn {}",
                  actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
+    for (const auto worn : otherCharge) {
+      WeaponCharge::Tell(*actor, worn == Inventory::Worn::Left ? 0 : 1);
+    }
     for (uint32_t itemId : refusedLeftWeaponIds) {
       SpSnippetObjectArgument itemArg;
       itemArg.formId = itemId;
@@ -1083,7 +1098,7 @@ void ActionListener::OnPutItem(const RawMessageData& rawMsgData,
       static_cast<const Inventory::ExtraData&>(msg);
     entry.SetWorn(Inventory::Worn::None);
     // Thornswood #9080: the stack the client means, by the owner it holds.
-    entry = actor->GetInventory().MatchClientOwner(entry);
+    entry = actor->GetInventory().MatchClientStack(entry);
 
     return ref.PutItem(*actor, entry);
   });
@@ -1118,7 +1133,7 @@ void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
     static_cast<Inventory::ExtraData&>(entry) =
       static_cast<const Inventory::ExtraData&>(msg);
     // Thornswood #9080: the stack the client means, by the owner it holds.
-    entry = ref.GetInventory().MatchClientOwner(entry);
+    entry = ref.GetInventory().MatchClientStack(entry);
 
     return ref.TakeItem(*actor, entry);
   });
@@ -1282,6 +1297,51 @@ void ActionListener::OnBreakLockpick(const RawMessageData& rawMsgData,
                         ac->GetFormId(), msg.refrId);
   }
   target->BreakLockpicks(*ac, msg.count);
+}
+
+void ActionListener::OnPoisonWeapon(const RawMessageData& rawMsgData,
+                                    const PoisonWeaponMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnPoisonWeapon - no actor for user "
+                         "{}",
+                         rawMsgData.userId);
+  }
+  if (!WeaponMagic::PutPoisonOn(*ac, msg.poisonId, msg.weaponId,
+                                msg.isLeft ? 0 : 1)) {
+    spdlog::warn("ActionListener::OnPoisonWeapon {:x} - may not put {:x} on "
+                 "{:x}, so their game gets its pack back",
+                 ac->GetFormId(), msg.poisonId, msg.weaponId);
+    ac->SendInventoryUpdate();
+    return;
+  }
+  WeaponPoisonedEvent(ac->GetFormId(), msg.poisonId, msg.weaponId)
+    .Fire(&partOne.worldState);
+}
+
+void ActionListener::OnRefillWeapon(const RawMessageData& rawMsgData,
+                                    const RefillWeaponMessage& msg)
+{
+  MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!ac) {
+    return spdlog::error("ActionListener::OnRefillWeapon - no actor for user "
+                         "{}",
+                         rawMsgData.userId);
+  }
+  const std::optional<size_t> hand =
+    msg.isWorn ? std::optional<size_t>(msg.isLeft ? 0 : 1) : std::nullopt;
+  if (!WeaponCharge::Refill(*ac, msg.gemId, msg.soul, msg.weaponId,
+                            msg.enchantmentId, hand, msg.chargeBefore)) {
+    spdlog::warn(
+      "ActionListener::OnRefillWeapon {:x} - may not fill {:x} with "
+      "{:x}, so their game gets its pack back",
+      ac->GetFormId(), msg.weaponId, msg.gemId);
+    ac->SendInventoryUpdate();
+  }
+  if (hand) {
+    WeaponCharge::Tell(*ac, *hand);
+  }
 }
 
 void ActionListener::OnTrapHit(const RawMessageData& rawMsgData,
@@ -1746,22 +1806,24 @@ float DualWieldSpeed(const MpActor& actor)
     : 1.f;
 }
 
+// The least time between two blows of one hand with the hit's weapon.
+float SecondsBetweenBlows(const MpActor& actor, const HitData& hitData)
+{
+  const auto weapon =
+    espm::GetData<espm::WEAP>(hitData.source, actor.GetParent()).weapDNAM;
+  if (!weapon) {
+    throw std::runtime_error(fmt::format(
+      "Cannot get weapon speed from source: {0:x}", hitData.source));
+  }
+  const float swing = 1.1f / weapon->speed;
+  return swing * (weapon->speed <= 0.75f ? 0.55f : 0.7f) /
+    DualWieldSpeed(actor);
+}
+
 bool CanHit(const MpActor& actor, const HitData& hitData,
             const std::chrono::duration<float>& timePassed)
 {
-  WorldState* espmProvider = actor.GetParent();
-  auto weapDNAM =
-    espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
-
-  if (weapDNAM) {
-    float speedMult = weapDNAM->speed;
-    return timePassed.count() * DualWieldSpeed(actor) >=
-      (1.1 * (1 / speedMult)) -
-      (1.1 * (1 / speedMult) * (speedMult <= 0.75 ? 0.45 : 0.3));
-  }
-
-  throw std::runtime_error(
-    fmt::format("Cannot get weapon speed from source: {0:x}", hitData.source));
+  return timePassed.count() >= SecondsBetweenBlows(actor, hitData);
 }
 
 // Thornswood #8647. Each hand swings on its own clock, so a dual wielder's
@@ -3936,17 +3998,16 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     }
   } else if (!pacedByServer &&
              !CanHit(*aggressor, hitData, timePassedAnyTarget)) {
-    WorldState* espmProvider = targetActor.GetParent();
-    auto weapDNAM =
-      espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
-    float expectedAttackTime = (1.1 * (1 / weapDNAM->speed)) -
-      (1.1 * (1 / weapDNAM->speed) * (weapDNAM->speed <= 0.75 ? 0.45 : 0.3));
-    spdlog::debug(
-      "OnWeaponHit - Target {0:x} is not available for attack due to fast "
-      "attack speed. Weapon: {1:x}. Elapsed time: {2}. Expected attack time: "
-      "{3}",
-      hitData.target, hitData.source, timePassedAnyTarget.count(),
-      expectedAttackTime);
+    // Thornswood #8650. A line the servers keep: until 28 Dec 2026 this was a
+    // debug line, so nobody could count the swings that came to nothing.
+    spdlog::info("weapon hit refused as too fast: {:x} hit {:x} (base {:x}) "
+                 "with {:x}{}{}, {:.2f} s after the last, needs {:.2f} s",
+                 aggressor->GetFormId(), hitData.target,
+                 targetActor.GetBaseId(), hitData.source,
+                 hitData.isPowerAttack ? ", power" : "",
+                 hitData.isBashAttack ? ", bash" : "",
+                 timePassedAnyTarget.count(),
+                 SecondsBetweenBlows(*aggressor, hitData));
     return;
   }
 
@@ -3959,9 +4020,57 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   kind.blocked = hitData.isHitBlocked;
   kind.perfect = hitData.isPerfectBlock;
   kind.gallop = partOne.mounts.IsGalloping(aggressor->GetFormId());
-  const float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
-                                 hitData.source, blow, kind);
+  float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
+                           hitData.source, blow, kind);
   if (!lease.Current()) return;
+
+  // THORNSWOOD (Thornswood #10528, #10529). What is on the weapon lands with
+  // a blow that hurts: its enchantment and the poison on its blade. A blow
+  // that was stopped whole wipes the poison off all the same, as the game
+  // does; a bash strikes with the grip or the shield, and does neither.
+  const auto weapon =
+    hitData.isBashAttack ? std::nullopt : aggressor->GetEquippedWeapon()[hand];
+  if (weapon && weapon->baseId == hitData.source) {
+    std::vector<WeaponMagic::Landing> enchantment, poison;
+    if (damage > 0.f) {
+      if (aggressor->CanHarm(targetActor) &&
+          WeaponCharge::SpendOnBlow(*aggressor, hand)) {
+        enchantment =
+          WeaponMagic::OfEnchantment(*aggressor, targetActor, *weapon);
+      }
+      poison = WeaponMagic::OfPoison(*aggressor, targetActor, *weapon);
+    }
+    WeaponMagic::SpendPoison(*aggressor, hand);
+    WeaponCharge::Tell(*aggressor, hand);
+
+    BlowEvent::Kind magic;
+    magic.spell = true;
+    for (const float onTop :
+         { WeaponMagic::EnchantmentDamage(*aggressor, targetActor,
+                                          enchantment),
+           WeaponMagic::PoisonDamage(*aggressor, targetActor, poison) }) {
+      damage += AskOnBlow(partOne.worldState, targetActor, *aggressor,
+                          hitData.source, { onTop, 0.f }, magic);
+      if (!lease.Current())
+        return;
+    }
+    // Before the health is taken: a soul trap on the blow that kills has to
+    // be on its target when they die.
+    SpellEffects::Cast how;
+    how.personsGame = SpellValues::PersonsGame::LeavesIt;
+    how.bothStillHere = [&] { return lease.Current(); };
+    for (const auto& effect : enchantment) {
+      how.spellId = effect.sourceId;
+      if (!SpellEffects::Land(*aggressor, targetActor, how, effect.effectId,
+                              effect.item)) {
+        return;
+      }
+      WeaponMagic::TakeSecondValue(*aggressor, targetActor, effect);
+    }
+    WeaponMagic::LandPoison(*aggressor, targetActor, poison);
+    if (!lease.Current())
+      return;
+  }
 
   // Read after the event: its listener may have written the target's values,
   // the stamina a block costs for one.

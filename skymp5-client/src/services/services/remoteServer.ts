@@ -141,7 +141,7 @@ on('update', () => {
 
   // ignoreWorn true, to match the apply below: what is equipped is the
   // equipment sync's business and not this one's.
-  const diff = getDiff(pcInv, getInventory(pl), true).entries;
+  const diff = getDiff(pcInv, getInventory(pl), true, true).entries;
   if (diff.length === 0) {
     pcInvAppliedSig = '';
     pcInvReportedSig = '';
@@ -509,7 +509,7 @@ export class RemoteServer extends ClientListener {
     const pc = Game.getPlayer();
     const inv = getPcInventory();
     if (!pc || !inv) { return; }
-    if (getDiff(inv, getInventory(pc), true).entries.length === 0) {
+    if (getDiff(inv, getInventory(pc), true, true).entries.length === 0) {
       return;
     }
     // The periodic apply waits its five seconds from this one.
@@ -880,7 +880,7 @@ export class RemoteServer extends ClientListener {
         // Restore the original saved snapshot, not that transient model.
         for (const equipped of msg.equipment.inv.entries) {
           if (equipped.count <= 0 || (!equipped.worn && !equipped.wornLeft)) { continue; }
-          const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true));
+          const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true, true));
           if (!owned) { return waitFor('worn-piece-not-in-pack', { entry: outfitEntry(equipped) }); }
           if (owned.count > 1) { inv.entries.push({...owned, count: owned.count - 1}); owned.count = 1; }
           owned.worn = equipped.worn; owned.wornLeft = equipped.wornLeft;
@@ -909,7 +909,7 @@ export class RemoteServer extends ClientListener {
       }
       const actual = getInventory(pc);
       setPcInventory(inv);
-      const packDiff = getDiff(inv, actual, true).entries;
+      const packDiff = getDiff(inv, actual, true, true).entries;
       if (packDiff.length !== 0) {
         // Even a partial apply that throws may have queued earlier entries.
         // Fence those entries before the next diff so they cannot duplicate.
@@ -961,7 +961,7 @@ export class RemoteServer extends ClientListener {
       const worn = (inventory: Inventory): Inventory => ({ entries: inventory.entries.filter(entry =>
         entry.count > 0 && (entry.worn || entry.wornLeft) && !Ammo.from(Game.getFormEx(entry.baseId))) });
       if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
-      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false).entries;
+      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false, true).entries;
       if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
       if (ownerIsCurrent()) { this.ownerOutfitWaiting = undefined; }
       return true;

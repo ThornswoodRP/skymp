@@ -60,17 +60,26 @@ bool Lands(const MpActor& caster, const MpActor& target,
            const espm::LookupResult& spell, const espm::SPEL::Effect& effect,
            const PerkEntryPoints::Landed& landed)
 {
-  auto& world = *caster.GetParent();
   const auto effectId = spell.ToGlobalId(effect.effectFormId);
+  return effect.effectItem && effect.validConditions &&
+    PerkEntryPoints::LandingConditionsHold(caster, target, spell, effectId,
+                                           effect.conditions, landed) &&
+    EffectLands(caster, target, effectId, effect.effectItem->magnitude,
+                landed);
+}
+
+bool EffectLands(const MpActor& caster, const MpActor& target,
+                 uint32_t effectId, float magnitude,
+                 const PerkEntryPoints::Landed& landed)
+{
+  auto& world = *caster.GetParent();
   const auto lookup = world.GetEspm().GetBrowser().LookupById(effectId);
   const auto* magic = espm::Convert<espm::MGEF>(lookup.rec);
-  if (!effect.effectItem || !magic || !effect.validConditions) {
+  if (!magic) {
     return false;
   }
   const auto data = magic->GetData(world.GetEspmCache());
   if (!data.validConditions ||
-      !PerkEntryPoints::LandingConditionsHold(caster, target, spell, effectId,
-                                              effect.conditions, landed) ||
       !PerkEntryPoints::LandingConditionsHold(caster, target, lookup, effectId,
                                               data.conditions, landed)) {
     return false;
@@ -78,14 +87,14 @@ bool Lands(const MpActor& caster, const MpActor& target,
   if (!IsHeldToLevel(data.data.effectType)) {
     return true;
   }
-  const float magnitude = PerkEntryPoints::Apply(
+  const float reach = PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
     { PerkEntryPoints::Subject::Actor(caster),
       PerkEntryPoints::Subject::Effect(effectId),
       PerkEntryPoints::Subject::Actor(target) },
-    effect.effectItem->magnitude);
+    magnitude);
   const auto level = PerkEntryPoints::LevelOf(target);
-  return !target.IsDead() && level && static_cast<float>(*level) <= magnitude;
+  return !target.IsDead() && level && static_cast<float>(*level) <= reach;
 }
 
 std::optional<espm::SPEL::Effect> WithoutFight(

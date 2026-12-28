@@ -92,6 +92,12 @@ public:
     Flags flags;
     ActorValue primaryAV = espm::ActorValue::None;
     EffectType effectType;
+    // THORNSWOOD (Thornswood #10528). What a Dual Value Modifier changes
+    // beside its primary value, and how much of it for each point of that
+    // one: a frost enchantment takes 2 stamina for each health. DATA at 0x58
+    // and 0x3C.
+    ActorValue secondAV = espm::ActorValue::None;
+    float secondAVWeight = 0.f;
     // THORNSWOOD PATCH (Thornswood #8416). The effect's school (Destruction
     // for Fire Damage) and the value that resists it (FireResist), None for
     // none. DATA at 0x0C and 0x10.

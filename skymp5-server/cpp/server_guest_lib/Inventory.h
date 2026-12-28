@@ -185,7 +185,8 @@ public:
         .Serialize("wornLeft", wornLeft)
         .Serialize("made", made)
         .Serialize("madeEnchantment", madeEnchantment)
-        .Serialize("owner", owner);
+        .Serialize("owner", owner)
+        .Serialize("madePoison", madePoison);
       // Provenance stays on the server and in JSON saves. It is not part of
       // the client protocol: ordinary entries keep their existing wire layout.
       if constexpr (!std::is_same_v<Archive, BitStreamInputArchive> &&
@@ -231,10 +232,14 @@ public:
       poison goes, so the client marks exactly these items stolen and keeps
       the mark over a logout. It goes when the owner takes it back. A
       client names an owner only as its game holds it, so what a client
-      sends is matched to the stack it means (MatchClientOwner) and never
+      sends is matched to the stack it means (MatchClientStack) and never
       trusted as the owner.
     */
     std::optional<uint32_t> owner;
+    // THORNSWOOD (Thornswood #10529). What is in the poison on the blade when
+    // somebody brewed it, see Made above. poisonId is then MadeBaseId of it:
+    // the bottle is gone, and no plugin has a record of it.
+    std::optional<Made> madePoison;
   };
 
   class Entry : public ExtraData
@@ -261,6 +266,9 @@ public:
     Worn GetWorn() const;
     void SetWorn(Worn worn);
     bool EqualExceptCount(const Entry& other) const;
+    // THORNSWOOD (Thornswood #10528). How far apart the charge left on the two
+    // is. None is a full weapon, 0 an empty one (WeaponCharge.h).
+    float ChargeApart(const Entry& other) const;
 
     friend bool operator==(const Entry& lhs, const Entry& rhs)
     {
@@ -315,8 +323,13 @@ public:
     marked or not as asked when there is such a stack; else asked as it is,
     which the move that follows then refuses as it refuses any stack this
     does not hold. Changes nothing.
+
+    Thornswood #10528: the charge a weapon has left is the server's word in
+    the same way. The game takes its own cost off at blows the server never
+    counted, so of the stacks that fit, the one with the nearest charge is
+    meant, and asked gets its charge.
   */
-  Entry MatchClientOwner(const Entry& asked) const;
+  Entry MatchClientStack(const Entry& asked) const;
 
   /*
     THORNSWOOD (Thornswood #8404). Items with their own reference.

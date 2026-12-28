@@ -196,6 +196,18 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnBreakLockpick(rawMsgData, *message);
         return;
       }
+      case MsgType::PoisonWeapon: {
+        auto message =
+          reinterpret_cast<PoisonWeaponMessage*>(result->message.get());
+        actionListener.OnPoisonWeapon(rawMsgData, *message);
+        return;
+      }
+      case MsgType::RefillWeapon: {
+        auto message =
+          reinterpret_cast<RefillWeaponMessage*>(result->message.get());
+        actionListener.OnRefillWeapon(rawMsgData, *message);
+        return;
+      }
       case MsgType::TrapHit: {
         auto message =
           reinterpret_cast<TrapHitMessage*>(result->message.get());
