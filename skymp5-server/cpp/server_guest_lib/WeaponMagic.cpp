@@ -247,8 +247,8 @@ void LandPoison(MpActor& striker, MpActor& target,
     if (world.LookupFormById(target.GetFormId()) == targetForm &&
         target.GetRuntimeLifeIdentity() == targetLife &&
         world.LookupFormById(striker.GetFormId()) == strikerForm) {
-      world.GetMagicEffectScripts().OnEffectApplied(
-        target, &striker, landed, false, effect.sourceId);
+      world.GetMagicEffectScripts().OnEffectApplied(target, &striker, landed,
+                                                    false, effect.sourceId);
     }
     if (world.LookupFormById(target.GetFormId()) != targetForm ||
         target.GetRuntimeLifeIdentity() != targetLife ||
