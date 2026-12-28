@@ -23,6 +23,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,12 @@ struct TeleportMessage2
   std::array<float, 3> pos{}, rot{};
   uint32_t worldOrCell = 0;
   std::optional<uint32_t> teleportSeq;
+};
+
+struct UpdatePropertyMessage
+{
+  uint32_t idx = 0, refrId = 0;
+  std::string propName, dataDump;
 };
 
 struct UpdateMovementMessage
@@ -144,6 +151,7 @@ public:
   MpActor& GetActorToSendTo() { return *this; }
   MpActor* AsActor() { return this; }
   uint32_t GetIdx() const { return 2; }
+  uint32_t GetFormId() const { return 0xff000001; }
 
   void SendToUser(const TeleportMessage& msg, bool)
   {
@@ -203,6 +211,11 @@ struct ServerState
 
 struct PartOneSendTargetWrapper
 {
+  void Send(Networking::UserId, const UpdatePropertyMessage&, bool)
+  {
+    // No move here is a recovery from below the world.
+    throw std::logic_error("Unexpected recovery receipt");
+  }
   void Send(Networking::UserId, const TeleportMessage2& msg, bool)
   {
     g_sent.push_back({ true, msg.teleportSeq, msg.worldOrCell, msg.pos });

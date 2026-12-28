@@ -76,6 +76,7 @@ enum class MsgType : uint8_t
   // Thornswood #8899
   FallLanding = 45,
   FallHealth = 46,
+  AfterFallValues = 47,
 
   Max
 };

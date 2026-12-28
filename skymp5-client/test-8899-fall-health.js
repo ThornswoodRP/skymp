@@ -31,8 +31,9 @@ class MagicSyncService {}
 const remoteText = fs.readFileSync(path.join(__dirname, 'src/services/services/remoteServer.ts'), 'utf8');
 const remoteSource = ts.createSourceFile('remoteServer.ts', remoteText, ts.ScriptTarget.Latest, true);
 const remoteClass = remoteSource.statements.find(s => ts.isClassDeclaration(s) && s.name.text === 'RemoteServer');
-const guard = remoteClass.members.find(m => m.name?.text === 'getCarriedOutTeleportSeq' && m.body);
-const guardJs = ts.transpileModule('class Arrival { ' + guard.getText(remoteSource) + ' }', {
+const guards = remoteClass.members.filter(m => m.body &&
+  ['getCarriedOutTeleportSeq', 'extractUpdatePropertyMessageData', 'onUpdatePropertyMessage'].includes(m.name?.text));
+const guardJs = ts.transpileModule('class Arrival { ' + guards.map(m => m.getText(remoteSource)).join('\n') + ' }', {
   compilerOptions: { target: ts.ScriptTarget.ES2019 },
 }).outputText;
 const makeGuard = new Function('storage', 'Game', 'Ui', 'carriedOutTeleportSeqKey',
@@ -98,6 +99,10 @@ function rig(storage = {}) {
     },
   };
   const arrival = makeGuard(storage, sp.Game, sp.Ui, 'thornswoodCarriedOutTeleportSeq');
+  arrival.getMyRemoteRefrId = () => world.playerCharacterRefrId;
+  r.recovered = (seq, refrId = form.refrId) => arrival.onUpdatePropertyMessage({
+    message: { propName: 'recoveredTeleport', refrId, dataDump: JSON.stringify(seq) },
+  });
   const listeners = new Map([
     [RemoteServer, { getWorldModel: () => world, getCarriedOutTeleportSeq: (...args) => {
       storage.thornswoodCarriedOutTeleportSeq = r.teleport;
@@ -119,7 +124,7 @@ function rig(storage = {}) {
   r.inputs = new SendInputsService(sp, controller);
   new NetworkingService(sp, controller);
   r.reports = () => r.sent.filter(m => m.t === 45 || m.t === 46);
-  r.vitals = () => r.sent.filter(m => m.t === 16);
+  r.vitals = () => r.sent.filter(m => m.t === 16 || m.t === 47);
   return r;
 }
 
@@ -280,6 +285,28 @@ test('a correction request before the old landing does not admit that landing', 
   }
 });
 
+test('a server-confirmed return from below Jorrvaskr admits later landings, not old receipts', () => {
+  const r = rig();
+  r.actor.worldOrCell = 0x165b5;
+  r.actor.pos = [-256, -776, 64];
+  const target = r.storage.thornswoodTeleportArrival = {
+    worldOrCell: r.actor.worldOrCell, pos: [545.49, -48.19, -5000], since: Date.now() - 5000, changing: false,
+  };
+  r.frame();
+  r.fall(100, 75);
+  r.values.health = 0.75;
+  r.frame();
+  assert.equal(r.reports().length, 0);
+  r.recovered(18);
+  r.recovered(19, r.form.refrId + 1);
+  r.recovered('19');
+  assert.equal(r.storage.thornswoodTeleportArrival, target);
+  r.recovered(19);
+  assert.equal(r.storage.thornswoodTeleportArrival, undefined);
+  r.fall(75, 25);
+  assert.deepEqual(r.reports().map(m => [m.t, m.teleportSeq]), [[45, 19], [46, 19]]);
+});
+
 test('an accepted same-cell move after the timeout leaves later landings usable', () => {
   const r = rig();
   r.storage.thornswoodTeleportArrival = {
@@ -301,6 +328,20 @@ test('a different injury can kill the actor between the native sample and its de
   r.actor.animation = { animEventName: 'DeathAnim', numChanges: 1 };
   r.frame();
   assert.equal(r.vitals().filter(m => m.data.health === 0).length, 1);
+});
+
+test('a loss after a teleport is independent of the last fall before the move', () => {
+  const r = rig();
+  r.fall(100, 60);
+  r.values.health = 0.6;
+  r.frame();
+  r.teleport++;
+  r.values.health = 0;
+  r.frame();
+  const last = r.vitals().at(-1);
+  assert.equal(last.t, 16);
+  assert.equal(last.data.health, 0);
+  assert.equal(last.reliable, true);
 });
 
 test('a different owner using the same server index is independent of the old landing', () => {
@@ -345,7 +386,8 @@ test('an unrelated loss or heal in the same frame follows the fall reliably, eve
     r.values = { health, stamina: 0.4, magicka: 0.5 };
     r.fall();
     r.frame();
-    assert.deepEqual(r.sent.map(m => m.t), [45, 46, 16]);
+    assert.deepEqual(r.sent.map(m => m.t), [45, 46, health < 0.6 ? 47 : 16]);
+    assert.equal(r.vitals()[0].seq, health < 0.6 ? r.reports()[0].seq : undefined);
     const follow = r.vitals()[0];
     assert.equal(follow.reliable, true);
     assert.equal(follow.data.health, health);
@@ -403,7 +445,7 @@ test('the first independent health loss is immediate without bringing a regular 
   r.fall();
   r.values = { health: 0.5, stamina: 0.3, magicka: 0.4 };
   r.frame();
-  assert.deepEqual(r.vitals(), [{ t: 16, data: { health: 0.5 }, idx: 37, reliable: true }]);
+  assert.deepEqual(r.vitals(), [{ t: 47, seq: 1, data: { health: 0.5 }, idx: 37, reliable: true }]);
   r.inputs.prevActorValuesUpdateTime -= 2001;
   r.frame();
   assert.deepEqual(r.vitals()[1].data, { stamina: 0.3, magicka: 0.4 });

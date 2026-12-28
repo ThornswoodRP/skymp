@@ -1,4 +1,5 @@
 import { MsgType } from "../../messages";
+import { ChangeValuesMessage } from "./changeValuesMessage";
 
 interface FallSample {
     idx: number;
@@ -15,4 +16,11 @@ export interface FallLandingMessage extends FallSample {
 export interface FallHealthMessage extends FallSample {
     t: MsgType.FallHealth;
     after: number;
+}
+
+export interface AfterFallValuesMessage {
+    t: MsgType.AfterFallValues;
+    idx: number;
+    seq: number;
+    data: ChangeValuesMessage["data"];
 }

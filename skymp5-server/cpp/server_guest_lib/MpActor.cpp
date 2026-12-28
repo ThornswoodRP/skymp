@@ -299,6 +299,7 @@ void RestoreActorValuePatched(MpActor* actor, espm::ActorValue actorValue,
 void MpActor::UpdateNextRestorationTime(espm::ActorValue av,
                                         std::chrono::seconds duration) noexcept
 {
+  if (av == espm::ActorValue::Health) pImpl->falls.Restored();
   auto it = pImpl->restorationTimePoints.find(av);
   if (it != pImpl->restorationTimePoints.end()) {
     it->second = std::chrono::steady_clock::now() + duration;
@@ -2742,11 +2743,22 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
     return;
   }
   SetPercentage(espm::ActorValue::Health, healthAfter);
+  if (healthAfter == fall->health && healthAfter > 0 && HasRuntimeIdentity(runtime) &&
+      !IsDead() && !IsRespawning() && !IsGhost() && !IsGodMode() &&
+      teleportSeq == pImpl->newestTeleportSeq &&
+      GetActorValues().healthPercentage == healthAfter) {
+    pImpl->falls.AllowFollowUp(seq, !fall->staleStart);
+  }
   if (healthAfter > fall->health && HasRuntimeIdentity(runtime) &&
       !IsDead() && !IsRespawning()) {
     NetSendChangeValues(GetActorValues(),
                         std::vector<espm::ActorValue>{ espm::ActorValue::Health });
   }
+}
+
+FallReports::FollowUp MpActor::TakeFallFollowUp(uint32_t seq) noexcept
+{
+  return pImpl->falls.TakeFollowUp(seq, ShouldSkipRestoration());
 }
 
 void MpActor::SetPercentage(espm::ActorValue av, float percentage)

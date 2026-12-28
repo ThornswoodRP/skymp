@@ -427,21 +427,34 @@ TEST_CASE("The game's set-down of a character that fell out of Jorrvaskr",
   partOne.SetUserActor(0, 0xff000000);
   auto& actor = partOne.worldState.GetFormAt<MpActor>(0xff000000);
 
+  const auto sequence = actor.NumberTeleportForOwnClient();
+  REQUIRE(sequence);
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, 64.f }, 0);
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, 64.f }, *sequence);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 0);
+  const auto receipt = std::find_if(partOne.Messages().begin(), partOne.Messages().end(),
+    [](const PartOne::Message& m) {
+      return m.userId == 0 && m.j.value("propName", std::string{}) == "recoveredTeleport";
+    });
+  REQUIRE(receipt != partOne.Messages().end());
+  REQUIRE(receipt->reliable);
+  REQUIRE(receipt->j.at("refrId") == actor.GetFormId());
+  REQUIRE(receipt->j.at("dataDump") == std::to_string(*sequence));
   REQUIRE(actor.GetPos() == NiPoint3{ -256.f, -776.f, 64.f });
 
   // From the hall's floor a move that long is still refused.
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { 4800.f, -776.f, 64.f }, 0);
+  SendMovement(partOne, actor, 0x165b5, { 4800.f, -776.f, 64.f }, *sequence);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
   REQUIRE(actor.GetPos() == NiPoint3{ -256.f, -776.f, 64.f });
 
   // And so is one from under the world to another place under it.
+  const auto correction = FindSent(partOne, MsgType::Teleport2);
+  REQUIRE(correction);
+  const auto next = correction->at("teleportSeq").get<uint32_t>();
   actor.SetPos({ 545.49f, -48.19f, -5000.f });
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, -9500.f }, 1);
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, -9500.f }, next);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
   REQUIRE(actor.GetPos() == NiPoint3{ 545.49f, -48.19f, -5000.f });
 

@@ -18,7 +18,7 @@ import { SkympClient } from "./skympClient";
 import { MessageWithRefrId } from "../events/sendMessageWithRefrIdEvent";
 import { UpdateMovementMessage } from "../messages/updateMovementMessage";
 import { ChangeValuesMessage } from "../messages/changeValuesMessage";
-import { FallLandingMessage, FallHealthMessage } from "../messages/fallDamageMessage";
+import { FallLandingMessage, FallHealthMessage, AfterFallValuesMessage } from "../messages/fallDamageMessage";
 import { UpdateAnimationMessage } from "../messages/updateAnimationMessage";
 import { UpdateEquipmentMessage } from "../messages/updateEquipmentMessage";
 import { UpdateAppearanceMessage } from "../messages/updateAppearanceMessage";
@@ -293,6 +293,8 @@ export class SendInputsService extends ClientListener {
         const last = this.sp.storage['thornswoodFallSeq'];
         const seq = isUint32(last) && last < 0xffffffff ? last + 1 : 1;
         this.sp.storage['thornswoodFallSeq'] = seq;
+        this.fallHealth.seq = seq;
+        this.fallHealth.teleportSeq = teleportSeq;
         const common = { _refrId: undefined, seq, teleportSeq };
         const landing: MessageWithRefrId<FallLandingMessage> = {
             ...common, t: MsgType.FallLanding, before, maximum
@@ -383,11 +385,13 @@ export class SendInputsService extends ClientListener {
             data.stamina = av.stamina;
             data.magicka = av.magicka;
         }
-        const message: MessageWithRefrId<ChangeValuesMessage> = {
-            t: MsgType.ChangeValues,
-            data,
-            _refrId
-        };
+        // A separate loss after an accepted landing is newer than the
+        // health it started from. Keep it out of the measured fall.
+        const message: MessageWithRefrId<ChangeValuesMessage> | MessageWithRefrId<AfterFallValuesMessage> =
+            followFall && fall.seq && fall.correction === undefined && health < fall.percentage &&
+                fall.teleportSeq === this.controller.lookupListener(RemoteServer).getCarriedOutTeleportSeq()
+                ? { t: MsgType.AfterFallValues, seq: fall.seq, data: { ...data, health: Math.max(0, av.health) }, _refrId }
+                : { t: MsgType.ChangeValues, data, _refrId };
         if (Object.keys(data).length) {
             this.controller.emitter.emit("sendMessageWithRefrId", {
                 message,
@@ -559,7 +563,7 @@ export class SendInputsService extends ClientListener {
     private tomeReadsAsked = false;
     private numEquipmentChanges = 0;
     private prevValues: ActorValues = { health: 0, stamina: 0, magicka: 0 };
-    private fallHealth?: { form: FormModel, percentage: number, first: boolean, correction?: number };
+    private fallHealth?: { form: FormModel, percentage: number, first: boolean, correction?: number, seq?: number, teleportSeq?: number };
     private prevActorValuesUpdateTime = 0;
     private prevCastingDetectedTime = 0;
     private reportingHealing = false;

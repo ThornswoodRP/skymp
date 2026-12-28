@@ -291,7 +291,7 @@ void ActionListener::OnUpdateMovement(const RawMessageData& rawMsgData,
           partOne, currentPos, currentRot, currentCellOrWorld,
           teleportFlag || !validNumbers ? kInfinityPos : nextPos,
           FormDesc::FromFormId(msg.data.worldOrCell, espmFiles),
-          rawMsgData.userId, actor, espmFiles)) {
+          rawMsgData.userId, actor, espmFiles, msg.data.teleportSeq)) {
       return;
     }
 
@@ -1631,6 +1631,21 @@ void ActionListener::OnFallHealth(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::OnAfterFallValues(const RawMessageData& rawMsgData,
+                                       const AfterFallValuesMessage& msg)
+{
+  auto* actor = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (!actor || actor->GetIdx() != msg.idx) return;
+  const auto follow = actor->TakeFallFollowUp(msg.seq);
+  if (follow == FallReports::FollowUp::Stale) return;
+  auto data = msg.data;
+  if (follow == FallReports::FollowUp::ResourcesOnly || !data.health ||
+      !(*data.health >= 0.f && *data.health < actor->GetActorValues().healthPercentage)) {
+    data.health.reset();
+  }
+  ApplyValues(actor, data, data.health.has_value());
+}
+
 void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
                                     const ChangeValuesMessage& msg)
 {
@@ -1645,6 +1660,13 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
     return;
   }
 
+  ApplyValues(actor, msg.data, false);
+}
+
+void ActionListener::ApplyValues(MpActor* actor,
+                                 const ChangeValuesMessage::Data& data,
+                                 bool freshLoss)
+{
   const auto now = std::chrono::steady_clock::now();
   const float timeAfterRegeneration = CropPeriodAfterLastRegen(
     actor->GetDurationOfAttributesPercentagesUpdate(now).count());
@@ -1663,7 +1685,7 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
     }
     return sample;
   };
-  const auto magicka = fresh(espm::ActorValue::Magicka, msg.data.magicka);
+  const auto magicka = fresh(espm::ActorValue::Magicka, data.magicka);
   auto process = [&](espm::ActorValue av, std::optional<float> inputVal,
                      float currentVal, std::optional<float>& outVal) {
     if (!inputVal || !std::isfinite(*inputVal)) {
@@ -1708,12 +1730,12 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
   };
 
   process(espm::ActorValue::Health,
-          fresh(espm::ActorValue::Health, msg.data.health),
+          freshLoss ? data.health : fresh(espm::ActorValue::Health, data.health),
           currentValues.healthPercentage, outMsg.data.health);
   process(espm::ActorValue::Magicka, magicka,
           currentValues.magickaPercentage, outMsg.data.magicka);
   process(espm::ActorValue::Stamina,
-          fresh(espm::ActorValue::Stamina, msg.data.stamina),
+          fresh(espm::ActorValue::Stamina, data.stamina),
           currentValues.staminaPercentage, outMsg.data.stamina);
 
   if (sendOutMsg) {

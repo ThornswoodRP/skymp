@@ -1,7 +1,7 @@
 
 import { ActivateMessage } from "./activateMessage";
 import { ChangeValuesMessage } from "./changeValuesMessage";
-import { FallLandingMessage, FallHealthMessage } from "./fallDamageMessage";
+import { FallLandingMessage, FallHealthMessage, AfterFallValuesMessage } from "./fallDamageMessage";
 import { ConsoleCommandMessage } from "./consoleCommandMessage";
 import { CraftItemMessage } from "./craftItemMessage";
 import { CreateActorMessage } from "./createActorMessage";
@@ -60,6 +60,7 @@ export type AnyMessage = ActivateMessage
     | ChangeValuesMessage
     | FallLandingMessage
     | FallHealthMessage
+    | AfterFallValuesMessage
     | UpdateAppearanceMessage
     | HostMessage
     | CustomEventMessage

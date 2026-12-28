@@ -3,6 +3,7 @@
 #include "NiPoint3.h"
 #include "PartOne.h"
 #include "TeleportMessage2.h"
+#include "UpdatePropertyMessage.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <string>
@@ -42,7 +43,8 @@ bool Validate(PartOne& partOne, const NiPoint3& currentPos,
               const NiPoint3& currentRot, const FormDesc& currentCellOrWorld,
               const NiPoint3& newPos, const FormDesc& newCellOrWorld,
               Networking::UserId userId, MpActor* actor,
-              const espm::LoadOrder& espmFiles)
+              const espm::LoadOrder& espmFiles,
+              std::optional<uint32_t> teleportSeq)
 {
   constexpr float kSqrMaxDistance = 4096.f * 4096.f;
 
@@ -59,6 +61,16 @@ bool Validate(PartOne& partOne, const NiPoint3& currentPos,
     if (isMe &&
         IsReturnFromUnderTheWorld(partOne, currentPos, currentCellOrWorld,
                                   newPos, newCellOrWorld, espmFiles)) {
+      // #8899. Only the server knows this long move was accepted. Release
+      // the matching arrival check without moving the character a second time.
+      if (teleportSeq && *teleportSeq) {
+        UpdatePropertyMessage receipt;
+        receipt.idx = actor->GetIdx();
+        receipt.refrId = actor->GetFormId();
+        receipt.propName = "recoveredTeleport";
+        receipt.dataDump = std::to_string(*teleportSeq);
+        sendTarget.Send(userId, receipt, true);
+      }
       return true;
     }
     if (isMe) {

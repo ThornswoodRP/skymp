@@ -70,5 +70,6 @@ export enum MsgType {
 
   // Thornswood #8899. The two measurements of one native fall.
   FallLanding = 45,
-  FallHealth = 46
+  FallHealth = 46,
+  AfterFallValues = 47
 }
