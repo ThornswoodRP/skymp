@@ -202,6 +202,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
+      InstanceMethod("damageActor", &ScampServer::DamageActor),
+      InstanceMethod("standStill", &ScampServer::StandStill),
       InstanceMethod("setAttackTimings", &ScampServer::SetAttackTimings),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
@@ -2964,6 +2966,43 @@ Napi::Value ScampServer::ServerNpcShoot(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Number::New(info.Env(),
       partOne->GetActionListener().ServerNpcShoot(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::DamageActor(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto points = NapiHelper::ExtractFloat(info[1], "points");
+    const auto aggressorId = NapiHelper::ExtractUInt32(info[2], "aggressorId");
+    if (!std::isfinite(points) || points <= 0.f) {
+      throw std::runtime_error("points must be a number above 0");
+    }
+    const auto find = [&](uint32_t formId) {
+      auto form = partOne->worldState.LookupFormByIdNoLoad(formId);
+      return form ? form->AsActor() : nullptr;
+    };
+    const auto actor = find(id);
+    if (!actor || actor->IsDead() || actor->IsDisabled()) {
+      return Napi::Boolean::New(info.Env(), false);
+    }
+    // Somebody who has left since gets no credit, and the wound goes on.
+    actor->DamageActorValue(espm::ActorValue::Health, points,
+                            find(aggressorId));
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::StandStill(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    partOne->worldState.GetFormAt<MpActor>(id).StandStill();
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

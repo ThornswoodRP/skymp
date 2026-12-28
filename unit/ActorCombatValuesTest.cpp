@@ -48,10 +48,12 @@ constexpr uint32_t kEncDragon01Fire = 0x1ca03;
 constexpr float kNordOneHandedMult = 1.1f;
 
 // Thornswood #9063: what lands on a person is multiplied by the difficulty,
-// Expert's fDiffMultHPToPCH 1.5, a blow and a spell alike. The Pair's target
+// Expert's fDiffMultHPToPCH 1.5 from an NPC and fDiffMultHPByPCH 0.75 from
+// another person, a blow and a spell alike. The Pair's target
 // is a person; Blow and Flames give what lands without it, so the checks
 // read the parts they are about.
 constexpr float kLandsOnPersonAtExpert = 1.5f;
+constexpr float kBetweenPeopleAtExpert = 0.75f;
 
 struct Pair
 {
@@ -86,7 +88,7 @@ struct Pair
     hitData.source = weapon;
     return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
                                                            hitData) /
-      kLandsOnPersonAtExpert;
+      kBetweenPeopleAtExpert;
   }
 
   // An NPC of the base record given, at formId; the Pair takes it away.
@@ -111,7 +113,7 @@ struct Pair
     cast.spell = kFlames;
     return DamageFormulaWithoutCriticals().CalculateDamage(*attacker, *target,
                                                            cast) /
-      kLandsOnPersonAtExpert;
+      kBetweenPeopleAtExpert;
   }
 
   void Race(MpActor& actor, uint32_t raceId)

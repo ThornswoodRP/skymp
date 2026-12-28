@@ -1,5 +1,6 @@
 #include "SpellWards.h"
 #include "ActionListener.h"
+#include "AttackTimingsForTests.h"
 #include "HitMessage.h"
 #include "SpellCastMessage.h"
 #include "TestUtils.hpp"

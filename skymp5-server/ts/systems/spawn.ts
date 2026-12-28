@@ -90,6 +90,16 @@ export class Spawn implements System {
   disconnect(userId: number, ctx: SystemContext): void {
     const actorId = ctx.svr.getUserActor(userId);
     if (actorId !== 0) {
+      // Thornswood #9823. Somebody who leaves in the middle of a fight with a
+      // person stays in the world for a while. The gamemode knows who is in
+      // one, and takes the character out itself when that time is up.
+      const spawn = (globalThis as typeof globalThis & {
+        __thornswoodSpawn?: { leaving?: (id: number) => boolean };
+      }).__thornswoodSpawn;
+      if (typeof spawn?.leaving === "function" && spawn.leaving(actorId) === true) {
+        this.log("Character", actorId.toString(16), "stays, their owner left in a fight");
+        return;
+      }
       ctx.svr.setEnabled(actorId, false);
     }
   }

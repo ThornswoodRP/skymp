@@ -56,9 +56,10 @@ constexpr float kNordOneHandedMult = 1.1f;
 // difficulty Thornswood's game is pinned to: fDiffMultHPToPCH, which no
 // master sets, so the game's own 1.5. These actors hit themselves, so every
 // blow here lands on a person.
-constexpr float kExpertOnPersonMult = 1.5f;
+// Between two people it is fDiffMultHPByPCH, as on an enemy.
+constexpr float kPersonOnPersonMult = 0.75f;
 // A Nord person's one-handed blow on a person, with no armour.
-constexpr float kNordBlowOnPerson = kNordOneHandedMult * kExpertOnPersonMult;
+constexpr float kNordBlowOnPerson = kNordOneHandedMult * kPersonOnPersonMult;
 
 PartOne& GetPartOne();
 espm::Loader& GetEspmLoader();
@@ -318,7 +319,7 @@ TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")
   const auto formula = DamageFormulaWithoutCriticals();
   // 4, times the Nord person's One-Handed 20, landing on a person.
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-          Catch::Approx(4.4f * kExpertOnPersonMult));
+          Catch::Approx(4.4f * kPersonOnPersonMult));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -354,11 +355,11 @@ TEST_CASE("Damage is reduced based on target's armor", "[TES5DamageFormula]")
   ac.SetEquipment(eq);
 
   const auto formula = DamageFormulaWithoutCriticals();
-  // 22 * 0.12% and fArmorBaseFactor's 3% a piece: 8.64% off.
-  // 4 * 1.1 (the skill) * (1 - 0.0864) = 4.01984
+  // 22 * 0.12% * 3.6 (kPersonArmourWorth) and fArmorBaseFactor's 3% a
+  // piece: 15.504% off. 4 * 1.1 (the skill) * (1 - 0.15504) = 3.717824
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-          Catch::Approx(4.f * 0.9136f * kNordOneHandedMult *
-                        kExpertOnPersonMult));
+          Catch::Approx(4.f * 0.84496f * kNordOneHandedMult *
+                        kPersonOnPersonMult));
 
   auto repeatativeEntry = Inventory::Entry(77382, 1, kExtraWornTrue);
   Equipment eq2;
@@ -370,11 +371,11 @@ TEST_CASE("Damage is reduced based on target's armor", "[TES5DamageFormula]")
   // Total rating for worn armor: 11 * 70 = 770
   ac.SetEquipment(eq2);
 
-  // 770 * 0.12% + 70 * 3% = 302.4%
+  // 770 * 0.12% * 3.6 + 70 * 3% = 542.64%
   // But fMaxArmorRating = 80%
   // 4 * 1.1 * 0.01 * (100 - 80) = 4.4 * 0.2 = 0.88
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-          Catch::Approx(0.8f * kNordOneHandedMult * kExpertOnPersonMult));
+          Catch::Approx(0.8f * kNordOneHandedMult * kPersonOnPersonMult));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -401,7 +402,7 @@ TEST_CASE("Formula is race-dependent for unarmed attack",
   {
     const auto formula = DamageFormulaWithoutCriticals();
     REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-            Catch::Approx(4.0f * kExpertOnPersonMult));
+            Catch::Approx(4.0f * kPersonOnPersonMult));
   }
 
   Appearance appearance;
@@ -414,7 +415,7 @@ TEST_CASE("Formula is race-dependent for unarmed attack",
     // +12 UnarmedDamage, which the game adds and the server left out.
     const auto formula = DamageFormulaWithoutCriticals();
     REQUIRE(formula.CalculateDamage(ac, ac, hitData) ==
-            Catch::Approx(22.0f * kExpertOnPersonMult));
+            Catch::Approx(22.0f * kPersonOnPersonMult));
   }
 
   p.DestroyActor(0xff000000);
@@ -512,21 +513,21 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   ac.SetEquipment(plain);
   // Thornswood #9063: each piece times the Nord person's Heavy Armor 1.06,
   // rounded up: 11 + 11 = 22, and 3% for each of the 2 pieces.
-  // 4 * (1 - 22 * 0.0012 - 0.06) = 3.6544
+  // 4 * (1 - 22 * 0.00432 - 0.06) = 3.37984
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordBlowOnPerson ==
-          Catch::Approx(3.6544f));
+          Catch::Approx(3.37984f));
 
   // The gauntlets at 120%: 10 * 1.05 * 1.06 = 11.13, rounded up 12; 23
-  // 4 * (1 - 23 * 0.0012 - 0.06) = 3.6496
+  // 4 * (1 - 23 * 0.00432 - 0.06) = 3.36256
   Equipment one;
   one.inv.entries.push_back(
     Inventory::Entry(77382, 1, WornNamed("Iron Gauntlets (120%)")));
   one.inv.entries.push_back(Inventory::Entry(77387, 1, kExtraWornTrue));
   ac.SetEquipment(one);
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordBlowOnPerson ==
-          Catch::Approx(3.6496f));
+          Catch::Approx(3.36256f));
 
-  // Both at 120%: 24 -> 4 * (1 - 24 * 0.0012 - 0.06) = 3.6448
+  // Both at 120%: 24 -> 4 * (1 - 24 * 0.00432 - 0.06) = 3.34528
   Equipment both;
   both.inv.entries.push_back(
     Inventory::Entry(77382, 1, WornNamed("Iron Gauntlets (120%)")));
@@ -534,7 +535,7 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
     Inventory::Entry(77387, 1, WornNamed("Iron Boots (120%)")));
   ac.SetEquipment(both);
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordBlowOnPerson ==
-          Catch::Approx(3.6448f));
+          Catch::Approx(3.34528f));
 
   // From 100% to 119% is a plain piece, and a piece carried at 120% gives
   // nothing.
@@ -549,7 +550,7 @@ TEST_CASE("THORNSWOOD: an armour piece at 120% condition gives 5% more of its "
   }
   ac.SetEquipment(worse);
   REQUIRE(formula.CalculateDamage(ac, ac, hitData) / kNordBlowOnPerson ==
-          Catch::Approx(3.6544f));
+          Catch::Approx(3.37984f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -608,10 +609,10 @@ TEST_CASE("THORNSWOOD: a worn piece loses up to 15% as it wears below "
   };
   // Each piece times the Nord person's Heavy Armor 1.06, rounded up
   // (Thornswood #9063), and 3% for each of the 2 pieces.
-  // 10 * 0.925 * 1.06 = 9.805 -> 10, and 11 -> 4 * (1 - 21 * 0.0012 - 0.06)
-  REQUIRE(gauntlets("Iron Gauntlets (50%)") == Catch::Approx(3.6592f));
-  // 10 * 0.85 * 1.06 = 9.01 -> 10, and 11 -> 4 * (1 - 21 * 0.0012 - 0.06)
-  REQUIRE(gauntlets("Iron Gauntlets (0%)") == Catch::Approx(3.6592f));
+  // 10 * 0.925 * 1.06 = 9.805 -> 10, and 11 -> 4 * (1 - 21 * 0.00432 - 0.06)
+  REQUIRE(gauntlets("Iron Gauntlets (50%)") == Catch::Approx(3.39712f));
+  // 10 * 0.85 * 1.06 = 9.01 -> 10, and 11 -> 4 * (1 - 21 * 0.00432 - 0.06)
+  REQUIRE(gauntlets("Iron Gauntlets (0%)") == Catch::Approx(3.39712f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -723,15 +724,15 @@ TEST_CASE("THORNSWOOD: a crude or masterwork armour piece gives a tenth less "
 
   // Each piece times the Nord person's Heavy Armor 1.06, rounded up
   // (Thornswood #9063), the boots 11, and 3% for each of the 2 pieces.
-  // 11 * 1.06 = 11.66 -> 12; 23 -> 4 * (1 - 23 * 0.0012 - 0.06) = 3.6496
-  REQUIRE(with("Iron Gauntlets (Masterwork)") == Catch::Approx(3.6496f));
-  // 9 * 1.06 = 9.54 -> 10; 21 -> 4 * (1 - 21 * 0.0012 - 0.06) = 3.6592
-  REQUIRE(with("Iron Gauntlets (Crude)") == Catch::Approx(3.6592f));
-  // 10 * 1.05 * 1.1 * 1.06 = 12.24 -> 13; 24 -> 3.6448
+  // 11 * 1.06 = 11.66 -> 12; 23 -> 4 * (1 - 23 * 0.00432 - 0.06) = 3.36256
+  REQUIRE(with("Iron Gauntlets (Masterwork)") == Catch::Approx(3.36256f));
+  // 9 * 1.06 = 9.54 -> 10; 21 -> 4 * (1 - 21 * 0.00432 - 0.06) = 3.39712
+  REQUIRE(with("Iron Gauntlets (Crude)") == Catch::Approx(3.39712f));
+  // 10 * 1.05 * 1.1 * 1.06 = 12.24 -> 13; 24 -> 3.34528
   REQUIRE(with("Iron Gauntlets (Masterwork) (120%)") ==
-          Catch::Approx(3.6448f));
+          Catch::Approx(3.34528f));
   // A plain name is the piece as its record has it: 10.6 -> 11; 22.
-  REQUIRE(with("Iron Gauntlets") == Catch::Approx(3.6544f));
+  REQUIRE(with("Iron Gauntlets") == Catch::Approx(3.37984f));
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);
@@ -829,7 +830,8 @@ struct DamageDuel
   // roll does not make it one.
   float CriticalAdds(const HitData& hit, uint32_t roll) const
   {
-    return (Blow(hit, roll) - Blow(hit, kNoCritical)) / kExpertOnPersonMult;
+    return (Blow(hit, roll) - Blow(hit, kNoCritical)) /
+      (attacker->IsCreatedAsPlayer() ? kPersonOnPersonMult : 1.5f);
   }
 
   static constexpr uint32_t kNoCritical = kNoCriticalRoll;
@@ -889,12 +891,12 @@ TEST_CASE("THORNSWOOD: a bash deals the bash's damage, not a punch's",
   DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
   auto bash = DuelHit(kDuelIronDagger, "bashStart");
   bash.isBashAttack = true;
-  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * 0.5f * 1.5f));
+  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * 0.5f * kPersonOnPersonMult));
   bash.attackEvent = std::nullopt;
-  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * 1.5f));
+  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * kPersonOnPersonMult));
   bash.attackEvent = "bashPowerStart";
   bash.isPowerAttack = true;
-  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * 1.5f * 1.5f));
+  REQUIRE(t.Blow(bash) == Catch::Approx(4.f * 0.18f * 1.5f * kPersonOnPersonMult));
 
   // A person's shield bash goes from 0.1 to 0.25 of the shield's rating:
   // Block 20 is 0.13.
@@ -902,12 +904,12 @@ TEST_CASE("THORNSWOOD: a bash deals the bash's damage, not a punch's",
                                   DuelWorn(kDuelIronShield, true) });
   bash.attackEvent = "bashStart";
   bash.isPowerAttack = false;
-  REQUIRE(t.Blow(bash) == Catch::Approx(20.f * 0.13f * 0.5f * 1.5f));
+  REQUIRE(t.Blow(bash) == Catch::Approx(20.f * 0.13f * 0.5f * kPersonOnPersonMult));
 
   // With nothing in the hands the bash is of 1.
   DamageDuel::Wear(*t.attacker, {});
   bash.source = kDuelUnarmed;
-  REQUIRE(t.Blow(bash) == Catch::Approx(0.18f * 0.5f * 1.5f));
+  REQUIRE(t.Blow(bash) == Catch::Approx(0.18f * 0.5f * kPersonOnPersonMult));
 }
 
 TEST_CASE("THORNSWOOD: a block takes its part of the blow by the blocker's "
@@ -921,27 +923,27 @@ TEST_CASE("THORNSWOOD: a block takes its part of the blow by the blocker's "
 
   // Block 20: k = 1 + 1.5 * 0.2 = 1.3. With a weapon:
   // 1.3 * 4 (the attacker's weapon) * 0.2% + 0.3 = 0.3104 blocked.
-  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.6896f * 1.5f));
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.6896f * kPersonOnPersonMult));
 
   // With the iron shield: 1.3 * 20 * 0.2% + 0.45 = 0.502 blocked. The
   // shield is armour too: 20 * 1.06 = 21.2, rounded up 22, and 3%:
-  // 1 - 0.0264 - 0.03 = 0.9436.
+  // 1 - 0.0264 - 0.03 = 0.87496.
   DamageDuel::Wear(*t.target, { DuelWorn(kDuelIronShield, true) });
-  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.9436f * 0.498f * 1.5f));
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.87496f * 0.498f * kPersonOnPersonMult));
 
   // A power attack is blocked 0.66 as well.
   hit.isPowerAttack = true;
   hit.attackEvent = "attackPowerStartForward";
   REQUIRE(t.Blow(hit) ==
-          Catch::Approx(4.4f * 2.f * 0.9436f * (1.f - 0.502f * 0.66f) *
-                        1.5f));
+          Catch::Approx(4.4f * 2.f * 0.87496f * (1.f - 0.502f * 0.66f) *
+                        kPersonOnPersonMult));
 
   // No block takes more than fPlayerMaxResistance, 85%.
   hit.isPowerAttack = false;
   hit.attackEvent = std::nullopt;
   t.target->SetGamemodeValueAdds(
     ActorCombatValues::AddsFromNames({ { "ShieldPerks", 100 } }));
-  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.9436f * 0.15f * 1.5f));
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * 0.87496f * 0.15f * kPersonOnPersonMult));
   t.target->SetGamemodeValueAdds({});
 
   // An arrow is blocked only by a shield. Bow 7 and arrow 8, Marksman 15.
@@ -950,7 +952,7 @@ TEST_CASE("THORNSWOOD: a block takes its part of the blow by the blocker's "
                    { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
   auto shot = DuelHit(kDuelHuntingBow);
   shot.isHitBlocked = true;
-  REQUIRE(t.Blow(shot) == Catch::Approx(15.f * 1.075f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx(15.f * 1.075f * kPersonOnPersonMult));
 }
 
 TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
@@ -992,13 +994,13 @@ TEST_CASE("THORNSWOOD: a person's sneak attack is multiplied by its weapon",
                    { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
   auto shot = DuelHit(kDuelHuntingBow);
   shot.isSneakAttack = true;
-  REQUIRE(t.Blow(shot) == Catch::Approx(15.f * 1.075f * 2.f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx(15.f * 1.075f * 2.f * kPersonOnPersonMult));
 
   // A punch 2.
   DamageDuel::Wear(*t.attacker, {});
   auto punch = DuelHit(kDuelUnarmed);
   punch.isSneakAttack = true;
-  REQUIRE(t.Blow(punch) == Catch::Approx(4.f * 2.f * 1.5f));
+  REQUIRE(t.Blow(punch) == Catch::Approx(4.f * 2.f * kPersonOnPersonMult));
 
   // An NPC's blow is never a sneak attack in the game.
   auto& bandit = t.Npc(0xff000d10, kDuelBandit);
@@ -1046,9 +1048,9 @@ TEST_CASE("THORNSWOOD: a shot adds its arrow's damage to the bow's",
   // Marksman 15: 1.075.
   DamageDuel::Wear(*t.attacker,
                    { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
-  REQUIRE(t.Blow(shot) == Catch::Approx((7.f + 8.f) * 1.075f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx((7.f + 8.f) * 1.075f * kPersonOnPersonMult));
   DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelHuntingBow) });
-  REQUIRE(t.Blow(shot) == Catch::Approx(7.f * 1.075f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx(7.f * 1.075f * kPersonOnPersonMult));
 }
 
 TEST_CASE("THORNSWOOD: game settings read from the load order, the last "
@@ -1123,9 +1125,9 @@ TEST_CASE("THORNSWOOD: an equipment override replaces a bow's and an "
   DamageDuel::Wear(*t.attacker,
                    { DuelWorn(kDuelHuntingBow), DuelWorn(kDuelIronArrow) });
   overrides.Replace({ { kDuelHuntingBow, 20.f } }, { { kDuelIronArrow, 4.f } });
-  REQUIRE(t.Blow(shot) == Catch::Approx((20.f + 4.f) * 1.075f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx((20.f + 4.f) * 1.075f * kPersonOnPersonMult));
   overrides.Replace({}, {});
-  REQUIRE(t.Blow(shot) == Catch::Approx((7.f + 8.f) * 1.075f * 1.5f));
+  REQUIRE(t.Blow(shot) == Catch::Approx((7.f + 8.f) * 1.075f * kPersonOnPersonMult));
   // A set with one bad value is refused whole and leaves the last one.
   overrides.Replace({ { kDuelHuntingBow, 9.f } });
   REQUIRE_THROWS(overrides.Replace({ { kDuelHuntingBow, 1.5f } }));
@@ -1329,9 +1331,9 @@ TEST_CASE("THORNSWOOD: BlockMod raises what a block stops",
   hit.isHitBlocked = true;
   t.target->SetIsBlockActive(true);
   // Block 20 with bare hands stops 0.3104 of an iron dagger's blow.
-  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f) * 1.5f));
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f) * kPersonOnPersonMult));
   t.target->SetGamemodeValueAdds({ { espm::ActorValue::BlockMod, 25.f } });
-  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f * 1.25f) * 1.5f));
+  REQUIRE(t.Blow(hit) == Catch::Approx(4.4f * (1.f - 0.3104f * 1.25f) * kPersonOnPersonMult));
   t.target->SetGamemodeValueAdds({});
   t.target->SetIsBlockActive(false);
 }

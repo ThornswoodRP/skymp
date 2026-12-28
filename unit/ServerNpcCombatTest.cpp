@@ -477,6 +477,8 @@ TEST_CASE("Server NPC attacks enter the normal directional block pipeline",
   f.Npc().SetPos(f.Human().GetPos() +
     direction * (facingAttacker ? 40.f : -40.f));
   f.Human().SetIsBlockActive(true);
+  // Up for a while, so an ordinary block (MpActor::IsBlockJustRaised).
+  f.Clock().Advance(std::chrono::seconds(1));
   // The OnHit event carries the server's block, decided before it is sent
   // (Thornswood #1386: the gamemode charges a block's stamina from it).
   struct OnHitListener : FakeListener

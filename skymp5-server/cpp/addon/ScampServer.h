@@ -138,6 +138,8 @@ public:
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcShoot(const Napi::CallbackInfo& info);
   Napi::Value StaggerNpc(const Napi::CallbackInfo& info);
+  Napi::Value DamageActor(const Napi::CallbackInfo& info);
+  Napi::Value StandStill(const Napi::CallbackInfo& info);
   Napi::Value SetAttackTimings(const Napi::CallbackInfo& info);
   Napi::Value SheatheNpcWeapon(const Napi::CallbackInfo& info);
   Napi::Value PlayNpcIdle(const Napi::CallbackInfo& info);
