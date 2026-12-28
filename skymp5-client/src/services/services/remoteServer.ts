@@ -249,7 +249,6 @@ export class RemoteServer extends ClientListener {
 
     const msg = event.message;
     this.ownerInventory = msg.inventory;
-    this.ownerInventoryIsSnapshot = false;
     const epoch = this.ownerSpawnEpoch;
     once('update', () => {
       if (epoch !== this.ownerSpawnEpoch) { return; }
@@ -548,6 +547,11 @@ export class RemoteServer extends ClientListener {
     this.recordOwnerOutfit(stage);
     await this.inventoryQueueRan();
     if (!isCurrent() || this.raceMenuRequested) { return; }
+    this.releaseOwnerInventory();
+  }
+
+  private releaseOwnerInventory(): void {
+    this.ownerUseSpawnEquipment = false;
     delete storage['ownerInventorySettling'];
   }
 
@@ -797,7 +801,7 @@ export class RemoteServer extends ClientListener {
       this.raceMenuRequested = earlyMenuRequest;
       this.ownerSpawnTarget = msg.transform;
       this.ownerInventory = msg.props?.inventory ?? msg.equipment?.inv;
-      this.ownerInventoryIsSnapshot = true;
+      this.ownerUseSpawnEquipment = true;
       // Old owner work may still target the same local reference after a
       // reconnect. Drain it before this snapshot is compared or applied.
       this.ownerInventoryPending = this.sp.getInventoryQueueFence();
@@ -873,14 +877,35 @@ export class RemoteServer extends ClientListener {
       if (!inv) { return waitFor('no-pack'); }
       if (isBadMenuShown()) { return waitFor('menu-open'); }
       if (Ui.isMenuOpen('RaceSex Menu')) { return waitFor('race-menu-open'); }
-      if (this.ownerInventoryIsSnapshot && msg.equipment) {
+      // SetInventory changes ownership. Until login and any initial face
+      // menu are ready, saved equipment decides what is worn (#6619).
+      if (this.ownerUseSpawnEquipment && msg.equipment) {
+        const original = msg.props?.inventory ?? msg.equipment.inv;
+        const refreshed = inv !== original;
+        const inOriginal = (piece: Inventory['entries'][0]) => original.entries.some(entry =>
+          entry.count > 0 && inventoryEntriesEqual(entry, piece, true, true));
+        const slots = (id: number) => Armor.from(Game.getFormEx(id))?.getSlotMask() ?? 0;
+        let replacedSlots = 0;
         inv = JSON.parse(JSON.stringify(inv)) as Inventory;
-        for (const entry of inv.entries) { delete entry.worn; delete entry.wornLeft; }
+        for (const entry of inv.entries) {
+          if (!entry.worn && !entry.wornLeft) { continue; }
+          // A new item can carry its own equip instruction in a later pack.
+          if (refreshed && entry.count > 0 && !inOriginal(entry) && !msg.equipment.inv.entries.some(
+            piece => inventoryEntriesEqual(piece, entry, true, true))) {
+            replacedSlots |= slots(entry.baseId);
+            continue;
+          }
+          delete entry.worn; delete entry.wornLeft;
+        }
         // Incoming equipment echoes update the live model while loading.
         // Restore the original saved snapshot, not that transient model.
         for (const equipped of msg.equipment.inv.entries) {
           if (equipped.count <= 0 || (!equipped.worn && !equipped.wornLeft)) { continue; }
+          if (replacedSlots && (slots(equipped.baseId) & replacedSlots)) { continue; }
           const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true, true));
+          // A later pack can remove a saved piece. A piece missing from
+          // the original snapshot still has to arrive before we can finish.
+          if (!owned && refreshed && inOriginal(equipped)) { continue; }
           if (!owned) { return waitFor('worn-piece-not-in-pack', { entry: outfitEntry(equipped) }); }
           if (owned.count > 1) { inv.entries.push({...owned, count: owned.count - 1}); owned.count = 1; }
           owned.worn = equipped.worn; owned.wornLeft = equipped.wornLeft;
@@ -963,7 +988,11 @@ export class RemoteServer extends ClientListener {
       if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
       const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false, true).entries;
       if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
-      if (ownerIsCurrent()) { this.ownerOutfitWaiting = undefined; }
+      if (ownerIsCurrent()) {
+        // A later face menu checks this settled pack until a new one arrives.
+        if (this.ownerUseSpawnEquipment) { this.ownerInventory = inv; }
+        this.ownerOutfitWaiting = undefined;
+      }
       return true;
     };
     if (msg.isMe) { this.ownerOutfitIsReady = () => ownerIsCurrent() && ownerIsLoaded() && applyPcInv(); }
@@ -1003,7 +1032,7 @@ export class RemoteServer extends ClientListener {
               }
               delete (globalThis as any).__thornswoodSelectionStage;
               this.finishOwnerSpawn?.(true);
-              if (!this.raceMenuRequested) { delete storage['ownerInventorySettling']; }
+              if (!this.raceMenuRequested) { this.releaseOwnerInventory(); }
               return;
             }
           } catch (e) {
@@ -1703,13 +1732,12 @@ export class RemoteServer extends ClientListener {
     this.ownerSpawnReady = undefined;
     this.ownerInventory = undefined;
     this.ownerInventoryPending = undefined;
-    this.ownerInventoryIsSnapshot = false;
     this.ownerSpawnSettled = false;
     this.ownerOutfitIsReady = undefined;
     this.ownerOutfitWaiting = undefined;
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
-    delete storage['ownerInventorySettling'];
+    this.releaseOwnerInventory();
   }
 
   private setSpellcastingRobes(forms?: unknown[]): void {
@@ -1793,7 +1821,7 @@ export class RemoteServer extends ClientListener {
     this.raceMenuRequested = event.message.open;
     const request = ++this.raceMenuRequest;
     if (!event.message.open) {
-      if (this.ownerSpawnSettled && !this.ownerInventoryPending) { delete storage['ownerInventorySettling']; }
+      if (this.ownerSpawnSettled && !this.ownerInventoryPending) { this.releaseOwnerInventory(); }
       return;
     }
     if (this.worldModel.playerCharacterFormIdx < 0) { return; }
@@ -1817,7 +1845,7 @@ export class RemoteServer extends ClientListener {
               this.recordOwnerOutfit('before-face-menu');
               Game.showRaceMenu();
             }
-            delete storage['ownerInventorySettling'];
+            this.releaseOwnerInventory();
             return;
           }
         } catch (e) {
@@ -2002,7 +2030,7 @@ export class RemoteServer extends ClientListener {
   private finishOwnerSpawn?: (ready: boolean) => void;
   private ownerInventory?: Inventory;
   private ownerInventoryPending?: () => boolean;
-  private ownerInventoryIsSnapshot = false;
+  private ownerUseSpawnEquipment = false;
   private ownerSpawnSettled = false;
   private ownerOutfitIsReady?: () => boolean;
   // THORNSWOOD PATCH (Thornswood #7628): what the outfit check last said it
