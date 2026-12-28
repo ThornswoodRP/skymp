@@ -1,5 +1,6 @@
 #include "ActionListener.h"
 #include "SpellLanding.h"
+#include "SpellValues.h"
 #include <functional>
 #include "SpellcastingRobes.h"
 #include "ActorCombatValues.h"
@@ -2698,23 +2699,11 @@ void ActionListener::OnUpdateAnimVariables(
 }
 
 namespace {
-constexpr uint32_t kHealingSpell = 0x12fcc; // Healing, Skyrim.esm
-
 struct SelfHealingRate
 {
   float health = 0.f;
   float magicka = 0.f;
 };
-
-bool IsRestorationRefused(const MpActor& caster)
-{
-  const auto& adds = caster.GetGamemodeValueAdds();
-  const auto strain = adds.find(espm::ActorValue::RestorationMod);
-  // College strain contributes -1,000,000 to the combined actor value.
-  // Fortify bonuses such as Font of Magic still contribute to that total.
-  constexpr float kRefusalCeiling = -990000.f;
-  return strain != adds.end() && strain->second <= kRefusalCeiling;
-}
 
 SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
                                   const MpActor& caster)
@@ -2745,6 +2734,11 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
         data.effectType != espm::MGEF::EffectType::ValueMod ||
         data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
         data.IsFlagSet(espm::MGEF::Flags::Detrimental)) {
+      continue;
+    }
+    // Thornswood #10532. One with an area is for the others there
+    // (SpellValues::HoldStream).
+    if (effect.areaOfEffect) {
       continue;
     }
     const float magnitude = PerkEntryPoints::Apply(
@@ -2887,7 +2881,7 @@ void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
 
 // THORNSWOOD (Thornswood #9672). A spell cast on oneself starts its effects'
 // scripts on the server, as an aimed spell's start when it lands on someone
-// (StartLandedEffectScripts). Nobody's own game runs them: the client blocks
+// (LandSpellEffects). Nobody's own game runs them: the client blocks
 // every script event there, so what a script does happens here or nowhere.
 // Odin's Latch Crack lowers the locks around its caster through a quest its
 // effect's script starts, and the server's run of it keeps the lowered level
@@ -2919,7 +2913,7 @@ void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
       static_cast<double>(std::numeric_limits<uint32_t>::max())));
     // Thornswood #9919. A harmful effect with an area on a spell cast on
     // oneself is for those around (Blizzard's slow): each of them is hit
-    // (StartLandedEffectScripts), and the caster is not.
+    // (LandSpellEffects), and the caster is not.
     const auto effectId = lookup.ToGlobalId(effect.effectFormId);
     if (item->areaOfEffect &&
         espm::GetData<espm::MGEF>(effectId, &world)
@@ -2934,7 +2928,8 @@ void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
 
 // The effects the server starts the scripts of when their spell lands: those
 // that are nothing but a script and, since Thornswood #9919, a Soul Trap,
-// whose script takes the soul, and a Banish, whose script shows it.
+// whose script takes the soul, and a Banish, whose script shows it. What the
+// others do to a value lands with them (SpellValues).
 bool RunsScriptsWhenItLands(espm::MGEF::EffectType effectType)
 {
   using EffectType = espm::MGEF::EffectType;
@@ -2944,8 +2939,8 @@ bool RunsScriptsWhenItLands(espm::MGEF::EffectType effectType)
 
 // THORNSWOOD (Thornswood #9889). A spell cast at somebody else is kept until
 // it lands (MpActor::RecordSpellInFlight), when one of its effects is a
-// script of its own. It is in the air for as long as the slowest of its
-// effects' projectiles needs to fly its whole range.
+// script of its own or changes a value. It is in the air for as long as the
+// slowest of its effects' projectiles needs to fly its whole range.
 void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
                        float durationMult, size_t hand)
 {
@@ -2958,7 +2953,7 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   const bool onSelf = cast->delivery == espm::SPEL::Delivery::Self;
 
   const auto& browser = world.GetEspm().GetBrowser();
-  bool startsScripts = false;
+  bool landsWithHit = false;
   float flightSeconds = 0.f;
   for (const auto& effect : cast->effects) {
     const auto magicLookup =
@@ -2969,8 +2964,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     }
     const auto magicData = magic->GetData(cache);
     // One cast on oneself reaches others only with an area (Blizzard).
-    startsScripts = startsScripts ||
-      (RunsScriptsWhenItLands(magicData.data.effectType) &&
+    landsWithHit = landsWithHit ||
+      ((RunsScriptsWhenItLands(magicData.data.effectType) ||
+        SpellValues::ChangesValue(magicData.data)) &&
        (!onSelf || (effect.effectItem && effect.effectItem->areaOfEffect)));
     if (!magicData.projectile) {
       continue;
@@ -2985,7 +2981,7 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
       flightSeconds = std::max(flightSeconds, flight.range / flight.speed);
     }
   }
-  if (!startsScripts) {
+  if (!landsWithHit) {
     return;
   }
   const auto now = world.GetTimerNow();
@@ -2993,7 +2989,10 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   const std::chrono::milliseconds flight(
     static_cast<int64_t>(flightSeconds * 1000.f));
   if (cast->castType == espm::SPEL::CastType::Concentration) {
-    caster.BeginSpellStream(hand, spellId, durationMult, flight);
+    if (const auto streamId =
+          caster.BeginSpellStream(hand, spellId, durationMult, flight)) {
+      SpellValues::HoldStream(caster, hand, *streamId, lookup);
+    }
   } else {
     caster.RecordSpellInFlight(spellId, durationMult, now + flight, now);
   }
@@ -3012,12 +3011,14 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
 // that tried the level). An effect whose scripts call something the server
 // lacks does not start (MagicEffectScripts::CanRunWhole).
 //
+// THORNSWOOD (Thornswood #10532, #10533). An effect that changes a value
+// (Heal Other, Corrosion, Courage) changes it here, on whoever it landed on.
+//
 // THORNSWOOD (Thornswood #9919). The conditions also say what lands on the
 // dead: Odin's Accelerated Decay asks for a body. A Banish that lands on a
 // summoned creature is told to the gamemode, which sends it back.
-void StartLandedEffectScripts(MpActor& caster, MpActor& target,
-                              uint32_t spellId,
-                              const std::function<bool()>& bothStillHere)
+void LandSpellEffects(MpActor& caster, MpActor& target, uint32_t spellId,
+                      const std::function<bool()>& bothStillHere)
 {
   auto& world = *caster.GetParent();
   if (!world.HasEspm()) {
@@ -3054,13 +3055,30 @@ void StartLandedEffectScripts(MpActor& caster, MpActor& target,
                           keywords.end());
 
     const auto effectType = magicData.data.effectType;
+    const bool hostile =
+      magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile);
+    if (SpellValues::ChangesValue(magicData.data)) {
+      // What a spell cast on oneself gives those around, it gave them at the
+      // cast (SpellValues::CastOnSelf).
+      if (cast->delivery == espm::SPEL::Delivery::Self && !hostile) {
+        continue;
+      }
+      if (hostile && !target.IsDead()) {
+        target.RecordServerCombatTarget(caster.GetFormId());
+      }
+      SpellValues::Land(caster, target, spellId, effectId, *item,
+                        *durationMult);
+      if (!bothStillHere()) {
+        return;
+      }
+      continue;
+    }
     const bool banishes = effectType == espm::MGEF::EffectType::Banish;
     if (!RunsScriptsWhenItLands(effectType) ||
         (banishes && !PerkEntryPoints::IsCommanded(target))) {
       continue; // Only what somebody summoned goes home.
     }
-    if (magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile) &&
-        !target.IsDead()) {
+    if (hostile && !target.IsDead()) {
       target.RecordServerCombatTarget(caster.GetFormId());
     }
     if (world.GetMagicEffectScripts().CanRunWhole(effectId)) {
@@ -3083,59 +3101,6 @@ void StartLandedEffectScripts(MpActor& caster, MpActor& target,
   }
 }
 
-void ApplyOakflesh(MpActor& caster, const espm::LookupResult& lookup,
-                   float durationMult)
-{
-  auto& world = *caster.GetParent();
-  auto& cache = world.GetEspmCache();
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
-    return;
-  }
-  const auto data = spell->GetData(cache);
-  const auto* settings = data.spellItem;
-  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
-      settings->castType != espm::SPEL::CastType::FireAndForget ||
-      settings->delivery != espm::SPEL::Delivery::Self) {
-    return;
-  }
-
-  const auto& browser = world.GetEspm().GetBrowser();
-  for (const auto& effect : data.effects) {
-    const auto* item = effect.effectItem;
-    if (!item || !item->duration || !effect.validConditions) {
-      continue;
-    }
-    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
-    const auto* magic = espm::Convert<espm::MGEF>(
-      browser.LookupById(effectId).rec);
-    if (!magic) {
-      continue;
-    }
-    const auto magicData = magic->GetData(cache).data;
-    if (magicData.primaryAV != espm::ActorValue::DamageResist ||
-        magicData.effectType != espm::MGEF::EffectType::PeakValueMod ||
-        magicData.IsFlagSet(espm::MGEF::Flags::Detrimental) ||
-        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
-                                                  effect.conditions)) {
-      continue;
-    }
-    const float magnitude = PerkEntryPoints::Apply(
-      PerkEntryPoints::EntryPoint::kModSpellMagnitude, caster,
-      { PerkEntryPoints::Subject::Actor(caster),
-        PerkEntryPoints::Subject::Effect(effectId),
-        PerkEntryPoints::Subject::Actor(caster) }, item->magnitude);
-    if (!std::isfinite(magnitude) || magnitude <= 0.f) {
-      continue;
-    }
-    const auto duration = static_cast<uint32_t>(std::clamp(
-      std::round(static_cast<double>(item->duration) * durationMult), 1.0,
-      static_cast<double>(std::numeric_limits<uint32_t>::max())));
-    espm::Effects::Effect armor{ effectId, magnitude, item->areaOfEffect,
-                                duration };
-    caster.ApplyMagicEffect(armor, false);
-  }
-}
 }
 
 void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
@@ -3265,7 +3230,9 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // Thornswood #8550. Reliable and ordered, like its stop above.
   SendToNeighbours(myActor->idx, rawMsgData.userId, forwarded, true);
 
-  if (ownHand) {
+  if (ownHand &&
+      !caster->IsStreamingSpell(spellCastData.castingSource,
+                                spellCastData.spell)) {
     // What the hand streamed ends as it casts anew.
     caster->EndSpellStream(spellCastData.castingSource,
                            partOne.worldState.GetTimerNow());
@@ -3287,21 +3254,15 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
     KeepSpellInFlight(*caster, spell, spellCastEvent.GetDurationMult(),
                       spellCastData.castingSource);
+    SpellValues::CastOnSelf(*caster, spell, spellCastEvent.GetDurationMult());
   }
   // The current cast began on the client before its strain price was updated.
-  const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
-    equipped == spellCastData.spell && !IsRestorationRefused(*caster) &&
+  const bool canHeal = ownHand && equipped == spellCastData.spell &&
+    caster->IsSpellLearned(spellCastData.spell) &&
+    !SpellValues::IsRestorationRefused(*caster) &&
     !caster->IsRisen();
   const auto healing = canHeal ? GetSelfHealingRate(spell, *caster)
                               : SelfHealingRate{};
-  constexpr uint32_t kOakflesh = 0x5ad5c; // Skyrim.esm
-  const bool handCast = spellCastData.castingSource == SpellType::Left ||
-    spellCastData.castingSource == SpellType::Right;
-  if (handCast && spellCastData.spell == kOakflesh &&
-      equipped == kOakflesh && caster->IsSpellLearned(kOakflesh)) {
-    ApplyOakflesh(*caster, spell, spellCastEvent.GetDurationMult());
-  }
-
   const std::array<VarValue, 1> args{
     VarValue(std::make_shared<EspmGameObject>(spell))
   };
@@ -3310,7 +3271,7 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   if (ownHand) {
     const auto now = partOne.worldState.GetTimerNow();
     if (healing.health > 0.f &&
-        !IsRestorationRefused(*caster) &&
+        !SpellValues::IsRestorationRefused(*caster) &&
         (healing.magicka == 0.f ||
          caster->GetActorValues().magickaPercentage > 0.f)) {
       caster->BeginSelfHealing(spellCastData.castingSource, spellCastData.spell,
@@ -3396,8 +3357,8 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
                spellCastData.target, spellCastData.spell, damage,
                spellCastData.caster);
 
-  StartLandedEffectScripts(*aggressor, *targetActorPtr, hitData.source,
-                           [&] { return lease.Current(); });
+  LandSpellEffects(*aggressor, *targetActorPtr, hitData.source,
+                   [&] { return lease.Current(); });
 }
 
 void ActionListener::OnWeaponHit(MpActor* aggressor,

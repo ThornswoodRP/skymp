@@ -36,6 +36,7 @@ struct CTDA
     kGetStage = 58,
     kGetStageDone = 59,
     kGetLockLevel = 65,
+    kGetShouldAttack = 66,
     kGetInCell = 67,
     kGetInFaction = 71,
     kGetIsID = 72,
@@ -75,7 +76,8 @@ struct CTDA
     kIsAttackType = 697,
     kHasMagicEffectKeyword = 699,
     kIsCommandedActor = 700,
-    kIsUndead = 715
+    kIsUndead = 715,
+    kIsHostileToActor = 719
   };
 
   // Whether a value stands to the comparison value the way the operator asks.

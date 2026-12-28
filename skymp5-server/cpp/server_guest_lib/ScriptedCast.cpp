@@ -21,23 +21,7 @@ std::vector<uint32_t> Reached(MpObjectReference& target, uint32_t areaFeet)
     return target.AsActor() ? std::vector{ target.GetFormId() }
                             : std::vector<uint32_t>{};
   }
-  constexpr float kUnitsPerFoot = 21.3333f;
-  const float radius = static_cast<float>(areaFeet) * kUnitsPerFoot;
-  auto worldState = target.GetParent();
-  const auto pos = target.GetPos();
-  std::vector<uint32_t> reached;
-  for (const auto neighbour : worldState->GetNeighborsByPosition(
-         target.GetCellOrWorld().ToFormId(worldState->espmFiles),
-         static_cast<int16_t>(pos.x / 4096),
-         static_cast<int16_t>(pos.y / 4096))) {
-    const auto actor = neighbour ? neighbour->AsActor() : nullptr;
-    if (actor && !actor->IsDisabled() &&
-        actor->GetCellOrWorld() == target.GetCellOrWorld() &&
-        Explosions::DistanceToModel(*worldState, *actor, pos) <= radius) {
-      reached.push_back(actor->GetFormId());
-    }
-  }
-  return reached;
+  return Explosions::ActorsWithin(target, areaFeet);
 }
 
 }

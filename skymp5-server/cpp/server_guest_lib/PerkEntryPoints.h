@@ -190,6 +190,10 @@ std::optional<uint32_t> LevelOf(const MpActor& actor);
 // for the functions of scripts: HasKeyword as the actor's race and record
 // say, and IsCommandedActor, a creature somebody summoned.
 bool HasKeyword(const MpActor& actor, uint32_t keywordId);
+// Thornswood #10532. Whether the two are fighting: one struck the other in the
+// last half minute. The game's IsHostileToActor in a spell's conditions, which
+// keeps a heal over an area (Call to Arms) from whoever its caster fights.
+bool IsFighting(const MpActor& a, const MpActor& b);
 bool IsCommanded(const MpActor& actor);
 
 }
