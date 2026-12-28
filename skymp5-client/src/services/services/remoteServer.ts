@@ -6,6 +6,7 @@ import {
   Cell,
   Game,
   ObjectReference,
+  PlayerPositionEventType,
   TESModPlatform,
   Ui,
   Utility,
@@ -70,6 +71,13 @@ import { UpdateAnimVariablesMessage } from '../messages/updateAnimVariablesMessa
 import { MsgType } from '../../messages';
 
 const carriedOutTeleportSeqKey = 'thornswoodCarriedOutTeleportSeq';
+
+interface TeleportArrival {
+  worldOrCell: number;
+  pos: number[];
+  since: number;
+  changing: boolean;
+}
 
 export const getPcInventory = (): Inventory | undefined => {
   const res = storage['pcInv'];
@@ -183,6 +191,7 @@ export class RemoteServer extends ClientListener {
     super();
 
     this.controller.on("update", () => this.reconcileMounts());
+    this.controller.on("positionPlayer", e => this.onPlayerPosition(e.eventType));
     this.controller.emitter.on("hostStartMessage", (e) => this.onHostStartMessage(e));
     this.controller.emitter.on("hostStopMessage", (e) => this.onHostStopMessage(e));
     this.controller.emitter.on("setInventoryMessage", (e) => this.onSetInventoryMessage(e));
@@ -586,8 +595,12 @@ export class RemoteServer extends ClientListener {
 
   private onTeleportMessage(event: ConnectionMessage<TeleportMessage> | ConnectionMessage<TeleportMessage2>): void {
     const msg = event.message;
+    const epoch = this.ownerSpawnEpoch;
     once('update', () => {
+      if (epoch !== this.ownerSpawnEpoch) return;
       const id = ("idx" in msg && typeof msg.idx === "number") ? this.getIdManager().getId(msg.idx) : this.getMyActorIndex();
+      // A missing actor and an unattached player both have index -1.
+      if (id < 0) return;
       const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
       logTrace(this,
         `Teleporting id`, id, `refrId`, refr?.getFormID().toString(16), `...`,
@@ -610,19 +623,26 @@ export class RemoteServer extends ClientListener {
       // one, so a message that arrives while a move of the same reference is
       // on its way only replaces where that move goes.
       const key = refrId || 0;
-      const onItsWay = this.teleportsOnTheirWay.has(key);
-      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter: id === this.getMyActorIndex() });
+      const onItsWay = this.teleportsOnTheirWay.get(key);
+      const isMyCharacter = id === this.getMyActorIndex();
+      if (isMyCharacter && typeof msg.teleportSeq === 'number' &&
+          msg.teleportSeq <= Math.max(onItsWay?.msg.teleportSeq ?? 0, this.getCarriedOutTeleportSeq())) return;
+      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter });
       if (onItsWay) {
         return;
       }
 
       const removeRagdollCallback = () => {
+        // The next connection uses the same local player id (0x14).
+        if (epoch !== this.ownerSpawnEpoch) return;
         const newest = this.teleportsOnTheirWay.get(key);
         this.teleportsOnTheirWay.delete(key);
         if (!newest) {
           return; // the connection changed meanwhile, see handleConnectionAccepted
         }
         const m = newest.msg;
+        if (newest.isMyCharacter && typeof m.teleportSeq === "number" &&
+            m.teleportSeq <= this.getCarriedOutTeleportSeq()) return;
         TESModPlatform.moveRefrToPosition(
           ObjectReference.from(Game.getFormEx(refrId || 0)),
           Cell.from(Game.getFormEx(m.worldOrCell)),
@@ -634,10 +654,14 @@ export class RemoteServer extends ClientListener {
           m.rot[1],
           m.rot[2],
         );
-        // The server ignores movement until it sees this number echoed
-        // (SendInputsService.sendMovement, ActionListener::OnUpdateMovement).
+        // #8752. MoveTo returns before Skyrim even begins changing cells.
+        // Keep the newest order across script reloads, but do not tell the
+        // server we arrived using a sample from the world we just left.
         if (newest.isMyCharacter && typeof m.teleportSeq === "number") {
           storage[carriedOutTeleportSeqKey] = m.teleportSeq;
+          storage['thornswoodTeleportArrival'] = {
+            worldOrCell: m.worldOrCell, pos: m.pos, since: Date.now(), changing: false,
+          };
         }
       };
       const actor = Actor.from(refr);
@@ -1459,14 +1483,17 @@ export class RemoteServer extends ClientListener {
     if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite) ||
         typeof worldOrCell !== 'number' || !Number.isInteger(worldOrCell) ||
         typeof teleportSeq !== 'number' || !Number.isInteger(teleportSeq)) return;
+    const epoch = this.ownerSpawnEpoch;
     once('update', () => {
-      if (this.getMyRemoteRefrId() !== owner || teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+      if (epoch !== this.ownerSpawnEpoch || this.getMyRemoteRefrId() !== owner ||
+          teleportSeq <= this.getCarriedOutTeleportSeq()) return;
       const world = WorldSpace.from(Game.getFormEx(worldOrCell));
       // The front compiles against the previous public SP type package during
       // CI; this newly paired native is present in the release's actual DLL.
       const carry = (TESModPlatform as unknown as { carryFerryPlayer?: (world: WorldSpace, x: number, y: number, z: number) => boolean }).carryFerryPlayer;
       if (world && carry && carry(world, pos[0], pos[1], pos[2])) {
         storage[carriedOutTeleportSeqKey] = teleportSeq;
+        delete storage['thornswoodTeleportArrival'];
       }
     });
   }
@@ -1661,7 +1688,6 @@ export class RemoteServer extends ClientListener {
 
   suspendForDetachedObservation(): void {
     this.cancelOwnerSpawn();
-    this.teleportsOnTheirWay.clear();
     this.worldModel.forms = [];
     this.worldModel.playerCharacterFormIdx = -1;
     this.worldModel.playerCharacterRefrId = 0;
@@ -1675,7 +1701,6 @@ export class RemoteServer extends ClientListener {
     // THORNSWOOD. A new connection starts at 0, as the server does when it
     // attaches the character (PartOne::SetUserActor).
     storage[carriedOutTeleportSeqKey] = 0;
-    this.teleportsOnTheirWay.clear();
     this.worldModel.forms = [];
     this.worldModel.playerCharacterFormIdx = -1;
     this.worldModel.playerCharacterRefrId = 0;
@@ -1727,6 +1752,8 @@ export class RemoteServer extends ClientListener {
     this.sp.setMountedStorm?.(0, 0);
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
+    this.teleportsOnTheirWay.clear();
+    delete storage['thornswoodTeleportArrival'];
     // Owner-native base/percentage bootstrap runs for each new character.
     // Let the front discard additions and overrides belonging to an old one.
     const front = (globalThis as any).Thornswood;
@@ -1860,10 +1887,42 @@ export class RemoteServer extends ClientListener {
     return this.worldModel.playerCharacterFormIdx;
   }
 
-  // THORNSWOOD #1932. The teleportSeq of the newest teleport of the own
-  // character this client has carried out on this connection, 0 before the
-  // first. Kept in storage like worldModel so a script reload keeps it.
-  getCarriedOutTeleportSeq(): number {
+  private onPlayerPosition(phase: PlayerPositionEventType): void {
+    const pending = storage['thornswoodTeleportArrival'] as TeleportArrival | undefined;
+    // Unset keys on SkyrimPlatform's storage proxy return functions.
+    if (!pending || typeof pending !== 'object') return;
+    if (phase === PlayerPositionEventType.PreCellTransition ||
+        phase === PlayerPositionEventType.CellTransitionFinish) {
+      pending.changing = phase === PlayerPositionEventType.PreCellTransition;
+      pending.since = Date.now();
+    }
+  }
+
+  // #1932, #8752. The newest local move for ordering incoming requests.
+  // For an outgoing packet, check the exact sample it will carry first.
+  getCarriedOutTeleportSeq(): number;
+  getCarriedOutTeleportSeq(sample: Movement): number | undefined;
+  getCarriedOutTeleportSeq(sample?: Movement): number | undefined {
+    const target = storage['thornswoodTeleportArrival'] as TeleportArrival | undefined;
+    if (sample && target && typeof target === 'object') {
+      const now = Date.now();
+      if (!sample.worldOrCell || Ui.isMenuOpen('Loading Menu') || !Game.getPlayer()?.is3DLoaded()) {
+        target.since = now;
+        return;
+      }
+      // An intermediate frame can already name the new world. Wait for the
+      // finish event, but recover if a script reload lost it. The longest
+      // transition recorded in #8752 took 14.47 s, including the load.
+      const elapsed = now - target.since;
+      if (target.changing && elapsed < 30000) return;
+      const arrived = sample.worldOrCell === target.worldOrCell &&
+        Math.hypot(sample.pos[0] - target.pos[0], sample.pos[1] - target.pos[1],
+          sample.pos[2] - target.pos[2]) < 256;
+      // Allow a rejected native move to receive the server's correction.
+      // All 540 recorded transitions began within 71 ms of native return.
+      if (!arrived && elapsed < 1000) return;
+      delete storage['thornswoodTeleportArrival'];
+    }
     const value = storage[carriedOutTeleportSeqKey];
     return typeof value === "number" ? value : 0;
   }

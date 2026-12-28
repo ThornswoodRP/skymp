@@ -72,6 +72,19 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS gameplay-menu-test)
   add_test(NAME gameplay_menu COMMAND gameplay-menu-test)
 
+  # Thornswood #8752. Only the multi-runtime build needs the player accessor.
+  foreach(runtime IN ITEMS se ae)
+    set(position_test "player-position-source-${runtime}-test")
+    add_executable(${position_test} "${CMAKE_SOURCE_DIR}/misc/tests/player_position_source_test.cpp")
+    target_include_directories(${position_test} PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+    target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_SE=1)
+    if(runtime STREQUAL "ae")
+      target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_AE=1)
+    endif()
+    apply_default_settings(TARGETS ${position_test})
+    add_test(NAME player_position_source_${runtime} COMMAND ${position_test})
+  endforeach()
+
   # The angles sp.setCameraFOV takes (Thornswood #7200).
   add_executable(camera-fov-test "${CMAKE_SOURCE_DIR}/misc/tests/camera_fov_test.cpp")
   target_include_directories(camera-fov-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
@@ -84,6 +97,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(portrait-frame-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS portrait-frame-test)
   add_test(NAME portrait_frame COMMAND portrait-frame-test)
+
+  # Where something carried in the hands would stand (Thornswood #10727).
+  add_executable(placement-aim-test "${CMAKE_SOURCE_DIR}/misc/tests/placement_aim_test.cpp")
+  target_include_directories(placement-aim-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS placement-aim-test)
+  add_test(NAME placement_aim COMMAND placement-aim-test)
 
   add_executable(portrait-picture-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_picture_test.cpp")
   target_include_directories(portrait-picture-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/tilted/ui")

@@ -120,6 +120,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
+      CameraApi::ClearPlacement();
       GameplayMenuUnpaused::WorldLoaded(true);
       SendSimpleEventOnTick("newGame");
       break;
@@ -128,6 +129,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
+      CameraApi::ClearPlacement();
       GameplayMenuUnpaused::WorldLoading();
       SendSimpleEventOnTick("preLoadGame");
       break;
