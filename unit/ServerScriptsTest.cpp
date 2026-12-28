@@ -3956,6 +3956,14 @@ TEST_CASE("A script asks an actor's level, values, hands and spells",
   REQUIRE(static_cast<double>(
             ask("GetBaseActorValue", { VarValue("Magicka") })) == base);
 
+  // Crying Eye and Elevram's Sty, which the gamemode reads as an NPC looks
+  // around.
+  REQUIRE(static_cast<double>(
+            ask("GetActorValue", { VarValue("Blindness") })) == 0.0);
+  bandit.ModActorValue(static_cast<espm::ActorValue>(84), 100.f);
+  REQUIRE(static_cast<double>(
+            ask("GetActorValue", { VarValue("Blindness") })) == 100.0);
+
   Equipment held;
   held.inv.entries.emplace_back(kIronSword, 1);
   held.inv.entries.back().SetWorn(Inventory::Worn::Right);
