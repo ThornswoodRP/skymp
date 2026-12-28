@@ -1,7 +1,6 @@
 import { verify } from 'node:crypto';
 import { ClientListener, CombinedController, Sp } from './clientListener';
 import { SettingsService } from './settingsService';
-import { logTrace } from '../../logging';
 
 export class ServerJsVerificationService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
@@ -10,7 +9,6 @@ export class ServerJsVerificationService extends ClientListener {
 
   public verifyServerJs(src: string, customPrefix?: string): { src: string, error: null } | { src: null, error: string } {
     if (!src) {
-      logTrace(this, 'Empty server JS, skipping verification');
       return { src, error: null };
     }
 
@@ -23,7 +21,6 @@ export class ServerJsVerificationService extends ClientListener {
 
     const publicKeys = getTargetPeerResult.targetPeerCached.publicKeys;
     if (!publicKeys) {
-      logTrace(this, 'No public keys configured, skipping server JS verification');
       return { src, error: null };
     }
 
@@ -48,7 +45,6 @@ export class ServerJsVerificationService extends ClientListener {
       return { src: null, error: 'bad signature' };
     }
 
-    logTrace(this, `Server JS verified with key ${keyId}`);
     return { src, error: null };
   }
 

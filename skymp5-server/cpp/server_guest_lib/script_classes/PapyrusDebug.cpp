@@ -37,9 +37,17 @@ VarValue PapyrusDebug::Trace(VarValue, const std::vector<VarValue>& arguments)
   const char* asTextToPrint = static_cast<const char*>(arguments[0]);
   int aiSeverity = static_cast<int>(arguments[1]);
 
-  std::ignore = aiSeverity;
-
-  spdlog::info("{}", asTextToPrint);
+  // THORNSWOOD PATCH (Thornswood #10742): a script's own notes to itself. The
+  // game writes them only for somebody who switched Papyrus logging on, so
+  // severity 0, which is every step of every trap and word wall, is a trace
+  // here too. A script's warnings and errors are still written.
+  if (aiSeverity <= 0) {
+    spdlog::trace("{}", asTextToPrint);
+  } else if (aiSeverity == 1) {
+    spdlog::warn("{}", asTextToPrint);
+  } else {
+    spdlog::error("{}", asTextToPrint);
+  }
 
   return VarValue::None();
 }

@@ -266,9 +266,6 @@ export class GamemodeUpdateService extends ClientListener {
                 const emptyFunction = functionSourcesRecord[propName] === '';
                 if (emptyFunction) {
                     delete (this.sp.storage[storageVar] as any)[propName];
-                    logTrace(this, storageVar, propName, 'Added empty');
-                } else {
-                    logTrace(this, storageVar, propName, 'Added');
                 }
             } catch (e) {
                 logError(this, storageVar, propName, e);

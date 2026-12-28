@@ -241,12 +241,23 @@ function method(name, env) {
   const names=['Skyrim.esm','Custom.esp'];
   const values=measure.call(readFixture,()=>names.length,i=>names[i]);
   yes('official files are never unnecessarily read and local errors remain unmeasured',JSON.stringify(read)===JSON.stringify(['Custom.esp']) && values.every(x=>x.size===0));
-  const verify = method('verifyLoadOrder',{evaluateLoadOrder,screenNoticeForEval,SettingsService:{},printConsole(){}});
-  const fixture={resetText(){},getClientMods:()=>lists([mod('Custom.esp',10,2)]),printModOrder(){},
+  const printed=[];
+  const verify = method('verifyLoadOrder',{evaluateLoadOrder,screenNoticeForEval,SettingsService:{},printConsole(line){printed.push(String(line));}});
+  const printOnlyIn = method('printOnlyIn',{printConsole(line){printed.push(line);}});
+  const fixture={resetText(){},getClientMods:()=>lists([mod('Custom.esp',10,2)]),printOnlyIn,
     updateText(text,color){messages.push({text,color});},sp:{settings:{'skymp5-client':{}}},
     controller:{lookupListener:()=>({getServerMods:()=>Promise.resolve({mods:[mod('Custom.esp',10,3)]})})}};
   await verify.call(fixture);
   yes('actual service shows red for a definite measured mismatch',messages.at(-1).color[1]===0);
+  yes('and the log names the plugin that does not match',printed.length===3 && /does not match/.test(printed[0]) && printed[2].includes('Custom.esp'));
+  // Thornswood #10741: the two whole lists were written at every entry.
+  printed.length=0;
+  fixture.controller.lookupListener=()=>({getServerMods:()=>Promise.resolve({mods:[mod('Custom.esp',10,2)]})});
+  await verify.call(fixture);
+  yes('a load order that matches writes nothing in the log',printed.length===0);
+  fixture.controller.lookupListener=()=>({getServerMods:()=>Promise.resolve({mods:[mod('Other.esp',1,1),mod('Custom.esp',10,2)]})});
+  await verify.call(fixture);
+  yes('a missing plugin is the only one written, beside the two counts',printed.length===2 && /2 full plugins, we have 1/.test(printed[0]) && /^Only the server has: #0 .*Other\.esp/.test(printed[1]));
   fixture.controller.lookupListener=()=>({getServerMods:()=>Promise.reject(new Error('request unavailable'))});
   await verify.call(fixture);
   yes('HTTP failure is yellow in the actual service',messages.at(-1).color[1]===255 && !messages.at(-1).text.includes('LOAD ORDER ERROR'));

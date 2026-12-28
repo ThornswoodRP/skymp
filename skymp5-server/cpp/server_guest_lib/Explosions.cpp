@@ -134,10 +134,10 @@ size_t Explosions::Detonate(MpObjectReference& at, uint32_t explosionId,
   }
 
   const float radius = std::isfinite(data.radius) ? data.radius : 0.f;
-  spdlog::info("Explosions::Detonate {:x} - {} ({:x}) by {:x}: radius {}, "
-               "damage {}",
-               at.GetFormId(), data.editorId, explosionId, causeActorId,
-               radius, data.damage);
+  spdlog::trace("Explosions::Detonate {:x} - {} ({:x}) by {:x}: radius {}, "
+                "damage {}",
+                at.GetFormId(), data.editorId, explosionId, causeActorId,
+                radius, data.damage);
   if (radius <= 0.f) {
     return 0;
   }
