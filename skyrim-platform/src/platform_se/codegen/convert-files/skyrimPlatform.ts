@@ -105,6 +105,16 @@ export declare function setExperimentalRoomCamera(sessionId: string, action: "be
 /** Render-only furniture preview and loaded-cell collision ray. Call in update. */
 export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
   baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
+/** Something carried in the hands to where it will stand (Thornswood #10727), drawn on the ground the middle of the
+ * screen points at while the person walks with their own camera. Call in update, again and again: it ends 2 seconds
+ * after the last call, or with endPlacement. parts are what it is made of, each at its offset from the first point,
+ * turned with it; angle is its turn in degrees, clockwise from north; reach is at most 1024 from the person's head.
+ * hidden are the local references not drawn until it ends, which the aim passes through. Resolves with status "preview" and the point, or
+ * "no-hit" (no ground there; it stays where it was drawn), "unavailable", "model-unavailable" or "closed". Throws
+ * while the last call has not been answered. */
+export declare function updatePlacement(sessionId: string, parts: { baseId: number, offset: number[] }[], angle: number,
+  reach: number, hidden: number[]): Promise<{status: string, position: number[]}>
+export declare function endPlacement(sessionId: string): void
 
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
  * It is the game's free camera, held before the character's own body: nothing the person presses moves it

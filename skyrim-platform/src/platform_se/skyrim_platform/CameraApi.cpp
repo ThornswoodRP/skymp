@@ -2,6 +2,7 @@
 #include "CameraFov.h"
 #include "BrowserApi.h"
 #include "CallNativeApi.h"
+#include "PlacementAim.h"
 #include "PortraitFrame.h"
 #include "SkyrimPlatform.h"
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <vector>
 #include "InvalidArgumentException.h"
 #include "NullPointerException.h"
 
@@ -187,14 +189,29 @@ void StripPreviewCollision(RE::NiAVObject* node)
   }
 }
 
-const char* FurnitureModel(uint32_t baseId)
+const char* PreviewModel(uint32_t baseId)
 {
   auto* form = RE::TESForm::LookupByID(baseId);
   if (!form || form->IsDeleted()) return nullptr;
   if (auto* furniture = form->As<RE::TESFurniture>()) return furniture->GetModel();
   if (auto* container = form->As<RE::TESObjectCONT>()) return container->GetModel();
   if (auto* object = form->As<RE::TESObjectSTAT>()) return object->GetModel();
+  if (auto* activator = form->As<RE::TESObjectACTI>()) return activator->GetModel();
   return nullptr;
+}
+
+// A picture of this base with no body of its own, or null when it has no
+// model to show.
+RE::NiPointer<RE::NiAVObject> PreviewClone(uint32_t baseId)
+{
+  const auto* model = PreviewModel(baseId);
+  RE::NiPointer<RE::NiNode> source;
+  if (!model || !*model || RE::BSModelDB::Demand(model, source, {}) != RE::BSResource::ErrorCode::kNone || !source)
+    return nullptr;
+  RE::NiPointer<RE::NiAVObject> node{source->Clone()};
+  if (!node || node.get() == source.get() || node->parent) return nullptr;
+  StripPreviewCollision(node.get());
+  return node;
 }
 
 struct PreviewRequest {
@@ -206,9 +223,11 @@ struct PreviewRequest {
   RE::NiPoint3 position, origin;
 };
 struct PreviewResult { const char* status; RE::NiPoint3 position{}; uint32_t target = 0; };
-struct RoomRayHit { RE::NiPoint3 position; uint32_t target; };
+struct RayHit { RE::NiPoint3 position; RE::NiPoint3 normal; uint32_t target; };
+struct Sight { RE::NiPoint3 from; RE::NiPoint3 direction; };
 
-std::optional<RoomRayHit> RoomRay(RE::TESObjectCELL& cell, float x, float y)
+// Where the camera is, and the way a point of the screen looks from it.
+std::optional<Sight> SightThrough(float x, float y)
 {
   auto* camera = RE::Main::WorldRootCamera();
   if (!camera) return std::nullopt;
@@ -245,7 +264,12 @@ std::optional<RoomRayHit> RoomRay(RE::TESObjectCELL& cell, float x, float y)
   auto direction=forward+u*((x*vy-y*vx)/determinant)+v*((ux*y-uy*x)/determinant);
   const float length=direction.Length();
   if (!std::isfinite(length) || length<.00001f) return std::nullopt;
-  const auto to = from + direction*(kRoomCameraRadius/length);
+  return Sight{from, direction/length};
+}
+
+// The nearest thing between two points of the loaded world.
+std::optional<RayHit> CastRay(RE::TESObjectCELL& cell, const RE::NiPoint3& from, const RE::NiPoint3& to)
+{
   RE::NiPointer<RE::bhkWorld> world{cell.GetbhkWorld()};
   if (!world) return std::nullopt;
   RE::BSReadLockGuard lock(world->worldLock);
@@ -266,7 +290,17 @@ std::optional<RoomRayHit> RoomRay(RE::TESObjectCELL& cell, float x, float y)
   uint32_t target=0;
   if (auto* owner=output.rootCollidable->GetOwner<RE::hkpWorldObject>())
     if (auto* ref=owner->GetUserData()) target=ref->GetFormID();
-  return RoomRayHit{from + (to - from)*output.hitFraction,target};
+  const auto& normal = output.normal;
+  return RayHit{from + (to - from)*output.hitFraction,
+    {normal.Dot3(RE::hkVector4(1.f,0.f,0.f,0.f)), normal.Dot3(RE::hkVector4(0.f,1.f,0.f,0.f)),
+     normal.Dot3(RE::hkVector4(0.f,0.f,1.f,0.f))}, target};
+}
+
+std::optional<RayHit> RoomRay(RE::TESObjectCELL& cell, float x, float y)
+{
+  const auto sight = SightThrough(x, y);
+  if (!sight) return std::nullopt;
+  return CastRay(cell, sight->from, sight->from + sight->direction*kRoomCameraRadius);
 }
 
 // Portal interiors render through the bound room branches; a preview attached
@@ -321,13 +355,8 @@ PreviewResult PreviewOnGameTask(const PreviewRequest& request)
   if (roomPreview.base != request.base || roomPreview.parent.get() != parent ||
       roomPreview.generation != request.generation || !roomPreview.node) {
     ClearPreviewOnGameTask(request.generation);
-    auto model = FurnitureModel(request.base);
-    RE::NiPointer<RE::NiNode> source;
-    if (!model || !*model || RE::BSModelDB::Demand(model, source, {}) != RE::BSResource::ErrorCode::kNone || !source)
-      return {"model-unavailable"};
-    RE::NiPointer<RE::NiAVObject> node{source->Clone()};
-    if (!node || node.get() == source.get() || node->parent) return {"model-unavailable"};
-    StripPreviewCollision(node.get());
+    const auto node = PreviewClone(request.base);
+    if (!node) return {"model-unavailable"};
     roomPreview = {request.generation, request.base, RE::NiPointer<RE::NiNode>{parent}, node};
     parent->AttachChild(node.get());
   }
@@ -339,6 +368,176 @@ PreviewResult PreviewOnGameTask(const PreviewRequest& request)
   update.flags = RE::NiUpdateData::Flag::kDisableCollision;
   roomPreview.node->Update(update);
   return {"preview", position, target};
+}
+
+/*
+  SOMETHING CARRIED IN THE HANDS TO WHERE IT WILL STAND (Thornswood #10727).
+  The person keeps their own camera and their feet. What they carry is drawn
+  on the ground the middle of the screen points at (PlacementAim.h), turned
+  as the page says, as a picture with no body. The thing itself, still
+  standing where it was, is not drawn on this machine until the carrying
+  ends, and the aim passes through it. The world is not changed: the server
+  puts the thing down.
+
+  placement belongs to the update thread, carried to the game task thread.
+*/
+constexpr size_t kPlacementParts = 8;
+constexpr float kPlacementReach = 1024.f;
+constexpr float kCarrierHead = 110.f;
+struct PlacementPart {
+  uint32_t base;
+  RE::NiPoint3 offset;
+  bool operator==(const PlacementPart& other) const { return base == other.base && offset == other.offset; }
+};
+struct Placement {
+  std::string session;
+  RE::PlayerCharacter* actor;
+  Clock::time_point refreshed;
+};
+std::optional<Placement> placement;
+struct Carried {
+  uint64_t generation = 0;
+  std::vector<PlacementPart> parts;
+  RE::NiPointer<RE::NiNode> parent;
+  RE::NiPointer<RE::NiNode> node;
+  std::vector<RE::ObjectRefHandle> hidden;
+};
+Carried carried;
+std::atomic<uint64_t> placementGeneration{0};
+std::atomic<bool> placementPending{false};
+struct PlacementRequest {
+  uint64_t generation;
+  std::vector<PlacementPart> parts;
+  std::vector<uint32_t> hidden;
+  float angle, reach;
+};
+
+void DetachCarried()
+{
+  if (carried.node && carried.node->parent && carried.node->parent == carried.parent.get())
+    carried.parent->DetachChild(carried.node.get());
+  carried.node.reset();
+  carried.parent.reset();
+  carried.parts.clear();
+}
+
+void DrawHidden(bool drawn)
+{
+  for (const auto& handle : carried.hidden) {
+    const auto ref = handle.get();
+    if (auto* node = ref ? ref->Get3D() : nullptr) node->SetAppCulled(!drawn);
+  }
+}
+
+void EndCarriedOnGameTask(uint64_t generation)
+{
+  if (carried.generation > generation) return;
+  DetachCarried();
+  DrawHidden(true);
+  carried = {};
+}
+
+bool SafePlacement(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
+{
+  auto* ui = RE::UI::GetSingleton();
+  const auto* cell = actor ? actor->GetParentCell() : nullptr;
+  return camera && actor && ui && cell && cell->IsAttached() && actor->Get3D() && !actor->IsDead() &&
+    (camera->IsInFirstPerson() || camera->IsInThirdPerson()) &&
+    !ui->IsMenuOpen("Main Menu") && !ui->IsMenuOpen("Loading Menu") && !ui->IsMenuOpen("RaceSex Menu");
+}
+
+PreviewResult CarryOnGameTask(const PlacementRequest& request)
+{
+  if (request.generation != placementGeneration.load()) return {"closed"};
+  auto* actor = RE::PlayerCharacter::GetSingleton();
+  if (!SafePlacement(RE::PlayerCamera::GetSingleton(), actor)) return {"unavailable"};
+  auto* cell = actor->GetParentCell();
+  auto* data = cell->GetRuntimeData().loadedData;
+  auto* scene = data ? data->cell3D.get() : nullptr;
+  if (!scene) return {"unavailable"};
+  if (carried.generation != request.generation) {
+    EndCarriedOnGameTask(request.generation);
+    carried.generation = request.generation;
+    for (const auto id : request.hidden)
+      if (auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) carried.hidden.push_back(ref->GetHandle());
+  }
+  // Said each time: the game draws a thing anew when it loads it anew.
+  DrawHidden(false);
+
+  const auto sight = SightThrough(.5f, .5f);
+  if (!sight) return {"no-hit"};
+  // Neither people nor what is being carried is aimed at.
+  const auto passes = [&](uint32_t target) {
+    return target && (std::ranges::find(request.hidden, target) != request.hidden.end() ||
+      RE::TESForm::LookupByID<RE::Actor>(target));
+  };
+  const auto cast = [&](const PlacementAim::Point& a, const PlacementAim::Point& b) -> std::optional<PlacementAim::Hit> {
+    RE::NiPoint3 from{a.x, a.y, a.z};
+    const RE::NiPoint3 to{b.x, b.y, b.z};
+    for (int crossed = 0; crossed < 32; ++crossed) {
+      const auto hit = CastRay(*cell, from, to);
+      if (!hit) return std::nullopt;
+      if (!passes(hit->target))
+        return PlacementAim::Hit{{hit->position.x, hit->position.y, hit->position.z},
+          {hit->normal.x, hit->normal.y, hit->normal.z}};
+      const auto left = to - hit->position;
+      const float length = left.Length();
+      if (length <= 1.f) return std::nullopt;
+      from = hit->position + left/length;
+    }
+    return std::nullopt;
+  };
+  const auto head = actor->GetPosition() + RE::NiPoint3(0.f, 0.f, kCarrierHead);
+  const auto stand = PlacementAim::Find({sight->from.x, sight->from.y, sight->from.z},
+    {sight->direction.x, sight->direction.y, sight->direction.z}, {head.x, head.y, head.z}, request.reach, cast);
+  if (!stand || !std::isfinite(stand->x) || !std::isfinite(stand->y) || !std::isfinite(stand->z)) return {"no-hit"};
+  const RE::NiPoint3 position{stand->x, stand->y, stand->z};
+
+  bool bounded = false;
+  auto* parent = FindPreviewRoom(scene, position, bounded);
+  if (!parent && data->portalGraph && bounded) return {"no-hit"};
+  if (!parent) parent = scene;
+  if (!carried.node || carried.parent.get() != parent || carried.parts != request.parts) {
+    DetachCarried();
+    RE::NiPointer<RE::NiNode> whole{RE::NiNode::Create(static_cast<uint16_t>(request.parts.size()))};
+    if (!whole) return {"model-unavailable"};
+    for (const auto& part : request.parts) {
+      const auto node = PreviewClone(part.base);
+      if (!node) return {"model-unavailable"};
+      RE::NiTransform at;
+      at.translate = part.offset;
+      at.rotate.SetEulerAnglesXYZ(0.f, 0.f, 0.f);
+      node->local = at;
+      whole->AttachChild(node.get());
+    }
+    parent->AttachChild(whole.get());
+    carried.parent.reset(parent);
+    carried.node = whole;
+    carried.parts = request.parts;
+  }
+  RE::NiTransform transform;
+  transform.translate = position;
+  transform.rotate.SetEulerAnglesXYZ(0.f, 0.f, request.angle * kPi / 180.f);
+  carried.node->local = parent->world.Invert() * transform;
+  RE::NiUpdateData update{};
+  update.flags = RE::NiUpdateData::Flag::kDisableCollision;
+  carried.node->Update(update);
+  return {"preview", position};
+}
+
+// What a preview answered, handed to the page's promise in the next update.
+void AnswerPreview(const Napi::Promise::Deferred& deferred, const PreviewResult& result)
+{
+  SkyrimPlatform::GetSingleton()->AddUpdateTask([deferred, result](Napi::Env env) {
+    if (static_cast<napi_env>(env) != static_cast<napi_env>(deferred.Env())) return;
+    auto value = Napi::Object::New(env);
+    value.Set("status", result.status);
+    value.Set("target", result.target);
+    auto pos = Napi::Array::New(env, 3);
+    pos.Set(uint32_t(0), result.position.x); pos.Set(uint32_t(1), result.position.y); pos.Set(uint32_t(2), result.position.z);
+    value.Set("position", pos);
+    deferred.Resolve(value);
+  });
 }
 
 bool SafeRoomCamera(RE::PlayerCamera* camera, RE::PlayerCharacter* actor)
@@ -859,18 +1058,82 @@ Napi::Value CameraApi::UpdateRoomPreview(const Napi::CallbackInfo& info)
         spdlog::warn("Designer preview: {}", error.what());
         ClearPreviewOnGameTask(request.generation);
       }
-      SkyrimPlatform::GetSingleton()->AddUpdateTask([deferred, result](Napi::Env env) {
-        if (static_cast<napi_env>(env) != static_cast<napi_env>(deferred.Env())) return;
-        auto value = Napi::Object::New(env);
-        value.Set("status", result.status);
-        value.Set("target", result.target);
-        auto pos = Napi::Array::New(env, 3);
-        pos.Set(uint32_t(0), result.position.x); pos.Set(uint32_t(1), result.position.y); pos.Set(uint32_t(2), result.position.z);
-        value.Set("position", pos);
-        deferred.Resolve(value);
-      });
+      AnswerPreview(deferred, result);
       previewPending.store(false);
     });
     return deferred.Promise();
   } catch (...) { previewPending.store(false); throw; }
+}
+
+// How long a placement outlives the page's last word about it.
+void CameraApi::CheckPlacement()
+{
+  if (placement && (Clock::now() - placement->refreshed > std::chrono::seconds(2) ||
+      placement->actor != RE::PlayerCharacter::GetSingleton())) ClearPlacement();
+}
+
+void CameraApi::ClearPlacement()
+{
+  if (!placement) return;
+  placement.reset();
+  const auto generation = placementGeneration.fetch_add(1);
+  if (auto* tasks = SKSE::GetTaskInterface())
+    tasks->AddTask([generation]() { EndCarriedOnGameTask(generation); });
+}
+
+Napi::Value CameraApi::UpdatePlacement(const Napi::CallbackInfo& info)
+{
+  if (!g_nativeCallRequirements.vm) throw std::runtime_error("A placement requires the update context");
+  const auto session = NapiHelper::ExtractString(info[0], "sessionId");
+  const auto parts = NapiHelper::ExtractArray(info[1], "parts");
+  const auto angle = NapiHelper::ExtractDouble(info[2], "angle");
+  const auto reach = NapiHelper::ExtractDouble(info[3], "reach");
+  const auto hidden = NapiHelper::ExtractArray(info[4], "hidden");
+  if (session.empty() || session.size() > 64 || !parts.Length() || parts.Length() > kPlacementParts ||
+      hidden.Length() > kPlacementParts || !std::isfinite(angle) || std::abs(angle) > 360.f ||
+      !std::isfinite(reach) || reach <= 0 || reach > kPlacementReach)
+    throw std::runtime_error("Invalid placement");
+  if (portrait || roomCamera || loadedObservationActive() || (placement && placement->session != session))
+    throw std::runtime_error("The camera is in use");
+  PlacementRequest request{0, {}, {}, static_cast<float>(angle), static_cast<float>(reach)};
+  for (uint32_t i = 0; i < parts.Length(); ++i) {
+    const auto part = NapiHelper::ExtractObject(parts.Get(i), "part");
+    const auto offset = NapiHelper::ExtractNiPoint3(part.Get("offset"), "offset");
+    if (!std::isfinite(offset[0]) || !std::isfinite(offset[1]) || !std::isfinite(offset[2]))
+      throw std::runtime_error("Invalid placement");
+    request.parts.push_back({NapiHelper::ExtractUInt32(part.Get("baseId"), "baseId"), {offset[0], offset[1], offset[2]}});
+  }
+  for (uint32_t i = 0; i < hidden.Length(); ++i)
+    request.hidden.push_back(NapiHelper::ExtractUInt32(hidden.Get(i), "hidden"));
+
+  auto* tasks = SKSE::GetTaskInterface();
+  if (!tasks || placementPending.exchange(true)) throw std::runtime_error("The placement task is busy");
+  try {
+    if (!placement) {
+      placementGeneration.fetch_add(1);
+      placement = Placement{session, RE::PlayerCharacter::GetSingleton(), Clock::now()};
+    }
+    placement->refreshed = Clock::now();
+    request.generation = placementGeneration.load();
+    const auto deferred = Napi::Promise::Deferred::New(info.Env());
+    tasks->AddTask([deferred, request]() {
+      PreviewResult result{"unavailable"};
+      try {
+        result = CarryOnGameTask(request);
+      } catch (const std::exception& error) {
+        spdlog::warn("Placement: {}", error.what());
+        EndCarriedOnGameTask(request.generation);
+      }
+      AnswerPreview(deferred, result);
+      placementPending.store(false);
+    });
+    return deferred.Promise();
+  } catch (...) { placementPending.store(false); throw; }
+}
+
+Napi::Value CameraApi::EndPlacement(const Napi::CallbackInfo& info)
+{
+  const auto session = NapiHelper::ExtractString(info[0], "sessionId");
+  if (placement && placement->session == session) ClearPlacement();
+  return info.Env().Undefined();
 }

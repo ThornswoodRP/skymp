@@ -188,6 +188,7 @@ public:
         CameraApi::ClearRoomCamera(false);
         CameraApi::ClearCharacterPortrait(false);
         CameraApi::ClearLoadedObservation(false);
+        CameraApi::ClearPlacement();
       }
     }
     return RE::BSEventNotifyControl::kContinue;
