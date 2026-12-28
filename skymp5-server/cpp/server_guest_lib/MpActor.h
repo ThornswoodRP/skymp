@@ -281,10 +281,15 @@ public:
   // THORNSWOOD (Thornswood #9919). A stream (a concentration spell) lands on
   // whoever it hits for as long as the hand that casts it holds it, and for
   // as long again as its projectile flies.
-  void BeginSpellStream(size_t hand, uint32_t spellId, float durationMult,
-                        std::chrono::milliseconds flight);
+  // Thornswood #10532: its answer is the new stream's own id, or nothing when
+  // that hand is streaming the spell already (the game repeats the event).
+  std::optional<uint64_t> BeginSpellStream(size_t hand, uint32_t spellId,
+                                           float durationMult,
+                                           std::chrono::milliseconds flight);
   void EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now);
+  [[nodiscard]] bool IsStreamingSpell(size_t hand, uint32_t spellId) const;
+  [[nodiscard]] bool IsSpellStreaming(size_t hand, uint64_t streamId) const;
   [[nodiscard]] std::optional<float> TakeSpellLanding(
     uint32_t spellId, uint32_t targetId,
     std::chrono::system_clock::time_point now);
@@ -540,6 +545,14 @@ public:
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
   float GetHeldValueDelta(espm::ActorValue av) const;
+
+  // THORNSWOOD (Thornswood #10533). Ends what an effect of this kind holds on
+  // the value, giving it back: one of the same magic effect, or one that
+  // shares a keyword with it and moves the value the same way. A spell's
+  // later effect takes the earlier one's place (SpellValues::Land).
+  void EndHeldValueChangesLike(espm::ActorValue av, bool lowers,
+                               uint32_t effectId,
+                               const std::vector<uint32_t>& keywordIds);
 
   /*
     THORNSWOOD (Thornswood #9919). Actor.ModActorValue: a script adds to a

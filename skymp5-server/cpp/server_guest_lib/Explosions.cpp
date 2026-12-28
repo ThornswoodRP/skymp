@@ -267,3 +267,25 @@ float Explosions::DistanceToModel(WorldState& worldState,
   }
   return std::sqrt(squared);
 }
+
+std::vector<uint32_t> Explosions::ActorsWithin(MpObjectReference& from,
+                                               uint32_t areaFeet)
+{
+  constexpr float kUnitsPerFoot = 21.3333f;
+  const float radius = static_cast<float>(areaFeet) * kUnitsPerFoot;
+  auto worldState = from.GetParent();
+  const auto pos = from.GetPos();
+  std::vector<uint32_t> reached;
+  for (const auto neighbour : worldState->GetNeighborsByPosition(
+         from.GetCellOrWorld().ToFormId(worldState->espmFiles),
+         static_cast<int16_t>(pos.x / 4096),
+         static_cast<int16_t>(pos.y / 4096))) {
+    const auto actor = neighbour ? neighbour->AsActor() : nullptr;
+    if (actor && !actor->IsDisabled() &&
+        actor->GetCellOrWorld() == from.GetCellOrWorld() &&
+        DistanceToModel(*worldState, *actor, pos) <= radius) {
+      reached.push_back(actor->GetFormId());
+    }
+  }
+  return reached;
+}

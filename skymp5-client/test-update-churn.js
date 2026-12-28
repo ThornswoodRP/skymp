@@ -231,7 +231,7 @@ function magicRig() {
     isWeaponDrawn: function () { return !w.sheathed; },
   };
   const sp = {
-    Game: { getPlayer: function () { return player; } },
+    Game: { getPlayer: function () { return player; }, getFormEx: function (id) { return id; } },
     getAnimationVariablesFromActor: function () {
       return { booleans: new ArrayBuffer(2), floats: new ArrayBuffer(4), integers: new ArrayBuffer(4) };
     },
@@ -263,6 +263,7 @@ function magicRig() {
   };
   const MagicSyncService = load(MAGICSYNC, stubs).MagicSyncService;
   const spHooks = {
+    Keyword: { from: function (id) { return id; } },
     hooks: { sendAnimationEvent: { add: function (hook) { w.animHook = hook; } } },
     getActiveConcentrationSpell: function () { return w.nativeSpell; },
   };
@@ -270,7 +271,18 @@ function magicRig() {
   w.cast = function (spell) {
     w.nativeSpell = spell;
     w.handlers.spellCast.forEach(function (handler) {
-      handler({ caster: player, spell: { getFormID: () => spell }, castingSource: 0, isConcentration: true });
+      handler({
+        caster: player,
+        spell: {
+          getFormID: () => spell,
+          getNumEffects: () => 1,
+          getNthEffectArea: () => 0,
+          // Healing alone gives its caster health.
+          getNthEffectMagicEffect: () => ({ getDeliveryType: () => 0, hasKeyword: () => spell === 0x12fcc }),
+        },
+        castingSource: 0,
+        isConcentration: true,
+      });
     });
   };
   const DeathService = function () { };

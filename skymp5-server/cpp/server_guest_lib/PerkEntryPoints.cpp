@@ -8,6 +8,7 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <nlohmann/json.hpp>
 #include <cstring>
 #include <optional>
@@ -334,6 +335,14 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
         return { IsSummon(*actor) ? 1.f : 0.f };
       }
       break;
+    case kGetShouldAttack:
+    case kIsHostileToActor:
+      if (actor && subject.caster) {
+        return { PerkEntryPoints::IsFighting(*actor, *subject.caster) ? 1.f
+                                                                      : 0.f };
+      }
+      return { std::nullopt,
+               "who is hostile to whom, outside a spell that is landing" };
     case kHasMagicEffectKeyword:
       if (actor && subject.landedKeywords) {
         return { Contains(*subject.landedKeywords, formParam()) ? 1.f : 0.f };
@@ -622,6 +631,20 @@ bool LandingConditionsHold(
 bool HasKeyword(const MpActor& actor, uint32_t keywordId)
 {
   return Contains(ActorKeywords(actor), keywordId);
+}
+
+bool IsFighting(const MpActor& a, const MpActor& b)
+{
+  // As long as a server NPC fights back (MpActor::RecordServerCombatTarget).
+  constexpr auto kFightLasts = std::chrono::seconds(30);
+  const auto now = std::chrono::steady_clock::now();
+  const auto strikes = [&](const MpActor& one, const MpActor& other) {
+    const auto struck = one.GetLastHitTime(other.GetFormId());
+    return one.GetFightTarget() == other.GetFormId() ||
+      (struck != std::chrono::steady_clock::time_point() &&
+       now - struck < kFightLasts);
+  };
+  return strikes(a, b) || strikes(b, a);
 }
 
 bool IsCommanded(const MpActor& actor)

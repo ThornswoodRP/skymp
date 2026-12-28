@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 class MpObjectReference;
 class WorldState;
@@ -46,5 +47,10 @@ void Show(MpObjectReference& at, uint32_t explosionId);
 // counted (oil pools and lamps stand level).
 float DistanceToModel(WorldState& worldState, MpObjectReference& target,
                       const NiPoint3& point);
+
+// The actors a magic effect's area reaches from where the reference stands,
+// itself among them when it is one, by form id: a spell's area is a sphere
+// too, given in feet.
+std::vector<uint32_t> ActorsWithin(MpObjectReference& from, uint32_t areaFeet);
 
 }

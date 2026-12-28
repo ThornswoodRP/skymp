@@ -171,8 +171,10 @@ struct MpActor::Impl
     float durationMult = 1.f;
     std::chrono::milliseconds flight{};
     std::optional<std::chrono::system_clock::time_point> landsUntil;
+    uint64_t id = 0; // Thornswood #10532
   };
   std::array<SpellStream, 2> spellStreams;
+  uint64_t lastSpellStreamId = 0;
   // THORNSWOOD (Thornswood #9889). See SetGhost.
   bool ghost = false;
 
@@ -403,6 +405,7 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
   pImpl->boundWeapons = {};
   pImpl->spellPerks.clear();
   pImpl->spellsInFlight.clear();
+  pImpl->spellStreams = {};
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -1607,11 +1610,29 @@ void MpActor::RecordSpellInFlight(
   casts.push_back({ spellId, durationMult, flightEnds, {} });
 }
 
-void MpActor::BeginSpellStream(size_t hand, uint32_t spellId,
-                               float durationMult,
-                               std::chrono::milliseconds flight)
+std::optional<uint64_t> MpActor::BeginSpellStream(
+  size_t hand, uint32_t spellId, float durationMult,
+  std::chrono::milliseconds flight)
 {
-  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {} };
+  if (IsStreamingSpell(hand, spellId)) {
+    pImpl->spellStreams.at(hand).durationMult = durationMult;
+    return std::nullopt;
+  }
+  const uint64_t id = ++pImpl->lastSpellStreamId;
+  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id };
+  return id;
+}
+
+bool MpActor::IsStreamingSpell(size_t hand, uint32_t spellId) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return spellId != 0 && stream.spellId == spellId && !stream.landsUntil;
+}
+
+bool MpActor::IsSpellStreaming(size_t hand, uint64_t streamId) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return streamId != 0 && stream.id == streamId && !stream.landsUntil;
 }
 
 void MpActor::EndSpellStream(size_t hand,
@@ -4409,7 +4430,7 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     */
     const bool recover = data.IsFlagSet(espm::MGEF::Flags::Recover);
     const bool peak = type == espm::MGEF::EffectType::PeakValueMod;
-    const bool overTime = type == espm::MGEF::EffectType::ValueMod &&
+    const bool overTime = (type == espm::MGEF::EffectType::ValueMod || peak) &&
       !recover && effect.duration > 0 && !durationOverriden;
     /*
       THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
@@ -4420,12 +4441,16 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       Ravage Health hurt, and nothing came back at the end. With no duration
       such an effect is over as soon as it starts and changes nothing.
     */
-    const bool held = peak || recover;
+    // Thornswood #10533. Without the Recover flag it gives nothing back and
+    // moves the value every second, as a Value Modifier does (overTime):
+    // Odin's Wizard Rend takes 25 magicka a second.
+    const bool held = (peak && !overTime) || recover;
     if (held) {
       if (effect.duration > 0 && !durationOverriden) {
         const float delta = detrimental ? -magnitude : magnitude;
         StartHeldValueChange(av, peak ? delta : 0.f, delta, effect.duration,
-                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
+                             effect.effectId);
       }
     } else if (overTime) {
       StartValueOverTime(av, magnitude, detrimental, effect.duration,
@@ -4505,15 +4530,19 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     EditChangeForm([av, pEntry = &entry](MpChangeForm& changeForm) {
       changeForm.activeMagicEffects.Add(av, *pEntry);
     });
+    // Thornswood #10533. A harmful one lowers it, to nothing at most (Hush
+    // stops magicka coming back); this raised it whatever the effect was.
+    const bool lowers = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
     if (isRate) {
-      SetActorValue(av, effect.magnitude);
+      SetActorValue(av, lowers ? std::max(0.f, baseValue - effect.magnitude)
+                               : effect.magnitude);
     } else {
       float mult = 1.f;
-      if (type == espm::MGEF::EffectType::PeakValueMod) {
+      if (lowers) {
+        mult = std::max(0.f, MathUtils::PercentToMultNeg(effect.magnitude));
+      } else if (type == espm::MGEF::EffectType::PeakValueMod) {
         mult = MathUtils::PercentToMultPos(effect.magnitude);
-      }
-
-      if (type == espm::MGEF::EffectType::ValueMod) {
+      } else if (type == espm::MGEF::EffectType::ValueMod) {
         mult = MathUtils::PercentToMultNeg(effect.magnitude);
       }
       if (MathUtils::IsNearlyEqual(1.f, mult)) {
@@ -4773,6 +4802,7 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
   entry.maxDelta = maxDelta;
   entry.currentDelta = currentDelta;
   entry.noDeathDispel = noDeathDispel;
+  entry.effectId = effectId;
   uint32_t timerId = 0;
   worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
     .Then([worldState, formId = GetFormId(), id](Viet::Void) {
@@ -4791,6 +4821,39 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
   SetPercentageOf(values, av,
                   (current + currentDelta) / GetMaximumValues().GetValue(av));
   NetSetPercentages(values, nullptr, std::vector<espm::ActorValue>{ av });
+}
+
+void MpActor::EndHeldValueChangesLike(espm::ActorValue av, bool lowers,
+                                      uint32_t effectId,
+                                      const std::vector<uint32_t>& keywordIds)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return;
+  }
+  std::vector<uint64_t> alike;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    if (held.av != av || !held.effectId || (held.currentDelta < 0.f) != lowers) {
+      continue;
+    }
+    const auto keywords =
+      worldState->GetEspm().GetBrowser().LookupById(held.effectId)
+        .GetGlobalKeywordIds(worldState->GetEspmCache());
+    if (held.effectId == effectId ||
+        std::any_of(keywords.begin(), keywords.end(), [&](uint32_t keyword) {
+          return std::find(keywordIds.begin(), keywordIds.end(), keyword) !=
+            keywordIds.end();
+        })) {
+      alike.push_back(id);
+    }
+  }
+  for (const auto id : alike) {
+    const auto it = pImpl->heldValueChanges.find(id);
+    if (it != pImpl->heldValueChanges.end() && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    EndHeldValueChange(id);
+  }
 }
 
 void MpActor::EndHeldValueChange(uint64_t id)
