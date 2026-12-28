@@ -227,6 +227,8 @@ struct MpActor::Impl
   // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
   std::map<std::string, float> gamemodeHitMods;
   std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
+  // Thornswood #9823. See RememberSwing.
+  std::optional<float> staminaAtSwing;
 };
 
 namespace {
@@ -2123,6 +2125,7 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // Thornswood #9823. And what its perks do to a hit, the same way.
   pImpl->gamemodeHitMods.clear();
   pImpl->lastBlockedHitAt.reset();
+  pImpl->staminaAtSwing.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -3554,6 +3557,18 @@ void MpActor::CarryWithFerry(const NiPoint3& position)
   SendToUser(owner, true);
 }
 
+void MpActor::RememberSwing()
+{
+  pImpl->staminaAtSwing =
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina;
+}
+
+float MpActor::GetStaminaAtSwing() const
+{
+  return pImpl->staminaAtSwing.value_or(
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina);
+}
+
 void MpActor::StandStill()
 {
   SetIsBlockActive(false);
@@ -3787,7 +3802,7 @@ void MpActor::RefreshPlayerBase(const BaseActorValues& base)
   }, Mode::NoRequestSave);
 }
 
-BaseActorValues MpActor::GetBaseValues()
+BaseActorValues MpActor::GetBaseValues() const
 {
   auto values = GetRecordValues();
   values.health = GetNpcHealthFrom(values.health);
@@ -3947,7 +3962,7 @@ std::optional<float> MpActor::GetNpcOwnHealth() const
   return NpcOwnHealthOf(saved);
 }
 
-BaseActorValues MpActor::GetMaximumValues()
+BaseActorValues MpActor::GetMaximumValues() const
 {
   /*
     THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect

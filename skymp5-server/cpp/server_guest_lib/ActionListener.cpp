@@ -384,6 +384,16 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
     return;
   }
 
+  // Thornswood #9823. attackStart, attackStartLeftHand, AttackStartH2HRight,
+  // attackPowerStartForward and the rest: a swing begins.
+  std::string event = msg.data.animEventName;
+  std::transform(event.begin(), event.end(), event.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  if (event.rfind("attackstart", 0) == 0 ||
+      event.rfind("attackpowerstart", 0) == 0) {
+    myActor->RememberSwing();
+  }
+
   partOne.animationSystem.Process(targetActor, msg.data);
   targetActor->SetLastAnimEvent(msg.data);
 }

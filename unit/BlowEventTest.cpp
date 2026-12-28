@@ -166,6 +166,56 @@ TEST_CASE("onBlow is told what a blow takes, before it is taken", "[Blow]")
         Catch::Approx(1.f - kBlowDaggerDamage / f.Most()));
 }
 
+TEST_CASE("onBlow is told the stamina the swing began with", "[Blow]")
+{
+  BlowFixture f;
+  const float most = f.Striker().GetMaximumValues().stamina;
+  REQUIRE(most > 0.f);
+  const auto stamina = [&](float share) {
+    auto values = f.Striker().GetChangeForm().actorValues;
+    values.staminaPercentage = share;
+    f.Striker().SetPercentages(values);
+  };
+  const auto animate = [&](const char* name) {
+    // The bytes it goes on to neighbours as.
+    static uint8_t relayed[] = { Networking::MinPacketId, '{', '}' };
+    RawMessageData raw;
+    raw.userId = 0;
+    raw.unparsed = relayed;
+    raw.unparsedLength = std::size(relayed);
+    UpdateAnimationMessage message;
+    message.idx = f.Striker().GetIdx();
+    message.data.animEventName = name;
+    message.data.numChanges = 1;
+    f.p.GetActionListener().OnUpdateAnimation(raw, message);
+  };
+  const auto told = [&] {
+    f.listener->told.clear();
+    f.Strike();
+    REQUIRE(f.listener->told.size() == 1);
+    return f.listener->told[0][3]["stamina"].get<float>();
+  };
+
+  stamina(0.5f);
+  CHECK(told() == Catch::Approx(most * 0.5f));
+
+  // The power attack takes the last of it before it lands.
+  animate("attackPowerStartForward");
+  stamina(0.f);
+  CHECK(told() == Catch::Approx(most * 0.5f));
+
+  // The next swing begins with nothing.
+  animate("AttackStartH2HRight");
+  CHECK(told() == 0.f);
+
+  // Nothing else is a swing.
+  stamina(1.f);
+  animate("blockStart");
+  animate("attackStop");
+  animate("blockStop");
+  CHECK(told() == 0.f);
+}
+
 TEST_CASE("onBlow is told what a block kept off, from the same blow", "[Blow]")
 {
   BlowFixture f;

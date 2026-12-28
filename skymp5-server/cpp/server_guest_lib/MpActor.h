@@ -414,6 +414,12 @@ public:
   // so a character left running would run on the spot, and one left blocking
   // would block for as long as it stood there.
   void StandStill();
+  // THORNSWOOD (Thornswood #9823). The stamina points this actor had when its
+  // latest swing began, which is what a swing is judged by: the points a
+  // power attack takes are gone by the time it lands. What it has now when no
+  // swing of its own was heard of.
+  void RememberSwing();
+  float GetStaminaAtSwing() const;
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it
@@ -479,10 +485,10 @@ public:
 
   // What this actor's records and race give it, before what staff set for it.
   BaseActorValues GetRecordValues() const;
-  BaseActorValues GetBaseValues();
+  BaseActorValues GetBaseValues() const;
   void RefreshPlayerBase();
   void RefreshPlayerBase(const BaseActorValues& base);
-  BaseActorValues GetMaximumValues();
+  BaseActorValues GetMaximumValues() const;
 
   // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
   // false when it was refused, a throw when the engine refused it with an

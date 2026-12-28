@@ -13,6 +13,7 @@ BlowEvent::BlowEvent(const MpActor& target_, const MpActor& aggressor_,
   , damage(damage_)
   , stopped(stopped_)
   , health(health_)
+  , stamina(aggressor_.GetStaminaAtSwing())
   , kind(kind_)
 {
 }
@@ -30,6 +31,7 @@ std::string BlowEvent::GetArgumentsJsonArray() const
                                  { { "damage", damage },
                                    { "stopped", stopped },
                                    { "health", health },
+                                   { "stamina", stamina },
                                    { "power", kind.power },
                                    { "bash", kind.bash },
                                    { "sneak", kind.sneak },
