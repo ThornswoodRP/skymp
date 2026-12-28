@@ -138,6 +138,8 @@ struct MpActor::Impl
   // Thornswood #10192. See MpActor::NoteServerShot: weapon, and until when.
   std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
     serverShots;
+  // Thornswood #10536. See MpActor::ServerCast.
+  std::optional<ServerCast> serverCast;
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -744,7 +746,10 @@ void MpActor::SetServerControlled(bool controlled)
     throw std::invalid_argument("Server authority requires an NPC, not a human character");
   }
   const bool changedOwnership = IsServerControlled() != controlled;
-  if (changedOwnership) LowerServerShield();
+  if (changedOwnership) {
+    LowerServerShield();
+    EndServerCast();
+  }
   if (controlled) pImpl->hostedAuthorityReleased = false;
   if (changedOwnership) {
     InvalidateRuntimeIdentity();
@@ -1019,6 +1024,7 @@ void MpActor::SheatheServerWeapon()
   }
   if (!IsWeaponDrawn()) return;
   LowerServerShield();
+  EndServerCast();
   SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
   SendServerStateToObservers(GetServerMovementMessage(), true);
 }
@@ -1074,6 +1080,7 @@ bool MpActor::StaggerServerNpc()
   pImpl->serverSwingEnd = {};
   pImpl->serverSwingFirstHit = {};
   LowerServerShield();
+  EndServerCast();
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -1157,7 +1164,7 @@ void MpActor::BreakServerSwing()
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
-  if (!swinging) {
+  if (EndServerCast() || !swinging) {
     return;
   }
   // The game's own event for an attack that ends before its blow.
@@ -1254,6 +1261,42 @@ bool MpActor::TakeServerShot(uint32_t weaponId)
   if (shot == shots.end()) return false;
   shots.erase(shot);
   return true;
+}
+
+void MpActor::SetServerCast(const std::optional<ServerCast>& cast)
+{
+  pImpl->serverCast = cast;
+}
+
+bool MpActor::EndServerCast(uint64_t swing)
+{
+  if (!pImpl->serverCast || (swing && pImpl->serverCast->swing != swing)) {
+    return false;
+  }
+  const auto cast = *pImpl->serverCast;
+  pImpl->serverCast.reset();
+  if (cast.isStreaming) {
+    EndSpellStream(cast.hand, GetParent()->GetTimerNow());
+    SpellCastMessage stop;
+    stop.data.caster = GetFormId();
+    stop.data.spell = cast.spellId;
+    stop.data.castingSource = static_cast<int32_t>(cast.hand);
+    stop.data.interruptCast = true;
+    PublishServerCast(stop);
+  }
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = cast.stopEvent;
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  PublishServerAttackAnimation(animation);
+  return true;
+}
+
+void MpActor::PublishServerCast(const SpellCastMessage& cast)
+{
+  if (IsServerControlled()) {
+    SendServerStateToObservers(cast, true);
+  }
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
@@ -1856,6 +1899,12 @@ void MpActor::EndSpellStream(size_t hand,
 bool MpActor::HasSpellLanding(uint32_t spellId, uint32_t targetId,
                               std::chrono::system_clock::time_point now) const
 {
+  for (const auto& stream : pImpl->spellStreams) {
+    if (spellId && stream.spellId == spellId &&
+        (!stream.landsUntil || now < *stream.landsUntil)) {
+      return true;
+    }
+  }
   const auto& casts = pImpl->spellsInFlight;
   const auto newest = std::find_if(
     casts.rbegin(), casts.rend(),
@@ -3131,6 +3180,7 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   if (isDead || IsDead()) {
     pImpl->serverStaggerUntil = {};
     LowerServerShield();
+    EndServerCast();
   }
   // Thornswood #10534. Told before the death, so a game that let a frozen
   // person go again does it before it lets them fall.

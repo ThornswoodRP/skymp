@@ -61,6 +61,7 @@ import {
   getObjectReference,
   getViewFromStorage,
   remoteIdToLocalId,
+  serverIdToLocalId,
 } from '../../view/worldViewMisc';
 import { TimeService } from './timeService';
 import { logTrace, logError } from '../../logging';
@@ -1920,7 +1921,16 @@ export class RemoteServer extends ClientListener {
     const msg = event.message;
 
     once('update', () => {
-      const ac = Actor.from(Game.getFormEx(remoteIdToLocalId(msg.data.caster)));
+      // THORNSWOOD (Thornswood #10536). Without animation variables it is the
+      // server's own, by an NPC it runs, and names everybody by the server's
+      // ids. castSpellImmediate aims it at this game's copy of the target.
+      const isServersCast = msg.data.actorAnimationVariables.booleans.length === 0 &&
+        msg.data.actorAnimationVariables.floats.length === 0 &&
+        msg.data.actorAnimationVariables.integers.length === 0;
+      const toLocalId = (id: number) => isServersCast
+        ? serverIdToLocalId(id, this.getMyRemoteRefrId()) : remoteIdToLocalId(id);
+
+      const ac = Actor.from(Game.getFormEx(toLocalId(msg.data.caster)));
       if (!ac) {
         return;
       }
@@ -1953,7 +1963,7 @@ export class RemoteServer extends ClientListener {
         // eighth argument is not in the npm typings this client builds
         // against, hence the cast.
         const durationMult = typeof msg.data.durationMult === 'number' ? msg.data.durationMult : 1;
-        (castSpellImmediate as any)(ac.getFormID(), msg.data.castingSource, spell.getFormID(), remoteIdToLocalId(msg.data.target),
+        (castSpellImmediate as any)(ac.getFormID(), msg.data.castingSource, spell.getFormID(), toLocalId(msg.data.target),
           msg.data.aimAngle, msg.data.aimHeading, actorAnimationVariables, durationMult);
       }
     });

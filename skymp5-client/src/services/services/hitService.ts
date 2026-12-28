@@ -107,18 +107,24 @@ export class HitService extends ClientListener {
         });
     }
 
-    // THORNSWOOD (Thornswood #10192). An arrow a server NPC shot hit this
-    // game's own character. The server has the NPC shoot and every game plays
-    // that; whether the arrow gets past the walls and the people between, and
-    // whether its target stepped aside, only the target's own game knows, so
-    // it tells the server. Arrows at anybody else are theirs to tell of.
+    // THORNSWOOD (Thornswood #10192). An arrow a server NPC shot, or a spell
+    // it cast (Thornswood #10536), hit this game's own character. The server
+    // has the NPC do it and every game plays that; whether the shot gets past
+    // the walls and the people between, and whether its target stepped aside,
+    // only the target's own game knows, so it tells the server. One at anybody else is theirs to tell of.
     private isServerNpcShotAtMe(e: HitEvent): boolean {
-        if (e.target.getFormID() !== 0x14 || e.isBashAttack || !e.projectile) {
+        if (e.target.getFormID() !== 0x14 || e.isBashAttack ||
+            !getViewFromStorage()?.isServerNpcCopy(e.aggressor.getFormID())) {
             return false;
         }
-        const type = this.sp.Weapon.from(e.source)?.getWeaponType();
-        return (type === WeaponType.Bow || type === WeaponType.Crossbow) &&
-            !!getViewFromStorage()?.isServerNpcCopy(e.aggressor.getFormID());
+        const weapon = this.sp.Weapon.from(e.source);
+        if (!weapon) {
+            // A spell, or the enchantment a staff casts (Thornswood #10536).
+            // The game reports a stream and an explosion without a projectile.
+            return !!this.sp.Spell.from(e.source) || this.isHeldStaffEnchantment(e);
+        }
+        const type = weapon.getWeaponType();
+        return !!e.projectile && (type === WeaponType.Bow || type === WeaponType.Crossbow);
     }
 
     // THORNSWOOD PATCH (Thornswood #9591). A staff casts its enchantment, and

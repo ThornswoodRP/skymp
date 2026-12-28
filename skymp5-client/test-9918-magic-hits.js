@@ -13,7 +13,8 @@
 //
 // Checks 9 to 12 are Thornswood #10192: an arrow a server NPC shot at me is
 // told by my game, and nobody else's. Checks 13 to 15 are Thornswood #10535:
-// a spell that reached a ward.
+// a spell that reached a ward. Checks 16 to 18 are Thornswood #10536: a spell a
+// server NPC cast at me.
 //
 // HITSERVICE=<file> runs it against another copy; against the code before the
 // change, checks 1, 3, 5, 6 and 7 fail.
@@ -147,7 +148,16 @@ same('13. a spell a ward swallowed is told, though nobody was hit',
 same('14. one the game reports as a hit too is told once',
   told([me, wolves[0], fireball, 'ward'], [me, wolves[0], fireball]), hits(fireball, wolves[0]));
 same('15. a spell somebody else cast is theirs to tell',
-  told([archer, me, fireball, 'ward']), []);
+  told([notServers, me, fireball, 'ward']), []);
+
+// Thornswood #10536.
+same('16. a spell a server NPC cast at me is told once, also one my ward swallowed',
+  told([archer, me, fireball], [archer, me, fireball, 0, arrow], [archer, me, frostbite, 'ward']),
+  hits(fireball, me).concat(hits(frostbite, me)));
+same('17. and so is the bolt of its staff',
+  told([actor(0xff000200, staff), me, staffBolt]), hits(staffBolt, me));
+same('18. one that hit somebody else on my screen is not mine to tell, nor what a sword is enchanted with',
+  told([archer, wolves[0], fireball], [actor(0xff000200, fireSword), me, swordFire]), []);
 
 console.log(failed ? failed + ' failed' : 'all passed');
 process.exit(failed ? 1 : 0);

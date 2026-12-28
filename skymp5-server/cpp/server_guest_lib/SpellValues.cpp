@@ -84,6 +84,7 @@ std::vector<uint32_t> KeywordsOf(WorldState& world, uint32_t effectId)
 enum class Share
 {
   OwnAndOthers,
+  Own,
   Others,
 };
 
@@ -127,11 +128,11 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
       continue;
     }
     if (item->areaOfEffect == 0) {
-      if (share == Share::OwnAndOthers) {
+      if (share != Share::Others) {
         landOn(caster, effect);
       }
     } else if (const auto data = magic->GetData(world.GetEspmCache()).data;
-               !data.IsFlagSet(Flags::Hostile)) {
+               share != Share::Own && !data.IsFlagSet(Flags::Hostile)) {
       // Thornswood #10534. Harmony is for whoever the caster is fighting; a
       // heal or an armour spell is for everybody else.
       const bool forEnemiesToo = SpellHolds::KindOf(data).has_value();
@@ -302,6 +303,17 @@ void CastOnSelf(MpActor& caster, const espm::LookupResult& cast,
   }
   LandOnSelfAndAround(caster, cast, read->effects, durationMult,
                       Share::OwnAndOthers);
+}
+
+void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast)
+{
+  auto& world = *caster.GetParent();
+  const auto read = SpellLanding::ReadHandCast(cast, world.GetEspmCache());
+  if (!read || read->castType != espm::SPEL::CastType::Concentration ||
+      read->delivery != espm::SPEL::Delivery::Self) {
+    return;
+  }
+  LandOnSelfAndAround(caster, cast, read->effects, 1.f, Share::Own);
 }
 
 void HoldStream(MpActor& caster, size_t hand, uint64_t streamId,

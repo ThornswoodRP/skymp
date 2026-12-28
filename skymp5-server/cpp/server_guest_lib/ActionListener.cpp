@@ -2039,20 +2039,25 @@ bool InServerNpcReach(const MpActor& aggressor, const MpActor& target,
     distance <= std::min(300.f, reach + allowance);
 }
 
+// Whether the server may have this actor act now: a standing NPC of its own.
+bool CanServerNpcAct(const MpActor* actor)
+{
+  return actor && actor->IsServerControlled() &&
+    !actor->IsServerNpcStaggered() && !actor->IsFrozen() &&
+    !actor->IsCreatedAsPlayer() && actor->GetProfileId() < 0 &&
+    actor->GetUserId() == Networking::InvalidUserId && !actor->IsDead() &&
+    !actor->IsDisabled();
+}
+
 // Whether the server may have aggressor strike at target now: a standing
 // NPC of its own, and a living target in the same cell who, if a person, is
 // in the game.
 bool CanServerNpcStrike(const MpActor* aggressor, const MpActor* target)
 {
-  return aggressor && target && aggressor != target &&
-    aggressor->IsServerControlled() && !aggressor->IsServerNpcStaggered() &&
-    !aggressor->IsFrozen() && !aggressor->IsCreatedAsPlayer() &&
-    aggressor->GetProfileId() < 0 &&
-    aggressor->GetUserId() == Networking::InvalidUserId &&
+  return CanServerNpcAct(aggressor) && target && aggressor != target &&
     !((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
       target->GetUserId() == Networking::InvalidUserId) &&
-    !aggressor->IsDead() && !target->IsDead() && !aggressor->IsDisabled() &&
-    !target->IsDisabled() &&
+    !target->IsDead() && !target->IsDisabled() &&
     aggressor->GetCellOrWorld() == target->GetCellOrWorld();
 }
 
@@ -2496,6 +2501,16 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId,
   hit.isBashAttack = blow == ServerNpcBlow::Bash;
   hit.isPowerAttack = blow == ServerNpcBlow::Power;
   if (!InServerNpcReach(*aggressor, *target, hit)) return false;
+  // Thornswood #10536. It put its weapon away to cast with that hand
+  // (ServerNpcCast), and takes it up again before it strikes.
+  if (aggressor->GetEquipment().rightSpell.value_or(0) &&
+      partOne.worldState.GetTimerNow() >= aggressor->GetServerSwingEnd()) {
+    aggressor->EquipBestWeapon();
+    if (aggressor->IsWeaponDrawn()) {
+      aggressor->DrawServerWeapon(std::chrono::steady_clock::now());
+    }
+    return false;
+  }
   const auto& graph = weapon->graph;
   const char* hand = weapon->row;
   const auto lastAnimation = aggressor->GetLastAnimEvent();
@@ -2657,7 +2672,8 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     if (aggressor->IsServerControlled()) {
       // Thornswood #10192. An arrow the server had it shoot hit this
       // person. Any other blow comes from a game that still runs the NPC.
-      if (!TakeServerNpcShotHit(*aggressor, *myActor, msg.data)) {
+      if (!TakeServerNpcShotHit(*aggressor, *myActor, msg.data) &&
+          !TakeServerNpcSpellHit(*aggressor, *myActor, msg.data)) {
         partOne.SendHostStop(rawMsgData.userId, *aggressor);
       }
       return;
@@ -3149,8 +3165,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   // Thornswood #10535. A ward is a stream too: it stands while it is held.
   const bool isWard = SpellWards::IsWard(lookup, caster);
   // Thornswood #10537. A scroll is gone once it is cast, so its cast is all
-  // that says its hits are its caster's.
-  if (!landsWithHit && !isWard &&
+  // that says its hits are its caster's. So it is for a server NPC's spell,
+  // whose hit is told by whoever it hit (Thornswood #10536).
+  if (!landsWithHit && !isWard && !caster.IsServerControlled() &&
       lookup.rec->GetType() != espm::SCRL::kType) {
     return;
   }
@@ -3518,6 +3535,320 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
 
   // TODO: apply magic effects if this is not a fireball-like spell.
   // Previous attempt was not successful, so it was deleted.
+}
+
+/*
+  THORNSWOOD (Thornswood #10536). A server NPC casts one of its own spells.
+
+  Until 28 Dec 2026 the server had no way to have an NPC cast: a warlock, a
+  Falmer shaman and a flame atronach all walked up to whoever they fought and
+  hit them.
+
+  A cast is played as a person's is. The NPC's own graph gets the event the
+  game's idles send it as it begins to charge the spell, as it is charged and
+  as it lets go (ServerNpcSpells::AnimationsOf), and every game near then
+  casts the spell from its own copy of the NPC, at its own copy of the
+  target, from the same message a person's cast comes in.
+
+  Whom it hits is told as an arrow's hit is (ServerNpcShoot): a person's own
+  game shows the spell fly past the walls and the people there, and they may
+  step out of its way or raise a ward; that game reports the hit, and it
+  counts once for each cast that is theirs to be hit by (HasSpellLanding).
+  Another NPC has no game of its own, so the server lands it there after the
+  time it takes to fly. What the hit does is worked out as for any spell.
+*/
+uint32_t ActionListener::ServerNpcCast(uint32_t casterId, uint32_t targetId,
+                                       uint32_t spellId, float seconds)
+{
+  auto& world = partOne.worldState;
+  auto casterForm = world.LookupFormByIdNoLoad(casterId);
+  auto targetForm = world.LookupFormByIdNoLoad(targetId);
+  auto caster = casterForm ? casterForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  const bool onSelf = caster == target;
+  if (!CanServerNpcAct(caster) ||
+      (!onSelf && !CanServerNpcStrike(caster, target))) {
+    return 0;
+  }
+  const auto spells = ServerNpcSpells::Of(*caster);
+  const auto spell =
+    std::find_if(spells.begin(), spells.end(),
+                 [&](const auto& known) { return known.spellId == spellId; });
+  if (spell == spells.end() || onSelf != (spell->range == 0.f) ||
+      (spell->isHeld && !(std::isfinite(seconds) && seconds > 0.f)) ||
+      (!onSelf &&
+       !((target->GetPos() - caster->GetPos()).Length() <= spell->range))) {
+    return 0;
+  }
+  const auto toCount = [](std::chrono::milliseconds ms) {
+    return static_cast<uint32_t>(std::max<int64_t>(1, ms.count()));
+  };
+  using std::chrono::duration_cast;
+  using std::chrono::milliseconds;
+
+  const auto now = world.GetTimerNow();
+  if (now < caster->GetServerSwingEnd()) {
+    return toCount(
+      duration_cast<milliseconds>(caster->GetServerSwingEnd() - now));
+  }
+
+  // The spell comes into the hand first, and the weapon there goes away.
+  if (!spell->isStaff) {
+    Equipment equipment = caster->GetEquipment();
+    auto& inHand =
+      spell->hand == 0 ? equipment.leftSpell : equipment.rightSpell;
+    if (inHand != spell->spellId) {
+      const auto worn =
+        spell->hand == 0 ? Inventory::Worn::Left : Inventory::Worn::Right;
+      std::erase_if(equipment.inv.entries, [&](const auto& entry) {
+        return entry.GetWorn() == worn &&
+          espm::GetRecordType(entry.baseId, &world) == espm::WEAP::kType;
+      });
+      inHand = spell->spellId;
+      ++equipment.numChanges;
+      caster->SetEquipment(equipment);
+      caster->PublishEquipment();
+      if (caster->IsWeaponDrawn()) {
+        // Every game has it in the copy's hand before the cast begins.
+        constexpr milliseconds kSpellInHand{ 500 };
+        caster->BeginServerSwing(now + kSpellInHand, now + kSpellInHand);
+        return toCount(kSpellInHand);
+      }
+    }
+  }
+  // As a bow (ServerNpcShoot): the hands have to be up before any game plays
+  // the cast.
+  constexpr milliseconds kInHands{ 1500 };
+  const auto steadyNow = std::chrono::steady_clock::now();
+  if (!caster->IsWeaponDrawn()) {
+    caster->DrawServerWeapon(steadyNow);
+    return toCount(kInHands);
+  }
+  const auto sinceDrawn =
+    duration_cast<milliseconds>(steadyNow - caster->GetServerWeaponDrawnAt());
+  if (sinceDrawn < kInHands)
+    return toCount(kInHands - sinceDrawn);
+
+  const auto animations = ServerNpcSpells::AnimationsOf(*caster, spell->hand);
+  if (!animations)
+    return 0;
+  caster->SetServerBlocking(false);
+
+  // A creature's own spells say no charging time: the game takes the time
+  // its arm needs. The people's novice spells are charged for half a second.
+  constexpr float kLeastCharge = 0.5f;
+  const auto charged = SecondsToMs(std::max(kLeastCharge, spell->charge));
+  // The game's NPCs let a charged spell go at once. The events of being
+  // charged and of letting go must reach a game apart, or it plays only the
+  // last one it was sent.
+  constexpr milliseconds kLetGo{ 200 };
+  // The arm comes back.
+  constexpr milliseconds kAfter{ 1000 };
+  const auto release = spell->isHeld ? charged : charged + kLetGo;
+  const auto whole = release +
+    (spell->isHeld ? SecondsToMs(seconds) : milliseconds{ 0 }) + kAfter;
+
+  PlayServerNpcEvent(*caster, animations->BeginningOf(*spell));
+  ServerNpcCasting casting;
+  casting.casterId = casterId;
+  casting.casterRuntime = caster->GetRuntimeIdentity();
+  casting.swing = caster->BeginServerSwing(now + whole, now + release);
+  casting.targetId = targetId;
+  casting.targetLife = target->GetRuntimeLifeIdentity();
+  casting.spell = *spell;
+  casting.seconds = seconds;
+  caster->SetServerCast(MpActor::ServerCast{
+    casting.swing, spell->hand, spellId, animations->stop, false });
+  if (!spell->isHeld) {
+    world.SetTimer(charged).Then(
+      [this, casting](Viet::Void) { ReadyServerNpcSpell(casting); });
+  }
+  world.SetTimer(release).Then(
+    [this, casting](Viet::Void) { ReleaseServerNpcSpell(casting); });
+  return toCount(whole);
+}
+
+std::pair<MpActor*, MpActor*> ActionListener::FindServerNpcCast(
+  const ServerNpcCasting& casting) const
+{
+  auto casterForm = partOne.worldState.LookupFormByIdNoLoad(casting.casterId);
+  auto targetForm = partOne.worldState.LookupFormByIdNoLoad(casting.targetId);
+  auto caster = casterForm ? casterForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!caster || !caster->HasRuntimeIdentity(casting.casterRuntime)) {
+    return { nullptr, nullptr };
+  }
+  const bool isThere = target && casting.targetLife &&
+    target->GetRuntimeLifeIdentity() == casting.targetLife &&
+    (target == caster || CanServerNpcStrike(caster, target));
+  return { caster, isThere ? target : nullptr };
+}
+
+void ActionListener::PlayServerNpcEvent(MpActor& actor, const char* eventName)
+{
+  AnimationData animation;
+  animation.animEventName = eventName;
+  const auto last = actor.GetLastAnimEvent();
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  actor.PublishServerAttackAnimation(animation);
+}
+
+void ActionListener::ReadyServerNpcSpell(const ServerNpcCasting& casting)
+{
+  const auto [caster, target] = FindServerNpcCast(casting);
+  if (!caster || !caster->IsServerSwingCurrent(casting.swing))
+    return;
+  if (const auto animations =
+        ServerNpcSpells::AnimationsOf(*caster, casting.spell.hand)) {
+    PlayServerNpcEvent(*caster, animations->ready);
+  }
+}
+
+void ActionListener::ReleaseServerNpcSpell(const ServerNpcCasting& casting)
+{
+  auto& world = partOne.worldState;
+  const auto [caster, target] = FindServerNpcCast(casting);
+  if (!caster || !caster->IsServerSwingCurrent(casting.swing))
+    return;
+  const auto animations =
+    ServerNpcSpells::AnimationsOf(*caster, casting.spell.hand);
+  const auto lookup =
+    world.GetEspm().GetBrowser().LookupById(casting.spell.spellId);
+  if (!target || !animations || !lookup.rec) {
+    // Whom it was for has fallen or left: it lets the spell go out.
+    caster->EndServerCast(casting.swing);
+    return;
+  }
+  const HitActorLease lease(*caster, *target);
+
+  if (casting.spell.isHeld) {
+    caster->SetServerCast(
+      MpActor::ServerCast{ casting.swing, casting.spell.hand,
+                           casting.spell.spellId, animations->stop, true });
+  } else {
+    caster->SetServerCast(std::nullopt);
+    PlayServerNpcEvent(*caster, animations->release);
+  }
+
+  SpellCastEvent spellCastEvent(caster, casting.spell.spellId, 1.f);
+  spellCastEvent.Fire(&world);
+  if (!lease.Current() || !caster->IsServerSwingCurrent(casting.swing)) {
+    return;
+  }
+
+  SpellCastMessage cast;
+  cast.data.caster = casting.casterId;
+  cast.data.target = casting.targetId;
+  cast.data.spell = casting.spell.spellId;
+  cast.data.castingSource = static_cast<int32_t>(casting.spell.hand);
+  cast.data.durationMult = spellCastEvent.GetDurationMult();
+  // No animation variables: each game aims it at its own copy of the target
+  // (MagicApi.cpp). The angles are for one that has none.
+  if (target != caster) {
+    const auto way = target->GetPos() - caster->GetPos();
+    cast.data.aimAngle = -std::atan2(way.z, std::hypot(way.x, way.y));
+    cast.data.aimHeading = std::atan2(way.x, way.y);
+  }
+  caster->PublishServerCast(cast);
+
+  const float durationMult = spellCastEvent.GetDurationMult();
+  StartSelfEffectScripts(*caster, lookup, durationMult);
+  if (!lease.Current())
+    return;
+  KeepSpellInFlight(*caster, lookup, durationMult, casting.spell.hand);
+  SpellValues::CastOnSelf(*caster, lookup, durationMult);
+  if (!lease.Current())
+    return;
+
+  if (casting.spell.isHeld) {
+    world.SetTimer(SecondsToMs(casting.seconds))
+      .Then([this, casting](Viet::Void) {
+        if (const auto caster = FindServerNpcCast(casting).first) {
+          caster->EndServerCast(casting.swing);
+        }
+      });
+    HoldServerNpcStream(casting);
+    return;
+  }
+  const bool isPerson =
+    target->IsCreatedAsPlayer() || target->GetProfileId() >= 0;
+  if (target == caster || isPerson || casting.spell.speed <= 0.f)
+    return;
+  const float distance = (target->GetPos() - caster->GetPos()).Length();
+  world.SetTimer(SecondsToMs(distance / casting.spell.speed))
+    .Then([this, casting](Viet::Void) { LandServerNpcSpell(casting); });
+}
+
+// The spell a server NPC holds does its work a second at a time, on the NPC
+// itself (Healing) or on the NPC it is held at.
+void ActionListener::HoldServerNpcStream(const ServerNpcCasting& casting)
+{
+  const auto [caster, target] = FindServerNpcCast(casting);
+  if (!caster || !target ||
+      casting.spell.kind == ServerNpcSpells::Kind::Ward ||
+      !caster->IsServerSwingCurrent(casting.swing)) {
+    return;
+  }
+  if (!target->IsCreatedAsPlayer() && target->GetProfileId() < 0) {
+    LandServerNpcSpell(casting);
+  }
+  partOne.worldState.SetTimer(std::chrono::seconds(1))
+    .Then([this, casting](Viet::Void) { HoldServerNpcStream(casting); });
+}
+
+void ActionListener::LandServerNpcSpell(const ServerNpcCasting& casting)
+{
+  auto& world = partOne.worldState;
+  auto casterForm = world.LookupFormByIdNoLoad(casting.casterId);
+  auto targetForm = world.LookupFormByIdNoLoad(casting.targetId);
+  auto caster = casterForm ? casterForm->AsActor() : nullptr;
+  auto target = targetForm ? targetForm->AsActor() : nullptr;
+  if (!caster || !target ||
+      !caster->HasRuntimeIdentity(casting.casterRuntime) ||
+      target->GetRuntimeLifeIdentity() != casting.targetLife ||
+      target->IsDead() || target->IsDisabled() ||
+      caster->GetCellOrWorld() != target->GetCellOrWorld() ||
+      !caster->HasSpellLanding(casting.spell.spellId, casting.targetId,
+                               world.GetTimerNow())) {
+    return;
+  }
+  if (caster == target) {
+    SpellValues::HoldOnSelf(
+      *caster, world.GetEspm().GetBrowser().LookupById(casting.spell.spellId));
+    return;
+  }
+  if (casting.spell.isHeld &&
+      !((target->GetPos() - caster->GetPos()).Length() <=
+        casting.spell.range)) {
+    return;
+  }
+  HitData hit{};
+  hit.aggressor = casting.casterId;
+  hit.target = casting.targetId;
+  hit.source = casting.spell.spellId;
+  OnSpellHit(caster, target, hit);
+}
+
+// A person's game reports that a server NPC's spell hit them. The server
+// takes it from the one who was hit, only of a spell the NPC cast, and once
+// for each cast. False when it was no such spell.
+bool ActionListener::TakeServerNpcSpellHit(MpActor& aggressor,
+                                           MpActor& reporter,
+                                           const HitData& reported)
+{
+  if ((reported.target != 0x14 && reported.target != reporter.GetFormId()) ||
+      reporter.IsDead() ||
+      aggressor.GetCellOrWorld() != reporter.GetCellOrWorld() ||
+      !aggressor.HasSpellLanding(reported.source, reporter.GetFormId(),
+                                 partOne.worldState.GetTimerNow())) {
+    return false;
+  }
+  HitData hit{};
+  hit.aggressor = aggressor.GetFormId();
+  hit.target = reporter.GetFormId();
+  hit.source = reported.source;
+  OnSpellHit(&aggressor, &reporter, hit);
+  return true;
 }
 
 void ActionListener::OnUnknown(const RawMessageData& rawMsgData)

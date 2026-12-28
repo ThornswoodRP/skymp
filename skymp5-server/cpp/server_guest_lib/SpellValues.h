@@ -45,6 +45,10 @@ void CastOnSelf(MpActor& caster, const espm::LookupResult& cast,
 void HoldStream(MpActor& caster, size_t hand, uint64_t streamId,
                 const espm::LookupResult& cast);
 
+// Thornswood #10536. One second of a spell held on oneself (Healing), for a
+// server NPC: nobody's game tells the server what it healed.
+void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast);
+
 // The College's strain has shut the caster's Restoration off.
 bool IsRestorationRefused(const MpActor& caster);
 

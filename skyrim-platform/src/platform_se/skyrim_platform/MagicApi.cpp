@@ -3,6 +3,7 @@
 #include "CastDurations.h"
 #include "JsUtils.h"
 #include "SkyrimPlatform.h"
+#include "SpellAim.h"
 
 #include "Magic/AnimationGraphMasterBehaviourDescriptor.h"
 
@@ -115,11 +116,14 @@ Napi::Value MagicApi::CastSpellImmediate(const Napi::CallbackInfo& info)
       CastDurations::GetSingleton().OnPlayedCast(actorFormId, spellFormId,
                                                  durationMult);
 
-      const bool isAnimationVariablesApplied =
-        AnimationGraphMasterBehaviourDescriptor{ std::move(animVars) }
-          .ApplyVariablesToActor(*pActor);
+      // THORNSWOOD (Thornswood #10536). A cast without animation variables is
+      // the server's own, by an NPC it runs. Until it had such casts, a cast
+      // without them was never played.
+      const bool isServersCast = animVars.IsEmpty();
 
-      if (!isAnimationVariablesApplied) {
+      if (!isServersCast &&
+          !AnimationGraphMasterBehaviourDescriptor{ std::move(animVars) }
+             .ApplyVariablesToActor(*pActor)) {
         return;
       }
 
@@ -132,8 +136,11 @@ Napi::Value MagicApi::CastSpellImmediate(const Napi::CallbackInfo& info)
       auto* magicTarget =
         RE::TESForm::LookupByID<RE::TESObjectREFR>(magicTargetFormId);
 
+      // One the NPC casts on itself (Oakflesh) has nothing to launch.
       if (pSpell->GetCastingType() ==
-          RE::MagicSystem::CastingType::kConcentration) {
+            RE::MagicSystem::CastingType::kConcentration ||
+          (isServersCast &&
+           pSpell->GetDelivery() == RE::MagicSystem::Delivery::kSelf)) {
 
         magicCaster->CastSpellImmediate(pSpell, false, magicTarget, 1.0f,
                                         false, 0.0f, pActor);
@@ -169,8 +176,18 @@ Napi::Value MagicApi::CastSpellImmediate(const Napi::CallbackInfo& info)
         origin.z = pActor->GetPositionZ() + 10.f;
       }
 
-      RE::Projectile::LaunchData launchData(pActor, origin, projectileAngles,
-                                            pSpell);
+      auto angles = projectileAngles;
+      if (isServersCast && magicTarget) {
+        // At the middle of its body.
+        auto aimedAt = magicTarget->GetPosition();
+        aimedAt.z +=
+          (magicTarget->GetBoundMax().z + magicTarget->GetBoundMin().z) * 0.5f;
+        const auto way = aimedAt - origin;
+        const auto aim = SpellAim::Towards(way.x, way.y, way.z);
+        angles = { aim.x, aim.z };
+      }
+
+      RE::Projectile::LaunchData launchData(pActor, origin, angles, pSpell);
 
       launchData.castingSource = castingSource;
       launchData.desiredTarget = magicTarget;
