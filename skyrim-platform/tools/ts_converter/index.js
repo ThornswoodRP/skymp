@@ -5,7 +5,11 @@ const path = require('path');
 const root = path.resolve(__dirname, '../../..');
 const functionsDumpPath = path.join(root, 'skyrim-platform/src/platform_se/codegen/convert-files/FunctionsDump.txt');
 const definitionsPath = path.join(root, 'skyrim-platform/src/platform_se/codegen/convert-files/Definitions.txt');
-const outputPath = path.join(root, 'skyrim-platform/src/platform_se/codegen/convert-files/skyrimPlatform.ts');
+// Thornswood #10513: a path given writes there instead, so a check can build
+// the file and compare it with the tracked one without changing the tree.
+const outputPath = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.join(root, 'skyrim-platform/src/platform_se/codegen/convert-files/skyrimPlatform.ts');
 
 const j = JSON.parse(fs.readFileSync(functionsDumpPath, 'utf8'));
 const definitions = fs.readFileSync(definitionsPath, 'utf8');

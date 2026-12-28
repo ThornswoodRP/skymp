@@ -31,6 +31,8 @@ export declare function setScriptVariable(formId: number, scriptName: string, va
 export type ScriptValue = boolean | number | string | Form | null | (boolean | number | string | Form | null)[]
 // Thornswood #4507: the killmoves Skyrim's own condition code judges fit for actor `attackerFormId` on actor `targetFormId`, under the killmove roots of a normal or a power attack, in the order the game takes them, leaving ShouldAttackKill and the KillMove global to the server. Empty when none fit or either actor is not loaded.
 export declare function getFittingKillMoves(attackerFormId: number, targetFormId: number, isPowerAttack: boolean): number[]
+// Thornswood #10192: the next shot of the bow or crossbow in actor `shooterFormId`'s hands is aimed at actor `targetFormId`, with the arrow's fall and the target's movement counted in, as the game aims an NPC's. It is for one shot. 0 takes it away.
+export declare function setShotTarget(shooterFormId: number, targetFormId: number): void
 // Thornswood #1385: while ignored, the game does not hold form `formId` to its carry weight (Actor::IsOverEncumbered answers no), so being overloaded never makes it walk.
 export declare function setOverEncumberedIgnored(formId: number, ignored: boolean): void
 export declare function isOverEncumberedIgnored(formId: number): boolean
@@ -74,7 +76,13 @@ export interface ChangeFormNpc {
   face?: Face
 }
 
-export declare function loadGame(pos: number[], angle: number[], worldOrCell: number, changeFormNpc?: ChangeFormNpc, loadOrder?: string[], time?: { seconds: number, minutes: number, hours: number }): void
+export interface InitialInventory {
+  entries: {baseId: number, count: number, worn?: boolean, wornLeft?: boolean}[]
+}
+
+export declare function getExteriorCellCoordinates(cellId: number): number[] | undefined;
+
+export declare function loadGame(pos: number[], angle: number[], worldOrCell: number, changeFormNpc?: ChangeFormNpc, loadOrder?: string[], time?: { seconds: number, minutes: number, hours: number }, inventory?: InitialInventory, lightLoadOrder?: string[]): void
 
 export declare function worldPointToScreenPoint(...args: number[][]): number[][]
 /** Pan the active native map in its own worldspace; never changes the shown world. */
@@ -84,6 +92,25 @@ export declare function centerWorldMap(worldId: number, x: number, y: number): "
 export declare function setCompassDots(dots: { x: number, y: number, color: number }[]): void
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
+/** Bounded same-room furniture designer camera lease. */
+export declare function setExperimentalRoomCamera(sessionId: string, action: "begin" | "frame" | "end",
+  offsetX: number, offsetY: number, offsetZ: number, yaw: number, pitch: number): "live" | "closed" | "unavailable"
+
+/** Render-only furniture preview and loaded-cell collision ray. Call in update. */
+export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
+  baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
+/** Something carried in the hands to where it will stand (Thornswood #10727), drawn on the ground the middle of the
+ * screen points at while the person walks with their own camera. Call in update, again and again: it ends 2 seconds
+ * after the last call, or with endPlacement. parts are what it is made of, each at its offset from the first point,
+ * turned with it; angle is its turn in degrees, clockwise from north; reach is at most 1024 from the person's head.
+ * hidden are the local references not drawn until it ends, which the aim passes through. Resolves with status "preview" and the point, or
+ * "no-hit" (no ground there; it stays where it was drawn), "unavailable", "model-unavailable" or "closed". Throws
+ * while the last call has not been answered. */
+export declare function updatePlacement(sessionId: string, parts: { baseId: number, offset: number[] }[], angle: number,
+  reach: number, hidden: number[]): Promise<{status: string, position: number[]}>
+export declare function endPlacement(sessionId: string): void
+
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
  * It is the game's free camera, held before the character's own body: nothing the person presses moves it
  * (Thornswood #9833). With the middle, width and height of a hole in the page, in shares of the screen and
@@ -145,7 +172,7 @@ export interface Win32 {
 export declare let win32: Win32
 
 export interface ExtraData {
-  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft'
+  type: 'Health' | 'Count' | 'Enchantment' | 'Charge' | 'TextDisplayData' | 'Soul' | 'Poison' | 'Worn' | 'WornLeft' | 'Ownership'
 }
 export interface ExtraHealth extends ExtraData {
   type: 'Health'
@@ -184,6 +211,11 @@ export interface ExtraWorn extends ExtraData {
 export interface ExtraWornLeft extends ExtraData {
   type: 'WornLeft'
 }
+// The game's stolen mark: the form the item belongs to (Thornswood #9080)
+export interface ExtraOwnership extends ExtraData {
+  type: 'Ownership'
+  ownerId: number
+}
 export type BaseExtraList = ExtraData[]
 export interface InventoryChangesEntry {
   countDelta: number
@@ -196,6 +228,10 @@ export interface InventoryEntry {
   count: number
   baseId: number
 }
+// The live mount relationship; last-ridden horses are not active mounts.
+export declare function getCurrentMount(actorId: number): number | null
+// The rider's storm percentage for the current horse. Pass (0, 0) to clear.
+export declare function setMountedStorm(horseId: number, penalty: number): void
 export declare let getContainer: (baseId: number) => InventoryEntry[]
 // Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
 export declare function getFavorites(): number[]
@@ -206,6 +242,7 @@ export interface ActivateEvent {
   target: ObjectReference
   caster: ObjectReference
   isCrimeToActivate: boolean
+  isTeleportDoor: boolean
 }
 
 export interface MoveAttachDetachEvent {
@@ -246,6 +283,14 @@ export interface UniqueIDChangeEvent {
 export interface TrackedStatsEvent {
   statName: string
   newValue: number
+}
+
+// Thornswood #8991. A trap's moving part touched somebody. kind is the
+// game's flag: 2 when the touch starts, 0 while it goes on, 1 when it ends.
+export interface TrapHitEvent {
+  trap: ObjectReference | undefined
+  target: ObjectReference | undefined
+  kind: number
 }
 
 export interface InitScriptEvent {
@@ -340,6 +385,7 @@ export interface SpellCastEvent {
   target: ObjectReference | null
   spell: Spell
   isDualCasting: boolean
+  isConcentration: boolean
   castingSource: SpellType
   aimAngle: number
   aimHeading: number
@@ -463,6 +509,23 @@ export interface PlayerBowShotEvent {
   ammo: Ammo
   power: number
   isSunGazing: boolean
+}
+
+// Thornswood #8993. An arrow came to rest in the world: stuck in the ground
+// or in something that is not a body. Its position, and how it is turned in
+// degrees. The projectile is the game's own drawn arrow. Ammo is undefined
+// for an arrow-type projectile a spell fired (Thornswood #8569).
+export interface ArrowLandedEvent {
+  projectile: ObjectReference | undefined
+  shooter: Actor | undefined
+  ammo: Ammo | undefined
+  stuckIn: ObjectReference | undefined
+  x: number
+  y: number
+  z: number
+  angleX: number
+  angleY: number
+  angleZ: number
 }
 
 export interface FastTravelEnd {
@@ -675,6 +738,9 @@ export declare function once(eventName: 'uniqueIdChange', callback: (event: Uniq
 export declare function on(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
 export declare function once(eventName: 'trackedStats', callback: (event: TrackedStatsEvent) => void): EventHandle
 
+export declare function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
+export declare function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle
+
 export declare function on(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
 export declare function once(eventName: 'scriptInit', callback: (event: InitScriptEvent) => void): EventHandle
 
@@ -717,11 +783,19 @@ export declare function once(eventName: 'effectStart', callback: (event: ActiveE
 export declare function on(eventName: 'menuOpen', callback: (event: MenuOpenEvent) => void): EventHandle
 export declare function once(eventName: 'menuOpen', callback: (event: MenuOpenEvent) => void): EventHandle
 
+/** The native Main Menu opened. Delivered on tick without access to Papyrus. */
+export declare function on(eventName: 'mainMenuOpened', callback: () => void): EventHandle
+export declare function once(eventName: 'mainMenuOpened', callback: () => void): EventHandle
+
 export declare function on(eventName: 'menuClose', callback: (event: MenuCloseEvent) => void): EventHandle
 export declare function once(eventName: 'menuClose', callback: (event: MenuCloseEvent) => void): EventHandle
 
 export declare function on(eventName: 'browserMessage', callback: (event: BrowserMessageEvent) => void): EventHandle
 export declare function once(eventName: 'browserMessage', callback: (event: BrowserMessageEvent) => void): EventHandle
+
+/** An axe impact in the local player's wood-chopping animation. */
+export declare function on(eventName: 'woodChopImpact', callback: () => void): EventHandle
+export declare function once(eventName: 'woodChopImpact', callback: () => void): EventHandle
 
 export declare function on(eventName: 'consoleMessage', callback: (event: ConsoleMessageEvent) => void): EventHandle
 export declare function once(eventName: 'consoleMessage', callback: (event: ConsoleMessageEvent) => void): EventHandle
@@ -818,6 +892,9 @@ export declare function once(eventName: 'fallDamage', callback: (event: FallDama
 
 export declare function on(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
 export declare function once(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
+
+export declare function on(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle
+export declare function once(eventName: 'arrowLanded', callback: (event: ArrowLandedEvent) => void): EventHandle
 
 export declare function on(eventName: 'fastTravelEnd', callback: (event: FastTravelEnd) => void): EventHandle
 export declare function once(eventName: 'fastTravelEnd', callback: (event: FastTravelEnd) => void): EventHandle
@@ -1784,6 +1861,7 @@ export declare function setInventory(formId: number, inventory: Inventory): void
 // Thornswood #2848: durationMult, how many times their usual time the effects of this cast hold on this machine; left out, the game's own.
 export declare function castSpellImmediate(actorCasterFormId: number, castingSource: SpellType, formIdSpell: number, formIdTarget: number, aimAngle: number, aimHeading: number, animationVariables: ActorAnimationVariables, durationMult?: number): void;
 export declare function interruptCast(actorCasterFormId: number, castingSource: SpellType, animationVariables: ActorAnimationVariables): void;
+export declare function getActiveConcentrationSpell(actorCasterFormId: number, castingSource: SpellType): number;
 export declare function getAnimationVariablesFromActor(actorFormId: number): ActorAnimationVariables;
 export declare function applyAnimationVariablesToActor(actorFormId: number, animationVariables: ActorAnimationVariables): boolean;
 

@@ -21425,6 +21425,40 @@
                 {
                     "arguments": [
                         {
+                            "name": "world",
+                            "type": {
+                                "objectTypeName": "WorldSpace",
+                                "rawType": "Object"
+                            }
+                        },
+                        {
+                            "name": "x",
+                            "type": {
+                                "rawType": "Float"
+                            }
+                        },
+                        {
+                            "name": "y",
+                            "type": {
+                                "rawType": "Float"
+                            }
+                        },
+                        {
+                            "name": "z",
+                            "type": {
+                                "rawType": "Float"
+                            }
+                        }
+                    ],
+                    "isLatent": false,
+                    "name": "CarryFerryPlayer",
+                    "returnType": {
+                        "rawType": "Bool"
+                    }
+                },
+                {
+                    "arguments": [
+                        {
                             "name": "targetActor",
                             "type": {
                                 "objectTypeName": "Actor",
@@ -21600,6 +21634,21 @@
                 {
                     "arguments": [
                         {
+                            "name": "ownerId",
+                            "type": {
+                                "rawType": "Int"
+                            }
+                        }
+                    ],
+                    "isLatent": false,
+                    "name": "PushOwnerState",
+                    "returnType": {
+                        "rawType": "None"
+                    }
+                },
+                {
+                    "arguments": [
+                        {
                             "name": "targetActor",
                             "type": {
                                 "objectTypeName": "Actor",
@@ -21714,6 +21763,35 @@
                         "rawType": "None"
                     },
                     "useLongSignature": true
+                },
+                {
+                    "arguments": [
+                        {
+                            "name": "recipe",
+                            "type": {
+                                "objectTypeName": "Form",
+                                "rawType": "Object"
+                            }
+                        },
+                        {
+                            "name": "item",
+                            "type": {
+                                "objectTypeName": "Form",
+                                "rawType": "Object"
+                            }
+                        },
+                        {
+                            "name": "count",
+                            "type": {
+                                "rawType": "Int"
+                            }
+                        }
+                    ],
+                    "isLatent": false,
+                    "name": "SetCraftingInput",
+                    "returnType": {
+                        "rawType": "None"
+                    }
                 },
                 {
                     "arguments": [
