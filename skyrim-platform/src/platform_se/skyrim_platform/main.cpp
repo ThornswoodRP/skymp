@@ -26,6 +26,7 @@
 #include "ShotAimApi.h"
 #include "PickpocketPrompt.h"
 #include "ProcessEndHook.h"
+#include "GuideMark.h"
 #include "SpeedMultHandler.h"
 #include "Hooks.h"
 #include "IPC.h"
@@ -266,6 +267,9 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
   // any actor exists, so a SpeedMult change moves the actor at once
   // (Thornswood #4663).
   SpeedMultHandler::Install();
+  // Before any effect starts, so Clairvoyance points at the person's own map
+  // mark, and only for its own caster (Thornswood #10549).
+  GuideMark::Install();
 
   // init custom events first
   // and the rest at DataLoaded, to be safe

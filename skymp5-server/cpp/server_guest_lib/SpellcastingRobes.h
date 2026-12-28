@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace SpellcastingRobes {
 
@@ -42,17 +43,34 @@ inline bool HasWornRobe(const Equipment& equipment,
   });
 }
 
+// What counts as a robe for one person: everybody's robes, and the clothes
+// that are robes for them alone, a faction's own for its members
+// (Thornswood #10547). No list at all when the server does not run Thornswood.
+struct RobesFor
+{
+  const std::vector<uint32_t>* everybody = nullptr;
+  const std::vector<uint32_t>* own = nullptr;
+
+  explicit operator bool() const noexcept { return everybody != nullptr; }
+};
+
+inline bool HasWornRobe(const Equipment& equipment, const RobesFor& robes)
+{
+  return (robes.everybody && HasWornRobe(equipment, *robes.everybody)) ||
+    (robes.own && HasWornRobe(equipment, *robes.own));
+}
+
 // A cast record has no requirement when the server does not run Thornswood.
 inline bool CanCast(const espm::LookupResult& spell, const Equipment& equipment,
-                    const std::vector<uint32_t>* sortedRobes, bool fromHand)
+                    const RobesFor& robes, bool fromHand)
 {
-  if (!sortedRobes || !spell.rec ||
+  if (!robes || !spell.rec ||
       spell.rec->GetType() != espm::SPEL::kType) {
     return true;
   }
   const auto* record = static_cast<const espm::SPEL*>(spell.rec);
   return !IsHandSpell(record->GetData(spell.parent->GetCache()).spellItem) ||
-    (fromHand && HasWornRobe(equipment, *sortedRobes));
+    (fromHand && HasWornRobe(equipment, robes));
 }
 
 }

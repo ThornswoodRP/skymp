@@ -2726,7 +2726,7 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     }
     if (aggressor == myActor &&
         !SpellcastingRobes::CanCast(sourceInEspm, equipment,
-          partOne.worldState.GetSpellcastingRobes(),
+          partOne.worldState.GetSpellcastingRobesFor(aggressor->GetFormId()),
           equipment.leftSpell == hitData.source || equipment.rightSpell == hitData.source)) {
       return;
     }
@@ -3386,7 +3386,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
 
   if (!itemCast && caster == myActor &&
       !SpellcastingRobes::CanCast(spell, equipment,
-                                  partOne.worldState.GetSpellcastingRobes(),
+                                  partOne.worldState.GetSpellcastingRobesFor(
+                                    caster->GetFormId()),
                                   ownHand)) {
     return;
   }

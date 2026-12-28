@@ -15,6 +15,7 @@ class MerchantTransferController;
 #include "NiPoint3.h"
 #include "PartOneListener.h"
 #include "ScriptAddedForms.h"
+#include "SpellcastingRobes.h"
 #include "condition_functions/ConditionFunctionMap.h"
 #include "libespm/Loader.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -141,7 +142,22 @@ public:
   std::string GetSavedInventoryReceipt(MpObjectReference& ref);
   MerchantTransferController& GetMerchantTransfers();
   bool HasEspmFile(std::string_view filename) const noexcept;
+  // What everybody may cast in: the robes the plugins make, less the members'
+  // own clothes below. Null when the server does not run Thornswood.
   const std::vector<uint32_t>* GetSpellcastingRobes() const;
+  // THORNSWOOD (Thornswood #10547). The clothes only a faction's members may
+  // cast in, whole. They are no robe to anybody else, whatever their record
+  // is named. True when that changed what everybody may cast in.
+  bool SetMemberRobes(std::vector<uint32_t> formIds);
+  // The members' clothes that are a robe for one character. Not saved: the
+  // gamemode says it again after a restart. True when it changed.
+  bool SetOwnRobes(uint32_t actorFormId, std::vector<uint32_t> formIds);
+  SpellcastingRobes::RobesFor GetSpellcastingRobesFor(
+    uint32_t actorFormId) const;
+  // The same as its own game is told it: [[local id, plugin], ...], or
+  // nothing when the server does not run Thornswood.
+  std::optional<std::string> GetSpellcastingRobesDump(
+    uint32_t actorFormId) const;
   // THORNSWOOD (Thornswood #9063). The float game setting (GMST) named
   // editorId, case ignored, as the load order sets it: the last plugin that
   // has it wins, as in the game. gameDefault, the value the game itself

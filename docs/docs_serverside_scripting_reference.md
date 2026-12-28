@@ -295,3 +295,17 @@ listener always knows itself. A game that already has one of the people whose
 name it may now see, or may no longer see, streamed in is sent their
 appearance again with that name, and the name over their head changes where
 they stand. Do not resend the appearance from the gamemode to make it happen.
+
+## Clothes a faction's members cast in
+
+On a Thornswood server an ordinary hand spell needs a worn robe: body clothing
+whose record is named a robe.
+
+`mp.setMemberRobes(formIds)` replaces the whole list of garments only a
+faction's members may cast in. They stop being a robe for everybody else, also
+the ones whose record is named a robe.
+
+`mp.setOwnRobes(actorFormId, formIds)` replaces the ones that are a robe for
+one character. The server checks each cast and hit by it, and the character's
+own game is told at once, so it starts the cast. It is not saved: say it again
+when the character comes in after a restart.

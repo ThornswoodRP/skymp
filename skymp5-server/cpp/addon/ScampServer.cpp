@@ -214,6 +214,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setServerMadeNpcPlacements", &ScampServer::SetServerMadeNpcPlacements),
       InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
       InstanceMethod("setKnownNames", &ScampServer::SetKnownNames),
+      InstanceMethod("setMemberRobes", &ScampServer::SetMemberRobes),
+      InstanceMethod("setOwnRobes", &ScampServer::SetOwnRobes),
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
       InstanceMethod("hasForm", &ScampServer::HasForm),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
@@ -3172,6 +3174,44 @@ Napi::Value ScampServer::SetKnownNames(const Napi::CallbackInfo& info)
       ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
     }
     partOne->knownNames.SetKnown(partOne->worldState, listener, ids);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// THORNSWOOD (Thornswood #10547). See WorldState::SetMemberRobes.
+namespace {
+std::vector<uint32_t> ExtractRobes(const Napi::Value& value)
+{
+  if (!value.IsArray()) {
+    throw std::invalid_argument("Robes must be an array of form ids");
+  }
+  const auto input = value.As<Napi::Array>();
+  std::vector<uint32_t> ids;
+  ids.reserve(input.Length());
+  for (uint32_t i = 0; i < input.Length(); ++i) {
+    ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
+  }
+  return ids;
+}
+}
+
+Napi::Value ScampServer::SetMemberRobes(const Napi::CallbackInfo& info)
+{
+  try {
+    partOne->SetMemberRobes(ExtractRobes(info[0]));
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::SetOwnRobes(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto actor = NapiHelper::ExtractUInt32(info[0], "actorFormId");
+    partOne->SetOwnRobes(actor, ExtractRobes(info[1]));
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());

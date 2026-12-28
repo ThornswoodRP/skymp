@@ -341,6 +341,8 @@ public:
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
   void SetEquipment(const Equipment& newEquipment);
+  // Thornswood #10547. Its own game is told again what it may cast in.
+  void SendSpellcastingRobes();
 
   void SetHealthRespawnPercentage(float percentage);
   void SetMagickaRespawnPercentage(float percentage);

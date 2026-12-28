@@ -1,17 +1,13 @@
 #pragma once
 #include "FunctionsDumpFormat.h"
 
-#include "papyrus-vm/Reader.h"
-#include "papyrus-vm/Utils.h" // Utils::stricmp
-
 class FunctionsDumpFactory
 {
 public:
   static FunctionsDumpFormat::Root Create(
     const std::vector<
       std::tuple<std::string, std::string, RE::BSScript::IFunction*, uintptr_t,
-                 uintptr_t, uintptr_t>>& data,
-    const std::vector<std::shared_ptr<PexScript>>& pexScripts);
+                 uintptr_t, uintptr_t>>& data);
 
 private:
   static std::string FindModuleName(uintptr_t moduleBase);
@@ -28,7 +24,4 @@ private:
   static FunctionsDumpFormat::Function MakeFunction(
     RE::BSScript::IFunction* function, uintptr_t moduleBase,
     uintptr_t funcOffset, uintptr_t isLongSignature);
-
-  static void EnrichValueNamesAndTypes(FunctionsDumpFormat::Function& function,
-                                       const Object& pexScriptObject);
 };

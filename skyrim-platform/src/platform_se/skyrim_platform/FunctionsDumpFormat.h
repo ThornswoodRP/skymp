@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -74,7 +75,7 @@ struct Type
 
   std::vector<Function> globalFunctions;
   std::vector<Function> memberFunctions;
-  std::string parent;
+  std::optional<std::string> parent;
 };
 
 struct Root

@@ -1,11 +1,9 @@
 #include "FunctionsDumpFactory.h"
 #include "DumpFunctions.h"
+#include "FunctionsDumpScripts.h"
 
 #include <psapi.h>
 #include <windows.h>
-
-#include "papyrus-vm/Reader.h"
-#include "papyrus-vm/Utils.h" // Utils::stricmp
 
 std::string FunctionsDumpFactory::FindModuleName(uintptr_t moduleBase)
 {
@@ -114,85 +112,25 @@ FunctionsDumpFormat::Function FunctionsDumpFactory::MakeFunction(
   result.offset = funcOffset;
   result.returnType = MakeValueType(nativeFunction->GetReturnType());
   result.useLongSignature = isLongSignature != 0;
-  result.moduleName = FindModuleName(moduleBase);
+  result.moduleName =
+    FunctionsDumpScripts::ModuleFileName(FindModuleName(moduleBase));
 
   return result;
-}
-
-void FunctionsDumpFactory::EnrichValueNamesAndTypes(
-  FunctionsDumpFormat::Function& function, const Object& pexScriptObject)
-{
-  auto stateIt =
-    std::find_if(pexScriptObject.states.begin(), pexScriptObject.states.end(),
-                 [&](const auto& state) { return state.name.empty(); });
-  if (stateIt == pexScriptObject.states.end()) {
-    throw std::runtime_error("Unable to find state in pex object");
-  }
-
-  auto funcIt = std::find_if(stateIt->functions.begin(),
-                             stateIt->functions.end(), [&](const auto& pexF) {
-                               return !Utils::stricmp(pexF.name.data(),
-                                                      function.name.data());
-                             });
-  if (funcIt == stateIt->functions.end()) {
-    throw std::runtime_error("Unable to find " + function.name + " in pex");
-  }
-
-  // Enrich return type
-  function.returnType.pexTypeName = funcIt->function.returnType;
-
-  // Enrich arguments
-  size_t n =
-    std::min(funcIt->function.params.size(), function.arguments.size());
-  for (size_t i = 0; i < n; ++i) {
-    function.arguments.at(i).name = funcIt->function.params[i].name;
-    function.arguments.at(i).type.pexTypeName =
-      funcIt->function.params[i].type;
-  }
 }
 
 FunctionsDumpFormat::Root FunctionsDumpFactory::Create(
   const std::vector<
     std::tuple<std::string, std::string, RE::BSScript::IFunction*, uintptr_t,
-               uintptr_t, uintptr_t>>& data,
-  const std::vector<std::shared_ptr<PexScript>>& pexScripts)
+               uintptr_t, uintptr_t>>& data)
 {
   FunctionsDumpFormat::Root result;
-
-  auto pexScriptIterator = pexScripts.end();
-  std::optional<std::string> pexClassName;
 
   for (auto [className, functionName, function, moduleBase, funcOffset,
              isLongSignature] : data) {
     auto& type = result.types[className];
 
-    if (pexClassName != className) {
-      pexClassName = className;
-      pexScriptIterator = std::find_if(
-        pexScripts.begin(), pexScripts.end(),
-        [&](const std::shared_ptr<PexScript>& pexScript) {
-          return !Utils::stricmp(pexScript->source.data(), className.data());
-        });
-    }
-
     FunctionsDumpFormat::Function functionDump =
       MakeFunction(function, moduleBase, funcOffset, isLongSignature);
-
-    if (pexScriptIterator != pexScripts.end()) {
-      auto& pex = (*pexScriptIterator);
-      auto classNameCstr = className.data();
-      auto pexObjectIterator = std::find_if(
-        pex->objectTable.begin(), pex->objectTable.end(),
-        [&](const auto& obj) {
-          return !Utils::stricmp(obj.NameIndex.data(), classNameCstr);
-        });
-      if (pexObjectIterator != pex->objectTable.end()) {
-        EnrichValueNamesAndTypes(functionDump, *pexObjectIterator);
-      } else {
-        throw std::runtime_error(
-          "pexObjectIterator was pex->objectTable.end()");
-      }
-    }
 
     if (function->GetIsStatic()) {
       type.globalFunctions.push_back(functionDump);
