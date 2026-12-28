@@ -1384,6 +1384,14 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     return;
   }
 
+  // THORNSWOOD (Thornswood #9823). Somebody's character whose owner has left
+  // in the middle of a fight stands where it was. Nobody else's game moves it
+  // or fights with it.
+  if (remote.AsActor() && remote.AsActor()->GetProfileId() >= 0) {
+    partOne.SendHostStop(rawMsgData.userId, remote);
+    return;
+  }
+
   auto& hoster = partOne.worldState.hosters[remoteId];
   const uint32_t prevHoster = hoster;
 

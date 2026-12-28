@@ -3554,6 +3554,20 @@ void MpActor::CarryWithFerry(const NiPoint3& position)
   SendToUser(owner, true);
 }
 
+void MpActor::StandStill()
+{
+  SetIsBlockActive(false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_bInJumpState,
+                           false);
+  auto move = GetServerMovementMessage();
+  move.data.moveSeq = NumberRelayedMove();
+  move.data.settled = true;
+  SendServerStateToObservers(move, true);
+}
+
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,

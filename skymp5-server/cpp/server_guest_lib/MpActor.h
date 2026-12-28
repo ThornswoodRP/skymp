@@ -409,6 +409,11 @@ public:
   void Teleport(const LocationalData& position);
   // A bounded translation on the same exterior world does not reload the player.
   void CarryWithFerry(const NiPoint3& position);
+  // THORNSWOOD (Thornswood #9823). Stops a character whose owner has left in
+  // the middle of a fight: every game near them draws the last move it heard,
+  // so a character left running would run on the spot, and one left blocking
+  // would block for as long as it stood there.
+  void StandStill();
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it

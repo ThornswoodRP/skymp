@@ -250,6 +250,46 @@ TEST_CASE("Rejected client movements never reach observing peers", "[MovementVal
   CHECK(relayed->reliable);
 }
 
+TEST_CASE("A character left behind stands still, without its block",
+          "[MovementValidation][LeftBehind]")
+{
+  PartOne server;
+  for (unsigned user : { 0u, 1u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000020 + user, { 100, 200, 30 }, 0, 0x3c);
+    auto& person = server.worldState.GetFormAt<MpActor>(0xff000020 + user);
+    GiveStoredAppearance(person);
+    server.SetUserActor(user, person.GetFormId());
+  }
+  auto& left = server.worldState.GetFormAt<MpActor>(0xff000020);
+  UpdateMovementMessage packet;
+  packet.idx = left.GetIdx();
+  packet.data.worldOrCell = 0x3c;
+  packet.data.pos = { 100, 200, 30 };
+  packet.data.rot = { 0, 0, 0 };
+  packet.data.runMode = "Running";
+  packet.data.isBlocking = true;
+  RawMessageData raw;
+  raw.userId = 0;
+  server.GetActionListener().OnUpdateMovement(raw, packet);
+  REQUIRE(left.GetAnimationVariableBool("IsBlocking"));
+
+  server.Messages().clear();
+  left.StandStill();
+  CHECK(!left.GetAnimationVariableBool("IsBlocking"));
+  CHECK(!left.IsBlockActive());
+  REQUIRE(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  const auto move = std::find_if(
+    server.Messages().begin(), server.Messages().end(),
+    [](const PartOne::Message& m) {
+      return m.j["t"] == MsgType::UpdateMovement;
+    });
+  REQUIRE(move != server.Messages().end());
+  CHECK(move->reliable);
+  CHECK(move->j["data"]["runMode"] == "Standing");
+  CHECK(move->j["data"]["isBlocking"] == false);
+}
+
 TEST_CASE("Ferry carrying fences stale owner moves and reaches nearby peers", "[FerryDeck]")
 {
   PartOne server;
