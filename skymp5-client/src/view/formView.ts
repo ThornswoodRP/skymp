@@ -306,6 +306,10 @@ export class FormView {
         this.destroy();
 
         const player = Game.getPlayer() as Actor;
+        // A replacement can spawn before the last setPosition resolves.
+        // Only this spawn may apply the next step or mark the view ready.
+        const generation = this.spawnGeneration;
+        const stillSpawning = () => this.spawnGeneration === generation;
 
         const spawnMethodOriginal = {
           spawn(baseForm: Form, _spawnPosition: [number, number, number], _spawnRotation: [number, number, number]): ObjectReference {
@@ -322,7 +326,8 @@ export class FormView {
               appearance,
               spawnPosition,
               spawningRefr.getFormID(),
-              callback
+              callback,
+              stillSpawning
             );
           }
         };
@@ -443,6 +448,7 @@ export class FormView {
 
         if (refr) {
           const onReady = () => {
+            if (!stillSpawning()) return;
             this.ready = true;
             this.spawnMoment = Date.now();
           };
@@ -501,7 +507,9 @@ export class FormView {
     */
     if (!refr) {
       this.dealtWith = false;
-      this.kindOf = this.harvestedSetOn = this.openSetOn = 0;
+      // A reloaded door can start with its plugin lock again even when
+      // the server has no new lock packet for this same reference.
+      this.kindOf = this.harvestedSetOn = this.openSetOn = this.lockSetOn = 0;
     } else if (refId && !this.dealtWith) {
       const base = refr.getBaseObject();
       if (!base) return;
@@ -534,6 +542,7 @@ export class FormView {
   }
 
   destroy(): void {
+    ++this.spawnGeneration;
     this.isOnScreen = false;
     this.spawnMoment = 0;
     const refrId = this.refrId;
@@ -1199,6 +1208,7 @@ export class FormView {
 
   private refrId = 0;
   private adoption?: { id: number };
+  private spawnGeneration = 0;
   private ready = false;
   // Whether the loaded placed reference has been through dealWithRef (#7470).
   private dealtWith = false;

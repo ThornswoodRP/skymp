@@ -62,8 +62,9 @@ receive.call(member, { message: { idx: 0, refrId: 0xff000001,
 assert.deepEqual(told, [forswornFurs]);
 console.log('PASS: our own game learns what it may cast in as a faction takes us in');
 const moves = [];
+const FormType = { Door: 29, NPC: 43 };
 const apply = method('view/formView.ts', 'applyAll', {
-  FormView: {}, Actor: { from: () => null }, storage: {},
+  FormType, FormView: {}, Actor: { from: () => null }, storage: {},
   PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 },
   ModelApplyUtils: {}, setDefaultAnimsDisabled() {}, applyMovement() {},
   Game: { getFormEx: (id) => id }, Cell: { from: () => null }, WorldSpace: { from: (id) => id },
@@ -82,7 +83,7 @@ const npc = { isDead: () => false, is3DLoaded: () => false,
   getBaseActorValue: (name) => npc[name] ?? 0.7,
   setActorValue(name, value) { this[name] = value; } };
 const npcApply = method('view/formView.ts', 'applyAll', {
-  FormView: {}, Actor: { from: (ref) => ref }, storage: {},
+  FormType, FormView: {}, Actor: { from: (ref) => ref }, storage: {},
   PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 },
   ModelApplyUtils: {}, setDefaultAnimsDisabled() {},
   applyMovement(_ref, movement, _isClone, applyHealth) {
@@ -293,7 +294,7 @@ console.log('PASS: both existing client views move and rotate once per update an
     SpApiInteractor: { getControllerInstance: () => ({ lookupListener: () => remote }) },
     Actor: { from: (ref) => ref === horse ? { ...horse, isDead: () => false, getBaseActorValue: () => 1, setActorValue() {},
       clearKeepOffsetFromActor: () => horse.cleared++ } : null },
-    PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 }, ModelApplyUtils: {}, FormType: { NPC: 43 },
+    PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 }, ModelApplyUtils: {}, FormType,
     setDefaultAnimsDisabled: (_id, off) => { animsOff = off; }, setActorValuePercentage() {},
     applyMovement(ref, m) { applied++; [ref.x, , ref.z] = m.pos; } });
 

@@ -142,6 +142,10 @@ function rig() {
       disableNoWait: function () { state.disabled = true; },
       enableNoWait: function () { state.disabled = false; },
       delete: function () { w.deleted.push(id); delete w.forms[id]; },
+      isLocked: function () { return !!state.locked; },
+      lock: function (value) { state.locked = value; },
+      getLockLevel: function () { return state.level; },
+      setLockLevel: function (value) { state.level = value; },
       getOpenState: function () { return state.open; },
       setOpen: function (v) { w.opens[id] = (w.opens[id] || 0) + 1; state.open = v ? 1 : 3; },
       setAngle: function () { }, setDisplayName: function () { }, setActorValue: function () { },
@@ -488,10 +492,31 @@ run('an item accepts changes while waiting for its spawn', function () {
     w.forms[id].state.disabled && w.moves[id] === 1 && !w.storage.viewStateCorrectionCount);
 });
 
+run('an item is replaced while its first spawn is pending', function () {
+  const w = rig();
+  w.pendingSpawns = [];
+  const item = { refrId: 0xff000100, baseId: ITEM_BASE, numMovementChanges: 0, isDisabled: true,
+    movement: { worldOrCell: WORLD, pos: [3, 4, 5], rot: [0, 0, 0] } };
+  w.world.forms.push(item);
+  w.frame();
+  const gone = w.localOf(0);
+  delete w.forms[gone];
+  w.frame();
+  const id = w.localOf(0);
+  yes('both spawns are waiting for their last native call', gone !== id && w.pendingSpawns.length === 2);
+  w.pendingSpawns.shift()();
+  w.frame();
+  yes('the old completion cannot move or hide its replacement', !w.forms[id].state.disabled && !w.moves[id]);
+  w.pendingSpawns.shift()();
+  w.frame();
+  yes('the new completion applies both changes once', w.forms[id].state.disabled && w.moves[id] === 1 &&
+    w.forms[id].state.pos[0] === 3);
+});
+
 run('a placed door arrives after its server state', function () {
   const w = rig();
   const id = 0x20001;
-  const door = { refrId: id, baseId: DOOR_BASE, isDisabled: true, isOpen: true };
+  const door = { refrId: id, baseId: DOOR_BASE, isDisabled: true, isOpen: true, isLocked: false, lockLevel: 25 };
   w.world.forms.push(door);
   w.frames(0.2);
   const pending = w.reference(id, null);
@@ -529,7 +554,11 @@ run('a placed door arrives after its server state', function () {
   const loaded = w.reference(id, w.forms[DOOR_BASE]);
   loaded.state.open = 1;
   loaded.state.disabled = true;
+  loaded.state.locked = true;
+  loaded.state.level = 80;
   w.frame();
+  yes('a reloaded door takes the unchanged server lock and level on the first ready frame',
+    loaded.state.locked === false && loaded.state.level === 25);
   yes('another load of the same ID takes both flags immediately without reporting drift',
     loaded.state.open === 3 && !loaded.state.disabled && !w.storage.viewStateCorrectionCount);
 });
