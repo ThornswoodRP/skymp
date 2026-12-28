@@ -63,6 +63,49 @@ struct SpellDamageEffect
   espm::ActorValue resistValue = espm::ActorValue::None;
 };
 
+// None for an effect that takes no health.
+std::optional<SpellDamageEffect> DamageEffectOf(WorldState& world,
+                                                uint32_t effectId,
+                                                float magnitude,
+                                                uint32_t duration,
+                                                bool concentration)
+{
+  const auto magicEffect = espm::GetData<espm::MGEF>(effectId, &world);
+  const bool harmful =
+    magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+    magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+  if (!harmful ||
+      magicEffect.data.effectType == espm::MGEF::EffectType::Paralysis ||
+      magicEffect.data.primaryAV != espm::ActorValue::Health) {
+    return std::nullopt;
+  }
+  float base = magnitude;
+  if (!concentration) {
+    base *= static_cast<float>(std::max(duration, 1u));
+  }
+  if (!std::isfinite(base) || base <= 0.f) {
+    return std::nullopt;
+  }
+  return SpellDamageEffect{ effectId, base, magicEffect.data.resistValue };
+}
+
+/*
+  THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on the
+  effect (its power in the effect's school), then the target's magic
+  resistance and the resistance the effect names. See the note above SkillOf.
+*/
+float DamageOfEffect(const MpActor& aggressor, const MpActor& target,
+                     const SpellDamageEffect& effect, float scale)
+{
+  return PerkEntryPoints::Apply(
+           PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
+           { PerkEntryPoints::Subject::Actor(aggressor),
+             PerkEntryPoints::Subject::Effect(effect.effectId),
+             PerkEntryPoints::Subject::Actor(target) },
+           effect.base * scale) *
+    TES5DamageFormula::ResistanceMult(target, effect.resistValue);
+}
+
 std::vector<SpellDamageEffect> SpellDamageEffectsOf(
   WorldState& world, const espm::LookupResult& spell)
 {
@@ -91,23 +134,11 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
     if (effect.effectId == 0) {
       continue;
     }
-    const auto magicEffect = espm::GetData<espm::MGEF>(effect.effectId, &world);
-    const bool harmful =
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
-    if (!harmful ||
-        magicEffect.data.effectType == espm::MGEF::EffectType::Paralysis ||
-        magicEffect.data.primaryAV != espm::ActorValue::Health) {
-      continue;
+    if (const auto damage =
+          DamageEffectOf(world, effect.effectId, effect.magnitude,
+                         effect.duration, concentration)) {
+      res.push_back(*damage);
     }
-    float base = effect.magnitude;
-    if (!concentration) {
-      base *= static_cast<float>(std::max(effect.duration, 1u));
-    }
-    if (!std::isfinite(base) || base <= 0.f) {
-      continue;
-    }
-    res.push_back({ effect.effectId, base, magicEffect.data.resistValue });
   }
   return res;
 }
@@ -1161,19 +1192,7 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
 
   float damage = 0.f;
   for (const auto& effect : effects) {
-    // THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on
-    // the effect (its power in the effect's school), then the target's
-    // magic resistance and the resistance the effect names. See the note
-    // above SkillOf.
-    float magnitude = PerkEntryPoints::Apply(
-      PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
-      { PerkEntryPoints::Subject::Actor(aggressor),
-        PerkEntryPoints::Subject::Effect(effect.effectId),
-        PerkEntryPoints::Subject::Actor(target) },
-      effect.base * scale);
-    magnitude *=
-      TES5DamageFormula::ResistanceMult(target, effect.resistValue);
-    damage += magnitude;
+    damage += DamageOfEffect(aggressor, target, effect, scale);
   }
   return damage;
 }
@@ -1240,4 +1259,23 @@ float TES5DamageFormula::ResistanceMult(const MpActor& target,
     mult *= internal::ResistMult(target, resistValue);
   }
   return mult;
+}
+
+float TES5DamageFormula::ValueResistanceMult(const MpActor& target,
+                                             espm::ActorValue resistValue)
+{
+  return internal::ResistMult(target, resistValue);
+}
+
+float TES5DamageFormula::EffectDamage(const MpActor& aggressor,
+                                      const MpActor& target, uint32_t effectId,
+                                      float magnitude, uint32_t duration)
+{
+  auto& world = *aggressor.GetParent();
+  constexpr bool kConcentration = false;
+  const auto effect = internal::DamageEffectOf(world, effectId, magnitude,
+                                               duration, kConcentration);
+  return effect ? internal::DamageOfEffect(aggressor, target, *effect, 1.f) *
+      internal::ThornswoodDifficultyMult(aggressor, target, world)
+                : 0.f;
 }

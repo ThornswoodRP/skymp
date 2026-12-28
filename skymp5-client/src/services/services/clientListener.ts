@@ -23,6 +23,10 @@ declare module "skyrimPlatform" {
     // reference's inventory to `to`, where they lie. False when no set of
     // its extra lists holds exactly those units; nothing is changed then.
     function renameInventoryItems(refrId: number, baseId: number, from: string, to: string, count: number): boolean;
+    // Thornswood #10528. The charge left, in points, on the weapon of baseId
+    // this person has in that hand, where it lies. Nothing when it is not
+    // there.
+    function setWornCharge(baseId: number, isLeft: boolean, charge: number): void;
     // Thornswood #2146. Takes counts[i] units away from the reference's extra
     // list at indexes[i] of baseId (as getExtraContainerChanges lists them,
     // listCount of them), then `plain` units that have no list. False, and

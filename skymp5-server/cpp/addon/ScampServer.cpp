@@ -1165,11 +1165,28 @@ Napi::Value ScampServer::CompareAndSetInventoryImpl(
             throw std::runtime_error(
               "Invalid inventory transaction made enchantment");
           }
+          // Thornswood #10529: nor has a poison somebody mixed, which stays on
+          // the blade it was put on by its contents.
+          const bool madePoisonOk = entry.madePoison &&
+            entry.madePoison->poison && !entry.madePoison->effects.empty() &&
+            entry.poisonId == Inventory::MadeBaseId(*entry.madePoison) &&
+            std::all_of(entry.madePoison->effects.begin(),
+                        entry.madePoison->effects.end(),
+                        [&](const auto& effect) {
+                          const auto mgef =
+                            browser.LookupById(effect.effectId).rec;
+                          return mgef && mgef->GetType() == "MGEF";
+                        });
+          if (entry.madePoison && !madePoisonOk) {
+            throw std::runtime_error(
+              "Invalid inventory transaction made poison");
+          }
           for (const auto& field : { std::make_pair(entry.enchantmentId, "ENCH"),
                                     std::make_pair(entry.poisonId, "ALCH") }) {
-            if (field.first && !(madeEnchantmentOk &&
-                                 field.first == entry.enchantmentId &&
-                                 std::string(field.second) == "ENCH")) {
+            const bool isMade = std::string(field.second) == "ENCH"
+              ? madeEnchantmentOk
+              : madePoisonOk;
+            if (field.first && !isMade) {
               const auto record = browser.LookupById(*field.first).rec;
               if (!record || record->GetType() != field.second) {
                 throw std::runtime_error("Invalid inventory transaction metadata form");

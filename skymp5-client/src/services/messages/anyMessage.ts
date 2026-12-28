@@ -22,6 +22,9 @@ import { PlayerBowShotMessage } from "./playerBowShotMessage";
 import { ArrowLandedMessage } from "./arrowLandedMessage";
 import { OpenLockMessage } from "./openLockMessage";
 import { BreakLockpickMessage } from "./breakLockpickMessage";
+import { PoisonWeaponMessage } from "./poisonWeaponMessage";
+import { RefillWeaponMessage } from "./refillWeaponMessage";
+import { WeaponChargeMessage } from "./weaponChargeMessage";
 import { TrapHitMessage } from "./trapHitMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
@@ -68,6 +71,7 @@ export type AnyMessage = ActivateMessage
     | SetRaceMenuOpenMessage
     | KillMoveMessage
     | GameClockMessage
+    | WeaponChargeMessage
     | SpSnippetMessage
     | UpdateGamemodeDataMessage
     | UpdatePropertyMessage
@@ -77,4 +81,6 @@ export type AnyMessage = ActivateMessage
     | ArrowLandedMessage
     | OpenLockMessage
     | BreakLockpickMessage
+    | PoisonWeaponMessage
+    | RefillWeaponMessage
     | TrapHitMessage

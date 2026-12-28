@@ -205,7 +205,8 @@ bool IsRestorationRefused(const MpActor& caster)
 }
 
 void Land(MpActor& caster, MpActor& target, uint32_t spellId,
-          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult)
+          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult,
+          PersonsGame personsGame)
 {
   auto& world = *caster.GetParent();
   const auto effect = espm::GetData<espm::MGEF>(effectId, &world).data;
@@ -254,7 +255,8 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
     MpActor& gains = harmful ? caster : target;
     const float seconds = SecondsOf(landed);
     if (harmful && effect.primaryAV != espm::ActorValue::Health &&
-        target.GetUserId() == Networking::InvalidUserId) {
+        (personsGame == PersonsGame::LeavesIt ||
+         target.GetUserId() == Networking::InvalidUserId)) {
       target.DamageActorValue(effect.primaryAV, landed.magnitude * seconds);
     }
     const float healed = &target == &caster || harmful
@@ -265,7 +267,7 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
     return;
   }
 
-  if (TakenByOwnGame(target, effect)) {
+  if (personsGame == PersonsGame::TakesIt && TakenByOwnGame(target, effect)) {
     return;
   }
   // Two spells of one kind on one value don't add up: the later one takes

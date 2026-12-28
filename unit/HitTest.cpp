@@ -1,6 +1,9 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 #include <chrono>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
+#include <sstream>
 
 #include "GetBaseActorValues.h"
 #include "HitMessage.h"
@@ -241,6 +244,57 @@ TEST_CASE("checking weapon cooldown", "[Hit]")
   REQUIRE(message["data"]["health"] == 0.75f);
   REQUIRE(message["data"]["magicka"] == nlohmann::json{});
   REQUIRE(message["data"]["stamina"] == nlohmann::json{});
+
+  p.DestroyActor(0xff000000);
+  DoDisconnect(p, 0);
+}
+
+TEST_CASE("A swing refused as too fast leaves a line in the log "
+          "(Thornswood #8650)",
+          "[Hit]")
+{
+  PartOne& p = GetPartOne();
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 0, 0, 0 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& ac = p.worldState.GetFormAt<MpActor>(0xff000000);
+  constexpr uint32_t kIronDagger = 0x1397e; // speed 1.3
+  ac.AddItem(kIronDagger, 1);
+  Equipment eq;
+  eq.inv.entries.push_back(Inventory::Entry(kIronDagger, 1, kExtraWornTrue));
+  ac.SetEquipment(eq);
+
+  RawMessageData raw;
+  raw.userId = 0;
+  HitMessage hit;
+  hit.data.target = 0x14;
+  hit.data.aggressor = 0x14;
+  hit.data.source = kIronDagger;
+
+  struct RestoreLogger
+  {
+    std::shared_ptr<spdlog::logger> old = spdlog::default_logger();
+    ~RestoreLogger() { spdlog::set_default_logger(old); }
+  } guard;
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "refused-swings", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  // The level the servers keep.
+  logger->set_level(spdlog::level::info);
+  spdlog::set_default_logger(logger);
+
+  ac.SetLastHitTime(0xff000000, std::chrono::steady_clock::now() - 300ms);
+  p.GetActionListener().OnHit(raw, hit);
+  const std::string refused = out.str();
+  CHECK(refused.find("weapon hit refused as too fast: ff000000 hit ff000000 "
+                     "(base 7) with 1397e, 0.3") != std::string::npos);
+  CHECK(refused.find("needs 0.59 s") != std::string::npos);
+
+  out.str("");
+  ac.SetLastHitTime(0xff000000, std::chrono::steady_clock::now() - 3s);
+  p.GetActionListener().OnHit(raw, hit);
+  CHECK(out.str().find("refused") == std::string::npos);
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

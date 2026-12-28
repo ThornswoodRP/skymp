@@ -240,6 +240,16 @@ public:
   // `mark`'s pack at all.
   static bool MayOpenPack(const MpActor& taker, const MpActor& mark);
   bool HasSkillUnlock(const char* name) const;
+  // THORNSWOOD (Thornswood #9823). Light Fingers, "take a worn ring or
+  // necklace": whether `thief`, who may pickpocket `mark` and holds the perk
+  // (HitMods::kPickpocketWornJewellery), may take one `baseId` although the
+  // mark wears it. A ring or a necklace is told by its keywords, and by the
+  // same two the perk in Thornswood-Content.esp shows it by in the steal
+  // window: VendorItemJewelry and not ClothingCirclet. Most amulets of the
+  // Divines have no ClothingNecklace, so that one would leave them out, and
+  // this leaves out the Daedric rings, which carry neither.
+  static bool MayTakeWorn(const MpActor& thief, const MpActor& mark,
+                          uint32_t baseId, uint32_t count);
   // How many of `baseId` this actor carries and does not wear: what a
   // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
   // Inventory::GetItemCount is (Thornswood #8355).
@@ -364,6 +374,12 @@ public:
   void SetEquipment(const Equipment& newEquipment);
   // Thornswood #10547. Its own game is told again what it may cast in.
   void SendSpellcastingRobes();
+  // THORNSWOOD (Thornswood #10528, #10529). Changes the weapon in that hand
+  // (0 left, 1 right), in the pack and in what the person wears. The rest of
+  // its stack is left as it is, and nobody is told. False when the pack has no
+  // such weapon.
+  bool EditHeldWeapon(size_t hand,
+                      const std::function<void(Inventory::Entry&)>& change);
 
   void SetHealthRespawnPercentage(float percentage);
   void SetMagickaRespawnPercentage(float percentage);
