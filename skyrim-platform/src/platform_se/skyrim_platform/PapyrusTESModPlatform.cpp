@@ -832,9 +832,10 @@ void TESModPlatform::AddItemEx(
 
     RE::TESForm* const owner = OwnerFormOf(ownerId);
     RE::ExtraDataList* extraList = nullptr;
-    if (item->formType != RE::FormType::Ammo && (health > 1 || enchantment || chargePercent > 0 ||
-        strlen(textDisplayData.data()) > 0 || (soul > 0 && soul <= 5) ||
-        poison || owner)) {
+    if (item->formType != RE::FormType::Ammo &&
+        (health > 1 || enchantment || chargePercent >= 0 ||
+         strlen(textDisplayData.data()) > 0 || (soul > 0 && soul <= 5) ||
+         poison || owner)) {
       extraList = CreateExtraDataList();
 
       auto extraList_ = reinterpret_cast<void*>(extraList);
@@ -859,7 +860,8 @@ void TESModPlatform::AddItemEx(
         }
       }
 
-      if (chargePercent > 0) {
+      // Thornswood #10528: 0 is an empty weapon, below 0 none is written.
+      if (chargePercent >= 0) {
         auto extra = RE::malloc<RE::ExtraCharge>();
         if (extra) {
           ::new (extra) RE::ExtraCharge();

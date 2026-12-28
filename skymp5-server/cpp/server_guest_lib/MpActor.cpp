@@ -47,13 +47,14 @@
 #include <unordered_map>
 
 #include "ChangeValuesMessage.h"
+#include "HitMods.h"
+#include "HostStopMessage.h"
 #include "KillMoveMessage.h"
 #include "SetInventoryMessage.h"
 #include "TeleportMessage.h"
+#include "UpdateAnimationMessage.h"
 #include "UpdateEquipmentMessage.h"
 #include "UpdateMovementMessage.h"
-#include "UpdateAnimationMessage.h"
-#include "HostStopMessage.h"
 #include "UpdatePropertyMessage.h"
 
 // for PlaceAtMe used in MpActor::DropItem
@@ -2003,6 +2004,61 @@ void MpActor::SendSpellcastingRobes()
   }
 }
 
+namespace {
+// How unlike the pack's stack is to the worn weapon in what the two may
+// disagree on: wear renames the pack's piece, and charge runs out of it.
+std::pair<bool, float> UnlikeWorn(const Inventory::Entry& pack,
+                                  const Inventory::Entry& worn)
+{
+  return { pack.name != worn.name, pack.ChargeApart(worn) };
+}
+
+bool SameWeapon(const Inventory::Entry& pack, const Inventory::Entry& worn)
+{
+  return pack.count > 0 && pack.baseId == worn.baseId &&
+    pack.enchantmentId == worn.enchantmentId &&
+    pack.poisonId == worn.poisonId && pack.poisonCount == worn.poisonCount;
+}
+}
+
+bool MpActor::EditHeldWeapon(
+  size_t hand, const std::function<void(Inventory::Entry&)>& change)
+{
+  const auto worn = hand == 0 ? Inventory::Worn::Left : Inventory::Worn::Right;
+  const auto held = hand < 2 ? GetEquippedWeapon()[hand] : std::nullopt;
+  Equipment equipment = GetEquipment();
+  const auto entry =
+    std::find_if(equipment.inv.entries.begin(), equipment.inv.entries.end(),
+                 [&](const Inventory::Entry& e) {
+                   return held && e.GetWorn() == worn && e == *held;
+                 });
+  if (entry == equipment.inv.entries.end()) {
+    return false;
+  }
+  Inventory pack = GetInventory();
+  const Inventory::Entry* stack = nullptr;
+  for (const auto& e : pack.entries) {
+    if (SameWeapon(e, *entry) &&
+        (!stack || UnlikeWorn(e, *entry) < UnlikeWorn(*stack, *entry))) {
+      stack = &e;
+    }
+  }
+  if (!stack) {
+    return false;
+  }
+  Inventory::Entry one = *stack;
+  one.count = 1;
+  pack.RemoveItems({ one });
+  change(one);
+  pack.AddItems({ one });
+  change(*entry);
+  EditChangeForm([&](MpChangeForm& changeForm) {
+    changeForm.inv = pack;
+    changeForm.equipment = equipment;
+  });
+  return true;
+}
+
 void MpActor::SetHealthRespawnPercentage(float percentage)
 {
   EditChangeForm([&](MpChangeForm& changeForm) {
@@ -2277,6 +2333,13 @@ bool MpActor::OnEquip(uint32_t baseId)
 
   const auto recordType = lookupRes.rec->GetType();
 
+  // THORNSWOOD (Thornswood #10529). Nobody drinks a poison: it goes on a
+  // weapon, which their game says by itself (WeaponMagic::PutPoisonOn).
+  if (const auto* bottle = espm::Convert<espm::ALCH>(lookupRes.rec);
+      bottle && bottle->GetData(GetParent()->GetEspmCache()).isPoison) {
+    return false;
+  }
+
   const bool isSpell = recordType == "SPEL";
   const bool isBook = recordType == "BOOK";
   const bool isIngredient = recordType == "INGR";
@@ -2375,7 +2438,9 @@ bool MpActor::OnEquipMade(uint32_t baseId)
       break;
     }
   }
-  if (!held) {
+  // Thornswood #10529. A poison goes on a blade, not down the throat, and
+  // their game says so by itself (WeaponMagic::PutPoisonOn).
+  if (!held || held->made->poison) {
     return false;
   }
 
@@ -2385,21 +2450,18 @@ bool MpActor::OnEquipMade(uint32_t baseId)
   Inventory::Entry one = *held;
   one.count = 1;
 
-  if (!one.made->poison) {
-    std::vector<espm::Effects::Effect> effects;
-    for (const auto& e : one.made->effects) {
-      espm::Effects::Effect effect;
-      effect.effectId = e.effectId;
-      effect.magnitude = e.magnitude;
-      effect.areaOfEffect = e.area;
-      effect.duration = e.duration;
-      effects.push_back(effect);
-    }
-    EatItemEvent eatItemEvent(this, baseId, std::move(effects));
-    eatItemEvent.Fire(GetParent());
+  std::vector<espm::Effects::Effect> effects;
+  for (const auto& e : one.made->effects) {
+    espm::Effects::Effect effect;
+    effect.effectId = e.effectId;
+    effect.magnitude = e.magnitude;
+    effect.areaOfEffect = e.area;
+    effect.duration = e.duration;
+    effects.push_back(effect);
   }
+  EatItemEvent eatItemEvent(this, baseId, std::move(effects));
+  eatItemEvent.Fire(GetParent());
 
-  // A poison goes on the blade, not down the throat: it is only spent.
   RemoveItems({ one });
   return true;
 }
@@ -2933,6 +2995,21 @@ bool MpActor::MaySearchDowned(const MpActor& taker, const MpActor& mark)
 bool MpActor::MayOpenPack(const MpActor& taker, const MpActor& mark)
 {
   return MayPickpocket(taker, mark) || MaySearchDowned(taker, mark);
+}
+
+bool MpActor::MayTakeWorn(const MpActor& thief, const MpActor& mark,
+                          uint32_t baseId, uint32_t count)
+{
+  if (count != 1 || !MayPickpocket(thief, mark) ||
+      HitMods::Of(thief, HitMods::kPickpocketWornJewellery, 0.f) <= 0.f) {
+    return false;
+  }
+  auto* worldState = mark.GetParent();
+  if (!worldState->HasKeyword(baseId, "VendorItemJewelry") ||
+      worldState->HasKeyword(baseId, "ClothingCirclet")) {
+    return false;
+  }
+  return mark.GetInventory().GetItemCount(baseId) >= count;
 }
 
 uint64_t MpActor::GetUnwornCount(uint32_t baseId) const

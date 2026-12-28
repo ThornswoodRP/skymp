@@ -16,6 +16,17 @@ struct Equipment
   // server holds now. True when any name changed. Equipment.cpp says why.
   bool TakeNamesFromPack(const Inventory& pack, const Inventory& record);
 
+  // THORNSWOOD (Thornswood #10528, #10529). The server deals what is on a
+  // weapon, so an enchantment somebody made and a poison on a blade are the
+  // pack's word too: each entry has them as a stack of its record there has
+  // them, and has none the pack knows nothing of. True when any was left out.
+  bool TakeMagicFromPack(const Inventory& pack);
+
+  // THORNSWOOD (Thornswood #10528). So is what an enchanted weapon has left:
+  // each worn one gets the charge of the pack's stack of it nearest to what
+  // the game reported. The hands whose game had another charge.
+  std::vector<Inventory::Worn> TakeChargeFromPack(const Inventory& pack);
+
   // TODO: get rid in favor of Serialize
   nlohmann::json ToJson() const;
   static Equipment FromJson(const simdjson::dom::element& element);

@@ -36,4 +36,9 @@ bool Lands(const MpActor& caster, const MpActor& target,
            const espm::LookupResult& spell, const espm::SPEL::Effect& effect,
            const std::vector<uint32_t>& landedKeywords);
 
+// The same for an effect no record holds: one somebody brewed or put on a
+// weapon. It has the magic effect's own conditions and no others.
+bool EffectLands(const MpActor& caster, const MpActor& target,
+                 uint32_t effectId, float magnitude,
+                 const std::vector<uint32_t>& landedKeywords);
 }

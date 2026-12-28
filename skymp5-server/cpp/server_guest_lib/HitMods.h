@@ -50,6 +50,13 @@ class MpActor;
                            more a point). Its own game plays the swings that
                            fast; this moves the pace the server holds them to
 
+  And one that is about a pocket and not a hit, kept here because it is the
+  same thing, a perk the engine has to know about:
+
+    pickpocketWornJewellery  not 0: this actor may pickpocket a ring or a
+                           necklace somebody is wearing (Light Fingers;
+                           MpActor::MayTakeWorn)
+
   A name not in this list, a number that is not finite and one under 0 are
   refused with a throw that names them, and the actor keeps what it had. In
   memory only, like valueAdds: the gamemode writes it for each character it
@@ -73,6 +80,8 @@ inline constexpr std::string_view kMountedMult = "mountedMult";
 inline constexpr std::string_view kFullDrawMult = "fullDrawMult";
 inline constexpr std::string_view kPowerSweepAngle = "powerSweepAngle";
 inline constexpr std::string_view kDualWieldSpeedMult = "dualWieldSpeedMult";
+inline constexpr std::string_view kPickpocketWornJewellery =
+  "pickpocketWornJewellery";
 
 // The property's names, as above.
 const std::vector<std::string_view>& Names();

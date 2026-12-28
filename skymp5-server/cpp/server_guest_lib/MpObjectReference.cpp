@@ -1054,14 +1054,16 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 
   // THORNSWOOD (#6622). A pickpocket takes only what the mark carries and
   // does not wear, and only while still able to pickpocket them, or while
-  // the mark is still down (Thornswood #9546).
+  // the mark is still down (Thornswood #9546). A thief with Light Fingers
+  // also takes a ring or a necklace off the mark (Thornswood #9823).
   if (auto mark = AsActor()) {
     if (!MpActor::MayOpenPack(ac, *mark)) {
       throw std::runtime_error(
         fmt::format("Actor {:#x} can no longer open the pack of {:#x}",
                     ac.GetFormId(), GetFormId()));
     }
-    if (mark->GetUnwornCount(e.baseId) < e.count) {
+    if (mark->GetUnwornCount(e.baseId) < e.count &&
+        !MpActor::MayTakeWorn(ac, *mark, e.baseId, e.count)) {
       throw std::runtime_error(fmt::format(
         "Actor {:#x} can't take {} of {:#x} from {:#x}: it wears them or "
         "carries fewer",

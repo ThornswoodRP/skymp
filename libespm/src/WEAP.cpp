@@ -26,6 +26,8 @@ WEAP::Data WEAP::GetData(
         std::memcpy(&result.criticalChanceMult, data + 4, 4);
       } else if (!std::memcmp(type, "EITM", 4) && dataSize >= 4) {
         std::memcpy(&result.enchantmentFormId, data, 4);
+      } else if (!std::memcmp(type, "EAMT", 4) && dataSize >= 2) {
+        std::memcpy(&result.enchantmentCharge, data, 2);
       }
     },
     compressedFieldsCache);

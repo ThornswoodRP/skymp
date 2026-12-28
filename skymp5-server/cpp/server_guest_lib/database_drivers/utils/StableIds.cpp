@@ -4,6 +4,7 @@
 #include "archives/JsonInputArchive.h"
 #include <fmt/format.h>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 constexpr uint32_t kCreatedFirst = 0xFF000000;
@@ -144,8 +145,16 @@ void StableIds::EncodeExtra(nlohmann::json& extra, bool hasBaseId,
         Inventory::MadeEnchantmentId(FromJson<Inventory::MadeEnchantment>(
           extra["madeEnchantment"]));
   }
+  // Thornswood #10529: the poison on a blade, as the bottle it came in.
+  bool madePoison = false;
+  if (Has(extra, "madePoison") && Has(extra, "poisonId")) {
+    auto poisonId = Number(extra.at("poisonId"));
+    madePoison = poisonId &&
+      *poisonId ==
+        Inventory::MadeBaseId(FromJson<Inventory::Made>(extra["madePoison"]));
+  }
 
-  for (const char* key : { "made", "madeEnchantment" }) {
+  for (const char* key : { "made", "madeEnchantment", "madePoison" }) {
     if (!Has(extra, key)) {
       continue;
     }
@@ -177,7 +186,9 @@ void StableIds::EncodeExtra(nlohmann::json& extra, bool hasBaseId,
   }
   if (Has(extra, "poisonId")) {
     auto& poisonId = extra["poisonId"];
-    if (auto id = Number(poisonId)) {
+    if (madePoison) {
+      poisonId = kMade;
+    } else if (auto id = Number(poisonId)) {
       poisonId = EncodeId(*id, where + " poisonId", notes);
     }
   }
@@ -198,7 +209,10 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
   // Effects first: the made ids are hashes over them.
   bool keepMade = true;
   bool keepMadeEnchantment = true;
-  for (const char* key : { "made", "madeEnchantment" }) {
+  bool keepMadePoison = true;
+  for (const auto& [key, kept] : { std::pair{ "made", &keepMade },
+                                   { "madeEnchantment", &keepMadeEnchantment },
+                                   { "madePoison", &keepMadePoison } }) {
     if (!Has(extra, key)) {
       continue;
     }
@@ -214,7 +228,7 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
         keep = false;
       }
     }
-    (std::string(key) == "made" ? keepMade : keepMadeEnchantment) = keep;
+    *kept = keep;
   }
 
   if (!keepMade) {
@@ -234,6 +248,15 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
                     "effect from a forgotten plugin");
     extra.erase("madeEnchantment");
     extra.erase("enchantmentId");
+  }
+  if (!keepMadePoison) {
+    // The weapon stays, clean.
+    notes.push_back(where +
+                    " lost the poison on it, which had an effect from a "
+                    "forgotten plugin");
+    for (const char* key : { "madePoison", "poisonId", "poisonCount" }) {
+      extra.erase(key);
+    }
   }
 
   if (hasBaseId) {
@@ -270,8 +293,15 @@ bool StableIds::DecodeExtra(nlohmann::json& extra, bool hasBaseId,
   }
 
   if (Has(extra, "poisonId")) {
-    if (auto id =
-          DecodeId(extra.at("poisonId"), where + " poisonId", raw, notes)) {
+    if (extra.at("poisonId") == kMade) {
+      if (!Has(extra, "madePoison")) {
+        throw std::runtime_error(
+          where + " has a made poisonId but carries no madePoison");
+      }
+      extra["poisonId"] =
+        Inventory::MadeBaseId(FromJson<Inventory::Made>(extra["madePoison"]));
+    } else if (auto id = DecodeId(extra.at("poisonId"), where + " poisonId",
+                                  raw, notes)) {
       extra["poisonId"] = *id;
     } else {
       extra.erase("poisonId");

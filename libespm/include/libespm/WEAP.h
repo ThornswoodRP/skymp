@@ -54,6 +54,8 @@ public:
     // carries (EITM), as ARMO::Data has it: a form id in this file's
     // numbering, 0 for none.
     uint32_t enchantmentFormId = 0;
+    // THORNSWOOD (Thornswood #10528). The charge a full one holds (EAMT).
+    uint16_t enchantmentCharge = 0;
     // THORNSWOOD (Thornswood #9089). The value that resists the weapon's
     // damage (DNAM at 0x58), None for a weapon nothing resists.
     ActorValue resist = ActorValue::None;

@@ -198,12 +198,16 @@ TEST_CASE("NPC equipment metadata does not change the inventory wire format",
     .Serialize("maxCharge", entry.maxCharge)
     .Serialize("removeEnchantmentOnUnequip", entry.removeEnchantmentOnUnequip)
     .Serialize("chargePercent", entry.chargePercent)
-    .Serialize("name", entry.name).Serialize("soul", entry.soul)
-    .Serialize("poisonId", entry.poisonId).Serialize("poisonCount", entry.poisonCount)
-    .Serialize("worn", entry.worn_).Serialize("wornLeft", entry.wornLeft)
+    .Serialize("name", entry.name)
+    .Serialize("soul", entry.soul)
+    .Serialize("poisonId", entry.poisonId)
+    .Serialize("poisonCount", entry.poisonCount)
+    .Serialize("worn", entry.worn_)
+    .Serialize("wornLeft", entry.wornLeft)
     .Serialize("made", entry.made)
     .Serialize("madeEnchantment", entry.madeEnchantment)
-    .Serialize("owner", entry.owner);
+    .Serialize("owner", entry.owner)
+    .Serialize("madePoison", entry.madePoison);
   entry.Serialize(current);
   REQUIRE(actual.GetNumberOfBitsUsed() == expected.GetNumberOfBitsUsed());
   REQUIRE(std::memcmp(actual.GetData(), expected.GetData(),
