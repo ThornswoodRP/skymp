@@ -149,8 +149,13 @@ const controller = {
 class ClientListener {}
 stubs.ClientListener = ClientListener;
 stubs.RagdollService = new Function(...Object.keys(stubs), compile(ragdollClass))(...Object.values(stubs));
+const stormResets = [];
 class RemoteServerBase {
-  constructor() { this.controller = controller; this.worldModel = {}; }
+  constructor() {
+    this.controller = controller;
+    this.worldModel = {};
+    this.sp = { setMountedStorm: (horse, penalty) => stormResets.push([horse, penalty]) };
+  }
   getIdManager() { return { getId: (idx) => idx }; }
   getMyActorIndex() { return 7; }
   getMyRemoteRefrId() { return 0xff000072; }
@@ -244,6 +249,7 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
   remoteServer.handleConnectionAccepted();
   await resolveLatent();
   frame();
+  expect('the old mount loses its weather penalty on reconnect', stormResets, [[0, 0]]);
   expect('moves after a connection change in the middle of one', count.moves, 2);
   expect('echo after the connection change',
     remoteServer.getCarriedOutTeleportSeq ? remoteServer.getCarriedOutTeleportSeq() : null, 0);
