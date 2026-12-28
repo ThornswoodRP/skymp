@@ -65,6 +65,11 @@ const remoteClass =
   lineWith(remote, 'const carriedOutTeleportSeqKey') +
   'class RemoteServerUnderTest extends RemoteServerBase {\n' +
   lineWith(remote, 'private teleportsOnTheirWay') +
+  lineWith(remote, 'private ownerSpawnEpoch') +
+  (blockAt(remote, '  private releaseOwnerInventory(', 'remoteServer.ts') || '') +
+  (blockAt(remote, '  private cancelOwnerSpawn(', 'remoteServer.ts') || '') +
+  (blockAt(remote, '  private onPlayerPosition(', 'remoteServer.ts') || '') +
+  (blockAt(remote, '  private onFerryCarryPose(', 'remoteServer.ts') || '') +
   need(blockAt(remote, '  private onTeleportMessage(', 'remoteServer.ts'), 'onTeleportMessage') +
   need(blockAt(remote, '  private handleConnectionAccepted(', 'remoteServer.ts'), 'handleConnectionAccepted') +
   (blockAt(remote, '  getCarriedOutTeleportSeq(', 'remoteServer.ts') || '') +
@@ -95,7 +100,11 @@ const flushPromises = async () => { for (let i = 0; i < 5; i++) await Promise.re
 const count = { teleportingLines: 0, latentCalls: 0, moves: 0, damageMultWrites: 0 };
 let pendingLatent = [];
 let lastMove = null;
+let loaded = true;
+let loading = false;
+let now = 1000;
 const character = {
+  is3DLoaded: () => loaded,
   getFormID: () => 0x14,
   forceRemoveRagdollFromWorld: () => {
     count.latentCalls++;
@@ -113,11 +122,15 @@ const Game = {
   setGameSettingFloat: () => { count.damageMultWrites++; },
 };
 const stubs = {
-  once, Game, storage: {},
+  once, Game,
+  Date: { now: () => now },
+  Ui: { isMenuOpen: (name) => name === 'Loading Menu' && loading },
+  PlayerPositionEventType: { PreCellTransition: 0, CellTransitionFinish: 4 },
   getObjectReference: () => null,
   logTrace: (_self, ...args) => { if (String(args[0]).startsWith('Teleporting')) count.teleportingLines++; },
   logError: () => {},
   TESModPlatform: {
+    carryFerryPlayer: () => true,
     moveRefrToPosition: (refr, cell, world, x, y, z) => { count.moves++; lastMove = { refr, x, y, z }; },
   },
   ObjectReference: { from: (x) => x },
@@ -125,6 +138,9 @@ const stubs = {
   WorldSpace: { from: (x) => x },
   Actor: { from: (x) => (x && x.forceRemoveRagdollFromWorld ? x : null) },
 };
+// Missing storage keys in the game are functions rather than undefined.
+require('vm').runInNewContext(fs.readFileSync(path.join(root,
+  'skyrim-platform/src/platform_se/skyrim_platform/assets/storageProxy.js'), 'utf8'))(stubs);
 const controller = {
   once,
   lookupListener: (cls) => (cls === stubs.RagdollService ? ragdollService : remoteServer),
@@ -137,7 +153,10 @@ class RemoteServerBase {
   constructor() { this.controller = controller; this.worldModel = {}; }
   getIdManager() { return { getId: (idx) => idx }; }
   getMyActorIndex() { return 7; }
-  cancelOwnerSpawn() {}
+  getMyRemoteRefrId() { return 0xff000072; }
+  mountAttempts = new Map();
+  mountedLocals = new Map();
+  setSpellcastingRobes() {}
 }
 stubs.RemoteServerBase = RemoteServerBase;
 const RemoteServerUnderTest = new Function(...Object.keys(stubs), compile(remoteClass))(...Object.values(stubs));
@@ -153,10 +172,12 @@ class SendInputsBase {
   constructor() { this.controller = controller; this.lastSendMovementMoment = new Map(); }
   getInputOwner(refrId) { return refrId ? { getFormID: () => refrId } : character; }
 }
+let sample;
 const inputStubs = {
+  Date: stubs.Date,
   SendInputsBase,
   MsgType: { UpdateMovement: 7 },
-  getMovement: () => ({ worldOrCell: 0x1a26f, pos: [0, 0, 0], rot: [0, 0, 0] }),
+  getMovement: () => ({ ...sample, rot: [0, 0, 0] }),
   RemoteServer: {},
   // The spawn log (Thornswood #1287): told of each hosted packet, and it
   // writes only while that reference is spawning. Recorded here.
@@ -199,6 +220,7 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
 
   // The movement packet carries the number for the client's own character
   // only.
+  sample = { worldOrCell: 0x1a26f, pos: spot };
   sendInputs.sendMovement(undefined, undefined);
   sendInputs.sendMovement(0xff000abc, undefined);
   expect('teleportSeq in the own character\'s movement packet',
@@ -225,6 +247,113 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
   expect('moves after a connection change in the middle of one', count.moves, 2);
   expect('echo after the connection change',
     remoteServer.getCarriedOutTeleportSeq ? remoteServer.getCarriedOutTeleportSeq() : null, 0);
+
+  // #8752. The world Skyrim samples can still be Tamriel when MoveTo
+  // returns for the Windhelm gate. Consecutive calls here are send slots,
+  // including a long load and a transition with no loading menu at all.
+  const door = (seq) => ({ ...teleport2(seq, 0), idx: 7, worldOrCell: 0x1691d,
+    pos: [139169.765625, 41291.984375, -12451.667] });
+  const enter = async (seq) => {
+    remoteServer.onTeleportMessage({ message: door(seq) });
+    frame();
+    await resolveLatent();
+    frame();
+  };
+  const move = (worldOrCell, pos = door(0).pos, delta = 150) => {
+    now += delta;
+    sample = { worldOrCell, pos };
+    const before = sentMovement.length;
+    sendInputs.sendMovement(undefined, undefined);
+    return sentMovement.length === before ? null : sentMovement[before].data.teleportSeq;
+  };
+  const phase = (n) => remoteServer.onPlayerPosition?.(n);
+  expect('the client passes Skyrim position events to the handler',
+    /controller\.on\("positionPlayer", e => this\.onPlayerPosition\(e\.eventType\)\)/.test(remote), true);
+  loading = true;
+  expect('no order in SP storage leaves normal packets alone', move(0x3c), 0);
+  loading = false;
+  await enter(1500);
+  expect('no acknowledgement from the old world before the first load event', move(0x3c), null);
+  phase(0);
+  loading = true;
+  expect('a long load cannot release the old world', move(0x3c, spot, 16000), null);
+  expect('a world change before the old coordinates settle does not count', move(0x1691d, spot), null);
+  loading = false;
+  loaded = false;
+  phase(4);
+  expect('a missing 3D player cannot confirm arrival', move(0x1691d), null);
+  loaded = true;
+  expect('the first loaded movement in Windhelm confirms arrival', move(0x1691d), 1500);
+  expect('walking away after arrival is an ordinary move', move(0x1691d, spot), 1500);
+  await enter(1600);
+  phase(0);
+  expect('a transient destination before phase 4 cannot confirm arrival', move(0x1691d), null);
+  expect('a transition without a menu still holds stale movement', move(0x3c, spot, 2200), null);
+  phase(4);
+  expect('a delayed old sample after finish is not an arrival', move(0x3c), null);
+  expect('the destination can now be sent', move(0x1691d), 1600);
+  await enter(1700);
+  expect('a move that never starts can still be corrected by the server', move(0x3c, spot, 5000), 1700);
+  await enter(1800);
+  expect('a newer order replaces the pending destination', move(0x3c), null);
+  await enter(1801);
+  expect('arrival acknowledges only the latest number', move(0x1691d), 1801);
+
+  await enter(1810);
+  phase(0);
+  loading = true;
+  expect('a slow loading screen still holds movement', move(0x3c, spot, 60000), null);
+  loading = false;
+  expect('missing finish event during load keeps a grace period', move(0x3c), null);
+  expect('a lost finish event cannot permanently freeze a loaded player', move(0x1691d, door(0).pos, 31000), 1810);
+
+  remoteServer.onTeleportMessage({ message: door(1812) });
+  remoteServer.onTeleportMessage({ message: door(1811) });
+  remoteServer.onTeleportMessage({ message: door(1800) });
+  frame();
+  await resolveLatent();
+  frame();
+  expect('an older replay cannot replace a queued newer move', move(0x1691d), 1812);
+
+  // A connection can end before the scheduled update, or while the old
+  // cleanup waits for Papyrus. Local id 0x14 is reused by every character.
+  await enter(1813);
+  phase(0);
+  let before = count.moves;
+  remoteServer.onTeleportMessage({ message: door(1900) });
+  remoteServer.handleConnectionAccepted();
+  frame();
+  await resolveLatent();
+  frame();
+  expect('an old packet queued before the first update cannot move a new player', count.moves, before);
+  expect('the new connection starts without an acknowledgement', move(0x3c), 0);
+  before = count.moves;
+  remoteServer.onTeleportMessage({ message: door(2000) });
+  frame();
+  remoteServer.handleConnectionAccepted();
+  remoteServer.onTeleportMessage({ message: door(1) });
+  frame();
+  await resolveLatent(1);
+  frame();
+  expect('old cleanup cannot consume the new character move', count.moves, before);
+  await resolveLatent();
+  frame();
+  expect('the new cleanup moves its character once', count.moves, before + 1);
+  expect('new connection can start with a lower sequence', move(0x1691d), 1);
+  await enter(2);
+  expect('a sample with no cell while loading cannot reach the server', move(0, spot, 5000), null);
+  expect('a newly ready character does not immediately echo a stale sample', move(0x3c), null);
+
+  remoteServer.onFerryCarryPose({ refrId: 0xff000072 }, teleport2(3, 0));
+  frame();
+  expect('a later successful ferry step supersedes a door target', move(0x1a26f, spot), 3);
+
+  before = count.moves;
+  remoteServer.getMyActorIndex = () => -1;
+  remoteServer.getIdManager = () => ({ getId: () => -1 });
+  await enter(4);
+  expect('no local move for an unknown actor during a character change', count.moves, before);
+  expect('an unknown actor cannot consume its movement number', move(0x1a26f), 3);
 
   console.log(failures ? 'FAIL' : 'PASS');
   process.exit(failures ? 1 : 0);
