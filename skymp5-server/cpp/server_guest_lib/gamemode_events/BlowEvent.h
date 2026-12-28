@@ -28,6 +28,8 @@ class MpActor;
 //   power, bash, sneak, blocked, spell   what kind of hit it is
 //   perfect  a person raised the block just in time and it stopped everything
 //            (MpActor::IsBlockJustRaised)
+//   gallop   the aggressor struck from a horse at a run
+//            (MountAuthority::IsGalloping)
 class BlowEvent : public GameModeEvent
 {
 public:
@@ -39,6 +41,7 @@ public:
     bool blocked = false;
     bool perfect = false;
     bool spell = false;
+    bool gallop = false;
   };
 
   BlowEvent(const MpActor& target_, const MpActor& aggressor_,

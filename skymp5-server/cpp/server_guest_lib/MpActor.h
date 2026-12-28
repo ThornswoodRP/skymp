@@ -532,6 +532,16 @@ public:
   // in the air. Bow shots and landings are counted per ammo, so a landing is
   // placed only for an arrow that was really shot.
   void NoteArrowShot(uint32_t ammoId);
+
+  // THORNSWOOD (Thornswood #9823). How far the bow was drawn for each shot
+  // that has not hit anybody yet: power as the shooter's game says it, 1 all
+  // the way. TakeShotPower gives the one whose time in the air fits an arrow
+  // that flew `distance` units at `speed` units a second times its power,
+  // and forgets it. 1 when no such shot was told of.
+  void NoteShotPower(uint32_t ammoId, float power,
+                     std::chrono::steady_clock::time_point at);
+  float TakeShotPower(uint32_t ammoId, float distance, float speed,
+                      std::chrono::steady_clock::time_point now);
   // Puts the arrow down where the shooter's game says it came to rest, in
   // the shooter's own cell or world, as an item anybody can pick up; false
   // (with the reason in the log) when no arrow of that ammo is in the air.

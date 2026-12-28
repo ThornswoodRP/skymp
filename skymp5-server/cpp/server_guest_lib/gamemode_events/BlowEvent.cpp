@@ -37,7 +37,8 @@ std::string BlowEvent::GetArgumentsJsonArray() const
                                    { "sneak", kind.sneak },
                                    { "blocked", kind.blocked },
                                    { "perfect", kind.perfect },
-                                   { "spell", kind.spell } } })
+                                   { "spell", kind.spell },
+                                   { "gallop", kind.gallop } } })
     .dump();
 }
 

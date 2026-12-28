@@ -160,6 +160,7 @@ TEST_CASE("onBlow is told what a blow takes, before it is taken", "[Blow]")
   CHECK(args[3]["bash"] == false);
   CHECK(args[3]["sneak"] == false);
   CHECK(args[3]["spell"] == false);
+  CHECK(args[3]["gallop"] == false);
   CHECK(healthInside == 1.f);
   // A listener that writes nothing changes nothing.
   CHECK(f.Values().healthPercentage ==

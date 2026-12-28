@@ -12,6 +12,7 @@
 #include "Exceptions.h"
 #include "GetBaseActorValues.h"
 #include "HitData.h"
+#include "HitMods.h"
 #include "HeavyArmourSwimming.h"
 #include "KillMoves.h"
 #include "MagicEffectScripts.h"
@@ -1204,6 +1205,8 @@ void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
       ac->GetFormId(), msg.ammoId);
   }
 
+  ac->NoteShotPower(msg.ammoId, msg.power, std::chrono::steady_clock::now());
+
   if (msg.ammoId == kBoundArrow) {
     return; // The active bound bow owns that arrow count on the caster.
   }
@@ -1716,6 +1719,16 @@ float DestructionDamageOfHit(MpActor& aggressor, const HitData& hitData,
   return damage > 0.f ? damage : 0.f;
 }
 
+// THORNSWOOD PATCH (Thornswood #9823). Dual wield's points: how many times
+// faster the actor swings while each hand holds a weapon (HitMods.h).
+float DualWieldSpeed(const MpActor& actor)
+{
+  const auto held = actor.GetEquippedWeapon();
+  return held[0] && held[1]
+    ? std::max(1.f, HitMods::Of(actor, HitMods::kDualWieldSpeedMult, 1.f))
+    : 1.f;
+}
+
 bool CanHit(const MpActor& actor, const HitData& hitData,
             const std::chrono::duration<float>& timePassed)
 {
@@ -1725,7 +1738,8 @@ bool CanHit(const MpActor& actor, const HitData& hitData,
 
   if (weapDNAM) {
     float speedMult = weapDNAM->speed;
-    return timePassed.count() >= (1.1 * (1 / speedMult)) -
+    return timePassed.count() * DualWieldSpeed(actor) >=
+      (1.1 * (1 / speedMult)) -
       (1.1 * (1 / speedMult) * (speedMult <= 0.75 ? 0.45 : 0.3));
   }
 
@@ -1760,6 +1774,32 @@ size_t PickHitHand(const MpActor& actor, const HitData& hitData)
     }
   }
   return picked.value_or(kRightHand);
+}
+
+// THORNSWOOD PATCH (Thornswood #9823). How far the bow was drawn for the shot
+// that hit, 1 for a blow that is no shot. Two shots can be in the air at
+// once, so it is the one whose flight fits the way to the target
+// (MpActor::TakeShotPower), by its projectile's own speed.
+float ShotPowerOf(MpActor& aggressor, const MpActor& target,
+                  const HitData& hitData)
+{
+  const auto shot = ActorCombatValues::ShotAmmo(aggressor, hitData);
+  const auto ammo = espm::Convert<espm::AMMO>(shot.rec);
+  if (!ammo) {
+    return 1.f;
+  }
+  auto* world = aggressor.GetParent();
+  const uint32_t projectileId =
+    ammo->GetData(world->GetEspmCache()).projectile;
+  float speed = 0.f;
+  if (projectileId) {
+    speed = espm::GetData<espm::PROJ>(shot.ToGlobalId(projectileId), world)
+              .speed;
+  }
+  return aggressor.TakeShotPower(
+    shot.ToGlobalId(shot.rec->GetId()),
+    (target.GetPos() - aggressor.GetPos()).Length(), speed,
+    std::chrono::steady_clock::now());
 }
 
 bool ShouldBeBlocked(const MpActor& aggressor, const MpActor& target)
@@ -3547,6 +3587,9 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   if (!lease.Current()) return;
 
   auto& targetActor = *targetActorPtr;
+  if (!pacedByServer) {
+    hitData.shotPower = ShotPowerOf(*aggressor, targetActor, hitData);
+  }
 
   const size_t hand = PickHitHand(*aggressor, hitData);
   const auto lastHitTimeAnyTarget =
@@ -3615,6 +3658,7 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   kind.sneak = hitData.isSneakAttack;
   kind.blocked = hitData.isHitBlocked;
   kind.perfect = hitData.isPerfectBlock;
+  kind.gallop = partOne.mounts.IsGalloping(aggressor->GetFormId());
   const float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
                                  hitData.source, blow, kind);
   if (!lease.Current()) return;
@@ -3694,6 +3738,92 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
                              : "",
     damage, healthPercentage * 100.f,
     currentActorValues.healthPercentage * 100.f, outBaseHealth);
+
+  if (!pacedByServer && !isSplash) {
+    SweepBlow(*aggressor, targetActor.GetFormId(), hitData);
+  }
+}
+
+// THORNSWOOD PATCH (Thornswood #9823). Cleave: a power attack with a
+// two-handed weapon that landed on one body lands on everybody else in front
+// of the attacker within the weapon's reach (HitMods.h, powerSweepAngle).
+// Skyrim's own Sweep perk does this in the attacker's game; here the server
+// works it out, from the places it has, so nobody's game is asked who else
+// was there. Each is a blow of its own: its own block, armour and roll, and
+// the gamemode is asked about each as about any other (BlowEvent.h).
+void ActionListener::SweepBlow(MpActor& aggressor, uint32_t struckId,
+                               const HitData& struck)
+{
+  const float angle = HitMods::Of(aggressor, HitMods::kPowerSweepAngle, 0.f);
+  if (!(angle > 0.f) || !struck.isPowerAttack || struck.isBashAttack ||
+      IsUnarmedAttack(struck.source)) {
+    return;
+  }
+  auto& world = partOne.worldState;
+  const auto weapon =
+    espm::GetData<espm::WEAP>(struck.source, &world).weapDNAM;
+  if (!weapon ||
+      (weapon->animType != espm::WEAP::AnimType::TwoHandSword &&
+       weapon->animType != espm::WEAP::AnimType::TwoHandAxe)) {
+    return;
+  }
+
+  // Gathered before any of them is struck: a blow runs scripts, which may
+  // add or remove actors, or the attacker.
+  constexpr float kDegrees = 57.29577951308232f;
+  const NiPoint3 at = aggressor.GetPos();
+  const NiPoint3 facing = aggressor.GetViewDirection();
+  const uint32_t horse = partOne.mounts.HorseFor(aggressor.GetFormId());
+  std::vector<uint32_t> swept;
+  for (MpObjectReference* neighbour : world.GetNeighborsByPosition(
+         aggressor.GetCellOrWorld().ToFormId(world.espmFiles),
+         static_cast<int16_t>(at.x / 4096),
+         static_cast<int16_t>(at.y / 4096))) {
+    MpActor* actor = neighbour ? neighbour->AsActor() : nullptr;
+    if (!actor || actor == &aggressor || actor->GetFormId() == struckId ||
+        actor->GetFormId() == horse || actor->IsDead() ||
+        actor->IsDisabled() ||
+        actor->GetCellOrWorld() != aggressor.GetCellOrWorld() ||
+        !InServerNpcReach(aggressor, *actor, struck)) {
+      continue;
+    }
+    NiPoint3 to = actor->GetPos() - at;
+    to.z = 0.f;
+    const float length = to.Length();
+    // Somebody standing in the attacker's own place is in front of nobody.
+    if (!(length > 0.f)) {
+      continue;
+    }
+    const float cosine = std::clamp((to * facing) / length, -1.f, 1.f);
+    if (std::acos(cosine) * kDegrees <= angle) {
+      swept.push_back(actor->GetFormId());
+    }
+  }
+  std::sort(swept.begin(), swept.end());
+
+  const auto held = world.LookupFormById(aggressor.GetFormId());
+  const uint64_t runtime = aggressor.GetRuntimeIdentity();
+  for (const uint32_t targetId : swept) {
+    // The blow before runs scripts, which may have taken either away.
+    if (held.get() != &aggressor || aggressor.IsDead() ||
+        world.LookupFormById(aggressor.GetFormId()).get() != &aggressor ||
+        !aggressor.HasRuntimeIdentity(runtime)) {
+      return;
+    }
+    const auto form = world.LookupFormById(targetId);
+    MpActor* target = form ? form->AsActor() : nullptr;
+    if (!target || target->IsDead() || target->IsDisabled()) {
+      continue;
+    }
+    HitData blow = struck;
+    blow.target = targetId;
+    // What was the struck one's alone: its block, whether it had noticed
+    // the attacker, and the killmove its game judged fit.
+    blow.isHitBlocked = false;
+    blow.isSneakAttack = false;
+    blow.killMoves.reset();
+    OnWeaponHit(&aggressor, target, blow, false, true);
+  }
 }
 
 void ActionListener::SendPapyrusOnHitEvent(MpActor* aggressor,
