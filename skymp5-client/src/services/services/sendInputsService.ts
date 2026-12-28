@@ -209,7 +209,9 @@ export class SendInputsService extends ClientListener {
         if (_refrId === undefined) {
             // THORNSWOOD. Tells the server which of its teleports this
             // packet was sent after (ActionListener::OnUpdateMovement).
-            data.teleportSeq = this.controller.lookupListener(RemoteServer).getCarriedOutTeleportSeq();
+            const seq = this.controller.lookupListener(RemoteServer).getCarriedOutTeleportSeq(data);
+            if (seq === undefined) return;
+            data.teleportSeq = seq;
             this.ownSpeed = data.speed;
         }
         if (measuredSpeed !== undefined) {

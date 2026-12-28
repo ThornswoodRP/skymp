@@ -25,6 +25,13 @@ template <class T, class E>
   requires std::same_as<T, RE::PlayerCharacter>
 inline RE::BSTEventSource<E>* GetEventSource()
 {
+  // Thornswood #8752. With AE enabled the player's event sources move
+  // between runtime versions. Use the same accessor as the native move trace.
+  if constexpr (std::same_as<E, RE::PositionPlayerEvent>) {
+    if (auto* player = T::GetSingleton()) {
+      return player->AsPositionPlayerEventSource();
+    }
+  }
   return nullptr;
 }
 #endif

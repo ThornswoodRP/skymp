@@ -72,6 +72,19 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS gameplay-menu-test)
   add_test(NAME gameplay_menu COMMAND gameplay-menu-test)
 
+  # Thornswood #8752. Only the multi-runtime build needs the player accessor.
+  foreach(runtime IN ITEMS se ae)
+    set(position_test "player-position-source-${runtime}-test")
+    add_executable(${position_test} "${CMAKE_SOURCE_DIR}/misc/tests/player_position_source_test.cpp")
+    target_include_directories(${position_test} PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+    target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_SE=1)
+    if(runtime STREQUAL "ae")
+      target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_AE=1)
+    endif()
+    apply_default_settings(TARGETS ${position_test})
+    add_test(NAME player_position_source_${runtime} COMMAND ${position_test})
+  endforeach()
+
   # The angles sp.setCameraFOV takes (Thornswood #7200).
   add_executable(camera-fov-test "${CMAKE_SOURCE_DIR}/misc/tests/camera_fov_test.cpp")
   target_include_directories(camera-fov-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
