@@ -1501,6 +1501,16 @@ export class RemoteServer extends ClientListener {
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === 'recoveredTeleport') {
+      // Only the server can confirm a long move back from under the map.
+      // A delayed receipt for an older move must not clear a newer target.
+      const owner = this.getMyRemoteRefrId();
+      if (owner && (msg.refrId === owner || msg.refrId + 0x100000000 === owner) &&
+          typeof msgData === 'number' && msgData > 0 && msgData === this.getCarriedOutTeleportSeq()) {
+        delete storage['thornswoodTeleportArrival'];
+      }
+      return;
+    }
     if (msg.propName === 'ferryCarryPose') { this.onFerryCarryPose(msg, msgData); return; }
 
     // THORNSWOOD (Thornswood #10234). An actor the plugins place has a form
@@ -1925,7 +1935,7 @@ export class RemoteServer extends ClientListener {
       if (!(distance < 256) && (purpose === 'fall' || elapsed < 1000)) return;
       // A correction request can be sent before a late landing from the old
       // cell arrives. Preserve the target until a move the server can accept
-      // (same cell and under one cell width, MovementValidation::Validate).
+      // (under one cell width or the server's explicit recovery receipt).
       if (distance < 4096) delete storage['thornswoodTeleportArrival'];
     }
     const value = storage[carriedOutTeleportSeqKey];

@@ -60,6 +60,7 @@
   REGISTER_MESSAGE(DeathStateContainerMessage)                                \
   REGISTER_MESSAGE(FallLandingMessage)                                        \
   REGISTER_MESSAGE(FallHealthMessage)                                         \
+  REGISTER_MESSAGE(AfterFallValuesMessage)                                    \
   REGISTER_MESSAGE(ChangeValuesMessage)                                       \
   REGISTER_MESSAGE(TeleportMessage)                                           \
   REGISTER_MESSAGE(UpdatePropertyMessage)                                     \

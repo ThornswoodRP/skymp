@@ -133,6 +133,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnFallHealth(rawMsgData, *message);
         return;
       }
+      case MsgType::AfterFallValues: {
+        auto message =
+          reinterpret_cast<AfterFallValuesMessage*>(result->message.get());
+        actionListener.OnAfterFallValues(rawMsgData, *message);
+        return;
+      }
       case MsgType::ChangeValues: {
         auto message =
           reinterpret_cast<ChangeValuesMessage*>(result->message.get());

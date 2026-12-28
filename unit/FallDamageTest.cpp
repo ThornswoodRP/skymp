@@ -120,6 +120,12 @@ struct FallFixture
     p.GetActionListener().OnUpdateAnimation(raw, msg);
   }
 
+  void Follow(uint32_t seq, float health)
+  {
+    Send({ { "t", MsgType::AfterFallValues }, { "idx", actor->GetIdx() },
+           { "seq", seq }, { "data", { { "health", health } } } });
+  }
+
   void ChangeHealth(float health)
   {
     RawMessageData raw{};
@@ -323,6 +329,54 @@ TEST_CASE_METHOD(FallFixture, "Restoring an attribute never hides a real fall",
 {
   using AV = espm::ActorValue;
   const auto duration = std::chrono::seconds{ 5 };
+  SECTION("An unreported loss before landing does not consume the next loss")
+  {
+    Land(1, 75);
+    After(1, 50);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    REQUIRE(Health() == .5f);
+    listener->keepAlive = true;
+    Follow(1, 0.f);
+    REQUIRE(listener->fallsBeforeDying == 1);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    REQUIRE(Health() == .05f);
+    return;
+  }
+  SECTION("The server already charged more than this landing")
+  {
+    actor->SetPercentages({ .4f, 1.f, 1.f });
+    Land(1);
+    After(1, 60);
+    REQUIRE(listener->losses.empty());
+    REQUIRE(Health() == .4f);
+    listener->keepAlive = true;
+    Follow(1, 0.f);
+    REQUIRE(Health() == .05f);
+    REQUIRE(listener->losses.empty());
+    return;
+  }
+  SECTION("Stale follow-ups cannot charge any resource")
+  {
+    auto pay = [&](uint32_t seq, float stamina) {
+      Send({ { "t", MsgType::AfterFallValues }, { "idx", actor->GetIdx() },
+             { "seq", seq }, { "data", { { "health", .5f }, { "stamina", stamina } } } });
+    };
+    Land(1);
+    After(1, 75);
+    pay(2, .1f);
+    REQUIRE(actor->GetActorValues().staminaPercentage == 1.f);
+    pay(1, .8f);
+    REQUIRE(actor->GetActorValues().staminaPercentage == .8f);
+    pay(1, .1f);
+    REQUIRE(actor->GetActorValues().staminaPercentage == .8f);
+    Land(2, 50);
+    After(2, 40);
+    REQUIRE(actor->NumberTeleportForOwnClient());
+    pay(2, .1f);
+    REQUIRE(actor->GetActorValues().staminaPercentage == .8f);
+    REQUIRE(Health() == .4f);
+    return;
+  }
   SECTION("A stamina restore cannot hide a separate lethal loss after landing")
   {
     actor->SetPercentages({ .75f, 1.f, 1.f });
@@ -362,6 +416,41 @@ TEST_CASE_METHOD(FallFixture, "Restoring an attribute never hides a real fall",
 
   actor->UpdateNextRestorationTime(AV::Health, duration);
   REQUIRE(actor->ShouldSkipRestoration(AV::Health));
+  SECTION("Only the ordered loss after a confirmed landing can consume restored health")
+  {
+    actor->SetPercentages({ .75f, 1.f, 1.f });
+    Land(1, 75);
+    After(1, 50);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    listener->keepAlive = true;
+    ChangeHealth(0.f);
+    Follow(2, 0.f);
+    REQUIRE(Health() == .5f);
+    Follow(1, 0.f);
+    REQUIRE(listener->fallsBeforeDying == 1);
+    REQUIRE(Health() == .05f);
+    Follow(1, .01f);
+    REQUIRE(Health() == .05f);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+  }
+  SECTION("Ordinary independent damage still applies after the restore window")
+  {
+    Land(1);
+    After(1, 50);
+    actor->UpdateNextRestorationTime(AV::Health, duration);
+    actor->UpdateNextRestorationTime(AV::Health, std::chrono::seconds{ 0 });
+    Follow(1, .25f);
+    REQUIRE(Health() == .25f);
+  }
+  SECTION("A second restore retires the previous landing")
+  {
+    Land(1);
+    After(1, 50);
+    actor->SetPercentages({ .75f, 1.f, 1.f });
+    actor->UpdateNextRestorationTime(AV::Health, duration);
+    Follow(1, .25f);
+    REQUIRE(Health() == .75f);
+  }
   SECTION("A health restore still protects its value from an older snapshot")
   {
     ChangeHealth(.05f);
@@ -387,6 +476,8 @@ TEST_CASE_METHOD(FallFixture, "Restoring an attribute never hides a real fall",
     REQUIRE(p.Messages().size() == 1);
     REQUIRE(p.Messages()[0].j["t"] == MsgType::ChangeValues);
     REQUIRE(p.Messages()[0].j["data"]["health"] == .75f);
+    Follow(1, 0.f);
+    REQUIRE(Health() == .75f);
   }
   SECTION("A lethal fall from 60 percent stays lethal")
   {

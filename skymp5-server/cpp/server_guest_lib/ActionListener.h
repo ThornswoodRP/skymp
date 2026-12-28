@@ -111,6 +111,8 @@ public:
   void OnFallHealth(const RawMessageData& rawMsgData,
                     const FallHealthMessage& msg);
 
+  void OnAfterFallValues(const RawMessageData& rawMsgData,
+                         const AfterFallValuesMessage& msg);
   virtual void OnChangeValues(const RawMessageData& rawMsgData,
                               const ChangeValuesMessage& msg);
 
@@ -168,6 +170,8 @@ public:
   }
 
 private:
+  void ApplyValues(MpActor* actor, const ChangeValuesMessage::Data& data,
+                   bool freshLoss);
   void OnSpellHit(MpActor* aggressor, MpObjectReference* targetRef,
                   const HitData& hitData);
   // pacedByServer: a server NPC's blow, landed at its attack's hit frame

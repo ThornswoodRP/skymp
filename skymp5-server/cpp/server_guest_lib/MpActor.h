@@ -473,6 +473,7 @@ public:
   void ReportFall(uint32_t seq, uint32_t teleportSeq,
                   std::optional<FallReports::Landing> landing,
                   std::optional<float> health);
+  FallReports::FollowUp TakeFallFollowUp(uint32_t seq) noexcept;
   // Runtime-only server authority. A new actor lifetime revokes protection;
   // enabling it on a dead actor is an error, never a resurrection.
   bool IsGodMode() const noexcept;

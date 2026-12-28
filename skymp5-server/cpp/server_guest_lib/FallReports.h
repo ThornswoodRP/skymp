@@ -38,11 +38,14 @@ public:
     }
     if (seq != number) {
       number = seq;
+      follow = false;
+      sawRestore = false;
       finished = false;
       start.reset();
       end.reset();
     }
-    if (finished || refused || landing.has_value() == health.has_value()) {
+    if (finished) return {};
+    if (refused || landing.has_value() == health.has_value()) {
       Discard();
       return {};
     }
@@ -76,6 +79,9 @@ public:
     }
     const float after = *end / start->maximum;
     if (after >= current) {
+      // The server already charged at least this much. There is no fall
+      // to report, but the next independent loss still belongs to us.
+      follow = true;
       return {};
     }
 
@@ -97,11 +103,34 @@ public:
     return Accepted{ after, std::min(measured, available), false };
   }
 
-  void Discard() noexcept { finished = true; }
+  // The first ordered decrease after a pair is a separate injury. It
+  // can spend a recent restore only if the landing already included it.
+  void AllowFollowUp(uint32_t seq, bool sawRestoredHealth) noexcept
+  {
+    if (seq != number) return;
+    follow = true;
+    sawRestore = sawRestoredHealth;
+  }
+  void Restored() noexcept { sawRestore = false; }
+  enum class FollowUp { Stale, ResourcesOnly, Fresh };
+  FollowUp TakeFollowUp(uint32_t seq, bool restoring) noexcept
+  {
+    if (!follow || seq != number) return FollowUp::Stale;
+    follow = false;
+    return restoring && !sawRestore ? FollowUp::ResourcesOnly : FollowUp::Fresh;
+  }
+  void Discard() noexcept
+  {
+    finished = true;
+    follow = false;
+    sawRestore = false;
+  }
 
 private:
   uint32_t number = 0;
   bool finished = false;
+  bool follow = false;
+  bool sawRestore = false;
   std::optional<Landing> start;
   std::optional<float> end;
 };

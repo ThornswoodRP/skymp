@@ -1,4 +1,5 @@
 #pragma once
+#include "ChangeValuesMessage.h"
 #include "MessageBase.h"
 #include "MsgType.h"
 #include <cstdint>
@@ -50,4 +51,26 @@ struct FallHealthMessage : public MessageBase<FallHealthMessage>
   uint32_t seq = 0;
   uint32_t teleportSeq = 0;
   float after = 0;
+};
+
+// A separate loss can happen before the next frame. Carry the first
+// such sample in reliable order after its landing. It can never start or
+// complete a fall. The normal ChangeValues and death packet stay unchanged.
+struct AfterFallValuesMessage : public MessageBase<AfterFallValuesMessage>
+{
+  static constexpr auto kMsgType =
+    std::integral_constant<char, static_cast<char>(MsgType::AfterFallValues)>{};
+
+  template <class Archive>
+  void Serialize(Archive& archive)
+  {
+    archive.Serialize("t", kMsgType)
+      .Serialize("idx", idx)
+      .Serialize("seq", seq)
+      .Serialize("data", data);
+  }
+
+  uint32_t idx = 0;
+  uint32_t seq = 0;
+  ChangeValuesMessage::Data data;
 };
