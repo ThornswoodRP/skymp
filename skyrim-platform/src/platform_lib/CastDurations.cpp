@@ -23,12 +23,8 @@ void CastDurations::SetEvery(uint32_t casterFormId, uint32_t every,
   std::lock_guard l(m);
   if (every == 0) {
     rules.erase(casterFormId);
-    for (auto it = latest.begin(); it != latest.end();) {
-      it = it->first.first == casterFormId ? latest.erase(it) : std::next(it);
-    }
-    for (auto it = startedSinceCast.begin(); it != startedSinceCast.end();) {
-      it = it->first.first == casterFormId ? startedSinceCast.erase(it)
-                                           : std::next(it);
+    if (!HasRuleLocked(casterFormId)) {
+      ForgetCasts(casterFormId);
     }
     return;
   }
@@ -37,21 +33,57 @@ void CastDurations::SetEvery(uint32_t casterFormId, uint32_t every,
   rule.mult = Checked(mult);
 }
 
+void CastDurations::SetSchool(uint32_t casterFormId, uint32_t school,
+                              float mult)
+{
+  std::lock_guard l(m);
+  const Key key{ casterFormId, school };
+  const float checked = Checked(mult);
+  if (checked == 1.f) {
+    schools.erase(key);
+    if (!HasRuleLocked(casterFormId)) {
+      ForgetCasts(casterFormId);
+    }
+    return;
+  }
+  schools[key] = checked;
+}
+
 bool CastDurations::HasRule(uint32_t casterFormId) const
 {
   std::lock_guard l(m);
-  return rules.count(casterFormId) > 0;
+  return HasRuleLocked(casterFormId);
+}
+
+bool CastDurations::HasRuleLocked(uint32_t casterFormId) const
+{
+  if (rules.count(casterFormId)) {
+    return true;
+  }
+  auto it = schools.lower_bound(Key{ casterFormId, 0 });
+  return it != schools.end() && it->first.first == casterFormId;
+}
+
+void CastDurations::ForgetCasts(uint32_t casterFormId)
+{
+  for (auto it = latest.begin(); it != latest.end();) {
+    it = it->first.first == casterFormId ? latest.erase(it) : std::next(it);
+  }
+  for (auto it = startedSinceCast.begin(); it != startedSinceCast.end();) {
+    it = it->first.first == casterFormId ? startedSinceCast.erase(it)
+                                         : std::next(it);
+  }
 }
 
 float CastDurations::OnOwnCast(uint32_t casterFormId, uint32_t spellFormId,
-                               bool holds, std::vector<Started>* started)
+                               bool holds, std::vector<Started>* started,
+                               uint32_t school)
 {
   std::lock_guard l(m);
   if (started) {
     started->clear();
   }
-  auto ruleIt = rules.find(casterFormId);
-  if (ruleIt == rules.end()) {
+  if (!HasRuleLocked(casterFormId)) {
     return 1.f;
   }
   const Key key{ casterFormId, spellFormId };
@@ -65,12 +97,19 @@ float CastDurations::OnOwnCast(uint32_t casterFormId, uint32_t spellFormId,
   }
 
   float mult = 1.f;
-  auto& rule = ruleIt->second;
-  if (holds) {
+  auto ruleIt = rules.find(casterFormId);
+  if (holds && ruleIt != rules.end()) {
+    auto& rule = ruleIt->second;
     ++rule.counted;
     if (rule.counted >= rule.every) {
       rule.counted = 0;
       mult = rule.mult;
+    }
+  }
+  if (holds && school) {
+    auto schoolIt = schools.find(Key{ casterFormId, school });
+    if (schoolIt != schools.end()) {
+      mult *= schoolIt->second;
     }
   }
   latest[key] = mult;
@@ -90,7 +129,7 @@ float CastDurations::OnEffectStart(uint32_t casterFormId,
 {
   std::lock_guard l(m);
   const Key key{ casterFormId, spellFormId };
-  if (rules.count(casterFormId)) {
+  if (HasRuleLocked(casterFormId)) {
     startedSinceCast[key].push_back(
       Started{ targetFormId, uniqueId, gameDuration });
   }
@@ -102,6 +141,7 @@ void CastDurations::Clear()
 {
   std::lock_guard l(m);
   rules.clear();
+  schools.clear();
   latest.clear();
   startedSinceCast.clear();
 }

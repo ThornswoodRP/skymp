@@ -105,6 +105,13 @@ struct MpActor::Impl
   std::vector<std::pair<uint32_t, MpObjectReference*>> droppedItemsQueue;
   // THORNSWOOD (Thornswood #8993). Arrows shot and not yet landed, by ammo.
   std::map<uint32_t, uint32_t> arrowsInFlight;
+  struct DrawnShot
+  {
+    uint32_t ammoId = 0;
+    float power = 1.f;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::vector<DrawnShot> drawnShots;
   std::optional<AnimationData> animationData;
   // THORNSWOOD PATCH (Thornswood #3159). See MpActor::BenchStock.
   std::optional<MpActor::BenchStock> benchStock;
@@ -4576,6 +4583,51 @@ bool MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 void MpActor::NoteArrowShot(uint32_t ammoId)
 {
   ++pImpl->arrowsInFlight[ammoId];
+}
+
+void MpActor::NoteShotPower(uint32_t ammoId, float power,
+                            std::chrono::steady_clock::time_point at)
+{
+  // The game's least for an arrow let go at once (its fArrowMinPower).
+  constexpr float kLeastPower = 0.35f;
+  // No arrow flies longer than this before it is gone from the world.
+  constexpr std::chrono::seconds kLongestFlight{ 10 };
+  auto& shots = pImpl->drawnShots;
+  shots.erase(std::remove_if(shots.begin(), shots.end(),
+                             [&](const Impl::DrawnShot& shot) {
+                               return at - shot.at > kLongestFlight;
+                             }),
+              shots.end());
+  shots.push_back({ ammoId,
+                    std::isfinite(power) ? std::clamp(power, kLeastPower, 1.f)
+                                         : kLeastPower,
+                    at });
+}
+
+float MpActor::TakeShotPower(uint32_t ammoId, float distance, float speed,
+                             std::chrono::steady_clock::time_point now)
+{
+  auto& shots = pImpl->drawnShots;
+  auto best = shots.end();
+  float bestMiss = 0.f;
+  for (auto it = shots.begin(); it != shots.end(); ++it) {
+    if (it->ammoId != ammoId) {
+      continue;
+    }
+    const float inTheAir = std::chrono::duration<float>(now - it->at).count();
+    const float flight = speed > 0.f ? distance / (speed * it->power) : 0.f;
+    const float miss = std::abs(inTheAir - flight);
+    if (best == shots.end() || miss < bestMiss) {
+      best = it;
+      bestMiss = miss;
+    }
+  }
+  if (best == shots.end()) {
+    return 1.f;
+  }
+  const float power = best->power;
+  shots.erase(best);
+  return power;
 }
 
 uint32_t MpActor::ArrowsInFlight(uint32_t ammoId) const
