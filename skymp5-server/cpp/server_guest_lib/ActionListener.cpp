@@ -3390,8 +3390,9 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
     targetActorPtr->RecordServerCombatTarget(aggressor->GetFormId());
     if (!met->Broke()) {
       // Its cast has landed, on the ward.
-      aggressor->TakeSpellLanding(hitData.source, targetActorPtr->GetFormId(),
-                                  partOne.worldState.GetTimerNow());
+      static_cast<void>(aggressor->TakeSpellLanding(
+        hitData.source, targetActorPtr->GetFormId(),
+        partOne.worldState.GetTimerNow()));
       sayMet();
       return;
     }
