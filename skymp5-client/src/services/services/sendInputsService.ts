@@ -18,7 +18,7 @@ import { SkympClient } from "./skympClient";
 import { MessageWithRefrId } from "../events/sendMessageWithRefrIdEvent";
 import { UpdateMovementMessage } from "../messages/updateMovementMessage";
 import { ChangeValuesMessage } from "../messages/changeValuesMessage";
-import { FallLandingMessage, FallHealthMessage, AfterFallValuesMessage } from "../messages/fallDamageMessage";
+import { FallLandingMessage, FallHealthMessage, AfterFallValuesMessage, FallResyncMessage } from "../messages/fallDamageMessage";
 import { UpdateAnimationMessage } from "../messages/updateAnimationMessage";
 import { UpdateEquipmentMessage } from "../messages/updateEquipmentMessage";
 import { UpdateAppearanceMessage } from "../messages/updateAppearanceMessage";
@@ -39,10 +39,27 @@ export class SendInputsService extends ClientListener {
         this.controller.on("fallDamage", e => this.onFallDamage(e));
         this.controller.emitter.on("changeValuesMessage", ({ message }) => {
             const fall = this.fallHealth;
-            if (fall && message.idx === fall.form.idx && typeof message.data.health === "number") {
+            if (!fall || message.idx !== fall.form.idx || typeof message.data.health !== "number") return;
+            if (fall.seq !== undefined) {
                 // RemoteServer applies this on an update, not when the packet arrives.
                 fall.correction = Math.fround(message.data.health);
+            } else if (fall.teleportSeq !== undefined && message.data.health >= 0 && message.data.health <= 1) {
+                fall.reply = message;
             }
+        });
+        this.controller.emitter.on("ownerHealthApplied", ({ form, message, health }) => {
+            const fall = this.fallHealth;
+            // A correction can sit queued across a new move, even for the
+            // same actor. Only the application of the current reply counts.
+            if (!fall || fall.form !== form || fall.reply !== message || fall.teleportSeq === undefined) return;
+            if (fall.teleportSeq !== this.resyncTeleportSeq(form) || !Number.isFinite(health)) {
+                // A load can start and end between regular input samples.
+                fall.teleportSeq = undefined;
+                fall.reply = undefined;
+                return;
+            }
+            this.prevValues.health = health;
+            this.fallHealth = undefined;
         });
         this.controller.on("equip", (e) => this.onEquip(e));
         this.controller.on("unequip", (e) => this.onUnequip(e));
@@ -140,7 +157,14 @@ export class SendInputsService extends ClientListener {
     }
 
     private onLoadGame() {
-        this.fallHealth = undefined;
+        const fall = this.fallHealth;
+        if (fall && fall.seq === undefined) {
+            // The same body can finish loading with the old cell's health.
+            fall.teleportSeq = undefined;
+            fall.reply = undefined;
+        } else {
+            this.fallHealth = undefined;
+        }
         // Currently only armor is equipped after relogging (see remoteServer.ts)
         // This hack forces sending /equipment without weapons/ back to the server
         this.sp.Utility.wait(3).then(() => (this.equipmentChanged = true));
@@ -258,6 +282,27 @@ export class SendInputsService extends ClientListener {
         this.lastMovementSent.set(refrIdStr, { key, settled });
     }
 
+    private isFallOwner(remote: RemoteServer, form: FormModel | undefined): form is FormModel {
+        const world = remote.getWorldModel();
+        return !!form?.isMyClone && !form.isDead && world.forms[world.playerCharacterFormIdx] === form &&
+            Number.isSafeInteger(world.playerCharacterRefrId) && world.playerCharacterRefrId > 0 &&
+            form.refrId === world.playerCharacterRefrId && isUint32(form.idx) &&
+            remote.getIdManager().getId(form.idx) === world.playerCharacterFormIdx;
+    }
+
+    private resyncTeleportSeq(form: FormModel): number | undefined {
+        const remote = this.controller.lookupListener(RemoteServer);
+        const owner = this.sp.Game.getPlayer();
+        const pending = this.sp.storage['thornswoodTeleportArrival'];
+        if ((pending !== null && typeof pending === 'object') ||
+            this.sp.storage['ownerInventorySettling'] === true || !this.sp.mpClientPlugin.isConnected() ||
+            !this.isFallOwner(remote, form) || !owner || owner.getFormID() !== playerFormId ||
+            !owner.is3DLoaded() || this.sp.Ui.isMenuOpen('Loading Menu') ||
+            this.controller.lookupListener(DeathService).isBusy()) return;
+        const seq = remote.getCarriedOutTeleportSeq();
+        return isUint32(seq) ? seq : undefined;
+    }
+
     // #8899. Only the native application of fall damage can start this pair.
     // A ragdoll need not play JumpLand. Both reports precede the next update.
     private onFallDamage({ before, after, maximum }: FallDamageEvent) {
@@ -273,10 +318,11 @@ export class SendInputsService extends ClientListener {
         const owner = this.sp.Game.getPlayer();
         // The hook checks the actor was alive before applying damage. By
         // delivery time this fall or a later injury may have killed them.
-        if (!form?.isMyClone || form.isDead || !Number.isSafeInteger(world.playerCharacterRefrId) ||
-            world.playerCharacterRefrId <= 0 || form.refrId !== world.playerCharacterRefrId ||
-            !isUint32(form.idx) || remote.getIdManager().getId(form.idx) !== world.playerCharacterFormIdx ||
-            !owner || owner.getFormID() !== playerFormId) return;
+        if (!this.isFallOwner(remote, form) || !owner || owner.getFormID() !== playerFormId) return;
+        // Another landing before correction would carry the discarded
+        // loss in its starting health and in the absolute end value.
+        const previous = this.fallHealth;
+        if (previous && previous.form === form && previous.seq === undefined) return;
 
         // Even a landing discarded during MoveTo must not leak through the
         // ordinary health channel. Sample only position, so observing a fall
@@ -334,10 +380,26 @@ export class SendInputsService extends ClientListener {
         const health = Math.fround(Math.max(0, av.health));
         const pending = fall && this.sp.storage['thornswoodTeleportArrival'];
         const transitioning = pending !== null && typeof pending === 'object';
+        // No pair was sent for this landing. Until the server restores
+        // health, even a different reading includes the discarded loss.
+        // Do this before ordinary throttling and keep other vitals flowing.
+        if (fall && fall.seq === undefined) {
+            const teleportSeq = this.resyncTeleportSeq(fall.form);
+            if (teleportSeq !== fall.teleportSeq) {
+                fall.teleportSeq = teleportSeq;
+                fall.reply = undefined;
+                if (teleportSeq !== undefined) {
+                    const message: MessageWithRefrId<FallResyncMessage> = {
+                        t: MsgType.FallResync, teleportSeq, _refrId
+                    };
+                    this.controller.emitter.emit('sendMessageWithRefrId', { message, reliability: 'reliable' });
+                }
+            }
+        }
         // During a transition the old cell can change health again. A
         // forced update after arrival must not replay that last sample.
         if (fall && transitioning && Number.isFinite(health)) fall.percentage = health;
-        const skipHealth = fall && (transitioning || !Number.isFinite(health) || health === fall.percentage);
+        const skipHealth = fall && (fall.seq === undefined || transitioning || !Number.isFinite(health) || health === fall.percentage);
         const orderedHealth = fall !== undefined && !skipHealth;
         const followFall = orderedHealth && fall.first;
         const currentTime = Date.now();
@@ -566,7 +628,10 @@ export class SendInputsService extends ClientListener {
     private tomeReadsAsked = false;
     private numEquipmentChanges = 0;
     private prevValues: ActorValues = { health: 0, stamina: 0, magicka: 0 };
-    private fallHealth?: { form: FormModel, percentage: number, first: boolean, correction?: number, seq?: number, teleportSeq?: number };
+    private fallHealth?: {
+        form: FormModel, percentage: number, first: boolean, correction?: number,
+        seq?: number, teleportSeq?: number, reply?: ChangeValuesMessage
+    };
     private prevActorValuesUpdateTime = 0;
     private prevCastingDetectedTime = 0;
     private reportingHealing = false;
