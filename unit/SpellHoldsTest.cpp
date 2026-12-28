@@ -299,7 +299,7 @@ TEST_CASE("An enemy frozen, calmed or frightened lowers its shield",
   draugr.AddItem(kShield, 1);
   Equipment worn = draugr.GetEquipment();
   Inventory::ExtraData extra;
-  extra.SetWorn(Inventory::Worn::Right);
+  extra.worn_ = true;
   worn.inv.entries.emplace_back(kShield, 1, extra);
   draugr.SetEquipment(worn);
   draugr.DrawServerWeapon(std::chrono::steady_clock::now() - 10s);
