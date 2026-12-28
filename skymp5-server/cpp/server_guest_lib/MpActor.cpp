@@ -20,6 +20,7 @@
 #include "ServerState.h"
 #include "SpSnippet.h"
 #include "SpSnippetFunctionGen.h"
+#include "WeaponCharge.h"
 #include "WorldState.h"
 #include "gamemode_events/DeathEvent.h"
 #include "gamemode_events/DropItemEvent.h"
@@ -193,6 +194,8 @@ struct MpActor::Impl
     std::chrono::milliseconds flight{};
     std::optional<std::chrono::system_clock::time_point> landsUntil;
     uint64_t id = 0; // Thornswood #10532
+    // Thornswood #10579. A staff's charge has paid for it until then.
+    std::optional<std::chrono::system_clock::time_point> paidUntil;
   };
   std::array<SpellStream, 2> spellStreams;
   uint64_t lastSpellStreamId = 0;
@@ -1911,8 +1914,26 @@ std::optional<uint64_t> MpActor::BeginSpellStream(
     return std::nullopt;
   }
   const uint64_t id = ++pImpl->lastSpellStreamId;
-  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id };
+  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id, {} };
   return id;
+}
+
+void MpActor::CountSpellStream(size_t hand,
+                               std::chrono::system_clock::time_point now)
+{
+  pImpl->spellStreams.at(hand).paidUntil = now;
+}
+
+float MpActor::TakeSpellStreamSeconds(
+  size_t hand, std::chrono::system_clock::time_point now)
+{
+  auto& stream = pImpl->spellStreams.at(hand);
+  if (!stream.paidUntil || stream.landsUntil || now <= *stream.paidUntil) {
+    return 0.f;
+  }
+  const std::chrono::duration<float> held = now - *stream.paidUntil;
+  stream.paidUntil = now;
+  return held.count();
 }
 
 bool MpActor::IsStreamingSpell(size_t hand, uint32_t spellId) const
@@ -1935,6 +1956,7 @@ SpellWards::State& MpActor::EditSpellWards()
 void MpActor::EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now)
 {
+  WeaponCharge::SpendOnStream(*this, hand);
   auto& stream = pImpl->spellStreams.at(hand);
   if (!stream.landsUntil) {
     stream.landsUntil = now + stream.flight;

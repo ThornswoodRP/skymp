@@ -592,6 +592,13 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   const bool tsInventoryCheck =
     !actor->GetParent() || actor->GetParent()->equipmentInventoryCheckEnabled;
 
+  // Thornswood #10579. What the staffs in hand have cast so far comes off them
+  // before their charge is read out of the pack below.
+  const auto weaponsBefore = actor->GetEquippedWeapon();
+  for (size_t hand = 0; hand < weaponsBefore.size(); ++hand) {
+    WeaponCharge::SpendOnStream(*actor, hand);
+  }
+
   const auto now = partOne.worldState.GetTimerNow();
   // Bound gear is an effect, not a persistent pack entry. The active cast
   // proves the exact form and hand before a held weapon can be reported.
@@ -850,6 +857,15 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     stored.data = data;
     SendToNeighbours(msg.idx, rawMsgData.userId, stored, true);
     actor->SetEquipment(data);
+    // Thornswood #10579. A staff put away casts no longer.
+    const auto weaponsNow = actor->GetEquippedWeapon();
+    for (size_t hand = 0; hand < weaponsNow.size(); ++hand) {
+      if (weaponsBefore[hand] &&
+          (!weaponsNow[hand] ||
+           weaponsNow[hand]->baseId != weaponsBefore[hand]->baseId)) {
+        actor->EndSpellStream(hand, now);
+      }
+    }
     for (const auto worn : otherCharge) {
       WeaponCharge::Tell(*actor, worn == Inventory::Worn::Left ? 0 : 1);
     }
@@ -1314,6 +1330,9 @@ void ActionListener::OnRefillWeapon(const RawMessageData& rawMsgData,
   }
   const std::optional<size_t> hand =
     msg.isWorn ? std::optional<size_t>(msg.isLeft ? 0 : 1) : std::nullopt;
+  if (hand) {
+    WeaponCharge::SpendOnStream(*ac, *hand);
+  }
   if (!WeaponCharge::Refill(*ac, msg.gemId, msg.soul, msg.weaponId,
                             msg.enchantmentId, hand, msg.chargeBefore)) {
     spdlog::warn(
@@ -2870,6 +2889,16 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   // was in no equipment record, and did no damage.
   if (IsHeldStaffEnchantment(*aggressor, 0, sourceInEspm) ||
       IsHeldStaffEnchantment(*aggressor, 1, sourceInEspm)) {
+    // Thornswood #10579. A person's staff hits with the casts its charge paid
+    // for, each of them once on each target.
+    if (aggressor == myActor &&
+        !aggressor->HasSpellLanding(hitData.source, targetRef->GetFormId(),
+                                    partOne.worldState.GetTimerNow())) {
+      spdlog::info("ActionListener::OnHit {:x} - staff's {:x} on {:x} has no "
+                   "cast left to land",
+                   hitData.aggressor, hitData.source, hitData.target);
+      return;
+    }
     OnSpellHit(aggressor, targetRef, hitData);
     return;
   }
@@ -3008,15 +3037,10 @@ SelfHealingRate GetSelfHealingRate(const espm::LookupResult& lookup,
       rate += magnitude;
     }
   }
-  const auto school = espm::ActorValue::Restoration;
-  const auto fortify = espm::ActorValue::RestorationMod;
-  const float skill =
-    std::clamp(ActorCombatValues::Get(caster, school), 0.f, 400.f);
-  const float skillCost = 1.f - std::pow(skill / 400.f, 0.65f);
-  const float fortifyCost =
-    std::max(0.f, 1.f - ActorCombatValues::Get(caster, fortify) * 0.01f);
   return { std::isfinite(rate) ? rate : 0.f,
-           spellData.spellItem->spellCost * skillCost * fortifyCost };
+           spellData.spellItem->spellCost *
+             ActorCombatValues::CastCostMult(caster,
+                                             espm::ActorValue::Restoration) };
 }
 
 void StartBoundWeapon(MpActor& caster, size_t hand,
@@ -3182,8 +3206,10 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   const bool isWard = SpellWards::IsWard(lookup, caster);
   // Thornswood #10537. A scroll is gone once it is cast, so its cast is all
   // that says its hits are its caster's. So it is for a server NPC's spell,
-  // whose hit is told by whoever it hit (Thornswood #10536).
-  if (!landsWithHit && !isWard && !caster.IsServerControlled() &&
+  // whose hit is told by whoever it hit (Thornswood #10536), and for a
+  // staff's, which its charge paid for (Thornswood #10579).
+  const bool isStaff = lookup.rec->GetType() == espm::ENCH::kType;
+  if (!landsWithHit && !isWard && !isStaff && !caster.IsServerControlled() &&
       lookup.rec->GetType() != espm::SCRL::kType) {
     return;
   }
@@ -3195,6 +3221,9 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     if (const auto streamId =
           caster.BeginSpellStream(hand, spellId, durationMult, flight)) {
       SpellValues::HoldStream(caster, hand, *streamId, lookup);
+      if (isStaff) {
+        WeaponCharge::CountStream(caster, hand, *streamId);
+      }
       if (isWard) {
         SpellWards::Raise(caster, hand, *streamId, lookup);
       }
@@ -3314,6 +3343,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
                              partOne.worldState.GetTimerNow());
       caster->EndSpellStream(spellCastData.castingSource,
                              partOne.worldState.GetTimerNow());
+      // Thornswood #10579. Their game took its own cost off a staff.
+      WeaponCharge::Tell(*caster, spellCastData.castingSource);
     }
     // Thornswood #8550. Sent once and never again, so it goes reliable and
     // in order behind its cast: relayed unreliably, a dropped stop left a
@@ -3355,6 +3386,23 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   const bool staffCast = ownHand &&
     IsHeldStaffEnchantment(
       *caster, spellCastData.castingSource == SpellType::Left ? 0 : 1, spell);
+
+  // THORNSWOOD (Thornswood #10579). A cast takes its cost off the staff's
+  // charge, and an empty staff casts nothing. Until this a staff cast for
+  // ever. A stream the hand holds already is paid for as it is held.
+  if (staffCast &&
+      !caster->IsStreamingSpell(spellCastData.castingSource,
+                                spellCastData.spell)) {
+    const size_t hand = spellCastData.castingSource;
+    const bool isPaid = WeaponCharge::SpendOnCast(*caster, hand);
+    WeaponCharge::Tell(*caster, hand);
+    if (!isPaid) {
+      spdlog::info("ActionListener::OnSpellCast {:x} - the staff of {:x} has "
+                   "too little charge",
+                   caster->GetFormId(), spellCastData.spell);
+      return;
+    }
+  }
 
   // THORNSWOOD (Thornswood #10537). A scroll is the item itself: it needs no
   // spell known and no robe, only the scroll in a hand and in the pack.

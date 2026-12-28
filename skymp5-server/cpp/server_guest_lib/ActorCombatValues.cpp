@@ -441,6 +441,22 @@ float Get(const MpActor& actor, espm::ActorValue av)
   return value;
 }
 
+float CastCostMult(const MpActor& caster, espm::ActorValue school)
+{
+  if (school < espm::ActorValue::Alteration ||
+      school > espm::ActorValue::Restoration) {
+    return 1.f;
+  }
+  // The five schools stand in the same order in both rows of values.
+  const auto cheaper = static_cast<espm::ActorValue>(
+    static_cast<int32_t>(espm::ActorValue::AlterationMod) +
+    static_cast<int32_t>(school) -
+    static_cast<int32_t>(espm::ActorValue::Alteration));
+  const float skill = std::clamp(Get(caster, school), 0.f, 400.f);
+  return (1.f - std::pow(skill / 400.f, 0.65f)) *
+    std::max(0.f, 1.f - Get(caster, cheaper) * 0.01f);
+}
+
 std::optional<espm::ActorValue> FromName(std::string_view name)
 {
   for (size_t i = 0; i < std::size(kNames); ++i) {

@@ -358,6 +358,13 @@ public:
                                            std::chrono::milliseconds flight);
   void EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now);
+  // Thornswood #10579. The stream that hand holds comes from a staff, whose
+  // charge pays for it from now on. TakeSpellStreamSeconds is how long it has
+  // been held since it was last asked, 0 for any other stream. Only
+  // WeaponCharge uses them.
+  void CountSpellStream(size_t hand, std::chrono::system_clock::time_point now);
+  float TakeSpellStreamSeconds(size_t hand,
+                               std::chrono::system_clock::time_point now);
   [[nodiscard]] bool IsStreamingSpell(size_t hand, uint32_t spellId) const;
   [[nodiscard]] bool IsSpellStreaming(size_t hand, uint64_t streamId) const;
   // Thornswood #10535. Only SpellWards reads or writes it.
