@@ -220,6 +220,11 @@ public:
   const Equipment& GetEquipment() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedWeapon() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedScroll() const;
+  // THORNSWOOD (Thornswood #10537). Whether a hand holds this scroll, or held
+  // it last and has taken up nothing since. The game uses a scroll up as it
+  // casts it, so the last one of a kind is out of the hand by the time the
+  // cast is told of, and whether it is still owed is the pack's to say.
+  [[nodiscard]] bool HoldsScroll(uint32_t scrollId) const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedLight() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedShield() const;
   uint32_t GetRaceId() const;
@@ -306,6 +311,10 @@ public:
   [[nodiscard]] bool IsSpellStreaming(size_t hand, uint64_t streamId) const;
   // Thornswood #10535. Only SpellWards reads or writes it.
   SpellWards::State& EditSpellWards();
+  // Thornswood #10537. Whether TakeSpellLanding would find a cast.
+  [[nodiscard]] bool HasSpellLanding(
+    uint32_t spellId, uint32_t targetId,
+    std::chrono::system_clock::time_point now) const;
   [[nodiscard]] std::optional<float> TakeSpellLanding(
     uint32_t spellId, uint32_t targetId,
     std::chrono::system_clock::time_point now);

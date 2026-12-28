@@ -41,6 +41,18 @@ std::optional<HandCast> ReadHandCast(const espm::LookupResult& cast,
     return HandCast{ settings->castType, settings->delivery,
                      espm::SPEL::ReadEffects(*staff, cache) };
   }
+  // Thornswood #10537.
+  if (const auto* scroll = espm::Convert<espm::SCRL>(cast.rec)) {
+    const auto* settings = scroll->GetData(cache).spellItem;
+    if (!settings) {
+      return std::nullopt;
+    }
+    return HandCast{ settings->castType == espm::SPEL::CastType::Scroll
+                       ? espm::SPEL::CastType::FireAndForget
+                       : settings->castType,
+                     settings->delivery,
+                     espm::SPEL::ReadEffects(*scroll, cache) };
+  }
   return std::nullopt;
 }
 

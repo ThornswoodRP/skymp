@@ -1,5 +1,6 @@
 #pragma once
 #include "RecordHeader.h"
+#include "SPEL.h"
 
 #pragma pack(push, 1)
 
@@ -20,6 +21,9 @@ public:
   struct Data
   {
     DATA data;
+    // Thornswood #10537. As a spell's, and its effects are read as a
+    // spell's too (SPEL::ReadEffects).
+    const SPEL::SPITData* spellItem = nullptr;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const;

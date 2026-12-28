@@ -42,6 +42,7 @@ public:
     ConstantEffect = 0x00,
     FireAndForget = 0x01,
     Concentration = 0x02,
+    Scroll = 0x03, // Thornswood #10537: a scroll's, which is cast once
   };
 
   enum class Delivery

@@ -17,8 +17,9 @@ struct LookupResult;
 // game holds to it.
 namespace SpellLanding {
 
-// What a hand casts: a spell, or the enchantment of the staff it holds, which
-// lists its effects as a spell does.
+// What a hand casts: a spell, or the enchantment of the staff it holds, or a
+// scroll, which both list their effects as a spell does. A scroll is cast
+// once, so it reads as FireAndForget.
 struct HandCast
 {
   espm::SPEL::CastType castType = espm::SPEL::CastType::ConstantEffect;

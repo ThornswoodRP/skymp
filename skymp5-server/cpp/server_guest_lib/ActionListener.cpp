@@ -2650,6 +2650,22 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     return;
   }
 
+  // THORNSWOOD (Thornswood #10537). A scroll's bolt names the scroll, which
+  // its cast used up. Its hits are those of a cast the server let through,
+  // one on each target.
+  if (sourceInEspm.rec &&
+      sourceInEspm.rec->GetType() == espm::SCRL::kType) {
+    if (aggressor->HasSpellLanding(hitData.source, targetRef->GetFormId(),
+                                   partOne.worldState.GetTimerNow())) {
+      OnSpellHit(aggressor, targetRef, hitData);
+    } else {
+      spdlog::info("ActionListener::OnHit {:x} - scroll {:x} on {:x} has no "
+                   "cast left to land",
+                   hitData.aggressor, hitData.source, hitData.target);
+    }
+    return;
+  }
+
   const bool isUnarmed = IsUnarmedAttack(hitData.source);
 
   const bool boundWeapon = aggressor == myActor &&
@@ -2860,20 +2876,14 @@ void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
 {
   auto& world = *caster.GetParent();
   auto& cache = world.GetEspmCache();
-  const auto* spell = espm::Convert<espm::SPEL>(lookup.rec);
-  if (!spell) {
-    return;
-  }
-  const auto data = spell->GetData(cache);
-  const auto* settings = data.spellItem;
-  if (!settings || settings->type != espm::SPEL::SpellType::Spell ||
-      settings->castType != espm::SPEL::CastType::FireAndForget ||
-      settings->delivery != espm::SPEL::Delivery::Self) {
+  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  if (!cast || cast->castType != espm::SPEL::CastType::FireAndForget ||
+      cast->delivery != espm::SPEL::Delivery::Self) {
     return;
   }
 
   const auto& browser = world.GetEspm().GetBrowser();
-  for (const auto& effect : data.effects) {
+  for (const auto& effect : cast->effects) {
     const auto* item = effect.effectItem;
     if (!item || !item->duration || !effect.validConditions) {
       continue;
@@ -3002,7 +3012,10 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   }
   // Thornswood #10535. A ward is a stream too: it stands while it is held.
   const bool isWard = SpellWards::IsWard(lookup, caster);
-  if (!landsWithHit && !isWard) {
+  // Thornswood #10537. A scroll is gone once it is cast, so its cast is all
+  // that says its hits are its caster's.
+  if (!landsWithHit && !isWard &&
+      lookup.rec->GetType() != espm::SCRL::kType) {
     return;
   }
   const auto now = world.GetTimerNow();
@@ -3244,23 +3257,38 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     IsHeldStaffEnchantment(
       *caster, spellCastData.castingSource == SpellType::Left ? 0 : 1, spell);
 
+  // THORNSWOOD (Thornswood #10537). A scroll is the item itself: it needs no
+  // spell known and no robe, only the scroll in a hand and in the pack.
+  const bool isScroll =
+    spell.rec && spell.rec->GetType() == espm::SCRL::kType;
+  if (isScroll &&
+      (!ownHand || !caster->HoldsScroll(spellCastData.spell) ||
+       caster->GetInventory().GetItemCount(spellCastData.spell) == 0)) {
+    spdlog::info("ActionListener::OnSpellCast {:x} - scroll {:x} is not in "
+                 "their hand and pack",
+                 caster->GetFormId(), spellCastData.spell);
+    return;
+  }
+  // Neither is a spell of the caster's own.
+  const bool itemCast = staffCast || isScroll;
+
   // A profession change can revoke a spell that remains in hand. Enforce
   // the current authoritative set even when legacy equipment checks are off.
-  if (!staffCast && caster->HasAuthoritativeSpellList() &&
+  if (!itemCast && caster->HasAuthoritativeSpellList() &&
       !caster->IsSpellLearned(spellCastData.spell)) {
     spdlog::warn("ActionListener::OnSpellCast {:x} - spell {:x} is not active",
                  caster->GetFormId(), spellCastData.spell);
     return;
   }
 
-  if (!staffCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
+  if (!itemCast && equipment.IsSpellEquipped(spellCastData.spell) == false) {
     spdlog::info("ActionListener::OnSpellCast - spell {0:x} not "
                  "found in equipment",
                  spellCastData.spell);
     return;
   }
 
-  if (!staffCast && caster == myActor &&
+  if (!itemCast && caster == myActor &&
       !SpellcastingRobes::CanCast(spell, equipment,
                                   partOne.worldState.GetSpellcastingRobes(),
                                   ownHand)) {
@@ -3289,6 +3317,14 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
                            partOne.worldState.GetTimerNow());
   }
 
+  if (isScroll) {
+    // Its game has used it up already.
+    caster->RemoveItems(caster->GetInventory().ResolveRemoval(
+                          { Inventory::Entry(spellCastData.spell, 1) }),
+                        nullptr);
+    GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
+  }
+
   const auto equipped = spellCastData.castingSource == SpellType::Left
     ? equipment.leftSpell
     : equipment.rightSpell;
@@ -3299,7 +3335,7 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
     GiveSpellPerks(*caster, spell, spellCastEvent.GetDurationMult());
   }
   // A staff's enchantment runs its scripts as a spell does.
-  if (staffCast ||
+  if (itemCast ||
       (ownHand && equipped == spellCastData.spell &&
        caster->IsSpellLearned(spellCastData.spell))) {
     StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
