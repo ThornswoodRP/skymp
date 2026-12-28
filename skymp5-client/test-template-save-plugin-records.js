@@ -20,7 +20,7 @@
 //      references, quests and cells;
 //   2. the template reads, and no change form in it carries state over a
 //      record in the list; a REFR or ACHR form that only marks its reference
-//      promoted, or holds extra data no plugin can, may stay;
+//      promoted, or holds extra data no plugin can, may stay unless a city plugin moves the door;
 //   3. the check finds one when it is there: a kept reference form given the
 //      form flags, and a kept quest form once its quest is in the list;
 //   4. no placed actor of the masters carries any state, whatever the list says
@@ -86,6 +86,10 @@ for (const f of over.slice(0, 20)) console.log('      ' + T.name(save, f) + ' ty
 const actors = save ? T.placedActors(save) : [];
 yes('no placed actor of the masters carries state of the saved game (' + actors.length + ')', !!save && actors.length === 0);
 for (const f of actors.slice(0, 20)) console.log('      ' + T.name(save, f) + ' flags 0x' + (f.flags >>> 0).toString(16));
+// The city mods move this gate outside Thornswood's record list. Even a
+// promoted REFR can set its position (#9523).
+yes('the starting save leaves the Windhelm docks gate to its plugins',
+  !!save && !save.forms.some((f) => f.type === 0 && T.refKey(save, f) === 'a17d3:skyrim.esm'));
 const lingering = save && list ? T.stoppedQuestData(save, list.records) : null;
 yes('no stopped quest has a saved quest-static reference',
   !!lingering && lingering.removed === 0);
@@ -101,6 +105,14 @@ if (process.env.THORNSWOOD) {
 }
 
 if (save && list) {
+  // Plant the gate with the exact flags from the original template. A
+  // reference in another master can have the same local ID.
+  const gate = { formId: 0xa17d3, type: 0, flags: 0x82000000 };
+  const doors = T.movedDoors({ plugins: save.plugins, forms: [
+    gate, { ...gate, formId: 0x010a17d3 }, { ...gate, formId: 0xa17d2 }, { ...gate, type: 1 },
+  ] });
+  yes('the city gate check catches the promoted door even without a list, and only that door',
+    doors.length === 1 && doors[0] === gate);
   // A form the rule keeps: a listed reference whose form says nothing a plugin says.
   const kept = save.forms.find((f) => (f.type === 0 || f.type === 1) && f.formId !== T.PLAYER_REF &&
     list.records.has(T.refKey(save, f)) && ((f.flags & ~T.SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) === 0);
