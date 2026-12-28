@@ -275,6 +275,8 @@ export interface ContainerChangedEvent {
   numItems: number
   uniqueID: number
   reference: ObjectReference
+  // The custom name carried by the item dropped from the player's pack.
+  droppedName?: string
 }
 
 export interface HitEvent {

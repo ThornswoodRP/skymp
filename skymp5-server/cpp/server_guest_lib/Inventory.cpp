@@ -380,6 +380,55 @@ Inventory::Entry Inventory::MatchClientStack(const Entry& asked) const
   return res;
 }
 
+std::optional<Inventory::Entry> Inventory::ResolveDrop(
+  uint32_t baseId, uint32_t count,
+  const std::optional<std::string>& name) const
+{
+  if (!count || (name && name->empty())) {
+    return std::nullopt;
+  }
+
+  // The name selects a stack. All extras, including ownership, come from
+  // the pack. Two entries differing only in a server reference are one
+  // visible stack. A different book number on the same title is not.
+  const Entry plain(baseId, count);
+  std::optional<Entry> selected;
+  uint64_t available = 0, plainCount = 0;
+  bool ambiguous = false;
+  for (const auto& held : entries) {
+    if (held.baseId != baseId || !held.count || (name && held.name != name)) {
+      continue;
+    }
+    auto piece = held;
+    piece.reference.reset();
+    if (!name && piece.EqualExceptCount(plain)) {
+      // Preserve plain-first for the old base-and-count message (#1719).
+      plainCount += piece.count;
+      if (plainCount >= count) {
+        return plain;
+      }
+    }
+    if (!selected) {
+      selected = piece;
+    } else if (!piece.EqualExceptCount(*selected)) {
+      ambiguous = true;
+    }
+    available += piece.count;
+  }
+  if (!name && available < count) {
+    // Preserve the engine's normal overdraw error for the old message.
+    throw std::runtime_error(
+      fmt::format("Source inventory doesn't have enough {:#x} ({} is "
+                  "required while {} present)",
+                  baseId, count, available));
+  }
+  if (ambiguous || !selected || available < count) {
+    return std::nullopt;
+  }
+  selected->count = count;
+  return selected;
+}
+
 std::vector<Inventory::Entry> Inventory::ResolveReferences(
   const std::vector<Entry>& wanted) const
 {

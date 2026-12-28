@@ -331,6 +331,13 @@ public:
   */
   Entry MatchClientStack(const Entry& asked) const;
 
+  // Thornswood #4566. The selected stack as the client sees it. Only a
+  // legacy drop can leave out the name. ResolveReferences then supplies
+  // the individual items behind the stack, as for a container transfer.
+  std::optional<Entry> ResolveDrop(
+    uint32_t baseId, uint32_t count,
+    const std::optional<std::string>& name = std::nullopt) const;
+
   /*
     THORNSWOOD (Thornswood #8404). Items with their own reference.
 

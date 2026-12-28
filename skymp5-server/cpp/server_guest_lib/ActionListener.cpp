@@ -1140,39 +1140,11 @@ void ActionListener::OnTakeItem(const RawMessageData& rawMsgData,
 }
 
 namespace {
-// The drop message names only the base and the count. Take a plain stack
-// when the actor has enough of one, otherwise the first entry of that base
-// that holds the count, with its extra, so a named key, an enchanted piece or
-// a worn-down piece is what goes on the ground (Thornswood #1719).
-Inventory::Entry ResolveDroppedEntry(const Inventory& inventory,
-                                     uint32_t baseId, uint32_t count)
+void DropInventoryItem(PartOne& partOne, const RawMessageData& rawMsgData,
+                       uint64_t base, uint32_t count,
+                       const std::optional<std::string>& name)
 {
-  Inventory::Entry plain(baseId, count);
-  const Inventory::Entry* chosen = nullptr;
-  for (auto& e : inventory.entries) {
-    if (e.baseId != baseId || e.count < count) {
-      continue;
-    }
-    if (e.EqualExceptCount(plain)) {
-      return plain;
-    }
-    if (!chosen) {
-      chosen = &e;
-    }
-  }
-  if (!chosen) {
-    return plain;
-  }
-  Inventory::Entry res = *chosen;
-  res.count = count;
-  return res;
-}
-}
-
-void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
-                                const DropItemMessage& msg)
-{
-  uint32_t baseId = FormIdCasts::LongToNormal(msg.baseId);
+  const uint32_t baseId = FormIdCasts::LongToNormal(base);
   MpActor* ac = partOne.serverState.ActorByUser(rawMsgData.userId);
   if (!ac) {
     return spdlog::error("Unable to drop an item from user with id: {}.",
@@ -1192,19 +1164,36 @@ void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
       return false;
     }
 
-    Inventory::Entry entry =
-      ResolveDroppedEntry(ac->GetInventory(), baseId, msg.count);
+    const auto entry = ac->GetInventory().ResolveDrop(baseId, count, name);
+    if (!entry) {
+      return false;
+    }
 
     // THORNSWOOD (Thornswood #8404). A drop that takes an item with its own
     // reference along with a plain stack puts each down as what it is: the
     // item as its reference, the rest as before.
     bool moved = true;
     for (const auto& piece :
-         ac->GetInventory().ResolveReferences({ entry })) {
+         ac->GetInventory().ResolveReferences({ *entry })) {
       moved = ac->DropItem(baseId, piece) && moved;
     }
     return moved;
   });
+}
+}
+
+void ActionListener::OnDropItem(const RawMessageData& rawMsgData,
+                                const DropItemMessage& msg)
+{
+  DropInventoryItem(partOne, rawMsgData, msg.baseId, msg.count, std::nullopt);
+}
+
+void ActionListener::OnDropNamedItem(const RawMessageData& rawMsgData,
+                                     const DropNamedItemMessage& msg)
+{
+  // An incomplete named request must never fall back to the old choice.
+  DropInventoryItem(partOne, rawMsgData, msg.baseId, msg.count,
+                    msg.name.value_or(""));
 }
 
 void ActionListener::OnPlayerBowShot(const RawMessageData& rawMsgData,
