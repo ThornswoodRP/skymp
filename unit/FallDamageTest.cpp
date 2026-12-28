@@ -355,6 +355,19 @@ TEST_CASE_METHOD(FallFixture, "Restoring an attribute never hides a real fall",
     REQUIRE(listener->losses.empty());
     return;
   }
+  SECTION("An already paid loss cannot be replayed after health increases")
+  {
+    actor->SetPercentages({ .4f, 1.f, 1.f });
+    Land(1);
+    After(1, 60);
+    Follow(1, .5f);
+    REQUIRE(Health() == .4f);
+    actor->SetPercentages({ .8f, 1.f, 1.f });
+    Follow(1, .5f);
+    REQUIRE(Health() == .8f);
+    REQUIRE(listener->losses.empty());
+    return;
+  }
   SECTION("Stale follow-ups cannot charge any resource")
   {
     auto pay = [&](uint32_t seq, float stamina) {
