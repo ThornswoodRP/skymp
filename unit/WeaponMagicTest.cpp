@@ -664,7 +664,8 @@ TEST_CASE("An enchanted weapon runs out by the game's own numbers",
   SECTION("Each blow takes its cost, and their game is told what is left")
   {
     f.Hold(kEdgeFire);
-    const auto fire = WeaponCharge::Of(world, Inventory::Entry(kEdgeFire, 1));
+    const auto fire = WeaponCharge::Of(world, Inventory::Entry(kEdgeFire, 1),
+                                       &f.Striker());
     f.ChargeTold();
     f.Strike(kEdgeFire);
     REQUIRE(f.Left());
@@ -692,6 +693,31 @@ TEST_CASE("An enchanted weapon runs out by the game's own numbers",
     f.Strike(kEdgeDagger);
     REQUIRE(f.Left(kEdgeDagger));
     CHECK(*f.Left(kEdgeDagger) < 500.f);
+  }
+  SECTION("Skill in its school makes it last longer")
+  {
+    // Thornswood #10772. What one blow takes with this much Destruction, from
+    // the record's enchantment and from one somebody made.
+    const auto taken = [&](uint32_t weapon, Inventory::ExtraData extra,
+                           float skill) {
+      auto& striker = f.Striker();
+      striker.SetGamemodeValueAdds({});
+      const float own =
+        ActorCombatValues::Get(striker, espm::ActorValue::Destruction);
+      striker.SetGamemodeValueAdds(ActorCombatValues::AddsFromNames(
+        { { "destruction", skill - own } }));
+      f.Hold(weapon, extra);
+      f.Strike(weapon);
+      REQUIRE(f.Left(weapon));
+      return 500.f - *f.Left(weapon);
+    };
+    const float record = taken(kEdgeFire, {}, 0.f);
+    CHECK(record == Catch::Approx(5.29f).margin(0.05f));
+    CHECK(taken(kEdgeFire, {}, 100.f) ==
+          Catch::Approx(record * 0.5939f).epsilon(0.001));
+    const float made = taken(kEdgeDagger, MadeFire(12.f), 0.f);
+    CHECK(taken(kEdgeDagger, MadeFire(12.f), 100.f) ==
+          Catch::Approx(made * 0.5939f).epsilon(0.001));
   }
   SECTION("A blow that lands nothing takes nothing")
   {
