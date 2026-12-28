@@ -121,8 +121,10 @@ public:
   ServerMovementSpeeds GetServerMovementSpeeds() const;
   // A speed above the NPC's walk is a run, and every game plays it as one.
   // No faster than its run.
+  // direction is the way it moves, in degrees from the way it faces
+  // (Thornswood #10552): 180 steps back from the one it watches.
   void UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
-                            float speed);
+                            float speed, float direction = 0.f);
   void StopServerMovement();
   UpdateMovementMessage GetServerMovementMessage() const;
   // Thornswood #9920. Who this actor is in a fight with: the one it last
@@ -130,6 +132,8 @@ public:
   // only an NPC the server runs acts on it (GetServerCombatTarget).
   uint32_t GetFightTarget() const;
   uint32_t GetServerCombatTarget() const;
+  // Thornswood #10552. How long ago that blow was, 0 when none is remembered.
+  std::chrono::milliseconds GetServerCombatTargetAge() const;
   void RecordServerCombatTarget(uint32_t targetId);
   // Thornswood #6720. Draws a server NPC's weapon in every game, ahead of
   // its first swing, and keeps when that was sent.
@@ -140,6 +144,12 @@ public:
   // its fight is over. Nothing when it is already away.
   void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
+  // Thornswood #10552. Raises or lowers a server NPC's shield in every game.
+  // While it is up a blow from the front is blocked, as a person's block is
+  // (SetIsBlockActive). Whether the shield is up afterwards: none goes up
+  // without a shield worn and the weapon drawn, nor in a stagger. A swing or
+  // a power attack, a stagger, death and putting the weapon away lower it.
+  bool SetServerBlocking(bool up);
   bool StaggerServerNpc();
   bool IsServerNpcStaggered() const;
   // THORNSWOOD (Thornswood #10534). What a spell holds this actor in. Called
@@ -158,9 +168,12 @@ public:
   // timers. A later swing, a stagger or a spell that holds it (HoldBySpell)
   // ends it, and so does death or being
   // disabled, so a blow still waiting for its hit frame does not land.
-  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
+  // firstHit is when its first blow lands (Thornswood #10552).
+  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end,
+                            std::chrono::system_clock::time_point firstHit);
   bool IsServerSwingCurrent(uint64_t swing) const;
   std::chrono::system_clock::time_point GetServerSwingEnd() const;
+  std::chrono::system_clock::time_point GetServerSwingFirstHit() const;
   // Thornswood #10192. The arrows a server NPC has in the air: noted as each
   // leaves the bow, with the weapon it left and when it is gone for good.
   // TakeServerShot uses one up, when a hit with that weapon is reported, and
@@ -725,6 +738,8 @@ private:
   bool factionsLoaded = false;
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
+  // Takes a server NPC's block down without telling anybody yet.
+  void LowerServerShield();
 
   // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
   // stamina or magicka with a duration changes the value by its magnitude
