@@ -1,6 +1,7 @@
 #include "GetBaseActorValues.h"
 #include "EvaluateTemplate.h"
 #include "WorldState.h"
+#include <algorithm>
 #include <spdlog/spdlog.h>
 
 void BaseActorValues::VisitBaseActorValuesAndPercentages(
@@ -45,34 +46,33 @@ BaseActorValues GetBaseActorValues(WorldState* worldState, uint32_t baseId,
 
   BaseActorValues actorValues;
 
+  // THORNSWOOD (Thornswood #10756). An animal's record takes more off than its
+  // race starts with: a chicken's race has 0 magicka and its record takes 25
+  // away. Those came out as 100, so chickens, hares and goats had a person's
+  // magicka and a farm goat a person's health. What is left when the race and
+  // the record's offset leave nothing is what the Creation Kit worked out for
+  // the record, its class and level counted; below 0 is none.
+  const auto& npc = attributesNpcData;
+  const auto value = [&](float starting, int16_t offset, int16_t workedOut) {
+    const float sum = starting + offset;
+    if (sum > 0 || !npc.hasWorkedOutValues) {
+      return std::max(sum, 0.f);
+    }
+    return std::max(static_cast<float>(workedOut), 0.f);
+  };
   actorValues.health =
-    raceData.startingHealth + attributesNpcData.healthOffset;
-  if (actorValues.health <= 0) {
-    spdlog::warn("GetBaseActorValues {:x} {:x} - Negative Health found: "
+    value(raceData.startingHealth, npc.healthOffset, npc.workedOutHealth);
+  actorValues.magicka =
+    value(raceData.startingMagicka, npc.magickaOffset, npc.workedOutMagicka);
+  actorValues.stamina =
+    value(raceData.startingStamina, npc.staminaOffset, npc.workedOutStamina);
+
+  if (actorValues.health <= 0) { // no magicka or stamina is ok, no health isn't
+    spdlog::warn("GetBaseActorValues {:x} {:x} - the record gives no health: "
                  "startingHealth={}, healthOffset={}, defaulting to 100",
                  baseId, raceIdOverride, raceData.startingHealth,
-                 attributesNpcData.healthOffset);
+                 npc.healthOffset);
     actorValues.health = 100.f;
-  }
-
-  actorValues.magicka =
-    raceData.startingMagicka + attributesNpcData.magickaOffset;
-  if (actorValues.magicka < 0) { // zero magicka is ok, negative isn't
-    spdlog::warn("GetBaseActorValues {:x} {:x} - Negative Magicka found: "
-                 "startingMagicka={}, magickaOffset={}, defaulting to 100",
-                 baseId, raceIdOverride, raceData.startingMagicka,
-                 attributesNpcData.magickaOffset);
-    actorValues.magicka = 100.f;
-  }
-
-  actorValues.stamina =
-    raceData.startingStamina + attributesNpcData.staminaOffset;
-  if (actorValues.stamina <= 0) {
-    spdlog::warn("GetBaseActorValues {:x} {:x} - Negative Stamina found: "
-                 "startingStamina={}, staminaOffset={}, defaulting to 100",
-                 baseId, raceIdOverride, raceData.startingStamina,
-                 attributesNpcData.staminaOffset);
-    actorValues.stamina = 100.f;
   }
 
   actorValues.healRate = raceData.healRegen;
