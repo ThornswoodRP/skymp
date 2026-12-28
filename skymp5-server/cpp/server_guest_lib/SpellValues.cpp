@@ -1,6 +1,7 @@
 #include "SpellValues.h"
 
 #include "Explosions.h"
+#include "HitMods.h"
 #include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
@@ -265,6 +266,11 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   }
   if (!std::isfinite(landed.magnitude) || landed.magnitude <= 0.f) {
     return;
+  }
+  // Thornswood #9823. Stoneskin.
+  if (!harmful && effect.magicSkill == espm::ActorValue::Alteration &&
+      effect.primaryAV == espm::ActorValue::DamageResist) {
+    landed.magnitude += HitMods::Of(caster, HitMods::kArmourSpellAdd, 0.f);
   }
 
   if (effect.effectType == EffectType::Absorb) {
