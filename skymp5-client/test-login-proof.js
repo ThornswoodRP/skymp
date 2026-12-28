@@ -20,10 +20,15 @@
 //   4. a challenge with the pass already in storage is answered at once;
 //   5. the key is never in anything sent;
 //   6. a challenge with no nonce, or a pass that is not one, sends nothing;
-//   7. a new connection forgets the last one's challenge.
+//   7. a new connection forgets the last one's challenge;
+//   8. the 15 second login clock does not run while the game waits for its
+//      own join pass, and runs again from when the proof goes (#10495);
+//   9. a refused login leaves its reason where thornswood-front.js reads an
+//      engine-level refusal, and closes the connection on the next tick.
 //
 // AUTH=<file> runs it against another authService.ts; against the code before
 // the change, 5 fail (every case that needs an answer).
+// Against the code before #10495, 8a, 8b, 9a and 9c fail.
 'use strict';
 
 const fs = require('fs');
@@ -95,7 +100,7 @@ const auth = load(AUTH, {
   skyrimPlatform: { browser: { executeJavaScript: function () { } }, Menu: {} },
   './timersService': { TimersService: class { } },
   '../../logging': { logTrace: function () { }, logError: function () { } },
-  './networkingService': { NetworkingService: class { } },
+  './networkingService': { NetworkingService: class { }, connectionDeniedStorageKey: 'thornswoodConnectionDenied' },
   '../../messages': { MsgType: MsgType },
   './settingsService': { SettingsService: class { } },
   '../../features/thornswoodLoginProof': proofModule,
@@ -103,6 +108,8 @@ const auth = load(AUTH, {
 
 function rig() {
   const sent = [];
+  const closed = [];
+  const once = [];
   const handlers = {};
   const ticks = [];
   const sp = {
@@ -117,18 +124,27 @@ function rig() {
       emit: function (ev, e) { if (ev === 'sendMessage') sent.push(JSON.parse(e.message.contentJsonDump)); },
     },
     on: function (ev, fn) { if (ev === 'tick') ticks.push(fn); },
-    once: function () { },
-    lookupListener: function () { return { close: function () { }, reconnect: function () { } }; },
+    once: function (ev, fn) { if (ev === 'tick') once.push(fn); },
+    lookupListener: function () { return { close: function () { closed.push('close'); }, reconnect: function () { closed.push('reconnect'); } }; },
   };
   const service = new auth.AuthService(sp, controller);
   return {
     sp, sent,
     accepted: function () { handlers.connectionAccepted(); },
     packet: function (o) { handlers.customPacketMessage({ message: { contentJsonDump: JSON.stringify(o) } }); },
-    tick: function (n) { for (let i = 0; i < (n || 1); i++) ticks.forEach(function (f) { f(); }); },
+    closed,
+    tick: function (n) {
+      for (let i = 0; i < (n || 1); i++) {
+        once.splice(0).forEach(function (f) { f(); });
+        ticks.forEach(function (f) { f(); });
+      }
+    },
+    handlers,
     proofs: function () { return sent.filter(function (m) { return m.customPacketType === 'thornswoodLoginProof'; }); },
   };
 }
+
+function handlersOf(r) { return r.handlers; }
 
 const b64u = function (b) { return Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const PASS = 'jp1.eyJwIjo5fQ.' + b64u(crypto.randomBytes(32));
@@ -187,6 +203,64 @@ e.accepted();
 e.sp.storage.thornswoodJoinPass = { pass: PASS, key: KEY };
 e.tick(5);
 yes('7. a new connection forgets the last one\'s challenge', e.proofs().length === 0);
+
+// 8. The clock, on a stand-in Date.now.
+const realNow = Date.now;
+let clock = 1000000;
+Date.now = function () { return clock; };
+try {
+  const f = rig();
+  f.accepted();
+  f.packet({ customPacketType: 'thornswoodLoginChallenge', n: NONCE });
+  clock += 60000;
+  f.tick(3);
+  yes('8a. a login waiting a minute for its join pass is not cut off', f.closed.length === 0);
+  f.sp.storage.thornswoodJoinPass = { pass: PASS, key: KEY };
+  f.tick(1);
+  clock += 14000;
+  f.tick(1);
+  yes('8b. the proof goes, and 14 seconds after it the login still waits', f.proofs().length === 1 && f.closed.length === 0);
+  clock += 2000;
+  f.tick(1);
+  yes('8c. 16 seconds after the proof with no character, the clock ends it as before', f.closed.join(',') === 'close');
+
+  const g = rig();
+  g.accepted();
+  g.packet({ customPacketType: 'thornswoodLoginChallenge', n: NONCE });
+  clock += 3000;
+  g.tick(1);
+  handlersOf(g).createActorMessage({ message: { isMe: true } });
+  g.sp.storage.thornswoodJoinPass = { pass: PASS, key: KEY };
+  g.tick(1);
+  clock += 60000;
+  g.tick(1);
+  yes('8d. a character handed over before the pass (watching) is not cut off once the proof goes',
+    g.proofs().length === 1 && g.closed.length === 0);
+
+  const h = rig();
+  h.accepted();
+  clock += 16000;
+  h.tick(1);
+  yes('8e. with no challenge, the clock is as before: 16 seconds and no character ends it', h.closed.join(',') === 'close');
+
+  // 9.
+  const k = rig();
+  k.accepted();
+  k.packet({ customPacketType: 'thornswoodLoginChallenge', n: NONCE });
+  k.packet({ customPacketType: 'thornswoodLoginRefused' });
+  const left = k.sp.storage.thornswoodConnectionDenied || {};
+  yes('9a. a refused login leaves its reason for thornswood-front.js, with when',
+    typeof left.error === 'string' && /not accepted/.test(left.error) && left.at === clock);
+  yes('9b. and does not close inside the packet\'s own callback', k.closed.length === 0);
+  k.sp.storage.thornswoodJoinPass = { pass: PASS, key: KEY };
+  k.tick(1);
+  yes('9c. it closes on the next tick, and the challenge is not answered after it', k.closed.join(',') === 'close' && k.proofs().length === 0);
+  clock += 60000;
+  k.tick(3);
+  yes('9d. and the clock says nothing more after it', k.closed.join(',') === 'close');
+} finally {
+  Date.now = realNow;
+}
 
 // The module on its own.
 yes('the mac is HMAC-SHA256 of "jlp1." and the nonce, base64url', proofModule.thornswoodLoginMac(KEY, NONCE) === MAC);

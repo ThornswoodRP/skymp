@@ -236,6 +236,54 @@ check('the gamemode refusing hands nobody over', () => {
   assert.equal(r.spawned.length, 0);
 });
 
+// Thornswood #10495: the refusal goes to the refused connection, not the
+// profile's chat, which for a false login is the real person's.
+const refusals = (r, u) => r.sent.filter((x) => (u === undefined || x[0] === u) && x[1].customPacketType === 'thornswoodLoginRefused');
+
+check('a refusal at the login tells that connection, and nobody else', () => {
+  const r = rig({ hook: () => 0 });
+  r.login(1, 9);
+  assert.equal(refusals(r, 1).length, 1);
+  assert.equal(refusals(r).length, 1);
+});
+
+check('a refusal at the proof tells that connection once, and a good login hears none', () => {
+  const g = gamemode('require');
+  const r = rig({ hook: g.hook });
+  r.login(1, 9);
+  r.login(2, 9);
+  assert.equal(refusals(r).length, 0);
+  r.proof(1, { pass: pass9, mac: macOf(key9, 'not the nonce') });
+  r.proof(2, { pass: pass9, mac: macOf(key9, r.nonceFor(2)) });
+  assert.equal(refusals(r, 1).length, 1);
+  assert.equal(refusals(r, 2).length, 0);
+  assert.deepEqual(r.spawned, [[2, 9]]);
+});
+
+check('a login refused at the login and again at its proof is told once', () => {
+  const r = rig({ hook: () => 0 });
+  r.login(1, 9);
+  r.proof(1, { pass: pass9, mac: macOf(key9, r.nonceFor(1)) });
+  assert.equal(refusals(r, 1).length, 1);
+});
+
+check('a refusal for a connection that has gone, or been taken by another, tells nobody', () => {
+  const r = rig({ hook: () => -1 });
+  r.login(1, 9);
+  r.ctx.svr.onThornswoodLogin = () => 0;
+  r.guids[1] = 'guid-c';
+  r.proof(1, { pass: pass9, mac: macOf(key9, r.nonceFor(1)) });
+  assert.equal(refusals(r).length, 0);
+});
+
+check('a hook that throws, or waits, tells nobody it was refused', () => {
+  const t = rig({ hook: () => { throw new Error('broken'); } });
+  t.login(1, 9);
+  const w = rig({ hook: () => -1 });
+  w.login(1, 9);
+  assert.equal(refusals(t).length + refusals(w).length, 0);
+});
+
 check('a hook that throws hands nobody over, and says so', () => {
   const r = rig({ hook: () => { throw new Error('broken'); } });
   r.login(1, 9);
