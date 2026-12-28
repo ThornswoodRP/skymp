@@ -86,7 +86,8 @@ std::optional<Enchantment> Read(WorldState& world,
   res.isStaff =
     data.weapDNAM && data.weapDNAM->animType == espm::WEAP::AnimType::Staff;
   if (!ench.enchantmentItem ||
-      ench.enchantmentItem->delivery != espm::SPEL::Delivery::Contact) {
+      (!res.isStaff &&
+       ench.enchantmentItem->delivery != espm::SPEL::Delivery::Contact)) {
     return std::nullopt;
   }
   res.isHeld = res.isStaff &&
