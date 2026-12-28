@@ -264,7 +264,7 @@ export class SendInputsService extends ClientListener {
         if (![before, after, maximum].every(Number.isFinite) ||
             !(maximum >= before && before > after && after >= 0) ||
             (globalThis as any).__thornswoodObservationStage || this.singlePlayerService.isSinglePlayer ||
-            !this.sp.mpClientPlugin.isConnected() || this.sp.storage['ownerInventorySettling'] === true ||
+            !this.sp.mpClientPlugin.isConnected() ||
             this.controller.lookupListener(DeathService).isBusy()) return;
 
         const remote = this.controller.lookupListener(RemoteServer);
@@ -282,7 +282,10 @@ export class SendInputsService extends ClientListener {
         // ordinary health channel. Sample only position, so observing a fall
         // does not reset the movement sender's speed history.
         this.fallHealth = { form, percentage: Math.fround(after / maximum), first: true };
-        if (!owner.is3DLoaded() || this.sp.Ui.isMenuOpen('Loading Menu')) return;
+        // During owner setup the old body's last reading must not escape
+        // as a regular health update on the next frame either.
+        if (this.sp.storage['ownerInventorySettling'] === true ||
+            !owner.is3DLoaded() || this.sp.Ui.isMenuOpen('Loading Menu')) return;
         const teleportSeq = remote.getCarriedOutTeleportSeq({
             worldOrCell: ObjectReferenceEx.getWorldOrCell(owner),
             pos: ObjectReferenceEx.getPos(owner)

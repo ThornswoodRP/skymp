@@ -530,3 +530,82 @@ TEST_CASE("A partial loss uses the same threshold as a full measurement",
     CHECK(almost->loss < .5);
   }
 }
+
+TEST_CASE("A rounded percentage cannot add the last fraction of a point",
+          "[FallDamage]")
+{
+  // In both cases another injury already spent part of the starting health.
+  FallReports reports;
+  const FallReports::Landing start{ 100.f, 100.f };
+  REQUIRE_FALSE(reports.Take(1, start, {}, .75f, false));
+  const auto above = reports.Take(
+    1, {}, std::nextafter(25.f, 26.f), .75f, false);
+  REQUIRE(above);
+  CHECK(above->loss < .5);
+  REQUIRE_FALSE(reports.Take(2, {}, .000001f, .5f, false));
+  const auto remaining = reports.Take(2, start, {}, .5f, false);
+  REQUIRE(remaining);
+  CHECK(remaining->loss < .5);
+}
+
+TEST_CASE_METHOD(FallFixture, "Restores belong to one life and owner",
+                 "[FallDamage]")
+{
+  using AV = espm::ActorValue;
+  const auto values = { AV::Health, AV::Magicka, AV::Stamina };
+  for (auto av : values) {
+    actor->UpdateNextRestorationTime(av, std::chrono::seconds{ 5 });
+    REQUIRE(actor->ShouldSkipRestoration(av));
+  }
+  SECTION("Reconnect")
+  {
+    p.SetUserActor(0, 0);
+    p.SetUserActor(0, player);
+  }
+  SECTION("Revive")
+  {
+    actor->SetIsDead(true);
+    actor->SetIsDead(false);
+  }
+  for (auto av : values) {
+    REQUIRE_FALSE(actor->ShouldSkipRestoration(av));
+  }
+  actor->SetPercentages({ 1.f, 1.f, 1.f });
+  listener->keepAlive = true;
+  After(1, 0);
+  Land(1, 75);
+  REQUIRE(listener->losses == std::vector<double>{ .75 });
+  REQUIRE(Health() == .05f);
+}
+
+TEST_CASE_METHOD(FallFixture, "Protection is checked again for a separate injury",
+                 "[FallDamage]")
+{
+  Land(1);
+  After(1, 60);
+  REQUIRE(Health() == .6f);
+  listener->keepAlive = true;
+  SECTION("God mode ended")
+  {
+    actor->SetGodMode(true);
+    actor->SetGodMode(false);
+  }
+  SECTION("Ghost ended")
+  {
+    actor->SetGhost(true);
+    actor->SetGhost(false);
+  }
+  SECTION("The loss was refused under protection and cannot be replayed")
+  {
+    actor->SetGhost(true);
+    Follow(1, 0);
+    actor->SetGhost(false);
+    Follow(1, 0);
+    REQUIRE(Health() == .6f);
+    REQUIRE(listener->losses == std::vector<double>{ .4 });
+    return;
+  }
+  Follow(1, 0);
+  REQUIRE(Health() == .05f);
+  REQUIRE(listener->losses == std::vector<double>{ .4 });
+}

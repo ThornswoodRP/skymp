@@ -169,6 +169,24 @@ test('handler ignores invalid event, detached or wrong owner and loading frames'
   assert.deepEqual(observed.incoming, []);
 });
 
+test('an ignored spawn landing cannot charge a new owner on a later frame', () => {
+  const r = rig();
+  r.storage.ownerInventorySettling = true;
+  r.values.health = 0;
+  r.fall(100, 0);
+  r.actor.animation = { animEventName: 'JumpLand', numChanges: 1 };
+  r.frame();
+  delete r.storage.ownerInventorySettling;
+  r.actor.animation = { animEventName: 'JumpLand', numChanges: 2 };
+  r.frame();
+  assert.deepEqual(r.reports(), []);
+  assert.ok(r.vitals().length > 0 && r.vitals().every(m => !('health' in m.data)));
+  r.values.health = 0.25;
+  r.frame();
+  assert.equal(r.vitals().at(-1).data.health, 0.25);
+  assert.equal(r.vitals().at(-1).t, 16);
+});
+
 test('ordinary landing animation still goes and cannot fabricate a fall', () => {
   const r = rig();
   r.actor.animation = { animEventName: 'JumpLand', numChanges: 1 };
