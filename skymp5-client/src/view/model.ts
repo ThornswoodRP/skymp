@@ -40,6 +40,9 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // THORNSWOOD (Thornswood #10550). A spell or a potion hides them: on one's
   // own form InvisibleService, on anybody else's FormView.
   isInvisible?: boolean;
+  // THORNSWOOD (Thornswood #9823). Their spells make no sound (Quiet Casting):
+  // on one's own form QuietCastingService, on anybody else's FormView.
+  castsQuietly?: boolean;
   // THORNSWOOD (Thornswood #9919). How far a body has come apart, as
   // Actor.SetCriticalStage numbers it: 1 and 2 to goo, 3 and 4 to ash.
   criticalStage?: number | null;

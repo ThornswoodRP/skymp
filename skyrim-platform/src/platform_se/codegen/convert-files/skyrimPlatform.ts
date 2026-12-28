@@ -41,6 +41,8 @@ export declare function setShotTarget(shooterFormId: number, targetFormId: numbe
 // Thornswood #1385: while ignored, the game does not hold form `formId` to its carry weight (Actor::IsOverEncumbered answers no), so being overloaded never makes it walk.
 export declare function setOverEncumberedIgnored(formId: number, ignored: boolean): void
 export declare function isOverEncumberedIgnored(formId: number): boolean
+// Thornswood #9823: while quiet, the spells form `formId` casts make none of their own sounds on this machine. What a projectile does in the air and where it lands is still heard.
+export declare function setCastsQuietly(formId: number, quiet: boolean): void
 // Thornswood #2848: every `every`th cast this machine makes for form `formId` of a spell that holds (a spell cast and let go, with an effect that lasts a time and none that takes health) holds `mult` times its usual time. every=0 takes it off.
 export declare function setCastDurationEvery(formId: number, every: number, mult: number): void
 export declare function setCastDurationSchool(formId: number, school: number, mult: number): void

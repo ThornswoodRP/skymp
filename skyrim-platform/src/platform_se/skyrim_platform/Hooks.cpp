@@ -6,6 +6,7 @@
 #include "ItemNameStackHook.h"
 #include "MagicApi.h"
 #include "MenuOpenKeyBlockHook.h"
+#include "QuietCastingHook.h"
 #include "ValueModifierEffectHook.h"
 #include <mutex>
 
@@ -145,6 +146,8 @@ void Hooks::Install()
   FootfallHook::Install();
   // THORNSWOOD PATCH (Thornswood #9816)
   CompassDotsHook::Install();
+  // THORNSWOOD PATCH (Thornswood #9823)
+  QuietCastingHook::Install();
 
   logger::info("CommonLib hooks installed.");
 }

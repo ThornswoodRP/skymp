@@ -33,6 +33,8 @@ Napi::Value IsOverEncumberedIgnored(const Napi::CallbackInfo& info);
 Napi::Value SetCastDurationEvery(const Napi::CallbackInfo& info);
 // THORNSWOOD PATCH (Thornswood #9823).
 Napi::Value SetCastDurationSchool(const Napi::CallbackInfo& info);
+// THORNSWOOD PATCH (Thornswood #9823). QuietCasters.h says what it is.
+Napi::Value SetCastsQuietly(const Napi::CallbackInfo& info);
 
 using NativeExportsMap =
   std::map<std::string, std::function<Napi::Object(const Napi::Object&)>>;
@@ -93,6 +95,9 @@ inline void Register(Napi::Env env, Napi::Object& exports,
   exports.Set("isOverEncumberedIgnored",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(IsOverEncumberedIgnored)));
+  exports.Set(
+    "setCastsQuietly",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetCastsQuietly)));
   exports.Set("setCastDurationEvery",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(SetCastDurationEvery)));

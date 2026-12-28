@@ -16,6 +16,7 @@ import { SpApiInteractor } from './services/spApiInteractor';
 import { TimeService } from "./services/services/timeService";
 import { FrozenService } from "./services/services/frozenService";
 import { InvisibleService } from "./services/services/invisibleService";
+import { QuietCastingService } from "./services/services/quietCastingService";
 import { ValueModsService } from "./services/services/valueModsService";
 import { SpVersionCheckService } from "./services/services/spVersionCheckService";
 import { ConsoleCommandsService } from "./services/services/consoleCommandsService";
@@ -101,6 +102,7 @@ const main = () => {
       new ValueModsService(sp, controller),
       new FrozenService(sp, controller),
       new InvisibleService(sp, controller),
+      new QuietCastingService(sp, controller),
       new SettingsService(sp, controller),
       new SweetTaffyDynamicPerksService(sp, controller),
       new SweetTaffyStaticPerksService(sp, controller),
