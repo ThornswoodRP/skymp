@@ -1434,14 +1434,81 @@ void MpActor::SetConsoleCommandsAllowedFlag(bool newValue)
   });
 }
 
-void MpActor::EquipBestWeapon()
+namespace {
+bool IsBowOrCrossbow(const espm::WEAP::DNAM* dnam)
+{
+  return dnam &&
+    (dnam->animType == espm::WEAP::AnimType::Bow ||
+     dnam->animType == espm::WEAP::AnimType::Crossbow);
+}
+}
+
+Inventory::Entry MpActor::FindBestWeapon(WeaponChoice choice) const
+{
+  Inventory::Entry bestEntry;
+  if (!GetParent() || !GetParent()->HasEspm()) {
+    return bestEntry;
+  }
+  auto& browser = GetParent()->GetEspm().GetBrowser();
+  auto& cache = GetParent()->GetEspmCache();
+  int16_t bestDamage = -1;
+  for (auto& entry : GetInventory().entries) {
+    if (!entry.baseId) {
+      continue;
+    }
+    const auto weap =
+      espm::Convert<espm::WEAP>(browser.LookupById(entry.baseId).rec);
+    if (!weap) {
+      continue;
+    }
+    const auto data = weap->GetData(cache);
+    if (choice == WeaponChoice::Melee &&
+        (!data.weapDNAM || IsBowOrCrossbow(data.weapDNAM) ||
+         data.weapDNAM->animType == espm::WEAP::AnimType::Staff)) {
+      continue;
+    }
+    if (!bestEntry.count || data.weapData->damage > bestDamage) {
+      bestEntry = entry;
+      bestDamage = data.weapData->damage;
+    }
+  }
+  return bestEntry;
+}
+
+Inventory::Entry MpActor::FindBestAmmo(uint32_t weaponId) const
+{
+  Inventory::Entry bestAmmo;
+  if (!GetParent() || !GetParent()->HasEspm()) {
+    return bestAmmo;
+  }
+  auto& browser = GetParent()->GetEspm().GetBrowser();
+  auto& cache = GetParent()->GetEspmCache();
+  const auto bow = espm::Convert<espm::WEAP>(browser.LookupById(weaponId).rec);
+  const auto dnam = bow ? bow->GetData(cache).weapDNAM : nullptr;
+  if (!IsBowOrCrossbow(dnam)) {
+    return bestAmmo;
+  }
+  const bool isCrossbow = dnam->animType == espm::WEAP::AnimType::Crossbow;
+  float bestDamage = 0.f;
+  for (auto& entry : GetInventory().entries) {
+    const auto ammo =
+      espm::Convert<espm::AMMO>(browser.LookupById(entry.baseId).rec);
+    if (!ammo || !entry.count) continue;
+    const auto data = ammo->GetData(cache);
+    if (data.isBolt != isCrossbow || !data.projectile) continue;
+    if (!bestAmmo.count || data.damage > bestDamage) {
+      bestAmmo = entry;
+      bestDamage = data.damage;
+    }
+  }
+  return bestAmmo;
+}
+
+void MpActor::EquipBestWeapon(WeaponChoice choice)
 {
   if (!GetParent()->HasEspm()) {
     return;
   }
-
-  auto& loader = GetParent()->GetEspm();
-  auto& cache = GetParent()->GetEspmCache();
 
   const Equipment eq = GetEquipment();
 
@@ -1461,22 +1528,7 @@ void MpActor::EquipBestWeapon()
     newEq.inv.AddItems({ entry });
   }
 
-  const Inventory& inv = GetInventory();
-  Inventory::Entry bestEntry;
-  int16_t bestDamage = -1;
-  for (auto& entry : inv.entries) {
-    if (entry.baseId) {
-      auto lookupRes = loader.GetBrowser().LookupById(entry.baseId);
-      if (auto weap = espm::Convert<espm::WEAP>(lookupRes.rec)) {
-        if (!bestEntry.count ||
-            weap->GetData(cache).weapData->damage > bestDamage) {
-          bestEntry = entry;
-          bestDamage = weap->GetData(cache).weapData->damage;
-        }
-      }
-    }
-  }
-
+  auto bestEntry = FindBestWeapon(choice);
   if (bestEntry.count > 0) {
     bestEntry.SetWorn(Inventory::Worn::Right);
     newEq.inv.AddItems({ bestEntry });
@@ -1488,30 +1540,10 @@ void MpActor::EquipBestWeapon()
   // and nothing put them on: no game's copy of the archer had an arrow to put
   // on the string, and a shot counted no arrow's damage (ShotAmmo).
   if (!IsCreatedAsPlayer() && bestEntry.count > 0) {
-    const auto bow = espm::Convert<espm::WEAP>(
-      loader.GetBrowser().LookupById(bestEntry.baseId).rec);
-    const auto dnam = bow ? bow->GetData(cache).weapDNAM : nullptr;
-    const bool isCrossbow =
-      dnam && dnam->animType == espm::WEAP::AnimType::Crossbow;
-    if (dnam &&
-        (isCrossbow || dnam->animType == espm::WEAP::AnimType::Bow)) {
-      Inventory::Entry bestAmmo;
-      float bestAmmoDamage = 0.f;
-      for (auto& entry : inv.entries) {
-        const auto ammo = espm::Convert<espm::AMMO>(
-          loader.GetBrowser().LookupById(entry.baseId).rec);
-        if (!ammo || !entry.count) continue;
-        const auto data = ammo->GetData(cache);
-        if (data.isBolt != isCrossbow || !data.projectile) continue;
-        if (!bestAmmo.count || data.damage > bestAmmoDamage) {
-          bestAmmo = entry;
-          bestAmmoDamage = data.damage;
-        }
-      }
-      if (bestAmmo.count > 0) {
-        bestAmmo.SetWorn(Inventory::Worn::Right);
-        newEq.inv.AddItems({ bestAmmo });
-      }
+    auto bestAmmo = FindBestAmmo(bestEntry.baseId);
+    if (bestAmmo.count > 0) {
+      bestAmmo.SetWorn(Inventory::Worn::Right);
+      newEq.inv.AddItems({ bestAmmo });
     }
   }
 

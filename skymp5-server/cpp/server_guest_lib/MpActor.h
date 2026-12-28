@@ -736,7 +736,17 @@ public:
   bool GetConsoleCommandsAllowedFlag() const;
   void SetConsoleCommandsAllowedFlag(bool newValue);
 
-  void EquipBestWeapon();
+  // Melee leaves out bows, crossbows and staves (Thornswood #10192).
+  enum class WeaponChoice
+  {
+    Any,
+    Melee
+  };
+  void EquipBestWeapon(WeaponChoice choice = WeaponChoice::Any);
+  // The most damaging of its pack, and the best arrows or bolts there for a
+  // bow or crossbow. An entry with a count of 0 when it carries none.
+  Inventory::Entry FindBestWeapon(WeaponChoice choice) const;
+  Inventory::Entry FindBestAmmo(uint32_t weaponId) const;
 
   // THORNSWOOD #1560. Replaces what this actor wears and tells everybody who
   // can see it. The change is counted here. See EquipmentBinding::Set.

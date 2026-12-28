@@ -146,6 +146,14 @@ public:
   uint32_t ServerNpcShoot(uint32_t aggressorId, uint32_t targetId);
   // How far off the actor can shoot what it holds, 0 when it can't.
   static float GetServerNpcShotRange(const MpActor& actor);
+  // An archer with a melee weapon in its hands: how far off it could shoot
+  // the bow in its pack. 0 for anybody whose best weapon is no bow.
+  static float GetServerNpcSpareShotRange(const MpActor& actor);
+  // An archer with its bow in its hands and a melee weapon in its pack.
+  static bool HasServerNpcSpareBlade(const MpActor& actor);
+  // It takes the other one of the two. False when it has no other, or is in
+  // the middle of a swing or a shot.
+  bool ServerNpcSwapWeapon(uint32_t actorId);
   // Thornswood #10536. A server NPC casts one of its own spells
   // (ServerNpcSpells::Of): at the target, or on itself when the target is
   // the NPC. One that is held (a stream, a ward, Healing) is held for that
