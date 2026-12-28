@@ -7,6 +7,7 @@
 #include "libespm/espm.h"
 #include "papyrus-vm/PexScript.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <fmt/format.h>
@@ -16,12 +17,13 @@
 
 ActiveMagicEffectGameObject::ActiveMagicEffectGameObject(
   uint32_t targetId_, uint32_t casterId_, uint32_t baseEffectId_,
-  const espm::Effects::Effect& effect)
+  const espm::Effects::Effect& effect, uint32_t spellId_)
   : targetId(targetId_)
   , casterId(casterId_)
   , baseEffectId(baseEffectId_)
   , magnitude(effect.magnitude)
   , duration(static_cast<float>(effect.duration))
+  , spellId(spellId_)
 {
   stringId = fmt::format("magic effect {:x} on {:x}", baseEffectId, targetId);
 }
@@ -114,7 +116,7 @@ MagicEffectScripts::MagicEffectScripts(WorldState& worldState_)
 
 void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
                                          const espm::Effects::Effect& effect,
-                                         bool streamed)
+                                         bool streamed, uint32_t spellId)
 {
   if (!worldState.HasEspm()) {
     return;
@@ -160,8 +162,19 @@ void MagicEffectScripts::OnEffectApplied(MpActor& target, MpActor* caster,
     }
   }
 
+  // Thornswood #10588. A spell cast on somebody who is still under it takes
+  // its own place, as in the game: Orc Strength twice is Orc Strength once.
+  if (spellId != 0 && effect.duration > 0) {
+    for (const auto& held : already) {
+      if (held->GetBaseEffectId() == baseEffectId &&
+          held->GetSpellId() == spellId && held->GetCasterId() == casterId) {
+        Finish(held);
+      }
+    }
+  }
+
   auto activeEffect = std::make_shared<ActiveMagicEffectGameObject>(
-    target.GetFormId(), casterId, baseEffectId, effect);
+    target.GetFormId(), casterId, baseEffectId, effect, spellId);
 
   auto& vm = worldState.GetPapyrusVm();
   std::vector<VirtualMachine::ScriptInfo> infos;
@@ -268,6 +281,7 @@ bool MagicEffectScripts::CanRunWhole(uint32_t effectId)
 
 void MagicEffectScripts::EndOnDeath(uint32_t targetId)
 {
+  ForgetForFights(targetId);
   for (const auto& effect : EffectsOn(targetId)) {
     const auto data =
       espm::GetData<espm::MGEF>(effect->GetBaseEffectId(), &worldState);
@@ -394,9 +408,135 @@ void MagicEffectScripts::UnregisterForUpdate(
   }
 }
 
+namespace {
+std::string LowerCase(std::string text)
+{
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return text;
+}
+}
+
+void MagicEffectScripts::RegisterForAnimationEvent(
+  ActiveMagicEffectGameObject* effect, uint32_t senderId,
+  const std::string& event)
+{
+  if (const auto held = Find(effect)) {
+    held->animationEvents.insert({ senderId, LowerCase(event) });
+  }
+}
+
+void MagicEffectScripts::UnregisterForAnimationEvent(
+  ActiveMagicEffectGameObject* effect, uint32_t senderId,
+  const std::string& event)
+{
+  if (const auto held = Find(effect)) {
+    held->animationEvents.erase({ senderId, LowerCase(event) });
+  }
+}
+
+void MagicEffectScripts::OnAnimationEvent(uint32_t senderId, const char* event)
+{
+  const auto wanted = std::make_pair(senderId, LowerCase(event));
+  for (const auto& effect : EffectsOn(senderId)) {
+    const auto sender = worldState.LookupFormById(senderId);
+    if (!sender) {
+      return;
+    }
+    if (!effect->finished && effect->animationEvents.count(wanted)) {
+      SendEvent(
+        effect, "OnAnimationEvent",
+        { VarValue(sender->ToGameObject()), VarValue(std::string(event)) });
+    }
+  }
+}
+
+void MagicEffectScripts::KeepForFights(uint32_t actorId, uint32_t spellId,
+                                       const espm::Effects::Effect& effect)
+{
+  auto& kept = forFights[actorId];
+  std::erase_if(kept, [&](const ForFights& one) {
+    return one.spellId == spellId && one.effect.effectId == effect.effectId;
+  });
+  kept.push_back(
+    { spellId, effect,
+      worldState.GetTimerNow() + std::chrono::seconds(effect.duration) });
+}
+
+void MagicEffectScripts::OnFightBegins(uint32_t actorId)
+{
+  if (!forFights.count(actorId)) {
+    return;
+  }
+  // Once whatever began the fight is done with the actor: this is asked in
+  // the middle of a blow or a spell's landing.
+  worldState.SetEffectTimer(std::chrono::milliseconds(0))
+    .Then([this, actorId](const Viet::Void&) {
+      const auto it = forFights.find(actorId);
+      if (it == forFights.end()) {
+        return;
+      }
+      const auto now = worldState.GetTimerNow();
+      std::erase_if(it->second,
+                    [&](const ForFights& one) { return one.until <= now; });
+      const auto kept = it->second;
+      if (kept.empty()) {
+        forFights.erase(it);
+      }
+      for (const auto& one : kept) {
+        const auto form = worldState.LookupFormById(actorId);
+        const auto actor = form ? form->AsActor() : nullptr;
+        if (!actor || actor->IsDead()) {
+          return;
+        }
+        auto effect = one.effect;
+        effect.duration = static_cast<uint32_t>(std::max<int64_t>(
+          1,
+          std::chrono::duration_cast<std::chrono::seconds>(one.until - now)
+            .count()));
+        OnEffectApplied(*actor, actor, effect, false, one.spellId);
+      }
+    });
+}
+
+void MagicEffectScripts::ForgetForFights(uint32_t actorId, uint32_t spellId)
+{
+  const auto it = forFights.find(actorId);
+  if (it == forFights.end()) {
+    return;
+  }
+  std::erase_if(it->second, [spellId](const ForFights& one) {
+    return spellId == 0 || one.spellId == spellId;
+  });
+  if (it->second.empty()) {
+    forFights.erase(it);
+  }
+}
+
+std::vector<uint32_t>& MagicEffectScripts::ListOf(uint32_t actorId,
+                                                  uint32_t listId)
+{
+  return formLists[{ actorId, listId }];
+}
+
 void MagicEffectScripts::SendEvent(
   const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
   const char* eventName)
+{
+  std::vector<VarValue> args;
+  if (strcmp(eventName, "OnUpdate") != 0) {
+    // OnEffectStart(Actor akTarget, Actor akCaster), and OnEffectFinish.
+    const auto& target = worldState.LookupFormById(effect->GetTargetId());
+    const auto& caster = worldState.LookupFormById(effect->GetCasterId());
+    args = { target ? VarValue(target->ToGameObject()) : VarValue::None(),
+             caster ? VarValue(caster->ToGameObject()) : VarValue::None() };
+  }
+  SendEvent(effect, eventName, args);
+}
+
+void MagicEffectScripts::SendEvent(
+  const std::shared_ptr<ActiveMagicEffectGameObject>& effect,
+  const char* eventName, const std::vector<VarValue>& args)
 {
   auto& target = worldState.LookupFormById(effect->GetTargetId());
   auto& caster = worldState.LookupFormById(effect->GetCasterId());
@@ -408,13 +548,6 @@ void MagicEffectScripts::SendEvent(
       casterActor && casterActor->IsCreatedAsPlayer() &&
       !(person && person->IsCreatedAsPlayer())) {
     person = casterActor;
-  }
-
-  std::vector<VarValue> args;
-  if (strcmp(eventName, "OnUpdate") != 0) {
-    // OnEffectStart(Actor akTarget, Actor akCaster), and OnEffectFinish.
-    args = { target ? VarValue(target->ToGameObject()) : VarValue::None(),
-             caster ? VarValue(caster->ToGameObject()) : VarValue::None() };
   }
   worldState.SendScriptObjectEvent(effect, eventName, args, target.get(),
                                    person);

@@ -2840,9 +2840,14 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isServerControlled", actor.IsServerControlled());
     result.Set("isStaggered", actor.IsServerNpcStaggered());
     // Thornswood #10534. What a spell holds it in, "" for nothing, and who
-    // cast it. A freeze is said before a mood. isRallied: it does not run.
+    // cast it. A freeze is said before a mood, and a mood before being held
+    // where it stands (Thornswood #10588), which stops no blow of its own.
+    // isRallied: it does not run.
     const auto frozen = actor.GetSpellHold(SpellHolds::Kind::Frozen);
-    const auto hold = frozen ? frozen : actor.GetMood();
+    const auto mood = actor.GetMood();
+    const auto hold = frozen ? frozen
+      : mood                 ? mood
+                             : actor.GetSpellHold(SpellHolds::Kind::Rooted);
     result.Set("spellHold", hold ? SpellHolds::NameOf(hold->kind) : "");
     result.Set("spellHoldFrom", hold ? hold->causerId : 0);
     result.Set("isRallied",
@@ -3106,7 +3111,7 @@ Napi::Value ScampServer::FreezeActor(const Napi::CallbackInfo& info)
       info.Env(),
       SpellHolds::Land(partOne->worldState.GetFormAt<MpActor>(causerId),
                        partOne->worldState.GetFormAt<MpActor>(id),
-                       SpellHolds::Kind::Frozen, seconds, sourceId));
+                       SpellHolds::Kind::Frozen, seconds, sourceId) > 0.f);
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

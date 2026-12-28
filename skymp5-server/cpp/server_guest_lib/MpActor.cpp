@@ -222,6 +222,7 @@ struct MpActor::Impl
     uint32_t secondsLeft = 0;
     std::optional<uint32_t> timerId;
     uint32_t causeId = 0; // Thornswood #9919
+    MpActor::ActiveEffect source; // Thornswood #10588
   };
   std::map<uint64_t, ValueOverTime> valuesOverTime;
 
@@ -234,8 +235,13 @@ struct MpActor::Impl
     bool noDeathDispel = false;
     std::optional<uint32_t> timerId;
     uint32_t effectId = 0; // Thornswood #8416
+    uint32_t spellId = 0;  // Thornswood #10588
   };
   std::map<uint64_t, HeldValueChange> heldValueChanges;
+
+  // Thornswood #10588. Whose the rates in activeMagicEffects are. Nothing
+  // for one that was on already as the actor came into the world.
+  std::map<espm::ActorValue, MpActor::ActiveEffect> rateSources;
 
   // THORNSWOOD PATCH (Thornswood #8416). See MpActor::SetGamemodeValueAdds.
   std::map<espm::ActorValue, float> gamemodeValueAdds;
@@ -905,7 +911,10 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
   if (speed > speeds.run) {
     throw std::invalid_argument("NPC movement faster than its run");
   }
-  if (pos != GetPos()) {
+  // Thornswood #10588. It turns to whoever it fights where it stands.
+  if (IsRooted()) {
+    speed = 0.f;
+  } else if (pos != GetPos()) {
     SetPos(pos, SetPosMode::CalledByServerMovement);
   }
   if (angle != GetAngle()) {
@@ -978,8 +987,17 @@ void MpActor::RecordServerCombatTarget(uint32_t targetId)
 {
   if (targetId == GetFormId() || IsDead()) return;
   EndSpellHold(SpellHolds::Kind::Calm);
+  const bool begins = GetFightTarget() == 0;
   pImpl->serverCombatTarget = targetId;
   pImpl->serverCombatUntil = std::chrono::steady_clock::now() + kServerCombatMemory;
+  if (begins && GetParent()) {
+    GetParent()->GetMagicEffectScripts().OnFightBegins(GetFormId());
+  }
+}
+
+void MpActor::ForgetServerCombatTarget()
+{
+  pImpl->serverCombatTarget = 0;
 }
 
 std::chrono::milliseconds MpActor::GetServerCombatTargetAge() const
@@ -1097,19 +1115,17 @@ bool MpActor::StaggerServerNpc()
 }
 
 void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
-                          std::chrono::milliseconds time)
+                          std::chrono::milliseconds time, uint32_t sourceId,
+                          uint32_t effectId)
 {
   using Kind = SpellHolds::Kind;
   if (IsDead() || time.count() <= 0) {
     return;
   }
-  const bool mood =
-    kind == Kind::Calm || kind == Kind::Fear || kind == Kind::Frenzy;
+  const bool mood = SpellHolds::IsMood(kind);
   if (mood) {
-    for (const auto other : { Kind::Calm, Kind::Fear, Kind::Frenzy }) {
-      if (other != kind) {
-        EndSpellHold(other);
-      }
+    if (const auto last = GetMood(); last && last->kind != kind) {
+      EndSpellHold(last->kind);
     }
   }
   if (kind == Kind::Rally) {
@@ -1120,9 +1136,10 @@ void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
   const auto now = world.GetTimerNow();
   const bool wasFrozen = IsFrozen();
   const bool wasInvisible = IsInvisible();
+  const bool wasRooted = IsRooted();
   const auto id = ++pImpl->lastSpellHoldId;
   pImpl->spellHolds.at(static_cast<size_t>(kind)) =
-    SpellHolds::Hold{ kind, causerId, now + time, id };
+    SpellHolds::Hold{ kind, causerId, now + time, id, sourceId, effectId };
   world.SetEffectTimer(time).Then([&world, formId = GetFormId(), kind,
                                    id](Viet::Void) {
     const auto form = world.LookupFormByIdNoLoad(formId);
@@ -1154,8 +1171,17 @@ void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
     SendMessageToActorListeners(
       CreatePropertyMessage_(this, "isInvisible", "true"), true);
   }
-  if (IsServerControlled() && !IsDisabled() && kind != Kind::Rally &&
-      kind != Kind::Invisible) {
+  if (kind == Kind::Rooted && !wasRooted) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isRooted", "true"), true);
+    if (IsServerControlled() && !IsDisabled()) {
+      pImpl->serverMovementSpeed = 0;
+      pImpl->serverMovementRunning = false;
+      SendServerStateToObservers(GetServerMovementMessage(), true);
+    }
+  }
+  if (IsServerControlled() && !IsDisabled() &&
+      (mood || kind == Kind::Frozen)) {
     BreakServerSwing();
   }
 }
@@ -1193,9 +1219,8 @@ std::optional<SpellHolds::Hold> MpActor::GetSpellHold(
 
 std::optional<SpellHolds::Hold> MpActor::GetMood() const
 {
-  using Kind = SpellHolds::Kind;
-  for (const auto kind : { Kind::Calm, Kind::Fear, Kind::Frenzy }) {
-    if (const auto hold = GetSpellHold(kind)) {
+  for (const auto& hold : pImpl->spellHolds) {
+    if (hold && SpellHolds::IsMood(hold->kind)) {
       return hold;
     }
   }
@@ -1205,6 +1230,11 @@ std::optional<SpellHolds::Hold> MpActor::GetMood() const
 bool MpActor::IsFrozen() const
 {
   return GetSpellHold(SpellHolds::Kind::Frozen).has_value();
+}
+
+bool MpActor::IsRooted() const
+{
+  return GetSpellHold(SpellHolds::Kind::Rooted).has_value();
 }
 
 bool MpActor::IsInvisible() const
@@ -1226,6 +1256,10 @@ void MpActor::EndSpellHold(SpellHolds::Kind kind)
   if (kind == SpellHolds::Kind::Invisible) {
     SendMessageToActorListeners(
       CreatePropertyMessage_(this, "isInvisible", "false"), true);
+  }
+  if (kind == SpellHolds::Kind::Rooted) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isRooted", "false"), true);
   }
 }
 
@@ -2159,6 +2193,9 @@ void MpActor::VisitProperties(CreateActorMessage& message,
   if (IsFrozen()) {
     message.customPropsJsonDumps.push_back({ "isFrozen", "true" });
   }
+  if (IsRooted()) {
+    message.customPropsJsonDumps.push_back({ "isRooted", "true" });
+  }
   if (IsInvisible()) {
     message.customPropsJsonDumps.push_back({ "isInvisible", "true" });
   }
@@ -2462,6 +2499,7 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // THORNSWOOD PATCH (Thornswood #8391). Values over time belong to the
   // state the new change form replaces; it carries none of its own.
   EndValuesOverTime(false);
+  pImpl->rateSources.clear();
   // Thornswood #8416. So do the gamemode's additions: it writes them again
   // for the character it puts in the world.
   pImpl->gamemodeValueAdds.clear();
@@ -4799,7 +4837,8 @@ void MpActor::SetActorValues(const ActorValues& actorValues)
 }
 
 void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
-                               bool durationOverriden, uint32_t causeId)
+                               bool durationOverriden, uint32_t causeId,
+                               uint32_t spellId)
 {
   WorldState* worldState = GetParent();
   auto data = espm::GetData<espm::MGEF>(effect.effectId, worldState).data;
@@ -4825,7 +4864,8 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     MpActor* cause = causeForm ? causeForm->AsActor() : nullptr;
     if (!durationOverriden) {
       SpellHolds::Land(cause ? *cause : *this, *this, *kind,
-                       static_cast<float>(effect.duration), effect.effectId);
+                       static_cast<float>(effect.duration), effect.effectId,
+                       effect.effectId);
     }
     return;
   }
@@ -4900,12 +4940,12 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
         const float delta = detrimental ? -magnitude : magnitude;
         StartHeldValueChange(av, peak ? delta : 0.f, delta, effect.duration,
                              data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
-                             effect.effectId);
+                             effect.effectId, spellId);
       }
     } else if (overTime) {
       StartValueOverTime(av, magnitude, detrimental, effect.duration,
                          data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
-                         causeId);
+                         causeId, { spellId, effect.effectId });
     } else if (detrimental) {
       DamageActorValue(av, magnitude);
     } else {
@@ -4933,7 +4973,7 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       : effect.magnitude;
     StartHeldValueChange(av, delta, delta, effect.duration,
                          data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
-                         effect.effectId);
+                         effect.effectId, spellId);
   }
 
   if (isRate || isMult) {
@@ -4980,6 +5020,7 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     EditChangeForm([av, pEntry = &entry](MpChangeForm& changeForm) {
       changeForm.activeMagicEffects.Add(av, *pEntry);
     });
+    pImpl->rateSources[av] = { spellId, effect.effectId };
     // Thornswood #10533. A harmful one lowers it, to nothing at most (Hush
     // stops magicka coming back); this raised it whatever the effect was.
     const bool lowers = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
@@ -5028,6 +5069,7 @@ void MpActor::ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
 
 void MpActor::RemoveMagicEffect(const espm::ActorValue actorValue)
 {
+  pImpl->rateSources.erase(actorValue);
   try {
     const ActorValues baseActorValues = GetRecordValues();
     const float baseActorValue = baseActorValues.GetValue(actorValue);
@@ -5043,6 +5085,7 @@ void MpActor::RemoveMagicEffect(const espm::ActorValue actorValue)
 
 void MpActor::RemoveAllMagicEffects()
 {
+  pImpl->rateSources.clear();
   try {
     const ActorValues baseActorValues = GetRecordValues();
     SetActorValues(baseActorValues);
@@ -5079,7 +5122,8 @@ uint64_t NextValueOverTimeId() noexcept
 
 void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
                                  bool detrimental, uint32_t seconds,
-                                 bool noDeathDispel, uint32_t causeId)
+                                 bool noDeathDispel, uint32_t causeId,
+                                 ActiveEffect source)
 {
   WorldState* worldState = GetParent();
   if (!worldState || seconds == 0) {
@@ -5093,6 +5137,7 @@ void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
   entry.noDeathDispel = noDeathDispel;
   entry.secondsLeft = seconds;
   entry.causeId = causeId;
+  entry.source = source;
 
   pImpl->valuesOverTime[id] = entry;
   QueueValueOverTimeTick(id);
@@ -5202,7 +5247,8 @@ bool IsPoolValue(espm::ActorValue av)
 
 void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
                                    float currentDelta, uint32_t seconds,
-                                   bool noDeathDispel, uint32_t effectId)
+                                   bool noDeathDispel, uint32_t effectId,
+                                   uint32_t spellId)
 {
   WorldState* worldState = GetParent();
   if (!worldState || seconds == 0 || IsDead()) {
@@ -5229,6 +5275,7 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
     entry.currentDelta = currentDelta;
     entry.noDeathDispel = noDeathDispel;
     entry.effectId = effectId;
+    entry.spellId = spellId;
     uint32_t timerId = 0;
     worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
       .Then([worldState, formId = GetFormId(), id](Viet::Void) {
@@ -5253,6 +5300,7 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
   entry.currentDelta = currentDelta;
   entry.noDeathDispel = noDeathDispel;
   entry.effectId = effectId;
+  entry.spellId = spellId;
   uint32_t timerId = 0;
   worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
     .Then([worldState, formId = GetFormId(), id](Viet::Void) {
@@ -5303,6 +5351,78 @@ void MpActor::EndHeldValueChangesLike(espm::ActorValue av, bool lowers,
       worldState->RemoveEffectTimer(*it->second.timerId);
     }
     EndHeldValueChange(id);
+  }
+}
+
+std::vector<MpActor::ActiveEffect> MpActor::GetActiveEffects() const
+{
+  std::vector<ActiveEffect> result;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    result.push_back({ held.spellId, held.effectId });
+  }
+  for (const auto& [id, overTime] : pImpl->valuesOverTime) {
+    result.push_back(overTime.source);
+  }
+  for (const auto& [av, source] : pImpl->rateSources) {
+    result.push_back(source);
+  }
+  for (const auto& hold : pImpl->spellHolds) {
+    if (hold) {
+      result.push_back({ hold->sourceId, hold->effectId });
+    }
+  }
+  return result;
+}
+
+void MpActor::EndEffectsOfSpell(uint32_t spellId)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const auto ends = [spellId](uint32_t source) {
+    return source != 0 && (spellId == 0 || source == spellId);
+  };
+  std::vector<uint64_t> held;
+  for (const auto& [id, change] : pImpl->heldValueChanges) {
+    if (ends(change.spellId)) {
+      held.push_back(id);
+    }
+  }
+  for (const auto id : held) {
+    const auto it = pImpl->heldValueChanges.find(id);
+    if (it != pImpl->heldValueChanges.end() && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    EndHeldValueChange(id);
+  }
+  std::erase_if(pImpl->valuesOverTime, [&](const auto& entry) {
+    if (!ends(entry.second.source.spellId)) {
+      return false;
+    }
+    if (entry.second.timerId) {
+      worldState->RemoveEffectTimer(*entry.second.timerId);
+    }
+    return true;
+  });
+  std::vector<espm::ActorValue> rates;
+  for (const auto& [av, source] : pImpl->rateSources) {
+    if (ends(source.spellId)) {
+      rates.push_back(av);
+    }
+  }
+  for (const auto av : rates) {
+    const auto changeForm = GetChangeForm();
+    if (const auto entry = changeForm.activeMagicEffects.Get(av)) {
+      worldState->RemoveEffectTimer(entry->get().timerId);
+    }
+    RemoveMagicEffect(av);
+  }
+  for (size_t kind = 0; kind < SpellHolds::kKinds; ++kind) {
+    if (const auto& hold = pImpl->spellHolds[kind];
+        hold && ends(hold->sourceId)) {
+      EndSpellHold(static_cast<SpellHolds::Kind>(kind));
+    }
   }
 }
 

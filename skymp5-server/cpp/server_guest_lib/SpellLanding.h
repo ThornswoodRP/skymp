@@ -3,9 +3,11 @@
 #include <optional>
 #include <vector>
 
+#include "PerkEntryPoints.h"
 #include "libespm/SPEL.h"
 
 class MpActor;
+class WorldState;
 namespace espm {
 class CompressedFieldsCache;
 struct LookupResult;
@@ -31,9 +33,20 @@ struct HandCast
 std::optional<HandCast> ReadHandCast(const espm::LookupResult& cast,
                                      espm::CompressedFieldsCache& cache);
 
-// landedKeywords: those of the spell's effects that landed before this one.
+// landed: those of the spell's effects that landed before this one.
 bool Lands(const MpActor& caster, const MpActor& target,
            const espm::LookupResult& spell, const espm::SPEL::Effect& effect,
-           const std::vector<uint32_t>& landedKeywords);
+           const PerkEntryPoints::Landed& landed);
 
+// One more effect of this cast has landed.
+void Note(WorldState& world, uint32_t effectId,
+          PerkEntryPoints::Landed& landed);
+
+// Thornswood #10588. An effect that holds for a time and lands only on
+// somebody in a fight, as it is without asking for the fight: the game goes on
+// asking while its spell lasts (Ocato's Spell Trigger, half an hour), and the
+// server's scripts are told when a fight begins
+// (MagicEffectScripts::KeepForFights). std::nullopt for any other effect.
+std::optional<espm::SPEL::Effect> WithoutFight(
+  const espm::SPEL::Effect& effect);
 }

@@ -39,6 +39,17 @@ bool MendsWard(const espm::MGEF::DATA& effect)
     effect.primaryAV == espm::ActorValue::WardPower;
 }
 
+// Thornswood #10588. Purge Magic: harm to the ward itself, which is worth its
+// magnitude against one, whatever the spell costs.
+bool HarmsWard(const espm::MGEF::DATA& effect)
+{
+  return (effect.effectType == EffectType::ValueMod ||
+          effect.effectType == EffectType::Dual) &&
+    effect.primaryAV == espm::ActorValue::WardPower &&
+    (effect.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+     effect.IsFlagSet(espm::MGEF::Flags::Detrimental));
+}
+
 // What the game asks for the spell before the caster's skill and perks: the
 // number its record is given, or the sum over its effects of the effect's
 // base cost times (magnitude * duration / 10) ^ 1.1, where no magnitude
@@ -195,6 +206,11 @@ std::optional<Met> Meet(MpActor& caster, MpActor& holder, uint32_t spellId,
   auto& wards = holder.EditSpellWards();
   const auto now = world.GetTimerNow();
   float weight = damage > 0.f ? damage : CostToCast(world, cast, *read);
+  for (const auto& effect : read->effects) {
+    if (effect.effectItem && HarmsWard(EffectOf(world, cast, effect))) {
+      weight += effect.effectItem->magnitude;
+    }
+  }
   if (read->castType == espm::SPEL::CastType::Concentration) {
     weight *= SecondsOfStream(wards, caster.GetFormId(), spellId, now);
   }

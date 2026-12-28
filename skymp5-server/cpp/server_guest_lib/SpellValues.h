@@ -27,9 +27,11 @@ bool ChangesValue(const espm::MGEF::DATA& effect);
 // One effect of a spell lands on target. Its conditions have been asked
 // (SpellLanding::Lands). durationMult is how many times its usual time it
 // holds. Health it gives to somebody else is said to the gamemode
-// (onSpellHealed), which may take either out of the world.
+// (onSpellHealed), which may take either out of the world. byScript: a script
+// cast it (ScriptedCast), and not the caster's own game.
 void Land(MpActor& caster, MpActor& target, uint32_t spellId,
-          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult);
+          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult,
+          bool byScript = false);
 
 // A spell cast once on oneself: what it gives its caster, and what its
 // friendly effects with an area give the others there, except whoever the

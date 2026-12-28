@@ -136,6 +136,9 @@ public:
   // Thornswood #10552. How long ago that blow was, 0 when none is remembered.
   std::chrono::milliseconds GetServerCombatTargetAge() const;
   void RecordServerCombatTarget(uint32_t targetId);
+  // Thornswood #10588. Actor.StopCombat: it fights nobody, until somebody
+  // strikes it or it finds a reason again.
+  void ForgetServerCombatTarget();
   // Thornswood #6720. Draws a server NPC's weapon in every game, ahead of
   // its first swing, and keeps when that was sent.
   void DrawServerWeapon(std::chrono::steady_clock::time_point at =
@@ -157,12 +160,16 @@ public:
   // by SpellHolds::Land, which asks the gamemode first. One of a kind takes
   // the last one's place, and so does a mood another mood's. A freeze or a
   // mood breaks the swing the actor has begun.
+  // sourceId and effectId: SpellHolds::Hold's.
   void HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
-                   std::chrono::milliseconds time);
+                   std::chrono::milliseconds time, uint32_t sourceId = 0,
+                   uint32_t effectId = 0);
   std::optional<SpellHolds::Hold> GetSpellHold(SpellHolds::Kind kind) const;
-  // Calm, Fear or Frenzy, whichever holds it.
+  // The one SpellHolds::IsMood names that holds it.
   std::optional<SpellHolds::Hold> GetMood() const;
   bool IsFrozen() const;
+  // Thornswood #10588. Can't take a step, and may still strike and cast.
+  bool IsRooted() const;
   // Thornswood #10550. Nobody further off than a few steps sees them.
   bool IsInvisible() const;
   void EndSpellHold(SpellHolds::Kind kind);
@@ -597,13 +604,28 @@ public:
   uint32_t GetBlockCount() const noexcept;
   void ApplyMagicEffect(espm::Effects::Effect& effect,
                         bool hasSweetpie = false,
-                        bool durationOverriden = false, uint32_t causeId = 0);
+                        bool durationOverriden = false, uint32_t causeId = 0,
+                        uint32_t spellId = 0);
   void ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
                          bool hasSweetpie = false,
                          bool durationOverriden = false);
   void RemoveMagicEffect(const espm::ActorValue actorValue);
   void RemoveAllMagicEffects();
   void ReapplyMagicEffects();
+
+  // THORNSWOOD (Thornswood #10588). What is on this actor for a time: each
+  // effect the server holds on its values, or holds it by (SpellHolds), and
+  // the spell, scroll or enchantment that put it there, 0 for something
+  // eaten, drunk or that a script did.
+  struct ActiveEffect
+  {
+    uint32_t spellId = 0;
+    uint32_t effectId = 0;
+  };
+  std::vector<ActiveEffect> GetActiveEffects() const;
+  // Ends those of that spell before their time, or with 0 those of every
+  // spell, giving back what they hold. What came from no spell stays.
+  void EndEffectsOfSpell(uint32_t spellId);
 
   /*
     THORNSWOOD PATCH (Thornswood #8416). What the gamemode puts on the
@@ -791,7 +813,8 @@ private:
   // causeId: whose doing it is, who a death by it is put down to, or 0.
   void StartValueOverTime(espm::ActorValue av, float perSecond,
                           bool detrimental, uint32_t seconds,
-                          bool noDeathDispel, uint32_t causeId = 0);
+                          bool noDeathDispel, uint32_t causeId,
+                          ActiveEffect source);
   void QueueValueOverTimeTick(uint64_t id);
   void TickValueOverTime(uint64_t id);
   void EndValuesOverTime(bool death);
@@ -809,7 +832,8 @@ private:
   // of the same kind does in the game.
   void StartHeldValueChange(espm::ActorValue av, float maxDelta,
                             float currentDelta, uint32_t seconds,
-                            bool noDeathDispel, uint32_t effectId = 0);
+                            bool noDeathDispel, uint32_t effectId = 0,
+                            uint32_t spellId = 0);
   void EndHeldValueChange(uint64_t id);
 
   // Thornswood #1626. Fires onDying for a death a health write is about to

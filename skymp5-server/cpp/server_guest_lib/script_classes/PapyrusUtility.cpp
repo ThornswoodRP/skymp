@@ -154,6 +154,18 @@ VarValue PapyrusUtility::ResizeIntArray(VarValue self,
                      VarValue::kType_IntArray, true);
 }
 
+VarValue PapyrusUtility::SetINIFloat(VarValue self,
+                                     const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("Utility.SetINIFloat requires two arguments");
+  }
+  // A setting of one person's own game: how fast they fall (Slowfall).
+  return ExecuteSpSnippetAndGetPromise(GetName(), "SetINIFloat",
+                                       compatibilityPolicy, self, arguments,
+                                       false, SpSnippetMode::kNoReturnResult);
+}
+
 void PapyrusUtility::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 
@@ -162,6 +174,7 @@ void PapyrusUtility::Register(
 
   AddStatic(vm, "Wait", &PapyrusUtility::Wait);
   AddStatic(vm, "WaitMenuMode", &PapyrusUtility::WaitMenuMode);
+  AddStatic(vm, "SetINIFloat", &PapyrusUtility::SetINIFloat);
   AddStatic(vm, "WaitGameTime", &PapyrusUtility::WaitGameTime);
   AddStatic(vm, "IsInMenuMode", &PapyrusUtility::IsInMenuMode);
   AddStatic(vm, "RandomInt", &PapyrusUtility::RandomInt);

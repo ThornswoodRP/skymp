@@ -2,8 +2,11 @@
 
 #include "MpActor.h"
 #include "ScriptedCast.h"
+#include "WorldState.h"
+#include "libespm/espm.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include <algorithm>
 #include <spdlog/spdlog.h>
 
 VarValue PapyrusSpell::Cast(VarValue self,
@@ -31,9 +34,29 @@ VarValue PapyrusSpell::Cast(VarValue self,
   return VarValue::None();
 }
 
+VarValue PapyrusSpell::IsHostile(VarValue self,
+                                 const std::vector<VarValue>& arguments)
+{
+  const auto spell = GetRecordPtr(self);
+  auto worldState =
+    compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+  const auto record = espm::Convert<espm::SPEL>(spell.rec);
+  if (!record || !worldState) {
+    return VarValue(false);
+  }
+  const auto data = record->GetData(worldState->GetEspmCache());
+  return VarValue(
+    std::any_of(data.effects.begin(), data.effects.end(), [&](const auto& it) {
+      return espm::GetData<espm::MGEF>(spell.ToGlobalId(it.effectFormId),
+                                       worldState)
+        .data.IsFlagSet(espm::MGEF::Flags::Hostile);
+    }));
+}
+
 void PapyrusSpell::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
   compatibilityPolicy = policy;
   AddMethod(vm, "Cast", &PapyrusSpell::Cast);
+  AddMethod(vm, "IsHostile", &PapyrusSpell::IsHostile);
 }

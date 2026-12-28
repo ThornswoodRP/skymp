@@ -1,5 +1,6 @@
 #include "PapyrusFormList.h"
 
+#include "MagicEffectScripts.h"
 #include "MpObjectReference.h"
 #include "WorldState.h"
 #include "script_objects/EspmGameObject.h"
@@ -58,11 +59,33 @@ std::vector<uint32_t> PapyrusFormList::GetForms(
   return result;
 }
 
+std::vector<uint32_t>* PapyrusFormList::OwnFormsOf(const VarValue& self) const
+{
+  const auto effect = compatibilityPolicy && self.HasMetaStackId()
+    ? compatibilityPolicy->FindRunningEffect(self.GetMetaStackId())
+    : nullptr;
+  const auto& list = GetRecordPtr(self);
+  auto worldState = GetWorldState();
+  if (!effect || !worldState || !espm::Convert<espm::FLST>(list.rec)) {
+    return nullptr;
+  }
+  return &worldState->GetMagicEffectScripts().ListOf(effect->GetTargetId(),
+                                                     GetListId(list));
+}
+
+std::vector<uint32_t> PapyrusFormList::FormsFor(const VarValue& self) const
+{
+  auto forms = GetForms(GetRecordPtr(self), GetWorldState());
+  if (const auto own = OwnFormsOf(self)) {
+    forms.insert(forms.begin(), own->begin(), own->end());
+  }
+  return forms;
+}
+
 VarValue PapyrusFormList::GetSize(VarValue self,
                                   const std::vector<VarValue>& arguments)
 {
-  const auto& res = GetRecordPtr(self);
-  return VarValue(static_cast<int>(GetForms(res, GetWorldState()).size()));
+  return VarValue(static_cast<int>(FormsFor(self).size()));
 }
 
 VarValue PapyrusFormList::GetAt(VarValue self,
@@ -71,7 +94,7 @@ VarValue PapyrusFormList::GetAt(VarValue self,
   if (arguments.size() >= 1) {
     int idx = static_cast<int>(arguments[0]);
     const auto& res = GetRecordPtr(self);
-    auto formIds = GetForms(res, GetWorldState());
+    auto formIds = FormsFor(self);
     if (idx >= 0 && static_cast<int>(formIds.size()) > idx) {
       auto record = res.parent->LookupById(formIds[idx]);
       if (record.rec) {
@@ -87,7 +110,7 @@ VarValue PapyrusFormList::Find(VarValue self,
 {
   auto formId = GetFormArgId(arguments);
   if (formId) {
-    auto formIds = GetForms(GetRecordPtr(self), GetWorldState());
+    auto formIds = FormsFor(self);
     auto it = std::find(formIds.begin(), formIds.end(), formId);
     if (it != formIds.end()) {
       return VarValue(static_cast<int>(it - formIds.begin()));
@@ -114,6 +137,10 @@ VarValue PapyrusFormList::AddForm(VarValue self,
 
   // The game adds a form only once, the record's own included.
   if (static_cast<int>(Find(self, arguments)) < 0) {
+    if (const auto own = OwnFormsOf(self)) {
+      own->insert(own->begin(), formId);
+      return VarValue::None();
+    }
     worldState->scriptAddedForms.AddToFormList(GetListId(res), formId);
   }
   return VarValue::None();
@@ -125,6 +152,9 @@ VarValue PapyrusFormList::RemoveAddedForm(
   auto worldState = GetWorldState();
   const auto& res = GetRecordPtr(self);
   auto formId = GetFormArgId(arguments);
+  if (const auto own = OwnFormsOf(self); own && std::erase(*own, formId)) {
+    return VarValue::None();
+  }
   if (worldState && espm::Convert<espm::FLST>(res.rec) && formId) {
     worldState->scriptAddedForms.RemoveFromFormList(GetListId(res), formId);
   }
@@ -136,6 +166,10 @@ VarValue PapyrusFormList::Revert(VarValue self,
 {
   auto worldState = GetWorldState();
   const auto& res = GetRecordPtr(self);
+  if (const auto own = OwnFormsOf(self)) {
+    own->clear();
+    return VarValue::None();
+  }
   if (worldState && espm::Convert<espm::FLST>(res.rec)) {
     worldState->scriptAddedForms.RevertFormList(GetListId(res));
   }

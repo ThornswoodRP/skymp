@@ -1,8 +1,10 @@
 #include "SpellValues.h"
 
 #include "Explosions.h"
+#include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
+#include "SpellEffects.h"
 #include "SpellHolds.h"
 #include "SpellLanding.h"
 #include "WorldState.h"
@@ -90,31 +92,45 @@ enum class Share
 
 void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
                          const std::vector<espm::SPEL::Effect>& effects,
-                         float durationMult, Share share)
+                         float durationMult, Share share, bool streamed)
 {
   auto& world = *caster.GetParent();
   // Held: a heal burns somebody who rose, and may take them out of the world.
   const auto casterForm = world.LookupFormById(caster.GetFormId());
   const auto runtime = caster.GetRuntimeIdentity();
-  std::map<uint32_t, std::vector<uint32_t>> landedKeywords;
+  const auto casterHere = [&, casterId = caster.GetFormId()] {
+    return world.LookupFormById(casterId) == casterForm &&
+      static_cast<MpActor&>(*casterForm).HasRuntimeIdentity(runtime);
+  };
+  std::map<uint32_t, PerkEntryPoints::Landed> landed;
 
   const auto landOn = [&](MpActor& target, const espm::SPEL::Effect& effect) {
-    auto& landed = landedKeywords[target.GetFormId()];
-    if (!SpellLanding::Lands(caster, target, cast, effect, landed)) {
+    auto& before = landed[target.GetFormId()];
+    if (const auto waits = SpellLanding::WithoutFight(effect); waits &&
+        &target == &caster &&
+        SpellLanding::Lands(caster, target, cast, *waits, before)) {
+      const auto& item = *effect.effectItem;
+      world.GetMagicEffectScripts().KeepForFights(
+        target.GetFormId(), cast.ToGlobalId(cast.rec->GetId()),
+        { cast.ToGlobalId(effect.effectFormId), item.magnitude,
+          item.areaOfEffect, SpellEffects::SecondsOf(item, durationMult) });
+    }
+    if (!SpellLanding::Lands(caster, target, cast, effect, before)) {
       return;
     }
-    const auto spellId = cast.ToGlobalId(cast.rec->GetId());
     const auto effectId = cast.ToGlobalId(effect.effectFormId);
-    const auto keywords = KeywordsOf(world, effectId);
-    landed.insert(landed.end(), keywords.begin(), keywords.end());
-    const auto& item = *effect.effectItem;
-    if (const auto kind = SpellHolds::KindOf(
-          espm::GetData<espm::MGEF>(effectId, &world).data)) {
-      SpellHolds::Land(caster, target, *kind, item.duration * durationMult,
-                       spellId);
-    } else {
-      Land(caster, target, spellId, effectId, item, durationMult);
-    }
+    SpellLanding::Note(world, effectId, before);
+    SpellEffects::Cast how;
+    how.spellId = cast.ToGlobalId(cast.rec->GetId());
+    how.durationMult = durationMult;
+    how.streamed = streamed;
+    how.bothStillHere = [&, targetId = target.GetFormId(),
+                         targetForm =
+                           world.LookupFormById(target.GetFormId())] {
+      return casterHere() && world.LookupFormById(targetId) == targetForm;
+    };
+    static_cast<void>(
+      SpellEffects::Land(caster, target, how, effectId, *effect.effectItem));
   };
 
   for (const auto& effect : effects) {
@@ -148,10 +164,12 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
           continue;
         }
         landOn(*actor, effect);
+        if (!casterHere()) {
+          return;
+        }
       }
     }
-    if (world.LookupFormById(caster.GetFormId()) != casterForm ||
-        !caster.HasRuntimeIdentity(runtime)) {
+    if (!casterHere()) {
       return;
     }
   }
@@ -171,7 +189,8 @@ void QueueStreamSecond(WorldState& world, uint32_t casterId, size_t hand,
       const auto cast = world.GetEspm().GetBrowser().LookupById(spellId);
       if (const auto read =
             SpellLanding::ReadHandCast(cast, world.GetEspmCache())) {
-        LandOnSelfAndAround(*caster, cast, read->effects, 1.f, Share::Others);
+        LandOnSelfAndAround(*caster, cast, read->effects, 1.f, Share::Others,
+                            true);
       }
       QueueStreamSecond(world, casterId, hand, streamId, spellId);
     });
@@ -205,7 +224,8 @@ bool IsRestorationRefused(const MpActor& caster)
 }
 
 void Land(MpActor& caster, MpActor& target, uint32_t spellId,
-          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult)
+          uint32_t effectId, const espm::SPEL::EFIT& item, float durationMult,
+          bool byScript)
 {
   auto& world = *caster.GetParent();
   const auto effect = espm::GetData<espm::MGEF>(effectId, &world).data;
@@ -277,7 +297,7 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   const bool atOnce = landed.duration == 0 &&
     effect.effectType == EffectType::ValueMod &&
     !effect.IsFlagSet(Flags::Recover) && IsPool(effect.primaryAV);
-  if (atOnce && !harmful && &target == &caster) {
+  if (atOnce && !harmful && &target == &caster && !byScript) {
     // The caster's own game healed them as it sent the cast, so none of its
     // vitals from before the heal can follow it here, as they can for
     // somebody else's (UpdateNextRestorationTime).
@@ -286,7 +306,7 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   }
   const float healed =
     &target == &caster ? 0.f : HealthGiven(target, effect, landed);
-  target.ApplyMagicEffect(landed, false, false, caster.GetFormId());
+  target.ApplyMagicEffect(landed, false, false, caster.GetFormId(), spellId);
   SayHealed(caster, target, spellId, healed);
 }
 
@@ -303,7 +323,7 @@ void CastOnSelf(MpActor& caster, const espm::LookupResult& cast,
     return;
   }
   LandOnSelfAndAround(caster, cast, read->effects, durationMult,
-                      Share::OwnAndOthers);
+                      Share::OwnAndOthers, false);
 }
 
 void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast)
@@ -314,7 +334,7 @@ void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast)
       read->delivery != espm::SPEL::Delivery::Self) {
     return;
   }
-  LandOnSelfAndAround(caster, cast, read->effects, 1.f, Share::Own);
+  LandOnSelfAndAround(caster, cast, read->effects, 1.f, Share::Own, true);
 }
 
 void HoldStream(MpActor& caster, size_t hand, uint64_t streamId,

@@ -31,6 +31,10 @@ public:
   // the getting up as the animations they are.
   VarValue PushActorAway(VarValue self,
                          const std::vector<VarValue>& arguments);
+  // Thornswood #10588
+  VarValue HasEffectKeyword(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue DropObject(VarValue self, const std::vector<VarValue>& arguments);
   VarValue PlaceAtMe(VarValue self, const std::vector<VarValue>& arguments);
   // THORNSWOOD PATCH (Thornswood #6718). PlaceAtMe for the server's own
   // callers: beforeShown runs on the new reference after it is in the world

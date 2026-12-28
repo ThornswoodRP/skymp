@@ -35,6 +35,8 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // THORNSWOOD (Thornswood #10534). A spell keeps them from moving: on one's
   // own form FrozenService, on an NPC's FormView.
   isFrozen?: boolean;
+  // Thornswood #10588: can't take a step, and may strike and cast.
+  isRooted?: boolean;
   // THORNSWOOD (Thornswood #10550). A spell or a potion hides them: on one's
   // own form InvisibleService, on anybody else's FormView.
   isInvisible?: boolean;

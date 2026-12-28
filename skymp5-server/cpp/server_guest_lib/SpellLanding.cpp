@@ -58,7 +58,7 @@ std::optional<HandCast> ReadHandCast(const espm::LookupResult& cast,
 
 bool Lands(const MpActor& caster, const MpActor& target,
            const espm::LookupResult& spell, const espm::SPEL::Effect& effect,
-           const std::vector<uint32_t>& landedKeywords)
+           const PerkEntryPoints::Landed& landed)
 {
   auto& world = *caster.GetParent();
   const auto effectId = spell.ToGlobalId(effect.effectFormId);
@@ -70,11 +70,9 @@ bool Lands(const MpActor& caster, const MpActor& target,
   const auto data = magic->GetData(world.GetEspmCache());
   if (!data.validConditions ||
       !PerkEntryPoints::LandingConditionsHold(caster, target, spell, effectId,
-                                              effect.conditions,
-                                              landedKeywords) ||
+                                              effect.conditions, landed) ||
       !PerkEntryPoints::LandingConditionsHold(caster, target, lookup, effectId,
-                                              data.conditions,
-                                              landedKeywords)) {
+                                              data.conditions, landed)) {
     return false;
   }
   if (!IsHeldToLevel(data.data.effectType)) {
@@ -90,4 +88,43 @@ bool Lands(const MpActor& caster, const MpActor& target,
   return !target.IsDead() && level && static_cast<float>(*level) <= magnitude;
 }
 
+std::optional<espm::SPEL::Effect> WithoutFight(
+  const espm::SPEL::Effect& effect)
+{
+  if (!effect.effectItem || effect.effectItem->duration == 0) {
+    return std::nullopt;
+  }
+  const auto asksForFight = [](const espm::ConditionRecord& condition) {
+    const auto& ctda = condition.ctda;
+    return ctda.functionIndex == espm::CTDA::kIsInCombat &&
+      ctda.runOnType == espm::CTDA::RunOnTypeFlags::Subject &&
+      ctda.GetOperator() == espm::CTDA::Operator::EqualTo &&
+      ctda.comparisonValue == 1.f;
+  };
+  const bool anyOr =
+    std::any_of(effect.conditions.begin(), effect.conditions.end(),
+                [](const auto& condition) {
+                  return (condition.ctda.operatorFlag &
+                          static_cast<uint8_t>(espm::CTDA::Flags::OR)) != 0;
+                });
+  if (anyOr ||
+      std::none_of(effect.conditions.begin(), effect.conditions.end(),
+                   asksForFight)) {
+    return std::nullopt;
+  }
+  auto without = effect;
+  std::erase_if(without.conditions, asksForFight);
+  return without;
+}
+
+void Note(WorldState& world, uint32_t effectId,
+          PerkEntryPoints::Landed& landed)
+{
+  const auto keywords =
+    world.GetEspm().GetBrowser().LookupById(effectId).GetGlobalKeywordIds(
+      world.GetEspmCache());
+  landed.effects.push_back(effectId);
+  landed.keywords.insert(landed.keywords.end(), keywords.begin(),
+                         keywords.end());
+}
 }
