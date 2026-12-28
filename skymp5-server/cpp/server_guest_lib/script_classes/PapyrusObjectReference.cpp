@@ -445,6 +445,23 @@ VarValue PapyrusObjectReference::GetAnimationVariableBool(
   return VarValue(false);
 }
 
+VarValue PapyrusObjectReference::PushActorAway(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("PushActorAway requires at least 2 arguments");
+  }
+  const auto from = GetFormPtr<MpObjectReference>(self);
+  const auto pushed = GetFormPtr<MpActor>(arguments[0]);
+  if (from && pushed && !pushed->IsDead()) {
+    const auto args = SpSnippetFunctionGen::SerializeArguments(
+      arguments, pushed->GetParent(), pushed);
+    (void)SpSnippet(GetName(), "PushActorAway", args, from->GetFormId())
+      .Execute(pushed, SpSnippetMode::kNoReturnResult);
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusObjectReference::PlaceAtMe(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -1350,6 +1367,7 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetItemCount", &PapyrusObjectReference::GetItemCount);
   AddMethod(vm, "GetAnimationVariableBool",
             &PapyrusObjectReference::GetAnimationVariableBool);
+  AddMethod(vm, "PushActorAway", &PapyrusObjectReference::PushActorAway);
   AddMethod(vm, "PlaceAtMe", &PapyrusObjectReference::PlaceAtMe);
   AddMethod(vm, "PlaceActorAtMe", &PapyrusObjectReference::PlaceActorAtMe);
   AddMethod(vm, "GetAngleX", &PapyrusObjectReference::GetAngleX);

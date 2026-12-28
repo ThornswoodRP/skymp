@@ -233,6 +233,14 @@ export interface ScampServer {
   setAttackTimings(timingsJson: string): void;
   /** Interrupt a living server NPC and replicate the stagger to observers. */
   staggerNpc(formId: number): boolean;
+  /** Thornswood #9823. Takes that many points of health off a living actor as
+   * the aggressor's doing (a bleed, a poison), so a death by it is theirs and
+   * is asked about first like any other. 0 is nobody's doing. Answers false
+   * when there is nobody living to hurt. */
+  damageActor(formId: number, points: number, aggressorId: number): boolean;
+  /** Thornswood #9823. Draws a character standing still, not blocking, in
+   * every game near them: for one whose owner left in the middle of a fight. */
+  standStill(formId: number): void;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
   sheatheNpcWeapon(formId: number): void;
   /** Thornswood #9034. Plays an idle or a furniture's enter or exit on a

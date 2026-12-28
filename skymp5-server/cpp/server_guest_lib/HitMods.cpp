@@ -11,7 +11,8 @@ const std::vector<std::string_view>& Names()
 {
   static const std::vector<std::string_view> names = {
     kSneakAttackMult, kDaggerSneakAttackMult, kHeavySetIncomingMult,
-    kBlockStopsShots, kAfterBlockMult,        kAfterBlockSeconds
+    kBlockStopsShots, kAfterBlockMult,        kAfterBlockSeconds,
+    kSwordCriticalChance, kBluntArmourMult,   kBowArmourMult
   };
   return names;
 }

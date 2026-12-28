@@ -430,6 +430,17 @@ public:
   void Teleport(const LocationalData& position);
   // A bounded translation on the same exterior world does not reload the player.
   void CarryWithFerry(const NiPoint3& position);
+  // THORNSWOOD (Thornswood #9823). Stops a character whose owner has left in
+  // the middle of a fight: every game near them draws the last move it heard,
+  // so a character left running would run on the spot, and one left blocking
+  // would block for as long as it stood there.
+  void StandStill();
+  // THORNSWOOD (Thornswood #9823). The stamina points this actor had when its
+  // latest swing began, which is what a swing is judged by: the points a
+  // power attack takes are gone by the time it lands. What it has now when no
+  // swing of its own was heard of.
+  void RememberSwing();
+  float GetStaminaAtSwing() const;
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it
@@ -495,10 +506,10 @@ public:
 
   // What this actor's records and race give it, before what staff set for it.
   BaseActorValues GetRecordValues() const;
-  BaseActorValues GetBaseValues();
+  BaseActorValues GetBaseValues() const;
   void RefreshPlayerBase();
   void RefreshPlayerBase(const BaseActorValues& base);
-  BaseActorValues GetMaximumValues();
+  BaseActorValues GetMaximumValues() const;
 
   // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
   // false when it was refused, a throw when the engine refused it with an
@@ -518,6 +529,13 @@ public:
   uint32_t ArrowsInFlight(uint32_t ammoId) const;
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
+  // THORNSWOOD (decided by Patrick, 27 Dec 2026: a perfect block). Whether
+  // the block is up and was raised within the last third of a second. A block
+  // raised again within a second of the last one is an ordinary block, so
+  // tapping the key does not make every block a perfect one.
+  bool IsBlockJustRaised() const;
+  static constexpr std::chrono::milliseconds kPerfectBlockWindow{ 333 };
+  static constexpr std::chrono::milliseconds kPerfectBlockRest{ 1000 };
   NiPoint3 GetViewDirection() const;
   void IncreaseBlockCount() noexcept;
   void ResetBlockCount() noexcept;

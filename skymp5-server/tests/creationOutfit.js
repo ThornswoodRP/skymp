@@ -17,7 +17,18 @@ async function fixture(existing,withHook=true){
   await new exports.Spawn(()=>{}).initAsync({svr,gm:{on(name,fn){listener=fn;}}});
   listener(1,42,[]);return calls;
 }
+/* Thornswood #9823: who leaves in a fight stays until the gamemode takes them out. */
+function leave(leaving){
+  const off=[],exports={},sandbox={exports,console:{log(){}},require:()=>({Settings:{}})};
+  if(leaving!==undefined)sandbox.__thornswoodSpawn={leaving};
+  vm.createContext(sandbox);vm.runInContext(compiled,sandbox);
+  new exports.Spawn(()=>{}).disconnect(1,{svr:{getUserActor:()=>7,setEnabled:(id,on)=>off.push([id,on])}});
+  return off;
+}
 (async()=>{
+  assert.deepEqual(leave(undefined),[[7,false]],'with no gamemode hook a leaving character goes at once');
+  assert.deepEqual(leave(()=>false),[[7,false]],'and so does one in no fight');
+  assert.deepEqual(leave((id)=>id===7),[],'one in a fight stays');
   // Thornswood #1560: dressed, and the race menu flag set, before the hand-over,
   // so the first packet the owner gets carries both.
   assert.deepEqual(await fixture(false),[['clothes',7],['face',7],['packet',7]],'a fresh character is dressed and its race menu flag set before the first packet');

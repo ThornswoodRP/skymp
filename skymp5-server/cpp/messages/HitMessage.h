@@ -56,6 +56,10 @@ struct HitMessage : public MessageBase<HitMessage>
     // server takes the attack's damage multiplier and hand from that race's
     // record. A server NPC's swing carries the event the server played.
     std::optional<std::string> attackEvent;
+    // THORNSWOOD. The target raised its block just before this hit
+    // (MpActor::IsBlockJustRaised). The server's own finding, never read from
+    // a hit's message, so it is not serialized.
+    bool isPerfectBlock = false;
   };
 
   Data data;

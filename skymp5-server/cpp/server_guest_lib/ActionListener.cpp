@@ -388,6 +388,16 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
     return;
   }
 
+  // Thornswood #9823. attackStart, attackStartLeftHand, AttackStartH2HRight,
+  // attackPowerStartForward and the rest: a swing begins.
+  std::string event = msg.data.animEventName;
+  std::transform(event.begin(), event.end(), event.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  if (event.rfind("attackstart", 0) == 0 ||
+      event.rfind("attackpowerstart", 0) == 0) {
+    myActor->RememberSwing();
+  }
+
   partOne.animationSystem.Process(targetActor, msg.data);
   targetActor->SetLastAnimEvent(msg.data);
 }
@@ -1385,6 +1395,14 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
 
   auto user = partOne.serverState.UserByActor(remote.AsActor());
   if (user != Networking::InvalidUserId) {
+    return;
+  }
+
+  // THORNSWOOD (Thornswood #9823). Somebody's character whose owner has left
+  // in the middle of a fight stands where it was. Nobody else's game moves it
+  // or fights with it.
+  if (remote.AsActor() && remote.AsActor()->GetProfileId() >= 0) {
+    partOne.SendHostStop(rawMsgData.userId, remote);
     return;
   }
 
@@ -3474,6 +3492,10 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   if (!lease.Current()) return;
   if (IsHitBlockedByServer(*aggressor, *targetActorPtr, hitData)) {
     hitData.isHitBlocked = true;
+    // THORNSWOOD: a person's block raised just in time. An arrow is blocked
+    // here only by a shield, so a weapon never stops one this way.
+    hitData.isPerfectBlock = targetActorPtr->IsCreatedAsPlayer() &&
+      targetActorPtr->IsBlockJustRaised();
   }
   SendPapyrusOnHitEvent(aggressor, targetRef, hitData);
   if (!lease.Current()) return;
@@ -3546,6 +3568,7 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   kind.bash = hitData.isBashAttack;
   kind.sneak = hitData.isSneakAttack;
   kind.blocked = hitData.isHitBlocked;
+  kind.perfect = hitData.isPerfectBlock;
   const float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
                                  hitData.source, blow, kind);
   if (!lease.Current()) return;
@@ -3620,7 +3643,10 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     hitData.attackEvent ? *hitData.attackEvent : std::string(),
     hitData.isPowerAttack ? ", power" : "",
     hitData.isBashAttack ? ", bash" : "",
-    hitData.isHitBlocked ? ", blocked" : "", damage, healthPercentage * 100.f,
+    hitData.isPerfectBlock     ? ", blocked perfectly"
+      : hitData.isHitBlocked ? ", blocked"
+                             : "",
+    damage, healthPercentage * 100.f,
     currentActorValues.healthPercentage * 100.f, outBaseHealth);
 }
 

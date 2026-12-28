@@ -31,6 +31,25 @@ struct DeathPublicationListener : FakeListener {
 };
 }
 
+TEST_CASE("Nobody hosts a person's character whose owner has left",
+          "[HostAttempt][LeftBehind]")
+{
+  PartOne p;
+  DoConnect(p, 0);
+  p.CreateActor(0xff000abc, { 1, 1, 1 }, 0, 0x3c, 42);
+  p.SetUserActor(0, 0xff000abc);
+  p.CreateActor(0xff000abd, { 1, 1, 1 }, 0, 0x3c, 43);
+  p.Messages().clear();
+  RawMessageData raw;
+  raw.userId = 0;
+  HostMessage msg;
+  msg.remoteId = 0xff000abd;
+  p.GetActionListener().OnHostAttempt(raw, msg);
+  CHECK(p.worldState.hosters.count(0xff000abd) == 0);
+  REQUIRE(p.Messages().size() == 1);
+  CHECK(p.Messages()[0].j["t"] == MsgType::HostStop);
+}
+
 TEST_CASE("Hosted creature ownership ends with its host session",
           "[actor-runtime-identity][HostAttempt][espm]")
 {
