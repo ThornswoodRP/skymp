@@ -150,6 +150,8 @@ public:
   Napi::Value SetServerMadeNpcPlacements(const Napi::CallbackInfo& info);
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);
   Napi::Value SetKnownNames(const Napi::CallbackInfo& info);
+  Napi::Value SetMemberRobes(const Napi::CallbackInfo& info);
+  Napi::Value SetOwnRobes(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedNpcIds(const Napi::CallbackInfo& info);
   Napi::Value HasForm(const Napi::CallbackInfo& info);
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);

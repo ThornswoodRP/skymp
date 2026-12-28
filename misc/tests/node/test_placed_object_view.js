@@ -45,6 +45,22 @@ console.log('PASS: robe forms follow the client slots and the rule clears at dis
 const placedReferenceProps = new Function(fs.readFileSync(path.join(root, 'services/services/remoteServer.ts'), 'utf8')
   .match(/const placedReferenceProps = [\s\S]*?\]\);/)[0] + ' return placedReferenceProps;')();
 const receive = method('services/services/remoteServer.ts', 'onUpdatePropertyMessage', { placedReferenceProps });
+// Thornswood #10547: a faction takes our character in while it stands here.
+const told = [];
+const ownForm = { refrId: 0xff000001 }, otherForm = { refrId: 0xff000002 };
+const member = { worldModel: { forms: [ownForm, otherForm], playerCharacterFormIdx: 0 },
+  getIdManager: () => ({ getId: (idx) => idx }), changed() {}, skipFormViewCreation: () => false,
+  extractUpdatePropertyMessageData: (msg) => JSON.parse(msg.dataDump),
+  setSpellcastingRobes: (forms) => told.push(forms) };
+const forswornFurs = [[0xd8d50, 'Skyrim.esm']];
+receive.call(member, { message: { idx: 0, refrId: 0xff000001,
+  propName: 'spellcastingRobes', dataDump: JSON.stringify(forswornFurs) } });
+receive.call(member, { message: { idx: 1, refrId: 0xff000002,
+  propName: 'spellcastingRobes', dataDump: '[]' } });
+receive.call(member, { message: { idx: 0, refrId: 0xff000001,
+  propName: 'isDead', dataDump: 'false' } });
+assert.deepEqual(told, [forswornFurs]);
+console.log('PASS: our own game learns what it may cast in as a faction takes us in');
 const moves = [];
 const apply = method('view/formView.ts', 'applyAll', {
   FormView: {}, Actor: { from: () => null }, storage: {},

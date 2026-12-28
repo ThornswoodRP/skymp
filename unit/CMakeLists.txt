@@ -185,6 +185,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS speed-mult-handler-patch-test)
   add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
 
+  # Clairvoyance points at the person's own map mark (Thornswood #10549), run
+  # on the game's own bytes.
+  add_executable(guide-mark-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/guide_mark_patch_test.cpp")
+  target_include_directories(guide-mark-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS guide-mark-patch-test)
+  add_test(NAME guide_mark_patch COMMAND guide-mark-patch-test)
+
   # A body out of sight makes no footstep (Thornswood #9533).
   add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
   target_include_directories(footfalls-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")

@@ -648,6 +648,31 @@ void PartOne::SetEnabled(uint32_t actorFormId, bool enabled)
   enabled ? ac.Enable() : ac.Disable();
 }
 
+void PartOne::SetMemberRobes(const std::vector<uint32_t>& formIds)
+{
+  if (!worldState.SetMemberRobes(formIds)) {
+    return;
+  }
+  for (Networking::UserId id = 0; id <= serverState.maxConnectedId; ++id) {
+    if (auto* actor = serverState.ActorByUser(id)) {
+      actor->SendSpellcastingRobes();
+    }
+  }
+}
+
+void PartOne::SetOwnRobes(uint32_t actorFormId,
+                          const std::vector<uint32_t>& formIds)
+{
+  if (!worldState.SetOwnRobes(actorFormId, formIds)) {
+    return;
+  }
+  // Somebody not here is told as they come in, with their character.
+  const auto form = worldState.LookupFormByIdNoLoad(actorFormId);
+  if (auto* actor = form ? form->AsActor() : nullptr) {
+    actor->SendSpellcastingRobes();
+  }
+}
+
 void PartOne::SetOnActorStreamIn(OnActorStreamIn callback)
 {
   pImpl->onActorStreamIn = callback;
@@ -1287,14 +1312,10 @@ void PartOne::Init()
       message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
     }
     if (isMe) {
-      if (const auto* robes = worldState.GetSpellcastingRobes()) {
-        auto forms = nlohmann::json::array();
-        for (const auto id : *robes) {
-          const auto desc = FormDesc::FromFormId(id, worldState.espmFiles);
-          forms.push_back({ desc.shortFormId, desc.file });
-        }
+      if (auto robes =
+            worldState.GetSpellcastingRobesDump(emitter->GetFormId())) {
         message.customPropsJsonDumps.push_back(
-          { "spellcastingRobes", forms.dump() });
+          { "spellcastingRobes", std::move(*robes) });
       }
     }
 

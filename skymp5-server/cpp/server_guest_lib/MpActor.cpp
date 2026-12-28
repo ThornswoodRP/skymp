@@ -1756,10 +1756,11 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   if (auto* world = GetParent()) {
     const auto left = pImpl->selfHealing[0].spell;
     const auto right = pImpl->selfHealing[1].spell;
-    const auto* robes = (left || right) && GetUserId() != Networking::InvalidUserId
-      ? world->GetSpellcastingRobes() : nullptr;
+    const auto robes = (left || right) && GetUserId() != Networking::InvalidUserId
+      ? world->GetSpellcastingRobesFor(GetFormId())
+      : SpellcastingRobes::RobesFor{};
     const bool lostRobe = robes &&
-      !SpellcastingRobes::HasWornRobe(newEquipment, *robes);
+      !SpellcastingRobes::HasWornRobe(newEquipment, robes);
     if (left && (lostRobe || left != newEquipment.leftSpell.value_or(0))) {
       EndSelfHealing(0, left, world->GetTimerNow());
     }
@@ -1769,6 +1770,17 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   }
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
+}
+
+void MpActor::SendSpellcastingRobes()
+{
+  if (GetUserId() == Networking::InvalidUserId) {
+    return;
+  }
+  if (auto robes = GetParent()->GetSpellcastingRobesDump(GetFormId())) {
+    SendToUser(CreatePropertyMessage_(this, "spellcastingRobes", *robes),
+               true);
+  }
 }
 
 void MpActor::SetHealthRespawnPercentage(float percentage)
