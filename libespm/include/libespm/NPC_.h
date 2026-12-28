@@ -107,6 +107,15 @@ public:
     std::array<uint8_t, kSkillCount> skillValues = {};
     std::array<uint8_t, kSkillCount> skillOffsets = {};
 
+    // The rest of DNAM: the health, magicka and stamina the Creation Kit
+    // worked out for the record at its level. Below 0 for an animal whose
+    // race starts with less than the record takes off (EncChicken: magicka
+    // -25), which the game reads as none.
+    bool hasWorkedOutValues = false;
+    int16_t workedOutHealth = 0;
+    int16_t workedOutMagicka = 0;
+    int16_t workedOutStamina = 0;
+
     // PRKR: the perks the record gives, form ids local to the record's file,
     // with their rank.
     struct Perk

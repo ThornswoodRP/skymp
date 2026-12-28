@@ -58,6 +58,13 @@ NPC_::Data NPC_::GetData(
           std::memcpy(result.skillOffsets.data(), data + Data::kSkillCount,
                       Data::kSkillCount);
         }
+        if (dataSize >= Data::kSkillCount * 2 + 6) {
+          const char* const values = data + Data::kSkillCount * 2;
+          result.hasWorkedOutValues = true;
+          std::memcpy(&result.workedOutHealth, values, 2);
+          std::memcpy(&result.workedOutMagicka, values + 2, 2);
+          std::memcpy(&result.workedOutStamina, values + 4, 2);
+        }
       } else if (!std::memcmp(type, "PRKR", 4)) {
         if (dataSize >= 5) {
           Data::Perk perk;

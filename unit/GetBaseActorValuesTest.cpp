@@ -101,3 +101,32 @@ TEST_CASE("Player base overrides are realm scoped, partial and reversible",
   CHECK(actor.GetActorValues().staminaPercentage == 0.75f);
   world.DestroyActor(actorId);
 }
+
+// Thornswood #10756. Their race starts with less than their record takes off,
+// and they were given a person's 100 for it.
+TEST_CASE("An animal has the values its record gives it",
+          "[GetBaseActorValues][espm]")
+{
+  PartOne world;
+  world.AttachEspm(&GetEspmLoader());
+  const auto values = [&](uint32_t baseId) {
+    return GetBaseActorValues(&world.worldState, baseId, 0, {});
+  };
+  constexpr uint32_t chicken = 0xa91a0, hare = 0x6dc9d, wildGoat = 0x2ebe2,
+                     horker = 0x23ab1, farmGoat = 0x4359c,
+                     dragonPriest = 0x2025c;
+
+  for (const uint32_t animal : { chicken, hare, wildGoat, horker }) {
+    CAPTURE(animal);
+    CHECK(values(animal).magicka == 0.f);
+    CHECK(values(animal).health > 0.f);
+  }
+
+  // Nothing is left of its race's 25 health once the record has taken 25 off:
+  // it has what the Creation Kit worked out from its class and level.
+  CHECK(values(farmGoat).health == 22.f);
+  CHECK(values(farmGoat).magicka == 0.f);
+  CHECK(values(farmGoat).stamina == 8.f);
+
+  CHECK(values(dragonPriest).stamina == 0.f);
+}
