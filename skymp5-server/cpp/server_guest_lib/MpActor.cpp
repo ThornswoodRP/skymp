@@ -51,6 +51,7 @@
 #include "HostStopMessage.h"
 #include "KillMoveMessage.h"
 #include "SetInventoryMessage.h"
+#include "SpellCastMessage.h"
 #include "TeleportMessage.h"
 #include "UpdateAnimationMessage.h"
 #include "UpdateEquipmentMessage.h"
