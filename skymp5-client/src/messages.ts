@@ -63,5 +63,8 @@ export enum MsgType {
 
   // Thornswood #10528
   WeaponCharge = 42,
-  RefillWeapon = 43
+  RefillWeapon = 43,
+
+  // Thornswood #4566. The name distinguishes copies of the same base.
+  DropNamedItem = 44
 }

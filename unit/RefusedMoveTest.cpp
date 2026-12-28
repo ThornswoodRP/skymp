@@ -278,6 +278,52 @@ Inventory OnePackSentBack(PartOne& p)
 }
 }
 
+TEST_CASE("Unidentified and stale drops send back the unchanged pack",
+          "[RefusedMove][NamedDrop]")
+{
+  auto& p = GetPartOne();
+  auto heard = std::make_shared<EventsHeard>();
+  p.AddListener(heard);
+  auto& actor = Mover(p, { 1, 2, 3 }, 0x3c);
+  constexpr uint32_t base = 0x000AADB7;
+  Inventory::ExtraData first, other;
+  first.name = "Notes (book 123456789001)";
+  other.name = "Notes (book 123456789002)";
+  actor.AddItems({ Inventory::Entry(base, 1, first) });
+  auto refused = [&](const nlohmann::json& request) {
+    p.Tick();
+    p.Messages().clear();
+    const auto before = actor.GetInventory();
+    const auto drops = p.worldState.numDrops;
+    heard->listening = true;
+    DoMessage(p, 0, request);
+    REQUIRE(OnePackSentBack(p) == before);
+    REQUIRE(actor.GetInventory() == before);
+    REQUIRE(p.worldState.numDrops == drops);
+    REQUIRE(NotAsked(*heard));
+  };
+
+  // Even if just one stack remains, don't fall back to it.
+  auto request = DropMessage(base, 1);
+  request["t"] = MsgType::DropNamedItem;
+  refused(request);
+  request["name"] = "";
+  refused(request);
+  request["name"] = *other.name;
+  refused(request);
+
+  actor.AddItems({ Inventory::Entry(base, 1, other) });
+  refused(DropMessage(base, 1)); // legacy request with two possible names
+  request["count"] = 0;
+  refused(request);
+  request["count"] = 2;
+  refused(request);
+  request["count"] = 1;
+  other.owner = 0xff000101;
+  actor.AddItems({ Inventory::Entry(base, 1, other) });
+  refused(request); // same name on two different owners
+}
+
 TEST_CASE("The engine's own refusals of a drop send the dropper their pack",
           "[RefusedMove][Thornswood8348]")
 {

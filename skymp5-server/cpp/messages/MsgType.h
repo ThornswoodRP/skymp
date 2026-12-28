@@ -70,5 +70,8 @@ enum class MsgType : uint8_t
   WeaponCharge = 42,
   RefillWeapon = 43,
 
+  // Thornswood #4566
+  DropNamedItem = 44,
+
   Max
 };

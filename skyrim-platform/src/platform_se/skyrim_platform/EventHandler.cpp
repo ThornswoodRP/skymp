@@ -13,6 +13,7 @@
 #include "ParalysisLeftToServer.h"
 #include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
+#include "TextDisplayNames.h"
 #include "TickHandler.h"
 #include <chrono>
 #include <mutex>
@@ -463,7 +464,7 @@ EventResult EventHandler::ProcessEvent(
     return EventResult::kContinue;
   }
 
-  auto refr = event->reference.get().get();
+  auto refr = event->reference.get();
   auto refrId = refr ? refr->GetFormID() : 0;
 
   auto baseObjId = event->baseObj;
@@ -504,6 +505,23 @@ EventResult EventHandler::ProcessEvent(
       AddObjProperty(&obj, "numItems", itemCount);
       AddObjProperty(&obj, "uniqueID", uniqueID);
       AddObjProperty(&obj, "reference", reference, "ObjectReference");
+
+      // Read the game's own copy before any listener can delete it. A
+      // quest or message can supply a label even on a plain item (#4566).
+      if (reference && oldContainerId == PersonContainerChanges::kPersonRef &&
+          !newContainerId) {
+        using Display = RE::ExtraTextDisplayData;
+        auto* text = reference->extraList.GetByType<Display>();
+        if (text && !text->displayNameText && !text->ownerQuest) {
+          const auto name = TextDisplayNames::DropName(
+            { text->ownerInstance == Display::DisplayDataType::kCustomName,
+              text->displayName.c_str() },
+            text->customNameLength, text->temperFactor > 1.0f);
+          if (name) {
+            AddObjProperty(&obj, "droppedName", *name);
+          }
+        }
+      }
 
       SendEvent("containerChanged", obj);
     });

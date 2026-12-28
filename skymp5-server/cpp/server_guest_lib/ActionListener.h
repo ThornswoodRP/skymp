@@ -52,6 +52,8 @@ public:
                           const TakeItemMessage& msg);
   virtual void OnDropItem(const RawMessageData& rawMsgData,
                           const DropItemMessage& msg);
+  virtual void OnDropNamedItem(const RawMessageData& rawMsgData,
+                               const DropNamedItemMessage& msg);
 
   virtual void OnPlayerBowShot(const RawMessageData& rawMsgData,
                                const PlayerBowShotMessage& msg);

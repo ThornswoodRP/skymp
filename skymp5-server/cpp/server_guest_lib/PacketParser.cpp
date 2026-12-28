@@ -87,6 +87,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnDropItem(rawMsgData, *message);
         return;
       }
+      case MsgType::DropNamedItem: {
+        auto message =
+          reinterpret_cast<DropNamedItemMessage*>(result->message.get());
+        actionListener.OnDropNamedItem(rawMsgData, *message);
+        return;
+      }
       case MsgType::OnHit: {
         auto message = reinterpret_cast<HitMessage*>(result->message.get());
         actionListener.OnHit(rawMsgData, *message);

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <catch2/catch_all.hpp>
 #include <map>
+#include <slikenet/BitStream.h>
 
+#include "MessageSerializerFactory.h"
 #include "MpObjectReference.h"
 #include "PartOne.h"
 
@@ -194,6 +196,50 @@ TEST_CASE("A key is dropped and picked up like any other thing",
   REQUIRE(it != entries.end());
   REQUIRE(it->count == 1);
   REQUIRE(it->name == named.name);
+}
+
+TEST_CASE("Dropping the second of two titles puts that copy on the ground",
+          "[DropItemTest][NamedDrop]")
+{
+  auto& p = GetPartOne();
+  constexpr uint32_t base = 0x000AADB7; // a plain MISC from Skyrim.esm
+  DoConnect(p, 0);
+  p.CreateActor(0xff000000, { 1, 2, 3 }, 0, 0x3c);
+  p.SetUserActor(0, 0xff000000);
+  auto& actor = p.worldState.GetFormAt<MpActor>(0xff000000);
+  Inventory::ExtraData first, second;
+  first.name = "Café (book 123456789001)";
+  second.name = "Café (book 123456789002)";
+  actor.RemoveAllItems();
+  actor.AddItems(
+    { Inventory::Entry(base, 1, first), Inventory::Entry(base, 2, second) });
+  const auto before = actor.GetInventory();
+
+  // Take the same JSON-to-binary path as the client plugin.
+  nlohmann::json message{ { "t", MsgType::DropNamedItem },
+                          { "baseId", base },
+                          { "count", 1 },
+                          { "name", *second.name } };
+  SLNet::BitStream packet;
+  auto serializer = MessageSerializerFactory::CreateMessageSerializer();
+  serializer->Serialize(message.dump().c_str(), packet);
+  REQUIRE(packet.GetNumberOfBytesUsed() > 1);
+  REQUIRE(packet.GetData()[1] == 44);
+  PartOne::HandlePacket(&p, 0, Networking::PacketType::Message,
+                        packet.GetData(), packet.GetNumberOfBytesUsed());
+  p.Tick();
+  auto* drop = FindDrop(p, base);
+  REQUIRE(drop != nullptr);
+  REQUIRE(drop->GetCount() == 1);
+  REQUIRE(drop->GetPickupExtra().has_value());
+  REQUIRE(drop->GetPickupExtra()->name == second.name);
+  REQUIRE(actor.GetInventory().entries.size() == 2);
+  REQUIRE(actor.GetInventory().entries[0] == Inventory::Entry(base, 1, first));
+  REQUIRE(actor.GetInventory().entries[1] ==
+          Inventory::Entry(base, 1, second));
+
+  drop->Activate(actor);
+  REQUIRE(actor.GetInventory() == before);
 }
 
 TEST_CASE("A drop takes a plain stack before a named one", "[DropItemTest]")

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstring>
+#include <optional>
+#include <string>
 
 /*
   THORNSWOOD PATCH. Two items of one record with different names stay two
@@ -30,6 +32,23 @@ struct Name
   bool custom = false;
   const char* text = nullptr;
 };
+
+// A drop selects the name the server put on this stack. The game can
+// append its own quality label after customNameLength on tempered pieces.
+// Preserve names that end in parentheses, including numbered books (#4566).
+inline std::optional<std::string> DropName(const Name& name, size_t length,
+                                           bool tempered)
+{
+  if (!name.custom) {
+    return std::nullopt;
+  }
+  std::string label = name.text ? name.text : "";
+  if (tempered && length && length < label.size() &&
+      label.compare(length, 2, " (") == 0 && label.back() == ')') {
+    label.resize(length);
+  }
+  return label;
+}
 
 inline bool TellApart(const Name& a, const Name& b)
 {

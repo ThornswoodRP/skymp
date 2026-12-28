@@ -9,6 +9,10 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    interface ContainerChangedEvent {
+        // The set name on the precise item leaving the pack (#4566).
+        droppedName?: string;
+    }
     // Thornswood #9522. The character was placed in the world by a move, with
     // no save loaded: begins the live world for the game's menus, as a
     // finished load does.

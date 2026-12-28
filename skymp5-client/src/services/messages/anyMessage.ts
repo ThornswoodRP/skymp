@@ -8,7 +8,7 @@ import { CustomEventMessage } from "./customEventMessage";
 import { CustomPacketMessage } from "./customPacketMessage";
 import { DeathStateContainerMessage } from "./deathStateContainerMessage";
 import { DestroyActorMessage } from "./destroyActorMessage";
-import { DropItemMessage } from "./dropItemMessage";
+import { DropItemMessage, DropNamedItemMessage } from "./dropItemMessage";
 import { FinishSpSnippetMessage } from "./finishSpSnippetMessage";
 import { HitMessage } from "./hitMessage";
 import { SpellCastMessage } from "./spellCastMessage";
@@ -48,6 +48,7 @@ export type AnyMessage = ActivateMessage
     | TakeItemMessage
     | CraftItemMessage
     | DropItemMessage
+    | DropNamedItemMessage
     | HitMessage
     | SpellCastMessage
     | UpdateAnimVariablesMessage

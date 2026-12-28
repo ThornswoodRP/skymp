@@ -11,6 +11,7 @@
 #include "DeathStateContainerMessage.h"
 #include "DestroyActorMessage.h"
 #include "DropItemMessage.h"
+#include "DropNamedItemMessage.h"
 #include "FinishSpSnippetMessage.h"
 #include "GameClockMessage.h"
 #include "HitMessage.h"
@@ -49,6 +50,7 @@
   REGISTER_MESSAGE(CustomEventMessage)                                        \
   REGISTER_MESSAGE(DestroyActorMessage)                                       \
   REGISTER_MESSAGE(DropItemMessage)                                           \
+  REGISTER_MESSAGE(DropNamedItemMessage)                                      \
   REGISTER_MESSAGE(FinishSpSnippetMessage)                                    \
   REGISTER_MESSAGE(HitMessage)                                                \
   REGISTER_MESSAGE(HostMessage)                                               \

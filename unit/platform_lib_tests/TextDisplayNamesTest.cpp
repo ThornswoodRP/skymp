@@ -7,6 +7,23 @@
 
 using TextDisplayNames::Name;
 using TextDisplayNames::TellApart;
+using TextDisplayNames::DropName;
+
+TEST_CASE("A drop carries only the set name, never a generated item label",
+          "[TextDisplayNames]")
+{
+  REQUIRE_FALSE(DropName(Name{ false, "Book" }, 0, false).has_value());
+  REQUIRE(DropName(Name{ true, nullptr }, 0, false) == "");
+  REQUIRE(DropName(Name{ true, "Letter (book 100000000008)" }, 0, false) ==
+          "Letter (book 100000000008)");
+  REQUIRE(DropName(Name{ true, "Letters (book 12)" }, 17, false) ==
+          "Letters (book 12)");
+  REQUIRE(DropName(Name{ true, "Letters (book 12)" }, 80, true) ==
+          "Letters (book 12)");
+  REQUIRE(DropName(Name{ true, "Key (85%) (Fine)" }, 9, true) == "Key (85%)");
+  REQUIRE(DropName(Name{ true, "Key (85%)" }, 9, false) == "Key (85%)");
+  REQUIRE(DropName(Name{ true, "River (book 11)" }, 5, false) == "River (book 11)");
+}
 
 TEST_CASE("Two deeds named for two properties are two items",
           "[TextDisplayNames]")
