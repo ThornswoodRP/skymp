@@ -1,5 +1,6 @@
 #include "ActionListener.h"
 #include "SpellLanding.h"
+#include "SpellHolds.h"
 #include "SpellValues.h"
 #include <functional>
 #include "SpellcastingRobes.h"
@@ -1970,7 +1971,8 @@ bool CanServerNpcStrike(const MpActor* aggressor, const MpActor* target)
 {
   return aggressor && target && aggressor != target &&
     aggressor->IsServerControlled() && !aggressor->IsServerNpcStaggered() &&
-    !aggressor->IsCreatedAsPlayer() && aggressor->GetProfileId() < 0 &&
+    !aggressor->IsFrozen() && !aggressor->IsCreatedAsPlayer() &&
+    aggressor->GetProfileId() < 0 &&
     aggressor->GetUserId() == Networking::InvalidUserId &&
     !((target->IsCreatedAsPlayer() || target->GetProfileId() >= 0) &&
       target->GetUserId() == Networking::InvalidUserId) &&
@@ -2601,6 +2603,20 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   const bool isSourceSpell =
     sourceInEspm.rec && sourceInEspm.rec->GetType() == espm::SPEL::kType;
 
+  // Thornswood #10534. A frozen person strikes nobody and holds no stream.
+  // An arrow or a bolt that left their hands before the freeze still lands.
+  if (aggressor->IsFrozen() &&
+      !ActorCombatValues::IsBowOrCrossbowShot(partOne.worldState, hitData)) {
+    const auto cast = SpellLanding::ReadHandCast(
+      sourceInEspm, partOne.worldState.GetEspmCache());
+    if (!cast || cast->castType == espm::SPEL::CastType::Concentration) {
+      spdlog::info("ActionListener::OnHit {:x} - frozen, hit on {:x} with "
+                   "{:x} refused",
+                   hitData.aggressor, hitData.target, hitData.source);
+      return;
+    }
+  }
+
   const auto equipment = aggressor->GetEquipment();
 
   if (isSourceSpell && equipment.IsSpellEquipped(hitData.source)) {
@@ -2966,7 +2982,8 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     // One cast on oneself reaches others only with an area (Blizzard).
     landsWithHit = landsWithHit ||
       ((RunsScriptsWhenItLands(magicData.data.effectType) ||
-        SpellValues::ChangesValue(magicData.data)) &&
+        SpellValues::ChangesValue(magicData.data) ||
+        SpellHolds::KindOf(magicData.data)) &&
        (!onSelf || (effect.effectItem && effect.effectItem->areaOfEffect)));
     if (!magicData.projectile) {
       continue;
@@ -3068,6 +3085,25 @@ void LandSpellEffects(MpActor& caster, MpActor& target, uint32_t spellId,
       }
       SpellValues::Land(caster, target, spellId, effectId, *item,
                         *durationMult);
+      if (!bothStillHere()) {
+        return;
+      }
+      continue;
+    }
+    // Thornswood #10534.
+    if (const auto kind = SpellHolds::KindOf(magicData.data)) {
+      if (cast->delivery == espm::SPEL::Delivery::Self && !hostile) {
+        continue; // It landed at the cast (SpellValues::CastOnSelf).
+      }
+      if (hostile) {
+        if (!caster.CanHarm(target)) {
+          continue;
+        }
+        target.RecordServerCombatTarget(caster.GetFormId());
+      }
+      SpellHolds::Land(caster, target, *kind,
+                       static_cast<float>(item->duration) * *durationMult,
+                       spellId);
       if (!bothStillHere()) {
         return;
       }
@@ -3175,6 +3211,14 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
                              "requesting respawn in order to fix death state",
                              caster->GetFormId()));
     caster->RespawnWithDelay(true);
+    return;
+  }
+
+  // Thornswood #10534.
+  if (caster->IsFrozen()) {
+    spdlog::info("ActionListener::OnSpellCast {:x} - frozen, spell {:x} "
+                 "refused",
+                 caster->GetFormId(), spellCastData.spell);
     return;
   }
 

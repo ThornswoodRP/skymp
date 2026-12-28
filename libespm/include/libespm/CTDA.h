@@ -38,6 +38,7 @@ struct CTDA
     kGetLockLevel = 65,
     kGetShouldAttack = 66,
     kGetInCell = 67,
+    kGetIsRace = 69,
     kGetInFaction = 71,
     kGetIsID = 72,
     kGetGlobalValue = 74,
@@ -47,6 +48,7 @@ struct CTDA
     kHasSameEditorLocAsRef = 180,
     kHasSameEditorLocAsRefAlias = 181,
     // Thornswood #9889: read out of the game's own command table.
+    kGetRestrained = 244,
     kIsActor = 353,
     kIsEssential = 354,
     kGetInCurrentLoc = 359,

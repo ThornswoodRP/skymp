@@ -40,6 +40,7 @@
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
+#include "SpellHoldSecondsBinding.h"
 #include "TemplateChainBinding.h"
 #include "TypeBinding.h"
 #include "ValueAddsBinding.h"
@@ -87,6 +88,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["spawnPoint"] = std::make_shared<SpawnPointBinding>();
   result["spellCastDurationMult"] =
     std::make_shared<SpellCastDurationMultBinding>();
+  // Thornswood #10534. See SpellHoldEvent.h.
+  result["spellHoldSeconds"] = std::make_shared<SpellHoldSecondsBinding>();
   result["type"] = std::make_shared<TypeBinding>();
   result["worldOrCellDesc"] = std::make_shared<WorldOrCellDescBinding>();
   result["idx"] = std::make_shared<IdxBinding>();

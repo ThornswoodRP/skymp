@@ -544,6 +544,17 @@ export class FormView {
     // not ours to delete. Give back its cleaner protection now, and switch
     // it off next frame unless this view has taken it again by then, so the
     // plugin's copy never stands uncontrolled after the server lets it go.
+    // A placed NPC outlives this view, and is free until a view says not.
+    const frozenId = this.frozenOn;
+    if (frozenId) {
+      this.frozenOn = 0;
+      once("update", () => {
+        if (this.frozenOn !== frozenId) {
+          Actor.from(Game.getFormEx(frozenId))?.setActorValue("Paralysis", 0);
+        }
+      });
+    }
+
     const adoptedId = this.adoptedRefrId;
     const localHealRate = this.npcLocalHealRate;
     if (adoptedId) {
@@ -657,6 +668,8 @@ export class FormView {
       ModelApplyUtils.applyModelLockLevel(refr, model.lockLevel);
     }
     this.applyCriticalStage(refr, model.criticalStage || 0);
+    // A person's own game stops them, and their copy here does as they do.
+    this.applyFrozen(refr, model.isFrozen === true && !model.appearance);
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -1200,6 +1213,21 @@ export class FormView {
       actor.setAlpha(1, false);
     }
   }
+  // THORNSWOOD (Thornswood #10534). The server says when a spell freezes an
+  // NPC and when it is free. The effect itself does nothing in this game
+  // (ParalysisLeftToServer in skyrim-platform).
+  private applyFrozen(refr: ObjectReference, frozen: boolean): void {
+    if (frozen === (this.frozenOn === this.refrId)) {
+      return;
+    }
+    const actor = Actor.from(refr);
+    if (!actor) {
+      return;
+    }
+    this.frozenOn = frozen ? this.refrId : 0;
+    actor.setActorValue("Paralysis", frozen ? 1 : 0);
+  }
+  private frozenOn = 0;
   private criticalStage = 0;
   private criticalStageOn = 0;
   private npcLocalHealRate?: number;

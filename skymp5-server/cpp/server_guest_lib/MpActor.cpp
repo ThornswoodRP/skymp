@@ -115,6 +115,9 @@ struct MpActor::Impl
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
   std::chrono::steady_clock::time_point serverStaggerUntil{};
+  // Thornswood #10534. See MpActor::HoldBySpell, by kind.
+  std::array<std::optional<SpellHolds::Hold>, SpellHolds::kKinds> spellHolds;
+  uint64_t lastSpellHoldId = 0;
   // Thornswood #8986. See MpActor::BeginServerSwing.
   uint64_t serverSwing = 0;
   std::chrono::system_clock::time_point serverSwingEnd{};
@@ -870,7 +873,8 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
   }
-  if (IsServerNpcStaggered()) return;
+  if (IsServerNpcStaggered() || IsFrozen())
+    return;
   const auto speeds =
     speed > 0 ? GetServerMovementSpeeds() : ServerMovementSpeeds{};
   if (speed > speeds.run) {
@@ -940,6 +944,7 @@ uint32_t MpActor::GetFightTarget() const
 void MpActor::RecordServerCombatTarget(uint32_t targetId)
 {
   if (targetId == GetFormId() || IsDead()) return;
+  EndSpellHold(SpellHolds::Kind::Calm);
   pImpl->serverCombatTarget = targetId;
   pImpl->serverCombatUntil = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 }
@@ -1011,6 +1016,122 @@ bool MpActor::StaggerServerNpc()
   return true;
 }
 
+void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
+                          std::chrono::milliseconds time)
+{
+  using Kind = SpellHolds::Kind;
+  if (IsDead() || time.count() <= 0) {
+    return;
+  }
+  const bool mood =
+    kind == Kind::Calm || kind == Kind::Fear || kind == Kind::Frenzy;
+  if (mood) {
+    for (const auto other : { Kind::Calm, Kind::Fear, Kind::Frenzy }) {
+      if (other != kind) {
+        EndSpellHold(other);
+      }
+    }
+  }
+  if (kind == Kind::Rally) {
+    EndSpellHold(Kind::Fear);
+  }
+
+  auto& world = *GetParent();
+  const auto now = world.GetTimerNow();
+  const bool wasFrozen = IsFrozen();
+  const auto id = ++pImpl->lastSpellHoldId;
+  pImpl->spellHolds.at(static_cast<size_t>(kind)) =
+    SpellHolds::Hold{ kind, causerId, now + time, id };
+  world.SetEffectTimer(time).Then([&world, formId = GetFormId(), kind,
+                                   id](Viet::Void) {
+    const auto form = world.LookupFormByIdNoLoad(formId);
+    const auto actor = form ? form->AsActor() : nullptr;
+    if (!actor) {
+      return;
+    }
+    const auto& hold = actor->pImpl->spellHolds.at(static_cast<size_t>(kind));
+    if (hold && hold->id == id) {
+      actor->EndSpellHold(kind);
+    }
+  });
+
+  if (mood) {
+    // Whom it fought before is no longer why it fights, runs or stands.
+    pImpl->serverCombatTarget = 0;
+  }
+  if (kind == Kind::Frozen) {
+    for (size_t hand = 0; hand < pImpl->spellStreams.size(); ++hand) {
+      EndSpellStream(hand, now);
+      EndSelfHealing(hand, 0, now);
+    }
+    if (!wasFrozen) {
+      SendMessageToActorListeners(
+        CreatePropertyMessage_(this, "isFrozen", "true"), true);
+    }
+  }
+  if (IsServerControlled() && !IsDisabled() && kind != Kind::Rally) {
+    BreakServerSwing();
+  }
+}
+
+void MpActor::BreakServerSwing()
+{
+  const bool swinging = GetParent()->GetTimerNow() < pImpl->serverSwingEnd;
+  ++pImpl->serverSwing;
+  pImpl->serverSwingEnd = {};
+  pImpl->serverMovementSpeed = 0;
+  pImpl->serverMovementRunning = false;
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  if (!swinging) {
+    return;
+  }
+  // The game's own event for an attack that ends before its blow.
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = "attackStop";
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  SetLastAnimEvent(animation);
+  UpdateAnimationMessage message;
+  message.idx = GetIdx();
+  message.data = animation;
+  SendServerStateToObservers(message, true);
+}
+
+std::optional<SpellHolds::Hold> MpActor::GetSpellHold(
+  SpellHolds::Kind kind) const
+{
+  return pImpl->spellHolds.at(static_cast<size_t>(kind));
+}
+
+std::optional<SpellHolds::Hold> MpActor::GetMood() const
+{
+  using Kind = SpellHolds::Kind;
+  for (const auto kind : { Kind::Calm, Kind::Fear, Kind::Frenzy }) {
+    if (const auto hold = GetSpellHold(kind)) {
+      return hold;
+    }
+  }
+  return std::nullopt;
+}
+
+bool MpActor::IsFrozen() const
+{
+  return GetSpellHold(SpellHolds::Kind::Frozen).has_value();
+}
+
+void MpActor::EndSpellHold(SpellHolds::Kind kind)
+{
+  auto& hold = pImpl->spellHolds.at(static_cast<size_t>(kind));
+  if (!hold) {
+    return;
+  }
+  hold.reset();
+  if (kind == SpellHolds::Kind::Frozen) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isFrozen", "false"), true);
+  }
+}
+
 uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
 {
   pImpl->serverSwingEnd = end;
@@ -1020,7 +1141,7 @@ uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
 bool MpActor::IsServerSwingCurrent(uint64_t swing) const
 {
   return swing == pImpl->serverSwing && IsServerControlled() && !IsDead() &&
-    !IsDisabled() && !IsServerNpcStaggered();
+    !IsDisabled() && !IsServerNpcStaggered() && !IsFrozen();
 }
 
 std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
@@ -1833,6 +1954,11 @@ void MpActor::VisitProperties(CreateActorMessage& message,
   if (mode == VisitPropertiesMode::All && !pImpl->scriptValueMods.empty()) {
     message.customPropsJsonDumps.push_back(
       { "valueMods", GetValueModsDump() });
+  }
+
+  // Thornswood #10534. For everybody who comes near it.
+  if (IsFrozen()) {
+    message.customPropsJsonDumps.push_back({ "isFrozen", "true" });
   }
 
   if (mode == VisitPropertiesMode::All || IsServerControlled()) {
@@ -2869,6 +2995,13 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
 
   std::optional<int64_t> nextGeneration;
   if (isDead || IsDead()) pImpl->serverStaggerUntil = {};
+  // Thornswood #10534. Told before the death, so a game that let a frozen
+  // person go again does it before it lets them fall.
+  if (isDead) {
+    for (size_t kind = 0; kind < SpellHolds::kKinds; ++kind) {
+      EndSpellHold(static_cast<SpellHolds::Kind>(kind));
+    }
+  }
   if (!isDead && IsDead() && IsServerControlled()) {
     const auto saved = nlohmann::json::parse(
       ChangeForm().dynamicFields.GetValueDump("_skympNpcLifeGeneration"));
@@ -4300,7 +4433,7 @@ void MpActor::SetIsBlockActive(bool active)
 
 bool MpActor::IsBlockActive() const
 {
-  return pImpl->isBlockActive;
+  return pImpl->isBlockActive && !IsFrozen();
 }
 
 const float kAngleToRadians = std::acos(-1.f) / 180.f;
@@ -4376,6 +4509,19 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
         spdlog::trace("Curing disease {:x}", spellId);
         RemoveSpell(spellId);
       }
+    }
+    return;
+  }
+
+  // Thornswood #10534. An ingredient or a poison that paralyses whoever eats
+  // it, or a trap's spell. One that is on again as the actor comes back
+  // (durationOverriden) is none of these.
+  if (const auto kind = SpellHolds::KindOf(data)) {
+    const auto causeForm = worldState->LookupFormByIdNoLoad(causeId);
+    MpActor* cause = causeForm ? causeForm->AsActor() : nullptr;
+    if (!durationOverriden) {
+      SpellHolds::Land(cause ? *cause : *this, *this, *kind,
+                       static_cast<float>(effect.duration), effect.effectId);
     }
     return;
   }

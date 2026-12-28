@@ -8,6 +8,7 @@
 #include "GameplayMenuUnpaused.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
+#include "ParalysisLeftToServer.h"
 #include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
 #include "TickHandler.h"
@@ -104,6 +105,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       // Before any plugin runs, so the page's focus menu is registered
       // before the first focus a plugin asks for (Thornswood #6215).
       BrowserApiTilted::WatchMenus();
+      ParalysisLeftToServer::Install();
       TickHandler::GetSingleton()->Update();
 
       EventManager::Init();

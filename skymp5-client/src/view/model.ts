@@ -32,6 +32,9 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   // person's own values, [name, sum] each (ValueModsService). Only on one's
   // own form.
   valueMods?: Array<[string, number]> | null;
+  // THORNSWOOD (Thornswood #10534). A spell keeps them from moving: on one's
+  // own form FrozenService, on an NPC's FormView.
+  isFrozen?: boolean;
   // THORNSWOOD (Thornswood #9919). How far a body has come apart, as
   // Actor.SetCriticalStage numbers it: 1 and 2 to goo, 3 and 4 to ash.
   criticalStage?: number | null;

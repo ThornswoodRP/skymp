@@ -2823,6 +2823,14 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isConnected", actor.GetUserId() != Networking::InvalidUserId);
     result.Set("isServerControlled", actor.IsServerControlled());
     result.Set("isStaggered", actor.IsServerNpcStaggered());
+    // Thornswood #10534. What a spell holds it in, "" for nothing, and who
+    // cast it. A freeze is said before a mood. isRallied: it does not run.
+    const auto frozen = actor.GetSpellHold(SpellHolds::Kind::Frozen);
+    const auto hold = frozen ? frozen : actor.GetMood();
+    result.Set("spellHold", hold ? SpellHolds::NameOf(hold->kind) : "");
+    result.Set("spellHoldFrom", hold ? hold->causerId : 0);
+    result.Set("isRallied",
+               actor.GetSpellHold(SpellHolds::Kind::Rally).has_value());
     const auto npcLookup =
       partOne->GetEspm().GetBrowser().LookupById(actor.GetBaseId());
     const auto npc = espm::Convert<espm::NPC_>(npcLookup.rec);

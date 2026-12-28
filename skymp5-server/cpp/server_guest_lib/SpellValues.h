@@ -33,7 +33,8 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
 
 // A spell cast once on oneself: what it gives its caster, and what its
 // friendly effects with an area give the others there, except whoever the
-// caster is fighting. A harmful effect with an area lands with its hit.
+// caster is fighting. One that calms or rallies (SpellHolds) is for whoever
+// is there, fighting or not. A harmful effect with an area lands with its hit.
 void CastOnSelf(MpActor& caster, const espm::LookupResult& cast,
                 float durationMult);
 
