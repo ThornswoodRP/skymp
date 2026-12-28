@@ -1,8 +1,10 @@
 #include "SpellHolds.h"
 #include "ActionListener.h"
+#include "ActivateMessage.h"
 #include "AttackTimingsForTests.h"
 #include "CreateActorMessage.h"
 #include "HitMessage.h"
+#include "OnEquipMessage.h"
 #include "SpellCastMessage.h"
 #include "TestUtils.hpp"
 #include "UpdateAnimationMessage.h"
@@ -376,4 +378,175 @@ TEST_CASE("The gamemode says how long a spell holds", "[SpellHolds][espm]")
     REQUIRE(event.GetSeconds() == 5.f);
     REQUIRE(event.SetSeconds(0.f));
   }
+}
+
+// Thornswood #10550. Who is invisible is the server's to say, so everybody
+// near sees the same and an enemy can be told.
+namespace {
+constexpr uint32_t kHoldInvisibility = 0x27eb6; // 30 s
+constexpr uint32_t kHoldInvisiblePotion = 0x3eb3e;
+
+struct InvisibleWorld : HoldsWorld
+{
+  InvisibleWorld()
+  {
+    // Nobody near is told of a person with no face.
+    Appearance face;
+    Caster().SetAppearance(&face);
+    p.Messages().clear();
+    Hold(kHoldCaster, kHoldInvisibility);
+    Cast(kHoldInvisibility);
+  }
+  void Animate(const char* name)
+  {
+    RawMessageData raw{};
+    raw.userId = 0;
+    UpdateAnimationMessage msg;
+    msg.idx = Caster().GetIdx();
+    msg.data.numChanges = ++changes;
+    msg.data.animEventName = name;
+    // The bytes it goes on to whoever is near as.
+    static uint8_t relayed[] = { Networking::MinPacketId, '{', '}' };
+    raw.unparsed = relayed;
+    raw.unparsedLength = std::size(relayed);
+    p.GetActionListener().OnUpdateAnimation(raw, msg);
+  }
+  std::vector<std::string> ToldUnseen(uint32_t user)
+  {
+    std::vector<std::string> told;
+    for (const auto& sent : p.Messages()) {
+      const auto* said =
+        dynamic_cast<UpdatePropertyMessage*>(sent.message.get());
+      if (said && sent.userId == user && said->propName == "isInvisible" &&
+          said->idx == Caster().GetIdx()) {
+        told.push_back(said->dataDump);
+      }
+    }
+    return told;
+  }
+  uint32_t changes = 0;
+};
+}
+
+TEST_CASE("Invisibility hides its caster for its time, and everybody near is "
+          "told",
+          "[SpellHolds][espm]")
+{
+  InvisibleWorld w;
+  REQUIRE(w.Caster().IsInvisible());
+  REQUIRE(w.listener->heard.size() == 1);
+  REQUIRE(w.listener->heard[0].find("invisible") != std::string::npos);
+  for (const uint32_t user : { 0, 1 }) {
+    CAPTURE(user);
+    REQUIRE(w.ToldUnseen(user) == std::vector<std::string>{ "true" });
+  }
+  // It is no mood: they may still be calmed.
+  REQUIRE(w.MoodOf(kHoldCaster).empty());
+
+  CreateActorMessage created;
+  w.Caster().VisitProperties(created, VisitPropertiesMode::OnlyPublic);
+  REQUIRE(std::any_of(created.customPropsJsonDumps.begin(),
+                      created.customPropsJsonDumps.end(),
+                      [](const auto& prop) {
+                        return prop.propName == "isInvisible" &&
+                          prop.propValueJsonDump == "true";
+                      }));
+
+  w.clock->Advance(29s);
+  REQUIRE(w.Caster().IsInvisible());
+  w.p.Messages().clear();
+  w.clock->Advance(1001ms);
+  REQUIRE_FALSE(w.Caster().IsInvisible());
+  REQUIRE(w.ToldUnseen(1) == std::vector<std::string>{ "false" });
+}
+
+TEST_CASE("Striking, shooting, casting, touching something and dying end "
+          "being invisible",
+          "[SpellHolds][espm]")
+{
+  InvisibleWorld w;
+  REQUIRE(w.Caster().IsInvisible());
+
+  SECTION("A step or a drawn weapon does not")
+  {
+    w.Animate("moveStart");
+    w.Animate("Skyrim_WeapEquip");
+    REQUIRE(w.Caster().IsInvisible());
+  }
+  SECTION("Each attack")
+  {
+    const char* attack =
+      GENERATE("attackStart", "attackPowerStartInPlace", "bashStart",
+               "bowAttackStart", "crossbowAttackStart");
+    CAPTURE(attack);
+    w.Animate(attack);
+    REQUIRE_FALSE(w.Caster().IsInvisible());
+  }
+  SECTION("A cast")
+  {
+    w.Hold(kHoldCaster, kHoldFirebolt);
+    w.Cast(kHoldFirebolt);
+    REQUIRE_FALSE(w.Caster().IsInvisible());
+  }
+  SECTION("The same spell again begins its time anew")
+  {
+    w.clock->Advance(20s);
+    w.Cast(kHoldInvisibility);
+    w.clock->Advance(20s);
+    REQUIRE(w.Caster().IsInvisible());
+  }
+  SECTION("Touching something")
+  {
+    w.p.worldState.AddForm(
+      std::make_unique<MpObjectReference>(
+        LocationalData{ { 10, 0, 0 }, {}, FormDesc::Tamriel() },
+        w.p.CreateFormCallbacks(), 0x1ef04, "CONT"),
+      0xff000B10);
+    w.At(kHoldCaster).ForceSubscriptionsUpdate();
+    RawMessageData raw{};
+    raw.userId = 0;
+    ActivateMessage touch;
+    touch.data.caster = 0x14;
+    touch.data.target = 0xff000B10;
+    touch.data.isSecondActivation = false;
+    w.p.GetActionListener().OnActivate(raw, touch);
+    REQUIRE_FALSE(w.Caster().IsInvisible());
+  }
+  SECTION("Dying")
+  {
+    w.Caster().Kill();
+    REQUIRE_FALSE(w.Caster().IsInvisible());
+  }
+}
+
+TEST_CASE("An invisibility potion hides whoever drinks it",
+          "[SpellHolds][espm]")
+{
+  HoldsWorld w;
+  w.Caster().AddItem(kHoldInvisiblePotion, 1);
+  REQUIRE_FALSE(w.Caster().IsInvisible());
+  RawMessageData raw{};
+  raw.userId = 0;
+  OnEquipMessage drink;
+  drink.baseId = kHoldInvisiblePotion;
+  w.p.GetActionListener().OnEquip(raw, drink);
+  REQUIRE(w.Caster().IsInvisible());
+}
+
+TEST_CASE("An invisible enemy is seen as it strikes", "[SpellHolds][espm]")
+{
+  HoldsWorld w;
+  w.Wolf().HoldBySpell(HoldKind::Invisible, kHoldWolf, 30s);
+  REQUIRE(w.Wolf().IsInvisible());
+  REQUIRE(w.p.GetActionListener().ServerNpcAttack(kHoldWolf, kHoldPerson));
+  REQUIRE_FALSE(w.Wolf().IsInvisible());
+}
+
+TEST_CASE("Every hold has a name of its own", "[SpellHolds]")
+{
+  for (size_t i = 0; i < SpellHolds::kKinds; ++i) {
+    const auto kind = static_cast<HoldKind>(i);
+    REQUIRE(SpellHolds::KindNamed(SpellHolds::NameOf(kind)) == kind);
+  }
+  REQUIRE_FALSE(SpellHolds::KindNamed("").has_value());
 }

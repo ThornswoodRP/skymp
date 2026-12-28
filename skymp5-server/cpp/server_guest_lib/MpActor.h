@@ -163,6 +163,8 @@ public:
   // Calm, Fear or Frenzy, whichever holds it.
   std::optional<SpellHolds::Hold> GetMood() const;
   bool IsFrozen() const;
+  // Thornswood #10550. Nobody further off than a few steps sees them.
+  bool IsInvisible() const;
   void EndSpellHold(SpellHolds::Kind kind);
   // Thornswood #8986. A server NPC's swing: begun now and over at end, on
   // the world's timer clock, its blows landing at their hit frames on

@@ -206,6 +206,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("serverNpcCast", &ScampServer::ServerNpcCast),
       InstanceMethod("getServerNpcSpells", &ScampServer::GetServerNpcSpells),
       InstanceMethod("freezeActor", &ScampServer::FreezeActor),
+      InstanceMethod("isActorInvisible", &ScampServer::IsActorInvisible),
+      InstanceMethod("endSpellHold", &ScampServer::EndSpellHold),
       InstanceMethod("getServerNpcMoves", &ScampServer::GetServerNpcMoves),
       InstanceMethod("setNpcBlocking", &ScampServer::SetNpcBlocking),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -3105,6 +3107,36 @@ Napi::Value ScampServer::FreezeActor(const Napi::CallbackInfo& info)
       SpellHolds::Land(partOne->worldState.GetFormAt<MpActor>(causerId),
                        partOne->worldState.GetFormAt<MpActor>(id),
                        SpellHolds::Kind::Frozen, seconds, sourceId));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Whether a spell or a potion hides an actor now.
+Napi::Value ScampServer::IsActorInvisible(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    return Napi::Boolean::New(
+      info.Env(), partOne->worldState.GetFormAt<MpActor>(id).IsInvisible());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Ends what a spell holds somebody in before its time,
+// by the name getNpcAIState and onSpellHold give it.
+Napi::Value ScampServer::EndSpellHold(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto name = NapiHelper::ExtractString(info[1], "kind");
+    const auto kind = SpellHolds::KindNamed(name);
+    if (!kind) {
+      throw std::runtime_error("No spell holds anybody as '" + name + "'");
+    }
+    partOne->worldState.GetFormAt<MpActor>(id).EndSpellHold(*kind);
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

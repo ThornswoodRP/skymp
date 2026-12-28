@@ -73,7 +73,7 @@ const apply = method('view/formView.ts', 'applyAll', {
 // The real check applyAll makes on every body (#9919), with the fields a new
 // view starts with: a body the server says is whole is left as it is.
 const wholeBody = { criticalStage: 0, criticalStageOn: 0,
-  applyFrozen() {}, applyCriticalStage: method('view/formView.ts', 'applyCriticalStage', {
+  applyFrozen() {}, applyInvisible() {}, applyCriticalStage: method('view/formView.ts', 'applyCriticalStage', {
     Actor: { from() { throw new Error('a whole body is not touched'); } },
   }) };
 

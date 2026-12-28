@@ -19,8 +19,25 @@ const char* NameOf(Kind kind)
       return "frenzy";
     case Kind::Rally:
       return "rally";
+    case Kind::Invisible:
+      return "invisible";
   }
   return "";
+}
+
+bool IsForEnemiesToo(Kind kind)
+{
+  return kind != Kind::Invisible;
+}
+
+std::optional<Kind> KindNamed(std::string_view name)
+{
+  for (size_t i = 0; i < kKinds; ++i) {
+    if (name == NameOf(static_cast<Kind>(i))) {
+      return static_cast<Kind>(i);
+    }
+  }
+  return std::nullopt;
 }
 
 std::optional<Kind> KindOf(const espm::MGEF::DATA& effect)
@@ -38,6 +55,8 @@ std::optional<Kind> KindOf(const espm::MGEF::DATA& effect)
       return Kind::Frenzy;
     case EffectType::Rally:
       return Kind::Rally;
+    case EffectType::Invisibility:
+      return Kind::Invisible;
     default:
       return std::nullopt;
   }

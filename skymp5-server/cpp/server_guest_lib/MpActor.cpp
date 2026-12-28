@@ -1112,6 +1112,7 @@ void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
   auto& world = *GetParent();
   const auto now = world.GetTimerNow();
   const bool wasFrozen = IsFrozen();
+  const bool wasInvisible = IsInvisible();
   const auto id = ++pImpl->lastSpellHoldId;
   pImpl->spellHolds.at(static_cast<size_t>(kind)) =
     SpellHolds::Hold{ kind, causerId, now + time, id };
@@ -1142,7 +1143,12 @@ void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
         CreatePropertyMessage_(this, "isFrozen", "true"), true);
     }
   }
-  if (IsServerControlled() && !IsDisabled() && kind != Kind::Rally) {
+  if (kind == Kind::Invisible && !wasInvisible) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isInvisible", "true"), true);
+  }
+  if (IsServerControlled() && !IsDisabled() && kind != Kind::Rally &&
+      kind != Kind::Invisible) {
     BreakServerSwing();
   }
 }
@@ -1194,6 +1200,11 @@ bool MpActor::IsFrozen() const
   return GetSpellHold(SpellHolds::Kind::Frozen).has_value();
 }
 
+bool MpActor::IsInvisible() const
+{
+  return GetSpellHold(SpellHolds::Kind::Invisible).has_value();
+}
+
 void MpActor::EndSpellHold(SpellHolds::Kind kind)
 {
   auto& hold = pImpl->spellHolds.at(static_cast<size_t>(kind));
@@ -1205,12 +1216,18 @@ void MpActor::EndSpellHold(SpellHolds::Kind kind)
     SendMessageToActorListeners(
       CreatePropertyMessage_(this, "isFrozen", "false"), true);
   }
+  if (kind == SpellHolds::Kind::Invisible) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isInvisible", "false"), true);
+  }
 }
 
 uint64_t MpActor::BeginServerSwing(
   std::chrono::system_clock::time_point end,
   std::chrono::system_clock::time_point firstHit)
 {
+  // Thornswood #10550. A strike, a shot or a cast is seen.
+  EndSpellHold(SpellHolds::Kind::Invisible);
   pImpl->serverSwingEnd = end;
   pImpl->serverSwingFirstHit = firstHit;
   return ++pImpl->serverSwing;
@@ -2134,6 +2151,9 @@ void MpActor::VisitProperties(CreateActorMessage& message,
   // Thornswood #10534. For everybody who comes near it.
   if (IsFrozen()) {
     message.customPropsJsonDumps.push_back({ "isFrozen", "true" });
+  }
+  if (IsInvisible()) {
+    message.customPropsJsonDumps.push_back({ "isInvisible", "true" });
   }
 
   if (mode == VisitPropertiesMode::All || IsServerControlled()) {

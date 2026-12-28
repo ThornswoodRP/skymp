@@ -268,6 +268,12 @@ export interface ScampServer {
    * by the spell sourceId, as Paralyze does. onSpellHold is asked first and
    * may shorten it to nothing. Whether they are held. */
   freezeActor(formId: number, causerId: number, seconds: number, sourceId: number): boolean;
+  /** Thornswood #10550. Whether a spell or a potion hides an actor now. A
+   * strike, a shot, a cast or touching something ends it by itself. */
+  isActorInvisible(formId: number): boolean;
+  /** Thornswood #10550. Ends what a spell holds an actor in before its time.
+   * Nothing happens when it is in no such hold. */
+  endSpellHold(formId: number, kind: "frozen" | "calm" | "fear" | "frenzy" | "rally" | "invisible"): void;
   /** Thornswood #8986. How long each attack runs and when its blows land,
    *  by behaviour project and event, as JSON text: the content build's
    *  table, set whole. A server NPC swings only an attack it names. */

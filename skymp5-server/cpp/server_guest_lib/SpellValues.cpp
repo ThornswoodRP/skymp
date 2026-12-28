@@ -134,8 +134,9 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
     } else if (const auto data = magic->GetData(world.GetEspmCache()).data;
                share != Share::Own && !data.IsFlagSet(Flags::Hostile)) {
       // Thornswood #10534. Harmony is for whoever the caster is fighting; a
-      // heal or an armour spell is for everybody else.
-      const bool forEnemiesToo = SpellHolds::KindOf(data).has_value();
+      // heal, an armour spell or Cloak Other is for everybody else.
+      const auto kind = SpellHolds::KindOf(data);
+      const bool forEnemiesToo = kind && SpellHolds::IsForEnemiesToo(*kind);
       // The caster is not among them: such a spell gives its caster an
       // effect of its own beside it (Grand Healing, Mara's Embrace).
       for (const auto id :

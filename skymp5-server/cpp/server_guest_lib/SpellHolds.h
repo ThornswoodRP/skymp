@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include "libespm/MGEF.h"
 
@@ -12,6 +13,8 @@ class MpActor;
 // from doing: Calm, Fear, Fury, Turn Undead, Courage and Paralyze. The server
 // moves the enemies and works out every blow, so these are its to hold.
 // Until this it asked whether such a spell may land and then did nothing.
+// Invisibility (Thornswood #10550) is held here too: who sees somebody is the
+// same for everybody near, and what ends it happens on the server.
 //
 // An actor is in one mood at most, and a later one takes an earlier one's
 // place. Being frozen and being rallied are each beside that.
@@ -19,13 +22,14 @@ namespace SpellHolds {
 
 enum class Kind : uint8_t
 {
-  Frozen, // can't move, strike, cast or block
-  Calm,   // won't fight, until somebody strikes it
-  Fear,   // runs; Turn Undead's too
-  Frenzy, // fights whoever is nearest
-  Rally   // won't run: ends a fear, and none lands while it lasts
+  Frozen,   // can't move, strike, cast or block
+  Calm,     // won't fight, until somebody strikes it
+  Fear,     // runs; Turn Undead's too
+  Frenzy,   // fights whoever is nearest
+  Rally,    // won't run: ends a fear, and none lands while it lasts
+  Invisible // until they strike, shoot, cast or touch something
 };
-constexpr size_t kKinds = 5;
+constexpr size_t kKinds = 6;
 
 struct Hold
 {
@@ -36,6 +40,7 @@ struct Hold
 };
 
 const char* NameOf(Kind kind);
+std::optional<Kind> KindNamed(std::string_view name);
 
 // None for an effect that holds nobody.
 std::optional<Kind> KindOf(const espm::MGEF::DATA& effect);
@@ -46,4 +51,6 @@ std::optional<Kind> KindOf(const espm::MGEF::DATA& effect);
 bool Land(MpActor& causer, MpActor& target, Kind kind, float seconds,
           uint32_t sourceId);
 
+// Whether a spell of this kind with an area reaches the caster's enemies too.
+bool IsForEnemiesToo(Kind kind);
 }

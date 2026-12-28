@@ -396,6 +396,13 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
   if (event.rfind("attackstart", 0) == 0 ||
       event.rfind("attackpowerstart", 0) == 0) {
     myActor->RememberSwing();
+    myActor->EndSpellHold(SpellHolds::Kind::Invisible);
+  }
+  // Thornswood #10550. bashStart, bashPowerStart, bowAttackStart and
+  // crossbowAttackStart begin no swing, and end being invisible as one does.
+  if (event.rfind("bash", 0) == 0 || event.rfind("bowattack", 0) == 0 ||
+      event.rfind("crossbowattack", 0) == 0) {
+    myActor->EndSpellHold(SpellHolds::Kind::Invisible);
   }
 
   partOne.animationSystem.Process(targetActor, msg.data);
@@ -966,6 +973,10 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
       partOne.mounts.Begin(partOne, *ac, *horse);
       return;
     }
+  }
+  // Thornswood #10550. Whoever opens, takes or uses something is seen.
+  if (msg.data.caster == 0x14) {
+    ac->EndSpellHold(SpellHolds::Kind::Invisible);
   }
   // Ordinary activation and deliberate robbery are distinct actions.
   // Absent preserves the older client's activation protocol. A requested
@@ -3414,6 +3425,9 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // onSpellCast listeners' answer, the game's own unless one agrees to more
   // (SpellCastEvent.h). The caster's own machine already gave its own
   // effects what it asked for.
+
+  // Thornswood #10550. Before what this one does: it may be Invisibility.
+  caster->EndSpellHold(SpellHolds::Kind::Invisible);
 
   SpellCastEvent spellCastEvent(caster, spellCastData.spell,
                                 msg.data.durationMult.value_or(1.f));
