@@ -17,4 +17,6 @@ std::vector<std::tuple<std::string, std::string, RE::BSScript::IFunction*,
                        uintptr_t, uintptr_t, uintptr_t>>
 GetBoundNatives();
 
+std::vector<std::string> GetBoundNativeNames(const std::string& className);
+
 }
