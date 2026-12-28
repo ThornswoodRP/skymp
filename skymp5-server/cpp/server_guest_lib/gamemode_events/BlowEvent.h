@@ -23,7 +23,11 @@ class MpActor;
 //   damage   the health points the hit takes
 //   stopped  the health points the target's block kept off it, 0 for none
 //   health   the health points the target has before it
+//   stamina  the stamina points the aggressor had when the swing began
+//            (MpActor::GetStaminaAtSwing)
 //   power, bash, sneak, blocked, spell   what kind of hit it is
+//   perfect  a person raised the block just in time and it stopped everything
+//            (MpActor::IsBlockJustRaised)
 class BlowEvent : public GameModeEvent
 {
 public:
@@ -33,6 +37,7 @@ public:
     bool bash = false;
     bool sneak = false;
     bool blocked = false;
+    bool perfect = false;
     bool spell = false;
   };
 
@@ -59,5 +64,6 @@ private:
   float damage = 0.f;
   float stopped = 0.f;
   float health = 0.f;
+  float stamina = 0.f;
   Kind kind;
 };

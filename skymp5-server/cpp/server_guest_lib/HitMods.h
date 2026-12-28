@@ -29,6 +29,11 @@ class MpActor;
     afterBlockMult         this actor's next blow within afterBlockSeconds of
                            a hit it blocked is multiplied by it (Riposte)
     afterBlockSeconds
+    swordCriticalChance    percent added to the chance of a critical hit with
+                           a sword or a greatsword
+    bluntArmourMult        how much of the target's armour counts against a
+                           mace or a warhammer (0.75: a quarter is ignored)
+    bowArmourMult          and against an arrow or a bolt (Lethal Aim)
 
   A name not in this list, a number that is not finite and one under 0 are
   refused with a throw that names them, and the actor keeps what it had. In
@@ -45,6 +50,10 @@ inline constexpr std::string_view kHeavySetIncomingMult =
 inline constexpr std::string_view kBlockStopsShots = "blockStopsShots";
 inline constexpr std::string_view kAfterBlockMult = "afterBlockMult";
 inline constexpr std::string_view kAfterBlockSeconds = "afterBlockSeconds";
+inline constexpr std::string_view kSwordCriticalChance =
+  "swordCriticalChance";
+inline constexpr std::string_view kBluntArmourMult = "bluntArmourMult";
+inline constexpr std::string_view kBowArmourMult = "bowArmourMult";
 
 // The property's names, as above.
 const std::vector<std::string_view>& Names();
