@@ -193,8 +193,10 @@ export interface ScampServer {
   pollPersistenceFence(ticket: number): boolean;
   cancelPersistenceFence(ticket: number): void;
   /** Thornswood #7312. A speed above the NPC's walkSpeed is a run, played as
-   * one in every game; none above its runSpeed. */
-  updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number): void;
+   * one in every game; none above its runSpeed.
+   * Thornswood #10552. direction is the way it moves, in degrees from the way
+   * it faces, 0 when left out: 180 steps back from the one it watches. */
+  updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number, direction?: number): void;
   stopNpcMovement(formId: number): void;
   getNavmeshRecords(cellOrWorldId: number, pos?: number[]): number[];
   getNpcAIState(formId: number): {
@@ -214,6 +216,14 @@ export interface ScampServer {
      * types, or the defaults'; absent for people. */
     walkSpeed?: number; runSpeed?: number;
     aggression: number; confidence: number; combatTarget: number;
+    /** Thornswood #10552. Milliseconds since the blow that made combatTarget
+     * its target, 0 with none. */
+    combatTargetAge: number;
+    /** Whether a shield or weapon is raised to block. */
+    isBlocking: boolean;
+    /** Milliseconds the swing or shot a server NPC is in still runs, and
+     * until its first blow lands or its arrow flies; 0 once it has. */
+    swingEndsIn: number; swingHitsIn: number;
     /** Authored aggro radius: warn, warn or attack, attack; all 0 when off (#6493). */
     aggroRadius: [number, number, number];
     factions: { id: number; rank: number }[];
@@ -221,7 +231,18 @@ export interface ScampServer {
   getFactionReactions(factionIds: number[]): {
     source: number; target: number; reaction: number;
   }[];
-  serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #10552. blow is "swing" when left out, "power" for one of
+   * the race's power attacks or "bash". False when it can't strike now, or
+   * has no such blow (getServerNpcMoves). */
+  serverNpcAttack(aggressorId: number, targetId: number, blow?: "swing" | "power" | "bash"): boolean;
+  /** Thornswood #10552. Which blows the NPC has besides its swing with what
+   * it holds, and whether it wears a shield to raise. */
+  getServerNpcMoves(formId: number): { power: boolean; bash: boolean; shield: boolean };
+  /** Thornswood #10552. Raises or lowers a living server NPC's shield in
+   * every game; while it is up, blows from the front are blocked. Whether it
+   * is up now: it needs a shield worn and the weapon drawn. A swing or power
+   * attack, a stagger, death and sheathing lower it. */
+  setNpcBlocking(formId: number, up: boolean): boolean;
   /** Thornswood #10192. Shoots the NPC's bow or crossbow at the target.
    * Returns for how many milliseconds it stands doing that (getting the bow
    * out, or drawing, holding and letting go), also when it began before; 0
