@@ -193,6 +193,7 @@ struct MpActor::Impl
   std::array<SpellStream, 2> spellStreams;
   uint64_t lastSpellStreamId = 0;
   SpellWards::State spellWards; // Thornswood #10535
+  std::array<uint32_t, 2> heldScrolls{}; // See HoldsScroll, by hand.
   // THORNSWOOD (Thornswood #9889). See SetGhost.
   bool ghost = false;
 
@@ -1852,6 +1853,21 @@ void MpActor::EndSpellStream(size_t hand,
   }
 }
 
+bool MpActor::HasSpellLanding(uint32_t spellId, uint32_t targetId,
+                              std::chrono::system_clock::time_point now) const
+{
+  const auto& casts = pImpl->spellsInFlight;
+  const auto newest = std::find_if(
+    casts.rbegin(), casts.rend(),
+    [&](const auto& cast) { return cast.spellId == spellId; });
+  return std::any_of(casts.begin(), casts.end(), [&](const auto& cast) {
+    return cast.spellId == spellId &&
+      (now < cast.flightEnds || &cast == &*newest) &&
+      std::find(cast.landedOn.begin(), cast.landedOn.end(), targetId) ==
+      cast.landedOn.end();
+  });
+}
+
 std::optional<float> MpActor::TakeSpellLanding(
   uint32_t spellId, uint32_t targetId,
   std::chrono::system_clock::time_point now)
@@ -1907,6 +1923,24 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   }
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
+
+  // Thornswood #10537. See HoldsScroll.
+  if (GetParent() && GetParent()->HasEspm()) {
+    const auto scrolls = GetEquippedScroll();
+    const auto weapons = GetEquippedWeapon();
+    const auto lights = GetEquippedLight();
+    const auto shields = GetEquippedShield();
+    for (size_t hand = 0; hand < pImpl->heldScrolls.size(); ++hand) {
+      const auto spell =
+        hand == 0 ? newEquipment.leftSpell : newEquipment.rightSpell;
+      if (scrolls[hand]) {
+        pImpl->heldScrolls[hand] = scrolls[hand]->baseId;
+      } else if (weapons[hand] || lights[hand] || shields[hand] ||
+                 spell.value_or(0)) {
+        pImpl->heldScrolls[hand] = 0;
+      }
+    }
+  }
 }
 
 void MpActor::SendSpellcastingRobes()
@@ -5464,6 +5498,13 @@ std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedScroll()
     }
   }
   return wornEntries;
+}
+
+bool MpActor::HoldsScroll(uint32_t scrollId) const
+{
+  const auto& held = pImpl->heldScrolls;
+  return scrollId != 0 &&
+    std::find(held.begin(), held.end(), scrollId) != held.end();
 }
 
 std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedLight()
