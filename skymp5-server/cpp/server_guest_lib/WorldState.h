@@ -111,6 +111,9 @@ public:
     enum class Phase { WritesCompleted };
     Phase phase;
     bool supportsDurableUpsert;
+    // THORNSWOOD (Thornswood #10764): what the stop had to write and how
+    // long its batches took, in the words the server log says it.
+    std::string saves;
   };
   // Terminal owner-thread drain of accepted saves only. The caller excludes
   // mutation producers and never resumes gameplay afterward. This does not

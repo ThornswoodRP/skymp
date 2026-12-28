@@ -154,9 +154,30 @@ struct WorldState::Impl
     // names the batch that carries its references without keeping a pointer
     // an allocation could reuse.
     uint64_t sequence = 0;
+    // THORNSWOOD (Thornswood #10764): when it went to the storage.
+    std::chrono::steady_clock::time_point submittedAt;
   };
   std::shared_ptr<SaveAttempt> activeSave;
   uint64_t nextSaveSequence = 0;
+  // THORNSWOOD (Thornswood #10764). The batches written while the server
+  // stops, each timed from its submission to its outcome, for the line
+  // CompleteSavesForShutdown says.
+  struct
+  {
+    size_t batches = 0, rows = 0, slowestRows = 0;
+    double slowestMs = 0;
+  } stopWrites;
+  void CountStopWrite(const SaveAttempt& attempt) noexcept
+  {
+    const double ms = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - attempt.submittedAt).count();
+    ++stopWrites.batches;
+    stopWrites.rows += attempt.backup.rows.size();
+    if (ms > stopWrites.slowestMs) {
+      stopWrites.slowestMs = ms;
+      stopWrites.slowestRows = attempt.backup.rows.size();
+    }
+  }
 
   // THORNSWOOD (the Server Mechanics package's persistence fences). Each
   // target is a reference whose save the fence waits for: submittedIn is the
@@ -1893,6 +1914,26 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
     return !pImpl->saveStorageBusy && !pImpl->activeSave &&
       pImpl->pendingChanges.empty() && pImpl->retryBatch.rows.empty();
   };
+  // THORNSWOOD (Thornswood #10764). How many rows the stop had to write and
+  // how long each batch of them took. A stop that ran out of time said only
+  // that it had, so nobody could tell a long queue from a slow disk.
+  auto waiting = [&] {
+    return pImpl->pendingChanges.size() + pImpl->retryBatch.rows.size() +
+      (pImpl->activeSave ? pImpl->activeSave->backup.rows.size() : 0);
+  };
+  const auto began = std::chrono::steady_clock::now();
+  const size_t waitingAtStart = waiting();
+  auto tally = [&] {
+    const auto& written = pImpl->stopWrites;
+    const double ms = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - began).count();
+    return fmt::format(
+      "{} row(s) waiting when the stop began; {} batch(es) of {} row(s) "
+      "written in {:.0f} ms, the slowest {:.0f} ms for {} row(s); {} row(s) "
+      "still waiting",
+      waitingAtStart, written.batches, written.rows, ms, written.slowestMs,
+      written.slowestRows, waiting());
+  };
   try {
     while (true) {
       CheckSaveCompletionProgress();
@@ -1905,12 +1946,18 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
         CheckSaveCompletionProgress();
         if (settled && empty()) {
           CheckSaveCompletionProgress();
+          auto saves = tally();
+          spdlog::info("Terminal save completion: {}", saves);
           pImpl->completionPhase = Impl::CompletionPhase::Completed;
-          return {SaveCompletionResult::Phase::WritesCompleted, durable};
+          return {SaveCompletionResult::Phase::WritesCompleted, durable,
+                  std::move(saves)};
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+  } catch (const std::exception& e) {
+    pImpl->saveStorageFailed = true;
+    throw std::runtime_error(fmt::format("{} ({})", e.what(), tally()));
   } catch (...) {
     pImpl->saveStorageFailed = true;
     throw;
@@ -2038,6 +2085,7 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
     // Every allocation, including MSVC's map sentinel, precedes publication.
     attempt = std::make_shared<Impl::SaveAttempt>();
     attempt->sequence = ++pImpl->nextSaveSequence;
+    attempt->submittedAt = std::chrono::steady_clock::now();
     auto candidate = PendingSaveDetail::Prepare(pImpl->pendingChanges, pImpl->retryBatch);
     attempt->backup.Swap(candidate);
     auto submittedRows = attempt->backup.rows;
@@ -2098,6 +2146,9 @@ void WorldState::TickSaveStorageImpl(const std::chrono::system_clock::time_point
       } catch (...) {
         state->FailSave(attempt);
         throw;
+      }
+      if (state->completionPhase == Impl::CompletionPhase::Completing) {
+        state->CountStopWrite(*attempt);
       }
       attempt->phase = Impl::SaveAttempt::Phase::Retired;
       state->SettleFences(attempt->sequence, true);

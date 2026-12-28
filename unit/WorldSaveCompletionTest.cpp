@@ -3,6 +3,7 @@
 #include "database_drivers/FileDatabase.h"
 #include "save_storages/AsyncSaveStorage.h"
 #include "save_storages/ISaveStorage.h"
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <thread>
@@ -164,6 +165,36 @@ TEST_CASE("Terminal completion drains accepted metadata without inventing live s
   REQUIRE_THROWS(fixture.server.worldState.Tick());
   REQUIRE_THROWS(fixture.server.worldState.AttachSaveStorage(fixture.storage));
   REQUIRE_THROWS(fixture.server.worldState.CompleteSavesForShutdown(1000));
+}
+
+TEST_CASE("Terminal completion says what it had to write", "[save-completion]")
+{
+  // Thornswood #10764: a stop that runs out of time names how many rows it
+  // had and how long their batches took, and so does one that ends in time.
+  CompletionWorld fixture;
+  fixture.Progress("1");
+  const auto result = fixture.server.worldState.CompleteSavesForShutdown(1000);
+  size_t waiting = 0, batches = 0, written = 0;
+  REQUIRE(std::sscanf(result.saves.c_str(),
+                      "%zu row(s) waiting when the stop began; %zu batch(es) of %zu row(s) written",
+                      &waiting, &batches, &written) == 3);
+  REQUIRE(waiting >= 1);
+  REQUIRE(batches >= 1);
+  REQUIRE(written == waiting);
+  REQUIRE(result.saves.find("; 0 row(s) still waiting") != std::string::npos);
+
+  CompletionWorld late;
+  late.storage->deferred = true;
+  late.Progress("1");
+  try {
+    late.server.worldState.CompleteSavesForShutdown(1);
+    FAIL("the deferred write cannot finish in time");
+  } catch (const std::exception& e) {
+    const std::string what = e.what();
+    REQUIRE(what.find("Terminal save completion exceeded its deadline (") == 0);
+    REQUIRE(what.find(" batch(es) of 0 row(s) written") != std::string::npos);
+    REQUIRE(what.find("; 0 row(s) still waiting)") == std::string::npos);
+  }
 }
 
 TEST_CASE("Terminal completion waits for an existing outcome and newer accepted work", "[save-completion]")
