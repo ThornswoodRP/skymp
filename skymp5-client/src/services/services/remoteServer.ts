@@ -1901,8 +1901,8 @@ export class RemoteServer extends ClientListener {
   // #1932, #8752. The newest local move for ordering incoming requests.
   // For an outgoing packet, check the exact sample it will carry first.
   getCarriedOutTeleportSeq(): number;
-  getCarriedOutTeleportSeq(sample: Movement): number | undefined;
-  getCarriedOutTeleportSeq(sample?: Movement): number | undefined {
+  getCarriedOutTeleportSeq(sample: Pick<Movement, 'worldOrCell' | 'pos'>, purpose?: 'fall'): number | undefined;
+  getCarriedOutTeleportSeq(sample?: Pick<Movement, 'worldOrCell' | 'pos'>, purpose?: 'fall'): number | undefined {
     const target = storage['thornswoodTeleportArrival'] as TeleportArrival | undefined;
     if (sample && target && typeof target === 'object') {
       const now = Date.now();
@@ -1919,8 +1919,10 @@ export class RemoteServer extends ClientListener {
         Math.hypot(sample.pos[0] - target.pos[0], sample.pos[1] - target.pos[1],
           sample.pos[2] - target.pos[2]) < 256;
       // Allow a rejected native move to receive the server's correction.
+      // Only movement may request that correction. A fall cannot use a
+      // timeout as evidence that the actor reached the destination (#8899).
       // All 540 recorded transitions began within 71 ms of native return.
-      if (!arrived && elapsed < 1000) return;
+      if (!arrived && (purpose === 'fall' || elapsed < 1000)) return;
       delete storage['thornswoodTeleportArrival'];
     }
     const value = storage[carriedOutTeleportSeqKey];

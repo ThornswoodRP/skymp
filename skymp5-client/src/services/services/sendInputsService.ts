@@ -3,12 +3,13 @@ import { SinglePlayerService } from "./singlePlayerService";
 import { FormModel, WorldModel } from "../../view/model";
 import { MsgType } from "../../messages";
 import { getMovement } from "../../sync/movementGet";
+import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 
 // TODO: refactor this out
 import * as worldViewMisc from "../../view/worldViewMisc";
 
 import { Animation, AnimationSource } from "../../sync/animation";
-import { Actor, Book, EquipEvent, FormType, Potion, TomeReadEvent } from "skyrimPlatform";
+import { Actor, Book, EquipEvent, FallDamageEvent, FormType, Potion, TomeReadEvent } from "skyrimPlatform";
 import { getAppearance } from "../../sync/appearance";
 import { ActorValues, getActorValues } from "../../sync/actorvalues";
 import { getEquipment } from "../../sync/equipment";
@@ -17,6 +18,7 @@ import { SkympClient } from "./skympClient";
 import { MessageWithRefrId } from "../events/sendMessageWithRefrIdEvent";
 import { UpdateMovementMessage } from "../messages/updateMovementMessage";
 import { ChangeValuesMessage } from "../messages/changeValuesMessage";
+import { FallLandingMessage, FallHealthMessage } from "../messages/fallDamageMessage";
 import { UpdateAnimationMessage } from "../messages/updateAnimationMessage";
 import { UpdateEquipmentMessage } from "../messages/updateEquipmentMessage";
 import { UpdateAppearanceMessage } from "../messages/updateAppearanceMessage";
@@ -26,12 +28,22 @@ import { MagicSyncService } from "./magicSyncService";
 import { logTrace } from "../../logging";
 
 const playerFormId = 0x14;
+const isUint32 = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
 
 // TODO: split this service into EquipmentService, MovementService, AnimationService, ActorValueService, HostAttemptsService
 export class SendInputsService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         this.controller.on("update", () => this.onUpdate());
+        this.controller.on("fallDamage", e => this.onFallDamage(e));
+        this.controller.emitter.on("changeValuesMessage", ({ message }) => {
+            const fall = this.fallHealth;
+            if (fall && message.idx === fall.form.idx && typeof message.data.health === "number") {
+                // RemoteServer applies this on an update, not when the packet arrives.
+                fall.correction = Math.fround(message.data.health);
+            }
+        });
         this.controller.on("equip", (e) => this.onEquip(e));
         this.controller.on("unequip", (e) => this.onUnequip(e));
         this.controller.on("loadGame", () => this.onLoadGame());
@@ -47,7 +59,9 @@ export class SendInputsService extends ClientListener {
         this.controller.emitter.on("connectionAccepted", () => {
             this.lastMovementSent.clear();
             this.reportingHealing = false;
+            this.fallHealth = undefined;
         });
+        this.controller.emitter.on("connectionDisconnect", () => this.fallHealth = undefined);
     }
 
     private onUpdate() {
@@ -126,6 +140,7 @@ export class SendInputsService extends ClientListener {
     }
 
     private onLoadGame() {
+        this.fallHealth = undefined;
         // Currently only armor is equipped after relogging (see remoteServer.ts)
         // This hack forces sending /equipment without weapons/ back to the server
         this.sp.Utility.wait(3).then(() => (this.equipmentChanged = true));
@@ -243,11 +258,58 @@ export class SendInputsService extends ClientListener {
         this.lastMovementSent.set(refrIdStr, { key, settled });
     }
 
+    // #8899. Only the native application of fall damage can start this pair.
+    // A ragdoll need not play JumpLand. Both reports precede the next update.
+    private onFallDamage({ before, after, maximum }: FallDamageEvent) {
+        if (![before, after, maximum].every(Number.isFinite) ||
+            !(maximum >= before && before > after && after >= 0) ||
+            (globalThis as any).__thornswoodObservationStage || this.singlePlayerService.isSinglePlayer ||
+            !this.sp.mpClientPlugin.isConnected() || this.sp.storage['ownerInventorySettling'] === true ||
+            this.controller.lookupListener(DeathService).isBusy()) return;
+
+        const remote = this.controller.lookupListener(RemoteServer);
+        const world = remote.getWorldModel();
+        const form = this.getForm(undefined, world);
+        const owner = this.sp.Game.getPlayer();
+        // The hook checks the actor was alive before applying damage. By
+        // delivery time this fall or a later injury may have killed them.
+        if (!form?.isMyClone || form.isDead || !Number.isSafeInteger(world.playerCharacterRefrId) ||
+            world.playerCharacterRefrId <= 0 || form.refrId !== world.playerCharacterRefrId ||
+            !isUint32(form.idx) || remote.getIdManager().getId(form.idx) !== world.playerCharacterFormIdx ||
+            !owner || owner.getFormID() !== playerFormId) return;
+
+        // Even a landing discarded during MoveTo must not leak through the
+        // ordinary health channel. Sample only position, so observing a fall
+        // does not reset the movement sender's speed history.
+        this.fallHealth = { form, percentage: Math.fround(after / maximum), first: true };
+        if (!owner.is3DLoaded() || this.sp.Ui.isMenuOpen('Loading Menu')) return;
+        const teleportSeq = remote.getCarriedOutTeleportSeq({
+            worldOrCell: ObjectReferenceEx.getWorldOrCell(owner),
+            pos: ObjectReferenceEx.getPos(owner)
+        }, 'fall');
+        if (!isUint32(teleportSeq)) return;
+
+        // Platform storage survives script reloads. An unset key can be a function.
+        const last = this.sp.storage['thornswoodFallSeq'];
+        const seq = isUint32(last) && last < 0xffffffff ? last + 1 : 1;
+        this.sp.storage['thornswoodFallSeq'] = seq;
+        const common = { _refrId: undefined, seq, teleportSeq };
+        const landing: MessageWithRefrId<FallLandingMessage> = {
+            ...common, t: MsgType.FallLanding, before, maximum
+        };
+        const health: MessageWithRefrId<FallHealthMessage> = {
+            ...common, t: MsgType.FallHealth, after
+        };
+        this.controller.emitter.emit('sendMessageWithRefrId', { message: landing, reliability: 'reliable' });
+        this.controller.emitter.emit('sendMessageWithRefrId', { message: health, reliability: 'reliable' });
+    }
+
     private sendActorValuePercentage(_refrId?: number, form?: FormModel) {
         // The server accepts vitals only for the player's own actor.
         if (_refrId !== undefined) {
             return;
         }
+        if (this.fallHealth?.form !== form || form?.isDead) this.fallHealth = undefined;
         const canSend = form && (form.isDead ?? false) === false;
         if (!canSend) {
           return;
@@ -259,6 +321,20 @@ export class SendInputsService extends ClientListener {
         }
 
         const av = getActorValues(owner);
+        // Do not repeat a reported landing when stamina changes or a late
+        // animation forces a sample. In particular a stale zero can undo the
+        // server's health floor. A different sample, even in this frame,
+        // must follow both measurements on the same ordered channel.
+        const fall = this.fallHealth;
+        const health = Math.fround(Math.max(0, av.health));
+        const pending = fall && this.sp.storage['thornswoodTeleportArrival'];
+        const transitioning = pending !== null && typeof pending === 'object';
+        // During a transition the old cell can change health again. A
+        // forced update after arrival must not replay that last sample.
+        if (fall && transitioning && Number.isFinite(health)) fall.percentage = health;
+        const skipHealth = fall && (transitioning || !Number.isFinite(health) || health === fall.percentage);
+        const orderedHealth = fall !== undefined && !skipHealth;
+        const followFall = orderedHealth && fall.first;
         const currentTime = Date.now();
         const castingHealing =
             this.controller.lookupListener(MagicSyncService).isCastingHealing();
@@ -267,31 +343,28 @@ export class SendInputsService extends ClientListener {
             this.reportingHealing = true;
         }
         if (
-            !justStoppedHealing &&
+            !followFall && !justStoppedHealing &&
             this.actorValuesNeedUpdate === false &&
-            this.prevValues.health === av.health &&
+            (skipHealth || this.prevValues.health === av.health) &&
             this.prevValues.stamina === av.stamina &&
             this.prevValues.magicka === av.magicka
         ) {
             return;
         }
 
-
-        if (
-            !justStoppedHealing &&
+        const throttled = !justStoppedHealing &&
             currentTime - this.prevActorValuesUpdateTime < 2000 &&
-            this.actorValuesNeedUpdate === false
-        ) {
+            this.actorValuesNeedUpdate === false;
+        if (throttled && !followFall) {
             return;
         }
 
         // Send Healing in the same reliable order as its start and stop.
         // Leave regular stamina and magicka updates until casting is finished.
-        if (
-            !castingHealing && !justStoppedHealing &&
+        const deferResources = !castingHealing && !justStoppedHealing &&
             currentTime - this.prevCastingDetectedTime < 500 &&
-            av.health > 0 // don't delay death actor value update
-        ) {
+            av.health > 0; // don't delay death actor value update
+        if (deferResources && !followFall) {
             return;
         }
 
@@ -302,21 +375,35 @@ export class SendInputsService extends ClientListener {
         }
 
         const isHealingUpdate = castingHealing || justStoppedHealing;
-        const data = isHealingUpdate ? {
-            health: av.health,
-            ...(av.magicka < this.prevValues.magicka ? { magicka: av.magicka } : {}),
-        } : av;
+        const data: Partial<ActorValues> = {};
+        if (!skipHealth) data.health = av.health;
+        if (isHealingUpdate) {
+            if (av.magicka < this.prevValues.magicka) data.magicka = av.magicka;
+        } else if (!deferResources && !throttled) {
+            data.stamina = av.stamina;
+            data.magicka = av.magicka;
+        }
         const message: MessageWithRefrId<ChangeValuesMessage> = {
             t: MsgType.ChangeValues,
             data,
             _refrId
         };
-        this.controller.emitter.emit("sendMessageWithRefrId", {
-            message,
-            reliability: isHealingUpdate ? "reliable" : "unreliable"
-        });
+        if (Object.keys(data).length) {
+            this.controller.emitter.emit("sendMessageWithRefrId", {
+                message,
+                reliability: isHealingUpdate || orderedHealth ? "reliable" : "unreliable"
+            });
+        }
+        if (orderedHealth) {
+            // Do not repeat this update unreliably on the next animation.
+            // After the first change, keep the normal sampling cadence.
+            fall.first = false;
+            fall.percentage = health;
+            if (health === fall.correction) this.fallHealth = undefined;
+        }
+        this.prevValues = { ...this.prevValues, ...data };
+        if (followFall && !isHealingUpdate && (throttled || deferResources)) return;
         this.actorValuesNeedUpdate = false;
-        this.prevValues = isHealingUpdate ? { ...this.prevValues, ...data } : av;
         this.prevActorValuesUpdateTime = currentTime;
         this.reportingHealing = castingHealing;
 
@@ -472,6 +559,7 @@ export class SendInputsService extends ClientListener {
     private tomeReadsAsked = false;
     private numEquipmentChanges = 0;
     private prevValues: ActorValues = { health: 0, stamina: 0, magicka: 0 };
+    private fallHealth?: { form: FormModel, percentage: number, first: boolean, correction?: number };
     private prevActorValuesUpdateTime = 0;
     private prevCastingDetectedTime = 0;
     private reportingHealing = false;

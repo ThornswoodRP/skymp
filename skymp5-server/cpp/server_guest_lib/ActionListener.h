@@ -106,6 +106,11 @@ public:
   virtual void OnCustomEvent(const RawMessageData& rawMsgData,
                              const CustomEventMessage& msg);
 
+  void OnFallLanding(const RawMessageData& rawMsgData,
+                     const FallLandingMessage& msg);
+  void OnFallHealth(const RawMessageData& rawMsgData,
+                    const FallHealthMessage& msg);
+
   virtual void OnChangeValues(const RawMessageData& rawMsgData,
                               const ChangeValuesMessage& msg);
 

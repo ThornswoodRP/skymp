@@ -121,6 +121,18 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnUpdateEquipment(rawMsgData, *message);
         return;
       }
+      case MsgType::FallLanding: {
+        auto message =
+          reinterpret_cast<FallLandingMessage*>(result->message.get());
+        actionListener.OnFallLanding(rawMsgData, *message);
+        return;
+      }
+      case MsgType::FallHealth: {
+        auto message =
+          reinterpret_cast<FallHealthMessage*>(result->message.get());
+        actionListener.OnFallHealth(rawMsgData, *message);
+        return;
+      }
       case MsgType::ChangeValues: {
         auto message =
           reinterpret_cast<ChangeValuesMessage*>(result->message.get());

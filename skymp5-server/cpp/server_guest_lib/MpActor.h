@@ -2,6 +2,7 @@
 #include "AnimationData.h"
 #include "Appearance.h"
 #include "Equipment.h"
+#include "FallReports.h"
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
 #include "SpellHolds.h"
@@ -455,6 +456,11 @@ public:
   void SetPercentages(const ActorValues& actorValues,
                       MpActor* aggressor = nullptr);
   void SetPercentage(espm::ActorValue av, float percentage);
+
+  // The two sides of one fall, in either order (Thornswood #8899).
+  void ReportFall(uint32_t seq, uint32_t teleportSeq,
+                  std::optional<FallReports::Landing> landing,
+                  std::optional<float> health);
   // Runtime-only server authority. A new actor lifetime revokes protection;
   // enabling it on a dead actor is an error, never a resurrection.
   bool IsGodMode() const noexcept;

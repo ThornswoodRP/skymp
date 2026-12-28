@@ -66,5 +66,9 @@ export enum MsgType {
   RefillWeapon = 43,
 
   // Thornswood #4566. The name distinguishes copies of the same base.
-  DropNamedItem = 44
+  DropNamedItem = 44,
+
+  // Thornswood #8899. The two measurements of one native fall.
+  FallLanding = 45,
+  FallHealth = 46
 }

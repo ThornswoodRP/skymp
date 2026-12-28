@@ -9,6 +9,15 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    // Thornswood #8899. Health points on the local actor immediately
+    // before and after Skyrim applied this fall, delivered before update.
+    interface FallDamageEvent {
+        before: number;
+        after: number;
+        maximum: number;
+    }
+    function on(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle;
+    function once(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle;
     interface ContainerChangedEvent {
         // The set name on the precise item leaving the pack (#4566).
         droppedName?: string;

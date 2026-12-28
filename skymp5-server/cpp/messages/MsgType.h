@@ -73,5 +73,9 @@ enum class MsgType : uint8_t
   // Thornswood #4566
   DropNamedItem = 44,
 
+  // Thornswood #8899
+  FallLanding = 45,
+  FallHealth = 46,
+
   Max
 };
