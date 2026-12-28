@@ -222,6 +222,10 @@ TEST_CASE("A server NPC's spells are its record's, each for what it does",
     mage.clock->Advance(5s);
     REQUIRE(mage.Casts().size() == 1);
     REQUIRE(mage.Casts()[0].spell == staff->spellId);
+    // Thornswood #10579. As its enchanted sword, its staff does not run out.
+    const auto held = mage.Mage().GetEquippedWeapon()[1];
+    REQUIRE(held);
+    REQUIRE_FALSE(held->chargePercent);
   }
 }
 

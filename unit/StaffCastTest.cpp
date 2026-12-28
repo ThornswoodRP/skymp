@@ -179,8 +179,8 @@ constexpr uint32_t kFireboltSpell = 0x12FD0;     // SPEL, Firebolt, 25
 constexpr uint32_t kFirstStruck = 0xff000B00;
 
 // The caster on user 0 holds `weapon` in `hand`, three people stand around,
-// and the caster's client says `source` struck each of them once. Answers
-// the health each has left. The caster's spell list is the server's own and
+// and the caster's client says it cast `source` from that hand and struck each
+// of them once. Answers the health each has left. The caster's spell list is the server's own and
 // holds nothing.
 std::vector<float> HealthAfterHits(uint32_t weapon, Inventory::Worn hand,
                                    uint32_t source)
@@ -204,6 +204,8 @@ std::vector<float> HealthAfterHits(uint32_t weapon, Inventory::Worn hand,
   for (uint32_t i = 0; i < 3; ++i) {
     partOne.CreateActor(kFirstStruck + i, { 100.f, 50.f * i, 0.f }, 0.f, 0x3c);
   }
+  DoMessage(partOne, 0,
+            StaffCastMessage(source, hand == Inventory::Worn::Left ? 0 : 1));
   RawMessageData raw;
   raw.userId = 0;
   for (uint32_t i = 0; i < 3; ++i) {
