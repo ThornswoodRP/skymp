@@ -16,6 +16,7 @@ import { HostStopMessage } from "../messages/hostStopMessage";
 import { SetInventoryMessage } from "../messages/setInventoryMessage";
 import { OpenContainerMessage } from "../messages/openContainerMessage";
 import { ChangeValuesMessage } from "../messages/changeValuesMessage";
+import type { FormModel } from "../../view/model";
 import { CreateActorMessage } from "../messages/createActorMessage";
 import { DestroyActorMessage } from "../messages/destroyActorMessage";
 import { KillMoveMessage } from "../messages/killMoveMessage";
@@ -66,6 +67,7 @@ type EventTypes = {
     'updateAnimationMessage': [ConnectionMessage<UpdateAnimationMessage>],
     'updateEquipmentMessage': [ConnectionMessage<UpdateEquipmentMessage>],
     'changeValuesMessage': [ConnectionMessage<ChangeValuesMessage>],
+    'ownerHealthApplied': [{ form: FormModel; message: ChangeValuesMessage; health: number }],
     'spellCastMessage': [ConnectionMessage<SpellCastMessage>],
     'updateAnimVariablesMessage': [ConnectionMessage<UpdateAnimVariablesMessage>],
     'updateAppearanceMessage': [ConnectionMessage<UpdateAppearanceMessage>],

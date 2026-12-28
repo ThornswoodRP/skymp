@@ -133,6 +133,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnFallHealth(rawMsgData, *message);
         return;
       }
+      case MsgType::FallResync: {
+        auto message =
+          reinterpret_cast<FallResyncMessage*>(result->message.get());
+        actionListener.OnFallResync(rawMsgData, *message);
+        return;
+      }
       case MsgType::AfterFallValues: {
         auto message =
           reinterpret_cast<AfterFallValuesMessage*>(result->message.get());

@@ -77,6 +77,7 @@ enum class MsgType : uint8_t
   FallLanding = 45,
   FallHealth = 46,
   AfterFallValues = 47,
+  FallResync = 48,
 
   Max
 };

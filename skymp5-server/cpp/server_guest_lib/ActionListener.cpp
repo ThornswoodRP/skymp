@@ -1631,6 +1631,15 @@ void ActionListener::OnFallHealth(const RawMessageData& rawMsgData,
   }
 }
 
+void ActionListener::OnFallResync(const RawMessageData& rawMsgData,
+                                  const FallResyncMessage& msg)
+{
+  auto* actor = partOne.serverState.ActorByUser(rawMsgData.userId);
+  if (actor && actor->GetIdx() == msg.idx) {
+    actor->ResyncFallHealth(msg.teleportSeq);
+  }
+}
+
 void ActionListener::OnAfterFallValues(const RawMessageData& rawMsgData,
                                        const AfterFallValuesMessage& msg)
 {
@@ -1708,6 +1717,7 @@ void ActionListener::ApplyValues(MpActor* actor,
     }
 
     if (unchanged) {
+      actor->ConfirmOwnerHealth();
       return;
     }
 
