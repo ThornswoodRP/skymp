@@ -1915,15 +1915,18 @@ export class RemoteServer extends ClientListener {
       // transition recorded in #8752 took 14.47 s, including the load.
       const elapsed = now - target.since;
       if (target.changing && elapsed < 30000) return;
-      const arrived = sample.worldOrCell === target.worldOrCell &&
-        Math.hypot(sample.pos[0] - target.pos[0], sample.pos[1] - target.pos[1],
-          sample.pos[2] - target.pos[2]) < 256;
+      const distance = sample.worldOrCell === target.worldOrCell
+        ? Math.hypot(sample.pos[0] - target.pos[0], sample.pos[1] - target.pos[1],
+          sample.pos[2] - target.pos[2]) : Infinity;
       // Allow a rejected native move to receive the server's correction.
       // Only movement may request that correction. A fall cannot use a
       // timeout as evidence that the actor reached the destination (#8899).
       // All 540 recorded transitions began within 71 ms of native return.
-      if (!arrived && (purpose === 'fall' || elapsed < 1000)) return;
-      delete storage['thornswoodTeleportArrival'];
+      if (!(distance < 256) && (purpose === 'fall' || elapsed < 1000)) return;
+      // A correction request can be sent before a late landing from the old
+      // cell arrives. Preserve the target until a move the server can accept
+      // (same cell and under one cell width, MovementValidation::Validate).
+      if (distance < 4096) delete storage['thornswoodTeleportArrival'];
     }
     const value = storage[carriedOutTeleportSeqKey];
     return typeof value === "number" ? value : 0;

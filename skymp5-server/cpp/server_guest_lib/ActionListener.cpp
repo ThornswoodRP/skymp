@@ -1641,9 +1641,6 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
       rawMsgData.userId);
   }
 
-  if (actor->ShouldSkipRestoration()) {
-    return;
-  }
   if (msg.idx && *msg.idx != actor->GetIdx()) {
     return;
   }
@@ -1658,6 +1655,15 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
   outMsg.idx = actor->GetIdx();
   bool sendOutMsg = false;
 
+  // A resource restored by the server can be stale in this snapshot.
+  // Do not discard another value or pay for healing with stale magicka.
+  const auto fresh = [&](espm::ActorValue av, std::optional<float> sample) {
+    if (sample && actor->ShouldSkipRestoration(av)) {
+      sample.reset();
+    }
+    return sample;
+  };
+  const auto magicka = fresh(espm::ActorValue::Magicka, msg.data.magicka);
   auto process = [&](espm::ActorValue av, std::optional<float> inputVal,
                      float currentVal, std::optional<float>& outVal) {
     if (!inputVal || !std::isfinite(*inputVal)) {
@@ -1673,7 +1679,7 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
 
     if (av == espm::ActorValue::Health) {
       newVal = CropHealthRegeneration(newVal, timeAfterRegeneration, actor);
-      newVal = actor->ReconcileSelfHealing(*inputVal, newVal, msg.data.magicka,
+      newVal = actor->ReconcileSelfHealing(*inputVal, newVal, magicka,
                                           partOne.worldState.GetTimerNow());
     } else if (av == espm::ActorValue::Magicka) {
       newVal = CropMagickaRegeneration(newVal, timeAfterRegeneration, actor);
@@ -1701,11 +1707,13 @@ void ActionListener::OnChangeValues(const RawMessageData& rawMsgData,
     actor->SetPercentage(av, newVal);
   };
 
-  process(espm::ActorValue::Health, msg.data.health,
+  process(espm::ActorValue::Health,
+          fresh(espm::ActorValue::Health, msg.data.health),
           currentValues.healthPercentage, outMsg.data.health);
-  process(espm::ActorValue::Magicka, msg.data.magicka,
+  process(espm::ActorValue::Magicka, magicka,
           currentValues.magickaPercentage, outMsg.data.magicka);
-  process(espm::ActorValue::Stamina, msg.data.stamina,
+  process(espm::ActorValue::Stamina,
+          fresh(espm::ActorValue::Stamina, msg.data.stamina),
           currentValues.staminaPercentage, outMsg.data.stamina);
 
   if (sendOutMsg) {

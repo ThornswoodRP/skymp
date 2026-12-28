@@ -255,6 +255,42 @@ test('a delayed rejected move can request a movement correction but cannot certi
   assert.ok(r.vitals().every(v => !('health' in v.data)));
 });
 
+test('a correction request before the old landing does not admit that landing', () => {
+  for (const wrongCell of [true, false]) {
+    const r = rig();
+    const target = r.storage.thornswoodTeleportArrival = {
+      worldOrCell: wrongCell ? 0x1691d : r.actor.worldOrCell,
+      pos: wrongCell ? [...r.actor.pos] : [r.actor.pos[0] + 4096, 1, 1],
+      since: Date.now() - 5000, changing: false,
+    };
+    r.frame();
+    assert.ok(r.sent.some(m => m.t === 2 && m.data.teleportSeq === 19));
+    assert.equal(r.storage.thornswoodTeleportArrival, target);
+    r.values.health = 0;
+    r.fall(100, 0);
+    r.actor.animation = { animEventName: 'DeathAnim', numChanges: 1 };
+    r.frame();
+    assert.deepEqual(r.reports(), []);
+    assert.equal(r.storage.thornswoodFallSeq, undefined);
+    assert.ok(!r.vitals().some(m => m.data.health === 0));
+    r.actor.worldOrCell = target.worldOrCell;
+    r.actor.pos = target.pos;
+    r.fall(90, 40);
+    assert.deepEqual(r.reports().map(m => [m.t, m.seq, m.teleportSeq]), [[45, 1, 19], [46, 1, 19]]);
+  }
+});
+
+test('an accepted same-cell move after the timeout leaves later landings usable', () => {
+  const r = rig();
+  r.storage.thornswoodTeleportArrival = {
+    worldOrCell: r.actor.worldOrCell, pos: [1234, 0, 12], since: Date.now() - 5000, changing: false,
+  };
+  r.frame();
+  assert.equal(r.storage.thornswoodTeleportArrival, undefined);
+  r.fall();
+  assert.deepEqual(r.reports().map(m => m.t), [45, 46]);
+});
+
 test('a different injury can kill the actor between the native sample and its delivery', () => {
   const r = rig();
   r.actor.isDead = () => true;

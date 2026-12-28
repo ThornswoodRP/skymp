@@ -88,23 +88,12 @@ struct MpActor::Impl
   };
   // Oldest first. One entry per target and hand (Thornswood #8647).
   std::vector<HitMemory> lastHitTimesLRU;
-  using RestorationTimePoints =
-    std::unordered_map<espm::ActorValue,
-                       std::chrono::steady_clock::time_point>;
-  RestorationTimePoints restorationTimePoints = {
-    { espm::ActorValue::Health, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::Stamina, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::Magicka, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::HealRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::MagickaRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::StaminaRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::HealRateMult_or_CombatHealthRegenMultMod,
-      std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::MagickaRateMult_or_CombatHealthRegenMultPowerMod,
-      std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::StaminaRateMult,
-      std::chrono::steady_clock::time_point{} },
-  };
+  // Protect only the value just restored. A stale stamina sample may follow
+  // a drink in the same packet as a fresh health loss after a fall (#8899).
+  std::unordered_map<espm::ActorValue, std::chrono::steady_clock::time_point>
+    restorationTimePoints = { { espm::ActorValue::Health, {} },
+                              { espm::ActorValue::Stamina, {} },
+                              { espm::ActorValue::Magicka, {} } };
   uint32_t blockActiveCount = 0;
   std::vector<std::pair<uint32_t, MpObjectReference*>> droppedItemsQueue;
   // THORNSWOOD (Thornswood #8993). Arrows shot and not yet landed, by ammo.
@@ -151,9 +140,6 @@ struct MpActor::Impl
     uint32_t idleId = 0;
   };
   std::optional<PendingKillMove> pendingKillMove;
-
-  // this is a hot fix attempt to make permanent restoration potions work
-  std::chrono::system_clock::time_point nextRestorationTime{};
 
   struct SelfHealingCast
   {
@@ -305,19 +291,25 @@ void RestoreActorValuePatched(MpActor* actor, espm::ActorValue actorValue,
                               float value)
 {
   actor->RestoreActorValue(actorValue, value);
-  actor->UpdateNextRestorationTime(std::chrono::seconds{ 5 });
+  actor->UpdateNextRestorationTime(actorValue, std::chrono::seconds{ 5 });
 }
 
 }
 
-void MpActor::UpdateNextRestorationTime(std::chrono::seconds duration) noexcept
+void MpActor::UpdateNextRestorationTime(espm::ActorValue av,
+                                        std::chrono::seconds duration) noexcept
 {
-  pImpl->nextRestorationTime = std::chrono::system_clock::now() + duration;
+  auto it = pImpl->restorationTimePoints.find(av);
+  if (it != pImpl->restorationTimePoints.end()) {
+    it->second = std::chrono::steady_clock::now() + duration;
+  }
 }
 
-bool MpActor::ShouldSkipRestoration() const noexcept
+bool MpActor::ShouldSkipRestoration(espm::ActorValue av) const noexcept
 {
-  return pImpl->nextRestorationTime > std::chrono::system_clock::now();
+  const auto it = pImpl->restorationTimePoints.find(av);
+  return it != pImpl->restorationTimePoints.end() &&
+    it->second > std::chrono::steady_clock::now();
 }
 
 void MpActor::BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
@@ -2729,9 +2721,8 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
     return;
   }
 
-  // A restore temporarily guards ordinary attribute snapshots, even when
-  // only stamina was restored. Take the measured drop, but never overwrite
-  // freshly restored health with an older starting value.
+  // Take the measured drop without overwriting freshly restored health
+  // with an older starting value.
   const auto healthAfter = fall->staleStart && ShouldSkipRestoration()
     ? std::max(fall->health, static_cast<float>(current - fall->loss))
     : fall->health;

@@ -321,9 +321,57 @@ TEST_CASE("Fall numbers can wrap without accepting old packets", "[FallDamage]")
 TEST_CASE_METHOD(FallFixture, "Restoring an attribute never hides a real fall",
                  "[FallDamage]")
 {
-  actor->UpdateNextRestorationTime(std::chrono::seconds{ 5 });
-  REQUIRE(actor->ShouldSkipRestoration());
-  SECTION("Even a stamina restore sets the generic values guard")
+  using AV = espm::ActorValue;
+  const auto duration = std::chrono::seconds{ 5 };
+  SECTION("A stamina restore cannot hide a separate lethal loss after landing")
+  {
+    actor->SetPercentages({ .75f, 1.f, 1.f });
+    actor->UpdateNextRestorationTime(AV::Stamina, duration);
+    REQUIRE(actor->ShouldSkipRestoration(AV::Stamina));
+    REQUIRE_FALSE(actor->ShouldSkipRestoration(AV::Health));
+    Land(1, 75);
+    After(1, 50);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    REQUIRE(Health() == .5f);
+
+    listener->keepAlive = true;
+    ChangeHealth(0.f);
+    REQUIRE(listener->fallsBeforeDying == 1);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    REQUIRE(Health() == .05f);
+    return;
+  }
+  SECTION("Overlapping restores leave the unrelated health sample usable")
+  {
+    actor->UpdateNextRestorationTime(AV::Stamina, duration);
+    actor->UpdateNextRestorationTime(AV::Magicka, duration);
+    RawMessageData raw{};
+    raw.userId = 0;
+    ChangeValuesMessage msg;
+    msg.idx = actor->GetIdx();
+    msg.data.stamina = .1f;
+    msg.data.magicka = .2f;
+    msg.data.health = .3f;
+    p.GetActionListener().OnChangeValues(raw, msg);
+    REQUIRE(Health() == .3f);
+    REQUIRE(actor->GetActorValues().staminaPercentage == 1.f);
+    REQUIRE(actor->GetActorValues().magickaPercentage == 1.f);
+    REQUIRE(listener->losses.empty());
+    return;
+  }
+
+  actor->UpdateNextRestorationTime(AV::Health, duration);
+  REQUIRE(actor->ShouldSkipRestoration(AV::Health));
+  SECTION("A health restore still protects its value from an older snapshot")
+  {
+    ChangeHealth(.05f);
+    REQUIRE(Health() == 1.f);
+    actor->UpdateNextRestorationTime(AV::Health, std::chrono::seconds{ 0 });
+    ChangeHealth(.75f);
+    REQUIRE(Health() == .75f);
+    REQUIRE(listener->losses.empty());
+  }
+  SECTION("A health restore still allows a confirmed half-health fall")
   {
     Land(1);
     After(1, 50);
