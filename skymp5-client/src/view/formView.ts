@@ -19,7 +19,7 @@ import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
 import { NameTag } from "./nameTag";
 import { kShimmerWithin, setShimmer } from "./invisible";
-import { localIdToRemoteId, remoteIdToLocalId, serverIdToLocalId } from "./worldViewMisc";
+import { localIdToRemoteId, serverIdToLocalId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
