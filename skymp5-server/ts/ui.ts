@@ -119,11 +119,6 @@ const createApp = (getOriginPort: () => number) => {
     }
   });
 
-  router.use('/metrics', (ctx: any, next: any) => {
-    console.log(`Metrics requested by ${ctx.request.ip}`);
-    return next();
-  });
-
   if (metricsAuth) {
     router.use("/metrics", auth({ name: metricsAuth.user, pass: metricsAuth.password }));
     router.get("/metrics", async (ctx: any) => {

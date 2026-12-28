@@ -3916,15 +3916,7 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
 
           // This will do nothing if death item resolved to no items
           auto deathItem = EvaluateDeathItem();
-          if (deathItem.empty()) {
-            spdlog::info("MpActor::RespawnWithDelay {:x} - death item "
-                         "resolved to no items, keeping inventory",
-                         GetFormId());
-          } else {
-            spdlog::info("MpActor::RespawnWithDelay {:x} - death item "
-                         "resolved to {} items, re-adding base inventory",
-                         GetFormId(), deathItem.size());
-
+          if (!deathItem.empty()) {
             if (!worldState->HasEspm()) {
               spdlog::error(
                 "MpActor::RespawnWithDelay {:x} - no espm attached",
@@ -3952,16 +3944,14 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
               if (!HasRuntimeIdentity(runtimeIdentity) || !IsDead() ||
                   !IsRespawning() || respawnTimerIndex != pImpl->respawnTimerIndex)
                 return;
-              spdlog::info("MpActor::RespawnWithDelay {:x} - {} inventory "
-                           "entries with keyword kept",
-                           GetFormId(), inventoryToKeep.entries.size());
             }
           }
 
-          // Do actual respawn
+          // Do actual respawn. One line for each that comes back, not three
+          // (Thornswood #10742).
           spdlog::info("MpActor::RespawnWithDelay {:x} - finally, respawn "
-                       "after {} seconds",
-                       GetFormId(), respawnTime);
+                       "after {} seconds, death item of {} item(s)",
+                       GetFormId(), respawnTime, deathItem.size());
           Respawn(shouldTeleport);
         }
       }

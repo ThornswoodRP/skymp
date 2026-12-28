@@ -729,11 +729,8 @@ void PartOne::AttachSaveStorage(
     if (changeForm.profileId >= 0) {
       ++numPlayerCharacters;
     }
-
-    if (n % 25 == 0) {
-      pImpl->logger->info("Loaded {} ChangeForms", n);
-    }
   });
+  pImpl->logger->info("Loaded {} ChangeForms", n);
 
   // Every active sailing has a durable ticket. The simulation recreates
   // its vessel when passengers return after a restart. Retire the saved
@@ -956,9 +953,10 @@ void PartOne::NotifyGamemodeApiStateChanged(
     }
   } else {
     // Intentionally skipped to avoid client instability. See
-    // 'enableGamemodeDataUpdatesBroadcast' in server docs.
-    spdlog::info("PartOne::NotifyGamemodeApiStateChanged - skipping gamemode "
-                 "data update send, clientside hot-reload is disabled");
+    // 'enableGamemodeDataUpdatesBroadcast' in server docs. Not worth a line:
+    // it is the setting, and this runs for every property the gamemode makes.
+    spdlog::trace("PartOne::NotifyGamemodeApiStateChanged - skipping gamemode "
+                  "data update send, clientside hot-reload is disabled");
   }
 
   pImpl->gamemodeApiState = newState;
