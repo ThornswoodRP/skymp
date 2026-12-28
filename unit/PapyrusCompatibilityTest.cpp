@@ -53,10 +53,15 @@ TEST_CASE("Server crash in CallMethod", "[Papyrus][espm]")
     0xff000000);
   auto& actor = partOne.worldState.GetFormAt<MpActor>(0xff000000);
 
+  // The plugin locks it, and a shut lock refuses the press before any script
+  // hears of it, an NPC's too (Thornswood #10717).
+  REQUIRE(ref.IsLocked());
+  ref.SetLocked(false);
   ref.Activate(actor);
   partOne.worldState.DestroyForm(0xff000000);
 
   REQUIRE(ref.HasScript("dunFortSnowhawkActivateIfUnlocked"));
+  ref.SetLocked(true);
 }
 
 TEST_CASE("Server crash in PropGet", "[Papyrus][espm]")

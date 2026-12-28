@@ -627,6 +627,10 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
     });
 }
 
+namespace {
+uint32_t ReadTeleportDestination(const MpObjectReference& refr);
+}
+
 /*
   THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container shut
   for a person, unless they carry its key, which opens it as the game's own
@@ -637,6 +641,12 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   The one press a game sends on a shut lock is on a latched half of a load
   door (HasLockLatch), which goes through and leaves the lock shut.
 
+  An NPC's press opens no lock either (Thornswood #10717). It used to toggle
+  a locked door open here and leave the lock on it: every game near it then
+  swung a door it had just locked, for as long as anybody was there, and a
+  game whose person could pick the lock reported each swing as the lock
+  opening. An NPC still goes through a locked load door, which stays shut.
+
   This is asked before anything hears of the press (onActivate, the Papyrus
   OnActivate), so a press the lock refuses is no press at all: nothing keeps
   a claim alive, writes the door somebody came in by or asks about a dungeon
@@ -645,8 +655,7 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
 bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
 {
   auto actorActivator = activationSource.AsActor();
-  if (!actorActivator ||
-      actorActivator->GetUserId() == Networking::InvalidUserId) {
+  if (!actorActivator) {
     return true;
   }
   auto worldState = GetParent();
@@ -664,6 +673,9 @@ bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
   const auto lock = ReadLock();
   if (!lock.has || !lock.locked) {
     return true;
+  }
+  if (actorActivator->GetUserId() == Networking::InvalidUserId) {
+    return ReadTeleportDestination(*this) != 0;
   }
   if (lock.key && actorActivator->GetInventory().GetItemCount(lock.key) > 0) {
     spdlog::info("MpObjectReference::Activate {:x} - {:x} opens the lock "
@@ -4044,7 +4056,9 @@ void MpObjectReference::ProcessActivateNormal(
     auto refrRecord = espm::Convert<espm::REFR>(lookupRes.rec);
     auto teleport = refrRecord->GetData(compressedFieldsCache).teleport;
     if (teleport) {
-      if (!IsOpen()) {
+      // A latch or an NPC goes through a locked one, and it stays shut
+      // (LockLetsPress).
+      if (!IsOpen() && !IsLocked()) {
         SetOpen(true);
         RequestReloot();
       }

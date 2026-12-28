@@ -589,6 +589,7 @@ TEST_CASE("A latched way out lets people out and leaves the lock shut",
     CHECK_FALSE(person.GetCellOrWorld() == cellDesc);
     CHECK(basement.IsLocked());
     CHECK(house.IsLocked());
+    CHECK_FALSE(basement.IsOpen());
     CHECK(LockNews(p, 0, kNiranyeBasementDoor).empty());
     // The latch is this half's, saved with it; the outside half has none.
     CHECK_FALSE(house.HasLockLatch());
@@ -633,6 +634,53 @@ TEST_CASE("Locking an open door shuts it, before any game hears of the lock",
 
   Leave(p, 0, 0xff000000);
   door.SetLocked(true);
+}
+
+// Thornswood #10717. An NPC's press left a locked cell open and locked.
+TEST_CASE("An NPC's press opens no locked door or container", "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  for (const uint32_t refrId : { kJailDoor, kBanditChest }) {
+    auto& refr = p.worldState.GetFormAt<MpObjectReference>(refrId);
+    const uint32_t cell =
+      refr.GetCellOrWorld().ToFormId(p.worldState.espmFiles);
+    refr.SetLocked(true);
+    REQUIRE_FALSE(refr.IsOpen());
+    p.CreateActor(0xff000001, refr.GetPos() + NiPoint3{ 60, 0, 0 }, 0, cell);
+
+    refr.Activate(p.worldState.GetFormAt<MpActor>(0xff000001));
+    CHECK(refr.IsLocked());
+    CHECK_FALSE(refr.IsOpen());
+    p.DestroyActor(0xff000001);
+  }
+
+  // Unlocked, the cell opens for one as before.
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.SetLocked(false);
+  p.CreateActor(0xff000001, door.GetPos() + NiPoint3{ 60, 0, 0 }, 0,
+                kDragonsreachBasement);
+  door.Activate(p.worldState.GetFormAt<MpActor>(0xff000001));
+  CHECK(door.IsOpen());
+  p.DestroyActor(0xff000001);
+  door.SetLocked(true);
+}
+
+TEST_CASE("An NPC goes through a locked load door, which stays shut",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  door.SetLocked(true);
+  const FormDesc cellDesc = door.GetCellOrWorld();
+  p.CreateActor(0xff000001, door.GetPos() + NiPoint3{ 60, 0, 0 }, 0,
+                cellDesc.ToFormId(p.worldState.espmFiles));
+  auto& npc = p.worldState.GetFormAt<MpActor>(0xff000001);
+
+  door.Activate(npc);
+  CHECK_FALSE(npc.GetCellOrWorld() == cellDesc);
+  CHECK(door.IsLocked());
+  CHECK_FALSE(door.IsOpen());
+  p.DestroyActor(0xff000001);
 }
 
 TEST_CASE("Locking one half of a load door shuts both", "[Lock][espm]")
