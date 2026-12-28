@@ -23,6 +23,7 @@
 #include "DungeonGeometryApi.h"
 #include "MapCenterApi.h"
 #include "BookMenuRefusalApi.h"
+#include "TomeReadApi.h"
 #include "BookTextApi.h"
 #include "KillMoveApi.h"
 #include "ShotAimApi.h"
@@ -394,6 +395,7 @@ private:
       CompassDotsApi::Register(env, e);
       BookTextApi::Register(env, e);
       BookMenuRefusalApi::Register(env, e);
+      TomeReadApi::Register(env, e);
       ScriptCallApi::Register(env, e);
       KillMoveApi::Register(env, e);
       ShotAimApi::Register(env, e);
@@ -467,6 +469,7 @@ private:
     nativeCallRequirements.jsThrQ->Clear();
     ScriptCallApi::Clear();
     BookMenuRefusalApi::Clear();
+    TomeReadApi::Clear();
     settingsByPluginName.clear();
     settingsByPluginNameCache.reset();
   }

@@ -235,6 +235,7 @@ function magicRig() {
     getAnimationVariablesFromActor: function () {
       return { booleans: new ArrayBuffer(2), floats: new ArrayBuffer(4), integers: new ArrayBuffer(4) };
     },
+    setTomeReadsAsked: function () { return true; },
     SpellType: { Left: 0, Right: 1, Voise: 2, Instant: 3 },
     SlotType: { Left: 0, Right: 1 },
     EquippedItemType: { Bow: 7, Staff: 8, Crossbow: 12 },

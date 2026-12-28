@@ -19,6 +19,7 @@ void EventManager::InitCustom()
   manager->EmplaceEvent("woodChopImpact");
   manager->EmplaceEvent("arrowLanded");
   manager->EmplaceEvent("bookMenuRefused");
+  manager->EmplaceEvent("tomeRead");
   manager->EmplaceEvent("mainMenuOpened");
 
   // skse messages

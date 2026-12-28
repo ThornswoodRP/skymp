@@ -8,7 +8,7 @@ import { getMovement } from "../../sync/movementGet";
 import * as worldViewMisc from "../../view/worldViewMisc";
 
 import { Animation, AnimationSource } from "../../sync/animation";
-import { Actor, EquipEvent, FormType } from "skyrimPlatform";
+import { Actor, Book, EquipEvent, FormType, TomeReadEvent } from "skyrimPlatform";
 import { getAppearance } from "../../sync/appearance";
 import { ActorValues, getActorValues } from "../../sync/actorvalues";
 import { getEquipment, wornList } from "../../sync/equipment";
@@ -36,6 +36,12 @@ export class SendInputsService extends ClientListener {
         this.controller.on("equip", (e) => this.onEquip(e));
         this.controller.on("unequip", (e) => this.onUnequip(e));
         this.controller.on("loadGame", () => this.onLoadGame());
+        // THORNSWOOD (Thornswood #4618). The server rules on a spell tome
+        // before the game does anything for it. False when the game could not
+        // be hooked: then it teaches and takes the tome itself, and its equip
+        // is reported as it always was.
+        this.tomeReadsAsked = this.sp.setTomeReadsAsked(true);
+        this.controller.on("tomeRead", (e) => this.onTomeRead(e));
         this.controller.emitter.on("flushPlayerEquipment", () => this.sendEquipment());
         // THORNSWOOD (Thornswood #6247). A new connection is sent every
         // actor's place once, changed or not.
@@ -75,6 +81,11 @@ export class SendInputsService extends ClientListener {
             this.equipmentChanged = true;
         }
 
+        // The read of this tome was asked about already (onTomeRead).
+        if (this.tomeReadsAsked && type === FormType.Book && Book.from(event.baseObj)?.getSpell()) {
+            return;
+        }
+
         // Send OnEquip for any equips including spell tomes, potions,
         // ingredients Otherwise, the server won't trigger spell learn, potion
         // drink, ingredient eat and Papyrus scripts THORNSWOOD PATCH
@@ -82,9 +93,19 @@ export class SendInputsService extends ClientListener {
         // health, stamina and magicka to the server (ValueModifierEffectHook),
         // so an eat the server never heard of would be an item gone and
         // nothing changed.
+        this.sendOnEquip(event.baseObj.getFormID());
+    }
+
+    // THORNSWOOD (Thornswood #4618). The game has taught nothing and the tome
+    // is still in the pack. The server's answer brings both: the spell by
+    // Actor.AddSpell and the pack without the tome, or neither.
+    private onTomeRead(event: TomeReadEvent) {
+        this.sendOnEquip(event.bookId);
+    }
+
+    private sendOnEquip(baseId: number) {
         this.controller.emitter.emit("sendMessage", {
-          message :
-            { t : MsgType.OnEquip, baseId : event.baseObj.getFormID() },
+          message : { t : MsgType.OnEquip, baseId },
           reliability : "reliable"
         });
     }
@@ -450,6 +471,7 @@ export class SendInputsService extends ClientListener {
     private actorValuesNeedUpdate = false;
     private isRaceSexMenuShown = false;
     private equipmentChanged = false;
+    private tomeReadsAsked = false;
     private numEquipmentChanges = 0;
     private prevValues: ActorValues = { health: 0, stamina: 0, magicka: 0 };
     private prevActorValuesUpdateTime = 0;

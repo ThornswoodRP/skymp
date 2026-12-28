@@ -61,6 +61,15 @@ void ReadBookEvent::OnFireSuccess(WorldState* worldState)
     }
     actor->AddSpell(spellOrSkillFormId);
     spellLearned = true;
+    // THORNSWOOD (Thornswood #4618). The reader's game taught nothing when
+    // the tome was read: it asked. So the spell is sent to it.
+    SpSnippet("Actor", "AddSpell",
+              { SpSnippetObjectArgument{
+                  SpSnippet::MakeLongFormId(worldState, spellOrSkillFormId),
+                  "Spell" },
+                false },
+              actor->GetFormId())
+      .Execute(actor, SpSnippetMode::kNoReturnResult);
     return;
   } else if (bookData.IsFlagSet(espm::BOOK::Flags::TeachesSkill)) {
     spdlog::info(
