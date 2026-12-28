@@ -30,6 +30,9 @@
 #include "LocationalData.h"
 #include "NiPoint3.h"
 #include "TeleportNumbering.h"
+#if FALL_REPORTS_IN_SOURCE
+#  include "FallReports.h"
+#endif
 
 namespace Networking {
 using UserId = unsigned short;
@@ -123,6 +126,9 @@ public:
   struct Impl
   {
     uint32_t newestTeleportSeq = 0;
+#if FALL_REPORTS_IN_SOURCE
+    FallReports falls;
+#endif
   };
 
   MpActor(WorldState* parent_, Networking::UserId userId_)
@@ -169,6 +175,9 @@ public:
   std::optional<uint32_t> NumberTeleportForOwnClient();
   bool IsSentBeforeNewestTeleport(std::optional<uint32_t> carriedOut) const;
   void ForgetTeleportsForOwnClient();
+#if FALL_REPORTS_IN_SOURCE
+  FallReports& Falls() { return pImpl->falls; }
+#endif
 
   // Since Thornswood #6247 a move overtaken on the way is dropped before
   // validation; the replay's client sends no moveSeq, which is always taken.
@@ -351,10 +360,17 @@ int main()
          g_sent.size() - mark, 0);
 
   // 2. The held door activation is processed: one door teleport.
+#if FALL_REPORTS_IN_SOURCE
+  actor.Falls().Take(1, FallReports::Landing{ 100.f, 100.f }, {}, 1.f, false);
+#endif
   mark = g_sent.size();
   DoorTeleport(actor, &partOne.worldState, kOutside, kNoRot, kWhiterunWorld);
   Expect("door teleports sent", Since(mark, false), 1);
   const Sent door = g_sent.back();
+#if FALL_REPORTS_IN_SOURCE
+  Expect("the door retired the unfinished landing from inside",
+         actor.Falls().Take(1, {}, 50.f, 1.f, false).has_value(), 0);
+#endif
 
   // 3. The 232 packets the client sent from inside during the stall.
   mark = g_sent.size();
