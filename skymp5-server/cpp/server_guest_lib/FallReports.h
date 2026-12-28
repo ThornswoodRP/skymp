@@ -94,12 +94,16 @@ public:
     if (current >= start->before / start->maximum) {
       return Accepted{ after, measured, current > start->before / start->maximum };
     }
-    // Another loss has already reduced the server's starting value. Compare
-    // the exact half boundary in the same precision as that stored value.
-    // This keeps 53 -> 3 exact without an epsilon that rounds 49.99 up.
-    const double remaining = static_cast<double>(*end) / start->maximum;
-    const auto halfAbove = static_cast<float>(remaining + 0.5);
-    const double available = current == halfAbove ? 0.5 : current - remaining;
+    // The server already charged a separate loss. Recover an exact half
+    // only when the required starting points are an actual float sample
+    // that maps back to the stored percentage (e.g. 53 -> 3). Rounding
+    // the sum as a percentage would also accept 75 -> 25.000002.
+    const double halfStart = *end + 0.5 * start->maximum;
+    const bool exact = halfStart <= start->maximum &&
+      static_cast<float>(halfStart) == halfStart &&
+      static_cast<float>(halfStart) / start->maximum == current;
+    const double available = exact ? 0.5
+      : current - static_cast<double>(*end) / start->maximum;
     return Accepted{ after, std::min(measured, available), false };
   }
 
@@ -118,6 +122,13 @@ public:
     if (!follow || seq != number) return FollowUp::Stale;
     follow = false;
     return restoring && !sawRestore ? FollowUp::ResourcesOnly : FollowUp::Fresh;
+  }
+  // Starting protection invalidates an unfinished pair. A completed pair
+  // can still be followed by a separate loss, subject to SetPercentage's
+  // current protection check. A teleport or new life revokes both.
+  void CancelPending() noexcept
+  {
+    if (!finished) Discard();
   }
   void Discard() noexcept
   {

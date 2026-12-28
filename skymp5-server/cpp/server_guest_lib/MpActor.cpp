@@ -433,6 +433,8 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
                            false);
   pImpl->falls.Discard();
+  // A previous owner or life can no longer have a restore in flight.
+  for (auto& entry : pImpl->restorationTimePoints) entry.second = {};
   pImpl->selfHealing = {};
   pImpl->boundWeapons = {};
   pImpl->spellPerks.clear();
@@ -2019,7 +2021,7 @@ std::optional<float> MpActor::TakeSpellLanding(
 void MpActor::SetGhost(bool ghost)
 {
   if (ghost) {
-    pImpl->falls.Discard();
+    pImpl->falls.CancelPending();
   }
   pImpl->ghost = ghost;
 }
@@ -2692,7 +2694,7 @@ void MpActor::SetGodMode(bool value)
   if (value && (IsDead() || pImpl->isRespawning || !GetRuntimeIdentity()))
     throw std::invalid_argument("Cannot protect a dead or unavailable actor");
   if (value) {
-    pImpl->falls.Discard();
+    pImpl->falls.CancelPending();
   }
   pImpl->godModeRuntime = value ? GetRuntimeIdentity() : 0;
 }
