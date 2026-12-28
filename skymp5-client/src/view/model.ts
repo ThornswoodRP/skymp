@@ -13,6 +13,8 @@ export interface FormModel extends CreateActorMessageAdditionalProps, CreateActo
   serverNpcHealth?: boolean;
   thornswoodMount?: number | null;
   thornswoodRider?: number | null;
+  // Only the owner receives needs. Server weather determines the riding penalty.
+  thornswoodNeeds?: { mountStorm?: number } | null;
   placedTransform?: Transform;
   numMovementChanges?: number;
   // THORNSWOOD (Thornswood #6247). The highest moveSeq the server numbered a

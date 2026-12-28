@@ -1,4 +1,5 @@
 #include "MpClientPluginApi.h"
+#include "MountApi.h"
 #include "GameplayMenuUnpaused.h"
 #include "MagicApi.h"
 #include <chrono>
@@ -138,6 +139,7 @@ Napi::Value MpClientPluginApi::DestroyClient(const Napi::CallbackInfo& info)
   auto f = (DestroyClient)GetMpClientPlugin()->GetFunction("DestroyClient");
   f();
   GameplayMenuUnpaused::RequestClient(false);
+  MountApi::ClientClosed();
   MagicApi::ClearSpellcastingRobes();
   return info.Env().Undefined();
 }

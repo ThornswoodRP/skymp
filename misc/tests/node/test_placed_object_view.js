@@ -168,30 +168,60 @@ console.log('PASS: both existing client views move and rotate once per update an
   const locals=new Map([[other,0xff000020],[horse,0xff000030]]);
   const relations=new Map(), activates=[], dismounts=[], packets=[];
   const actors=new Map();
-  for (const id of [0x14,0xff000020,0xff000030,0xff000021]) actors.set(id, {
+  for (const id of [0x14,0xff000020,0xff000030,0xff000031,0xff000021]) actors.set(id, {
     id,is3DLoaded:()=>true,
     activate(rider){activates.push([id,rider.id]);relations.set(rider.id,id);},
     dismount(){dismounts.push(id);relations.delete(id);}
   });
+  let clockOffset=0;
   const reconcile=method('services/services/remoteServer.ts','reconcileMounts',{
-    Date:{now:()=>now}, Actor:{from:x=>x},Game:{getFormEx:id=>actors.get(id)},
+    globalThis:{performance:{now:()=>now}}, Date:{now:()=>now+clockOffset}, Actor:{from:x=>x},Game:{getFormEx:id=>actors.get(id)},
     remoteIdToLocalId:id=>locals.get(id)||0,messages:{MsgType:{CustomPacket:1}}
   });
-  const context={sp:{getCurrentMount:id=>relations.get(id)||0},lastMountHeartbeat:0,
+  const storms=[];
+  let connected=true;
+  const context={sp:{getCurrentMount:id=>relations.get(id)||0, mpClientPlugin:{isConnected:()=>connected},
+    setMountedStorm:(id,penalty)=>storms.push([id,penalty])},lastMountHeartbeat:0,
     mountAttempts:new Map(),mountedLocals:new Map(),getMyRemoteRefrId:()=>own,
     controller:{emitter:{emit(_n,e){packets.push(JSON.parse(e.message.contentJsonDump));}}},
     worldModel:{forms:[{refrId:own},{refrId:other},{refrId:horse}]}};
   const step=()=>{now+=500;reconcile.call(context);};
   const [owner,observed]=context.worldModel.forms;
+  owner.thornswoodNeeds={mountStorm:15};
   relations.set(0x14,0xff000030);step();
   assert.deepEqual(dismounts,[0x14],'native ride without an authorized lease is removed');
-  owner.thornswoodMount=horse;step();step();
+  owner.thornswoodMount=horse;step();
+  assert(!storms.some(([id])=>id),'a lease and an activation alone do not slow the horse');
+  step();
   assert.deepEqual(activates,[[0xff000030,0x14]],'authorized owner attaches once');
   assert.equal(packets.at(-1).horseId,0x789,'heartbeat uses the server horse ID');
+  assert.deepEqual(storms.at(-1),[0xff000030,15],'the penalty uses the actual local horse');
+  receive.call({...member,worldModel:context.worldModel}, {message:{
+    idx:0,refrId:own,propName:'thornswoodNeeds',dataDump:'{"mountStorm":12}' }});
+  step();
+  assert.deepEqual(storms.at(-1),[0xff000030,12],'the server can tune the penalty during a ride');
+  connected=false;step();
+  assert.deepEqual(storms.at(-1),[0,0],'a stale model cannot reapply weather after the client closes');
+  connected=true;step();
+  const sent=storms.length;
+  reconcile.call(context);
+  assert.equal(storms.length,sent,'no native work between mount heartbeats');
+  step();
+  assert.deepEqual(storms.slice(sent),[[0xff000030,12]],'retry the desired state once on the next heartbeat');
+  for(const penalty of [0,-1,100,Infinity,NaN,'15',undefined]){
+    owner.thornswoodNeeds={mountStorm:penalty};step();
+    assert.deepEqual(storms.at(-1),[0,0],'invalid or expired weather clears the slowdown');
+  }
+  owner.thornswoodNeeds={mountStorm:15};step();
+  assert.deepEqual(storms.at(-1),[0xff000030,15]);
+  clockOffset=-60000;
   relations.delete(0x14);step();
+  assert.deepEqual(storms.at(-1),[0,0],'dismount clears the storm even after a clock change');
   assert.equal(packets.at(-1).horseId,0,'owner dismount reports no horse');
   assert.equal(activates.length,1,'dismount never retries the owner mount');
   owner.thornswoodMount=null;step();
+  storms.length=0;
+  observed.thornswoodNeeds={mountStorm:15};
   observed.thornswoodMount=horse;step();step();
   assert.deepEqual(activates.at(-1),[0xff000030,0xff000020],'observer attaches to the streamed horse');
   assert.equal(activates.length,2);
@@ -201,7 +231,34 @@ console.log('PASS: both existing client views move and rotate once per update an
   observed.thornswoodMount=null;step();
   assert.equal(dismounts.at(-1),0xff000021,'lease release dismounts the current observer clone');
   const n=activates.length;step();assert.equal(activates.length,n,'released lease cannot remount');
+  assert(!storms.some(([id])=>id),'another rider cannot slow a horse in our game');
   console.log('PASS: mounted owner, actual horse heartbeat, dismount, observer stream and lease release');
+
+  // The same remote horse can come back with a different local reference.
+  owner.thornswoodMount=horse;relations.set(0x14,0xff000030);step();
+  assert.deepEqual(storms.at(-1),[0xff000030,15]);
+  locals.delete(horse);step();
+  assert.deepEqual(storms.at(-1),[0,0],'an unresolved horse clears the old target');
+  locals.set(horse,0xff000031);step();
+  assert.deepEqual(storms.at(-1),[0,0],'the old horse no longer matches the lease');
+  relations.set(0x14,0xff000031);step();
+  assert.deepEqual(storms.at(-1),[0xff000031,15],'a matching replacement receives the current penalty');
+  actors.get(0x14).is3DLoaded=()=>false;step();
+  assert.deepEqual(storms.at(-1),[0,0],'an unloaded rider cannot hold the slowdown');
+  actors.get(0x14).is3DLoaded=()=>true;step();
+  assert.deepEqual(storms.at(-1),[0xff000031,15]);
+  owner.thornswoodMount=null;step();
+  assert.deepEqual(storms.at(-1),[0,0],'revoking an active lease clears the slowdown');
+  owner.thornswoodMount=horse;relations.set(0x14,0xff000031);step();
+  assert.deepEqual(storms.at(-1),[0xff000031,15]);
+  const storage={};
+  const disconnect=method('services/services/remoteServer.ts','handleConnectionAccepted',
+    {storage,carriedOutTeleportSeqKey:'seq',logTrace(){}});
+  disconnect.call({...context,teleportsOnTheirWay:new Map(),setSpellcastingRobes(){},
+    releaseOwnerInventory:method('services/services/remoteServer.ts','releaseOwnerInventory',{storage}),
+    cancelOwnerSpawn:method('services/services/remoteServer.ts','cancelOwnerSpawn',{storage})});
+  assert.deepEqual(storms.at(-1),[0,0],'disconnect clears the horse without another update');
+  console.log('PASS: mounted storms follow owner weather, streamed references and disconnect');
 }
 
 // Thornswood #10234. Riding a horse the plugins placed: the client's own
@@ -245,9 +302,10 @@ console.log('PASS: both existing client views move and rotate once per update an
     .match(/const movementKey = [\s\S]*?\n};/)[0];
   const movementKey = new Function(ts.transpileModule(movementKeySource, {
     compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText + ' return movementKey;')();
+  let ridingSpeed = 450;
   const sendEnv = { Date: FakeDate, RemoteServer, movementKey, MsgType: { UpdateMovement: 1 }, traceHostedSend() {},
     getMovement: (ref) => ({ worldOrCell: 60, pos: [horse.x, 0, horse.z + (ref === player ? saddle : 0)], rot: [0, 0, 0],
-      runMode: 'Running', direction: 0, speed: ref === player ? 450 : 0, healthPercentage: 1 }) };
+      runMode: 'Running', direction: 0, speed: ref === player ? ridingSpeed : 0, healthPercentage: 1 }) };
   const sender = { sp: { storage }, lastMovementSent: new Map(), lastSendMovementMoment: new Map(), moveSeq: 0, ownSpeed: 0,
     controller: { lookupListener: () => ({ ...remote, getWorldModel: () => remote.worldModel }),
       emitter: { emit: (_name, e) => sent.push(e.message) } },
@@ -258,8 +316,8 @@ console.log('PASS: both existing client views move and rotate once per update an
   }
   // The server takes the horse's place from the horse and tells everybody.
   const step = () => {
-    now += 140;
-    horse.x += 60;
+    now += 200;
+    horse.x += ridingSpeed * 0.2;
     sent.length = 0;
     sender.sendInputs();
     for (const m of sent.filter((message) => message._refrId === horseId)) {
@@ -285,6 +343,30 @@ console.log('PASS: both existing client views move and rotate once per update an
   assert.equal(animsOff, false);
   assert.deepEqual(sent.map((m) => [m._refrId, m.data.pos[2], m.data.speed]), [[undefined, saddle, 450], [horseId, 0, 450]],
     'the horse is sent at its own height, after its rider and as fast');
+
+  // #8843. The owner's game has changed the distance ridden. Replay the
+  // sent positions through the observer's own translation. A second penalty
+  // here would put the horse behind its rider.
+  const movementSource = fs.readFileSync(path.join(root, 'sync/movementApply.ts'), 'utf8')
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  let witnessX = horse.x, observed;
+  const witness = {
+    getAngleZ: () => 0,
+    translateTo(x, y, z, rx, ry, rz, speed) { witnessX = x; observed = speed; }
+  };
+  const follow = new Function('Actor', 'ObjectReferenceEx', ts.transpileModule(movementSource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText + '\nreturn translateTo;')(
+    { from: () => null },
+    { getPos: () => [witnessX, 0, 0], getDistance: (p, q) => Math.abs(p[0] - q[0]) });
+  for (ridingSpeed of [450, 382.5, 382.5, 450]) {
+    step();
+    const [rider, mount] = sent;
+    assert.equal(rider.data.speed, ridingSpeed);
+    assert.equal(mount.data.speed, ridingSpeed);
+    follow(witness, mount.data, true);
+    assert.equal(observed, ridingSpeed, 'the bystander sees the pace measured at the saddle');
+    assert.equal(witnessX, rider.data.pos[0]);
+  }
   tell(1, own, 'thornswoodMount', null);
   tell(2, localHorse, 'thornswoodRider', null);
   forms[1].numMovementChanges++;
