@@ -201,6 +201,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
+      InstanceMethod("getServerNpcMoves", &ScampServer::GetServerNpcMoves),
+      InstanceMethod("setNpcBlocking", &ScampServer::SetNpcBlocking),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
       InstanceMethod("damageActor", &ScampServer::DamageActor),
       InstanceMethod("standStill", &ScampServer::StandStill),
@@ -2451,13 +2453,16 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     auto pos = NapiHelper::ExtractNiPoint3(info[1], "pos");
     auto angle = NapiHelper::ExtractNiPoint3(info[2], "angle");
     auto speed = NapiHelper::ExtractDouble(info[3], "speed");
+    // Thornswood #10552. The way it moves, from the way it faces.
+    const auto direction =
+      info[4].IsNumber() ? NapiHelper::ExtractDouble(info[4], "direction") : 0.;
     // No faster than the NPC's run: MpActor::UpdateServerMovement (#7312).
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
     if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
-      pos, angle, static_cast<float>(speed));
+      pos, angle, static_cast<float>(speed), static_cast<float>(direction));
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -2896,6 +2901,21 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
       result.Set("runSpeed", speeds.run);
     }
     result.Set("combatTarget", actor.GetServerCombatTarget());
+    // Thornswood #10552. How long ago that blow was, whether a shield is up,
+    // and how long the swing it is in still runs and still has to its first
+    // blow (0 once that has landed), in milliseconds.
+    result.Set("combatTargetAge",
+               static_cast<double>(actor.GetServerCombatTargetAge().count()));
+    result.Set("isBlocking", actor.IsBlockActive());
+    const auto msUntil = [&](std::chrono::system_clock::time_point at) {
+      return static_cast<double>(std::max<int64_t>(
+        0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+          at - world.GetTimerNow())
+          .count()));
+    };
+    result.Set("swingEndsIn", msUntil(actor.GetServerSwingEnd()));
+    result.Set("swingHitsIn", msUntil(actor.GetServerSwingFirstHit()));
     auto factions = Napi::Array::New(info.Env());
     size_t i = 0;
     for (const auto& faction : actor.GetFactions(0, 127)) {
@@ -2944,8 +2964,57 @@ Napi::Value ScampServer::ServerNpcAttack(const Napi::CallbackInfo& info)
   try {
     const auto aggressor = NapiHelper::ExtractUInt32(info[0], "aggressorId");
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
+    // Thornswood #10552. "swing" when it is left out, "power" or "bash".
+    using Blow = ActionListener::ServerNpcBlow;
+    auto blow = Blow::Swing;
+    if (!info[2].IsUndefined()) {
+      const auto name = NapiHelper::ExtractString(info[2], "blow");
+      if (name == "power") {
+        blow = Blow::Power;
+      } else if (name == "bash") {
+        blow = Blow::Bash;
+      } else if (name != "swing") {
+        throw std::invalid_argument("blow must be swing, power or bash");
+      }
+    }
     return Napi::Boolean::New(info.Env(),
-      partOne->GetActionListener().ServerNpcAttack(aggressor, target));
+      partOne->GetActionListener().ServerNpcAttack(aggressor, target, blow));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10552. Which blows an NPC has besides its swing, and whether
+// it has a shield to raise: ActionListener::GetServerNpcMoves.
+Napi::Value ScampServer::GetServerNpcMoves(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto moves = partOne->GetActionListener().GetServerNpcMoves(
+      partOne->worldState.GetFormAt<MpActor>(id));
+    auto result = Napi::Object::New(info.Env());
+    result.Set("power", moves.power);
+    result.Set("bash", moves.bash);
+    result.Set("shield", moves.shield);
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10552. Raises or lowers a server NPC's shield:
+// MpActor::SetServerBlocking.
+Napi::Value ScampServer::SetNpcBlocking(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (!info[1].IsBoolean()) {
+      throw std::invalid_argument("up must be true or false");
+    }
+    return Napi::Boolean::New(
+      info.Env(),
+      partOne->worldState.GetFormAt<MpActor>(id).SetServerBlocking(
+        info[1].As<Napi::Boolean>().Value()));
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

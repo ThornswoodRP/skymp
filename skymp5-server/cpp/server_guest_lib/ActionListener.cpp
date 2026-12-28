@@ -1898,36 +1898,51 @@ namespace {
 // bow and plays no blow at all (Skyrim - Animations.bsa, read on the box on
 // 22 Dec 2026). So a bash is one of the race's bashes that is not a power
 // bash, taking turns the same way.
+//
+// Thornswood #10552. A power attack is picked by the same rules from the
+// race's power attacks, less those it could not be making: one struck going
+// backwards (attackStartBackwardPower) or out of a sprint, neither of which a
+// server NPC ever does. The race's record gives both the same angles as the
+// rest, so the event's name tells them. The people's is the standing one.
 std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
-                                     uint32_t source, bool unarmed, bool bash,
+                                     uint32_t source, bool unarmed,
+                                     ActionListener::ServerNpcBlow blow,
                                      uint32_t turn, size_t hand,
                                      const std::function<bool(const std::string&)>& timed)
 {
   using Race = espm::RACE::Data;
+  using Blow = ActionListener::ServerNpcBlow;
   constexpr uint32_t kNotStandard = Race::kAttackBash | Race::kAttackPower;
-  std::vector<std::string> standard, bashes;
+  const auto lower = [](std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    return text;
+  };
+  std::vector<std::string> strikes, bashes;
   for (const auto& attack :
        ActorCombatValues::RaceAttacks(worldState, raceId)) {
     if (attack.event.empty() || !timed(attack.event)) continue;
-    if (!(attack.flags & kNotStandard)) {
+    const bool wanted = blow == Blow::Power
+      ? (attack.flags & kNotStandard) == Race::kAttackPower &&
+        lower(attack.event).find("sprint") == std::string::npos &&
+        lower(attack.event).find("back") == std::string::npos
+      : !(attack.flags & kNotStandard);
+    if (wanted) {
       if (unarmed || ActorCombatValues::AttackSwingsHand(attack, hand)) {
-        standard.push_back(attack.event);
+        strikes.push_back(attack.event);
       }
     } else if ((attack.flags & Race::kAttackBash) &&
                !(attack.flags & Race::kAttackPower)) {
       bashes.push_back(attack.event);
     }
   }
-  if (bash) {
+  if (blow == Blow::Bash) {
     return bashes.empty() ? std::string() : bashes[turn % bashes.size()];
   }
-  const auto lower = [](std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    return text;
-  };
-  const std::string preferred = unarmed ? "attackstarth2hright" : "attackstart";
-  for (const auto& event : standard) {
+  const std::string preferred = blow == Blow::Power
+    ? "attackpowerstartinplace"
+    : unarmed ? "attackstarth2hright" : "attackstart";
+  for (const auto& event : strikes) {
     if (lower(event) == preferred) return event;
   }
   std::string family = "h2h";
@@ -1954,12 +1969,12 @@ std::string PickServerNpcAttackEvent(WorldState& worldState, uint32_t raceId,
     }
   }
   std::vector<std::string> ofFamily;
-  for (const auto& event : standard) {
+  for (const auto& event : strikes) {
     if (!family.empty() && lower(event).find(family) != std::string::npos) {
       ofFamily.push_back(event);
     }
   }
-  const auto& choices = ofFamily.empty() ? standard : ofFamily;
+  const auto& choices = ofFamily.empty() ? strikes : ofFamily;
   if (choices.empty()) return {};
   return choices[turn % choices.size()];
 }
@@ -2198,7 +2213,7 @@ uint32_t ActionListener::ServerNpcShoot(uint32_t aggressorId,
     SecondsToMs(bow->release->length /
                 ServerNpcAttackSpeed(*aggressor, *bow->release,
                                      bow->weaponSpeed));
-  const uint64_t swing = aggressor->BeginServerSwing(now + whole);
+  const uint64_t swing = aggressor->BeginServerSwing(now + whole, now + untilLoose);
   world.SetTimer(untilLoose)
     .Then([this, aggressorId,
            aggressorRuntime = aggressor->GetRuntimeIdentity(), swing, targetId,
@@ -2337,7 +2352,89 @@ bool ActionListener::TakeServerNpcShotHit(MpActor& aggressor,
   return true;
 }
 
-bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
+namespace {
+// What a server NPC strikes with in melee.
+struct ServerNpcWeapon
+{
+  uint32_t source = 0x1f4;
+  // The hand holding the weapon swung, as GetEquippedWeapon numbers them (0
+  // left, 1 right); unarmed, the right, as PickHitHand takes it.
+  size_t hand = 1;
+  float speed = 0.f;
+  // A bow in melee uses a bash; its shot is ServerNpcShoot.
+  bool bow = false;
+  // The graph the NPC's race plays for its sex, and the row of the attack
+  // timing table for the weapon in hand (Thornswood #8986).
+  std::string graph;
+  const char* row = AttackTimings::kAnyHand;
+};
+
+std::optional<ServerNpcWeapon> FindServerNpcWeapon(const MpActor& actor)
+{
+  auto& world = *actor.GetParent();
+  ServerNpcWeapon result;
+  const auto equippedWeapons = actor.GetEquippedWeapon();
+  for (size_t h = 0; h < equippedWeapons.size(); ++h) {
+    const auto& equipped = equippedWeapons[h];
+    if (!equipped) continue;
+    if (!actor.GetInventory().HasItem(equipped->baseId)) return std::nullopt;
+    const auto record = world.GetEspm().GetBrowser().LookupById(equipped->baseId);
+    auto weapon = espm::Convert<espm::WEAP>(record.rec);
+    if (!weapon) continue;
+    const auto data = weapon->GetData(world.GetEspmCache()).weapDNAM;
+    if (!data || !std::isfinite(data->speed) || data->speed <= 0 ||
+        !std::isfinite(data->reach) || data->reach <= 0) return std::nullopt;
+    result.bow = data->animType == espm::WEAP::AnimType::Bow ||
+      data->animType == espm::WEAP::AnimType::Crossbow;
+    result.source = equipped->baseId;
+    result.hand = h;
+    break;
+  }
+  const auto weapon = espm::GetData<espm::WEAP>(result.source, &world).weapDNAM;
+  if (!weapon || !std::isfinite(weapon->speed) || weapon->speed <= 0) {
+    return std::nullopt;
+  }
+  result.speed = weapon->speed;
+  result.graph = ActorCombatValues::BehaviorGraph(actor);
+  const auto animType = static_cast<size_t>(weapon->animType);
+  if (animType < std::size(AttackTimings::kHands)) {
+    result.row = AttackTimings::kHands[animType];
+  }
+  return result;
+}
+
+std::string PickServerNpcBlow(const MpActor& actor,
+                              const ServerNpcWeapon& weapon,
+                              ActionListener::ServerNpcBlow blow, uint32_t turn)
+{
+  auto& world = *actor.GetParent();
+  return PickServerNpcAttackEvent(
+    world, actor.GetRaceId(), weapon.source, IsUnarmedAttack(weapon.source),
+    blow, turn, weapon.hand, [&](const std::string& event) {
+      return world.attackTimings.Find(weapon.graph, event, weapon.row) !=
+        nullptr;
+    });
+}
+}
+
+ActionListener::ServerNpcMoves ActionListener::GetServerNpcMoves(
+  const MpActor& actor) const
+{
+  ServerNpcMoves moves;
+  const auto weapon = FindServerNpcWeapon(actor);
+  // With a bow in hand every blow is the bash it makes already.
+  if (weapon && !weapon->bow) {
+    moves.power =
+      !PickServerNpcBlow(actor, *weapon, ServerNpcBlow::Power, 0).empty();
+    moves.bash =
+      !PickServerNpcBlow(actor, *weapon, ServerNpcBlow::Bash, 0).empty();
+  }
+  moves.shield = actor.GetEquippedShield()[0].has_value();
+  return moves;
+}
+
+bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId,
+                                     ServerNpcBlow blow)
 {
   auto aggressorForm = partOne.worldState.LookupFormByIdNoLoad(aggressorId);
   auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
@@ -2348,48 +2445,23 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   HitData hit{};
   hit.aggressor = aggressorId;
   hit.target = targetId;
-  hit.source = 0x1f4;
-  // The hand holding the weapon swung, as GetEquippedWeapon numbers them (0
-  // left, 1 right); unarmed, the right, as PickHitHand takes it.
-  size_t weaponHand = 1;
-  const auto equippedWeapons = aggressor->GetEquippedWeapon();
-  for (size_t h = 0; h < equippedWeapons.size(); ++h) {
-    const auto& equipped = equippedWeapons[h];
-    if (!equipped) continue;
-    if (!aggressor->GetInventory().HasItem(equipped->baseId)) return false;
-    const auto record = partOne.GetEspm().GetBrowser().LookupById(equipped->baseId);
-    auto weapon = espm::Convert<espm::WEAP>(record.rec);
-    if (!weapon) continue;
-    const auto data = weapon->GetData(partOne.worldState.GetEspmCache()).weapDNAM;
-    if (!data || !std::isfinite(data->speed) || data->speed <= 0 ||
-        !std::isfinite(data->reach) || data->reach <= 0) return false;
-    // A bow in melee uses a bash; its shot is ServerNpcShoot.
-    hit.isBashAttack = data->animType == espm::WEAP::AnimType::Bow ||
-      data->animType == espm::WEAP::AnimType::Crossbow;
-    hit.source = equipped->baseId;
-    weaponHand = h;
-    break;
-  }
-  const auto weapon = espm::GetData<espm::WEAP>(hit.source, &partOne.worldState).weapDNAM;
-  if (!weapon || !std::isfinite(weapon->speed) || weapon->speed <= 0) return false;
+  const auto weapon = FindServerNpcWeapon(*aggressor);
+  if (!weapon) return false;
+  if (weapon->bow) blow = ServerNpcBlow::Bash;
+  hit.source = weapon->source;
+  hit.isBashAttack = blow == ServerNpcBlow::Bash;
+  hit.isPowerAttack = blow == ServerNpcBlow::Power;
   if (!InServerNpcReach(*aggressor, *target, hit)) return false;
-  // The graph the NPC's race plays for its sex, and the row of the attack
-  // timing table for the weapon in hand (Thornswood #8986).
-  const auto graph = ActorCombatValues::BehaviorGraph(*aggressor);
-  const auto animType = static_cast<size_t>(weapon->animType);
-  const char* hand = animType < std::size(AttackTimings::kHands)
-    ? AttackTimings::kHands[animType]
-    : AttackTimings::kAnyHand;
-  const auto timed = [&](const std::string& event) {
-    return partOne.worldState.attackTimings.Find(graph, event, hand) !=
-      nullptr;
-  };
+  const auto& graph = weapon->graph;
+  const char* hand = weapon->row;
   const auto lastAnimation = aggressor->GetLastAnimEvent();
   const uint32_t swingNumber = lastAnimation ? lastAnimation->numChanges + 1 : 1;
-  const std::string swingEvent = PickServerNpcAttackEvent(
-    partOne.worldState, aggressor->GetRaceId(), hit.source,
-    IsUnarmedAttack(hit.source), hit.isBashAttack, swingNumber, weaponHand,
-    timed);
+  const std::string swingEvent =
+    PickServerNpcBlow(*aggressor, *weapon, blow, swingNumber);
+  // A race with no such power attack or bash (GetServerNpcMoves).
+  if (swingEvent.empty() && !weapon->bow && blow != ServerNpcBlow::Swing) {
+    return false;
+  }
   if (swingEvent.empty()) {
     static std::unordered_set<std::string> said;
     if (said.insert(AttackTimings::Key(graph + " " +
@@ -2432,6 +2504,9 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   const float speed = ServerNpcAttackSpeed(*aggressor, *timing, weapon->speed);
   const auto swingNow = partOne.worldState.GetTimerNow();
   if (swingNow < aggressor->GetServerSwingEnd()) return false;
+  // Thornswood #10552. Nobody strikes from behind a raised shield but with
+  // the shield itself.
+  if (blow != ServerNpcBlow::Bash) aggressor->SetServerBlocking(false);
   UpdateAnimationMessage animation;
   animation.idx = aggressor->GetIdx();
   animation.data.animEventName = swingEvent;
@@ -2442,7 +2517,10 @@ bool ActionListener::ServerNpcAttack(uint32_t aggressorId, uint32_t targetId)
   if (!lease.Current()) return false;
   aggressor->PublishServerAttackAnimation(animation.data);
   const uint64_t swing =
-    aggressor->BeginServerSwing(swingNow + SecondsToMs(timing->length / speed));
+    aggressor->BeginServerSwing(
+      swingNow + SecondsToMs(timing->length / speed),
+      swingNow + SecondsToMs(timing->hits.empty() ? timing->length / speed
+                                                  : timing->hits.front() / speed));
   const uint64_t aggressorRuntime = aggressor->GetRuntimeIdentity();
   const uint64_t targetLife = target->GetRuntimeLifeIdentity();
   auto* listener = this;
