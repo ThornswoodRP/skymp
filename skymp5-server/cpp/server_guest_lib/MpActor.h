@@ -672,6 +672,8 @@ public:
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
   float GetHeldValueDelta(espm::ActorValue av) const;
+  // The part of it held by magic effects with this keyword.
+  float GetHeldValueDeltaOf(espm::ActorValue av, uint32_t keywordId) const;
 
   // THORNSWOOD (Thornswood #10533). Ends what an effect of this kind holds on
   // the value, giving it back: one of the same magic effect, or one that

@@ -5692,6 +5692,30 @@ float MpActor::GetHeldValueDelta(espm::ActorValue av) const
   return sum;
 }
 
+float MpActor::GetHeldValueDeltaOf(espm::ActorValue av,
+                                   uint32_t keywordId) const
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return 0.f;
+  }
+  float sum = 0.f;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    if (held.av != av || !held.effectId) {
+      continue;
+    }
+    const auto keywords = worldState->GetEspm()
+                            .GetBrowser()
+                            .LookupById(held.effectId)
+                            .GetGlobalKeywordIds(worldState->GetEspmCache());
+    if (std::find(keywords.begin(), keywords.end(), keywordId) !=
+        keywords.end()) {
+      sum += held.maxDelta;
+    }
+  }
+  return sum;
+}
+
 void MpActor::EndValuesOverTime(bool death)
 {
   WorldState* worldState = GetParent();
