@@ -17,6 +17,10 @@ Napi::Value SetExperimentalRoomCamera(const Napi::CallbackInfo& info);
 Napi::Value UpdateRoomPreview(const Napi::CallbackInfo& info);
 void ClearRoomCamera(bool restoreMode = true);
 void CheckRoomCamera();
+Napi::Value UpdatePlacement(const Napi::CallbackInfo& info);
+Napi::Value EndPlacement(const Napi::CallbackInfo& info);
+void ClearPlacement();
+void CheckPlacement();
 
 inline void Register(Napi::Env env, Napi::Object& exports)
 {
@@ -31,6 +35,10 @@ inline void Register(Napi::Env env, Napi::Object& exports)
               Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetExperimentalRoomCamera)));
   exports.Set("updateRoomPreview",
               Napi::Function::New(env, NapiHelper::WrapCppExceptions(UpdateRoomPreview)));
+  exports.Set("updatePlacement",
+              Napi::Function::New(env, NapiHelper::WrapCppExceptions(UpdatePlacement)));
+  exports.Set("endPlacement",
+              Napi::Function::New(env, NapiHelper::WrapCppExceptions(EndPlacement)));
   exports.Set("setCharacterPortraitCamera",
               Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetCharacterPortraitCamera)));
   exports.Set("saveCharacterPortrait",

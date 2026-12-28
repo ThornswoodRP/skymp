@@ -229,6 +229,7 @@ private:
     TextApi::OnUpdate();
     CameraApi::CheckCharacterPortrait();
     CameraApi::CheckLoadedObservation();
+    CameraApi::CheckPlacement();
     playerWoodChopSink.Update();
     // THORNSWOOD PATCH (Thornswood #8993)
     ArrowLandedHook::SendLandings(env);
@@ -461,6 +462,7 @@ private:
     CameraApi::ClearRoomCamera();
     CameraApi::ClearCharacterPortrait();
     CameraApi::ClearLoadedObservation();
+    CameraApi::ClearPlacement();
     playerWoodChopSink.Clear();
     ConsoleApi::Clear();
     EventsApi::Clear();
