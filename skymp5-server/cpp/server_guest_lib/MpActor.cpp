@@ -2634,6 +2634,14 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
       }
     },
     Mode::NoRequestSave);
+  // THORNSWOOD (Thornswood #10192). What an NPC holds is worked out from its
+  // pack, and Init did so before this form replaced the result. An archer
+  // saved before NPCs wore their arrows so came back at every start with a
+  // bow and no arrow on it, and never shot. A person's outfit is their own.
+  if (!IsCreatedAsPlayer() && GetProfileId() < 0 && GetParent() &&
+      GetParent()->HasEspm()) {
+    EquipBestWeapon();
+  }
   ReapplyMagicEffects();
 
   if (IsServerControlled()) {
