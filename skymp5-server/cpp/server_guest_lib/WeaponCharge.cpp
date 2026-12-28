@@ -144,6 +144,13 @@ std::optional<Inventory::Entry> Held(const MpActor& person, size_t hand)
   return hand < 2 ? person.GetEquippedWeapon()[hand] : std::nullopt;
 }
 
+// Whether the staff that hand streams from is still in it.
+bool HoldsStreamsStaff(const MpActor& caster, size_t hand)
+{
+  const auto held = Held(caster, hand);
+  return held && held->baseId == caster.GetSpellStreamStaff(hand);
+}
+
 // The staff in that hand, None when it never runs out in theirs.
 std::optional<Charge> OfStaff(const MpActor& caster, size_t hand)
 {
@@ -183,7 +190,11 @@ void QueueStreamCost(WorldState& world, uint32_t casterId, size_t hand,
       if (!caster || !caster->IsSpellStreaming(hand, streamId)) {
         return;
       }
-      SpendOnStream(*caster, hand);
+      SpendOnStream(*caster, hand, world.GetTimerNow());
+      EndStreamOfStaffPutAway(*caster, hand, world.GetTimerNow());
+      if (!caster->IsSpellStreaming(hand, streamId)) {
+        return;
+      }
       Tell(*caster, hand);
       const auto charge = OfStaff(*caster, hand);
       if (caster->IsDead() || !charge || !charge->isHeld ||
@@ -247,20 +258,28 @@ void CountStream(MpActor& caster, size_t hand, uint64_t streamId)
     return;
   }
   auto& world = *caster.GetParent();
-  caster.CountSpellStream(hand, world.GetTimerNow());
+  caster.CountSpellStream(hand, Held(caster, hand)->baseId,
+                          world.GetTimerNow());
   QueueStreamCost(world, caster.GetFormId(), hand, streamId, *charge);
 }
 
-void SpendOnStream(MpActor& caster, size_t hand)
+void SpendOnStream(MpActor& caster, size_t hand,
+                   std::chrono::system_clock::time_point now)
 {
-  const float seconds =
-    caster.TakeSpellStreamSeconds(hand, caster.GetParent()->GetTimerNow());
-  if (seconds <= 0.f) {
+  const float seconds = caster.TakeSpellStreamSeconds(hand, now);
+  if (seconds <= 0.f || !HoldsStreamsStaff(caster, hand)) {
     return;
   }
-  const auto charge = OfStaff(caster, hand);
-  if (charge && charge->isHeld) {
+  if (const auto charge = OfStaff(caster, hand)) {
     Take(caster, hand, *charge, charge->cost * seconds);
+  }
+}
+
+void EndStreamOfStaffPutAway(MpActor& caster, size_t hand,
+                             std::chrono::system_clock::time_point now)
+{
+  if (caster.GetSpellStreamStaff(hand) && !HoldsStreamsStaff(caster, hand)) {
+    caster.EndSpellStream(hand, now);
   }
 }
 

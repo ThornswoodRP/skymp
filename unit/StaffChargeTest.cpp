@@ -28,9 +28,8 @@ constexpr uint32_t kRodPerson = 0xff000d20;
 constexpr uint32_t kRodTarget = 0xff000d21;
 constexpr uint32_t kRodNeighbour = 0xff000d22;
 
-constexpr uint32_t kRodFirebolt = 0x4c6ca;     // Staff of Firebolts, 1000
-constexpr uint32_t kRodFireboltCast = 0x4c6cb; // its enchantment, 25 fire
-constexpr uint32_t kRodFlames = 0x4dee0;       // Staff of Flames, 500
+constexpr uint32_t kRodFirebolt = 0x4c6ca; // Staff of Firebolts, 1000
+constexpr uint32_t kRodFlames = 0x4dee0;   // Staff of Flames, 500
 constexpr uint32_t kRodDagger = 0x1397e;
 constexpr uint32_t kRodPetty = 0x2e4e3; // Filled petty soul gem
 

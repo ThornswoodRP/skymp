@@ -194,8 +194,10 @@ struct MpActor::Impl
     std::chrono::milliseconds flight{};
     std::optional<std::chrono::system_clock::time_point> landsUntil;
     uint64_t id = 0; // Thornswood #10532
-    // Thornswood #10579. A staff's charge has paid for it until then.
-    std::optional<std::chrono::system_clock::time_point> paidUntil;
+    // Thornswood #10579. The staff it comes from, or 0, whose charge has paid
+    // for it until then.
+    uint32_t staffId = 0;
+    std::chrono::system_clock::time_point paidUntil{};
   };
   std::array<SpellStream, 2> spellStreams;
   uint64_t lastSpellStreamId = 0;
@@ -1914,24 +1916,32 @@ std::optional<uint64_t> MpActor::BeginSpellStream(
     return std::nullopt;
   }
   const uint64_t id = ++pImpl->lastSpellStreamId;
-  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id, {} };
+  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id };
   return id;
 }
 
-void MpActor::CountSpellStream(size_t hand,
+void MpActor::CountSpellStream(size_t hand, uint32_t staffId,
                                std::chrono::system_clock::time_point now)
 {
-  pImpl->spellStreams.at(hand).paidUntil = now;
+  auto& stream = pImpl->spellStreams.at(hand);
+  stream.staffId = staffId;
+  stream.paidUntil = now;
+}
+
+uint32_t MpActor::GetSpellStreamStaff(size_t hand) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return stream.landsUntil ? 0 : stream.staffId;
 }
 
 float MpActor::TakeSpellStreamSeconds(
   size_t hand, std::chrono::system_clock::time_point now)
 {
   auto& stream = pImpl->spellStreams.at(hand);
-  if (!stream.paidUntil || stream.landsUntil || now <= *stream.paidUntil) {
+  if (!GetSpellStreamStaff(hand) || now <= stream.paidUntil) {
     return 0.f;
   }
-  const std::chrono::duration<float> held = now - *stream.paidUntil;
+  const std::chrono::duration<float> held = now - stream.paidUntil;
   stream.paidUntil = now;
   return held.count();
 }
@@ -1956,7 +1966,7 @@ SpellWards::State& MpActor::EditSpellWards()
 void MpActor::EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now)
 {
-  WeaponCharge::SpendOnStream(*this, hand);
+  WeaponCharge::SpendOnStream(*this, hand, now);
   auto& stream = pImpl->spellStreams.at(hand);
   if (!stream.landsUntil) {
     stream.landsUntil = now + stream.flight;

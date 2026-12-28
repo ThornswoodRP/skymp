@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -57,7 +58,12 @@ void CountStream(MpActor& caster, size_t hand, uint64_t streamId);
 
 // Takes what the staff's stream in that hand has cost since it was last asked.
 // Nothing when that hand streams from no staff.
-void SpendOnStream(MpActor& caster, size_t hand);
+void SpendOnStream(MpActor& caster, size_t hand,
+                   std::chrono::system_clock::time_point now);
+
+// Ends that hand's stream when the staff it came from is no longer there.
+void EndStreamOfStaffPutAway(MpActor& caster, size_t hand,
+                             std::chrono::system_clock::time_point now);
 
 // Tells the person's game what the weapon in that hand has left. Their game
 // takes its own cost off at every blow it sees, the server's only at those

@@ -592,14 +592,12 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
   const bool tsInventoryCheck =
     !actor->GetParent() || actor->GetParent()->equipmentInventoryCheckEnabled;
 
-  // Thornswood #10579. What the staffs in hand have cast so far comes off them
-  // before their charge is read out of the pack below.
-  const auto weaponsBefore = actor->GetEquippedWeapon();
-  for (size_t hand = 0; hand < weaponsBefore.size(); ++hand) {
-    WeaponCharge::SpendOnStream(*actor, hand);
-  }
-
   const auto now = partOne.worldState.GetTimerNow();
+  // Thornswood #10579. What the staves in hand have streamed so far comes off
+  // them before their charge is read out of the pack below.
+  for (const size_t hand : { 0, 1 }) {
+    WeaponCharge::SpendOnStream(*actor, hand, now);
+  }
   // Bound gear is an effect, not a persistent pack entry. The active cast
   // proves the exact form and hand before a held weapon can be reported.
   equipmentInv.entries.erase(std::remove_if(equipmentInv.entries.begin(),
@@ -857,14 +855,8 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     stored.data = data;
     SendToNeighbours(msg.idx, rawMsgData.userId, stored, true);
     actor->SetEquipment(data);
-    // Thornswood #10579. A staff put away casts no longer.
-    const auto weaponsNow = actor->GetEquippedWeapon();
-    for (size_t hand = 0; hand < weaponsNow.size(); ++hand) {
-      if (weaponsBefore[hand] &&
-          (!weaponsNow[hand] ||
-           weaponsNow[hand]->baseId != weaponsBefore[hand]->baseId)) {
-        actor->EndSpellStream(hand, now);
-      }
+    for (const size_t hand : { 0, 1 }) {
+      WeaponCharge::EndStreamOfStaffPutAway(*actor, hand, now);
     }
     for (const auto worn : otherCharge) {
       WeaponCharge::Tell(*actor, worn == Inventory::Worn::Left ? 0 : 1);
@@ -1331,7 +1323,8 @@ void ActionListener::OnRefillWeapon(const RawMessageData& rawMsgData,
   const std::optional<size_t> hand =
     msg.isWorn ? std::optional<size_t>(msg.isLeft ? 0 : 1) : std::nullopt;
   if (hand) {
-    WeaponCharge::SpendOnStream(*ac, *hand);
+    WeaponCharge::SpendOnStream(*ac, *hand,
+                                partOne.worldState.GetTimerNow());
   }
   if (!WeaponCharge::Refill(*ac, msg.gemId, msg.soul, msg.weaponId,
                             msg.enchantmentId, hand, msg.chargeBefore)) {
