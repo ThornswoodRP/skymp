@@ -89,6 +89,7 @@ TEST_CASE("THORNSWOOD: a ridden horse is at its own place, not its rider's",
     R"({"mountPolicy":1,"unlocks":{"ride":1}})", false, false);
 
   uint32_t seq = 100;
+  std::string runMode = "Running";
   const auto move = [&](Networking::UserId user, MpActor& actor, NiPoint3 pos,
                         std::optional<uint32_t> moveSeq = std::nullopt,
                         uint32_t place = 0x3c) {
@@ -98,7 +99,7 @@ TEST_CASE("THORNSWOOD: a ridden horse is at its own place, not its rider's",
     message.idx = actor.GetIdx();
     message.data.worldOrCell = place;
     message.data.pos = { pos.x, pos.y, pos.z };
-    message.data.runMode = "Running";
+    message.data.runMode = runMode;
     message.data.speed = 100;
     message.data.moveSeq = moveSeq ? *moveSeq : ++seq;
     server.GetActionListener().OnUpdateMovement(raw, message);
@@ -121,6 +122,15 @@ TEST_CASE("THORNSWOOD: a ridden horse is at its own place, not its rider's",
     CHECK(horse.GetPos() == NiPoint3{50.f * i, 0, 0});
     CHECK(rider.GetPos() == NiPoint3{50.f * i, 0, saddle});
   }
+  // A blow from a running horse is one at a gallop (Thornswood #9823).
+  CHECK(server.mounts.IsGalloping(riderId));
+  runMode = "Walking";
+  move(0, horse, {1000, 0, 0});
+  CHECK_FALSE(server.mounts.IsGalloping(riderId));
+  runMode = "Sprinting";
+  move(0, horse, {1000, 0, 0});
+  CHECK(server.mounts.IsGalloping(riderId));
+  runMode = "Running";
   // The horse is not a hosted NPC, so its rider is not told to stop.
   CHECK(std::none_of(server.Messages().begin(), server.Messages().end(),
     [](const PartOne::Message& m) { return m.j["t"] == MsgType::HostStop; }));
@@ -140,6 +150,7 @@ TEST_CASE("THORNSWOOD: a ridden horse is at its own place, not its rider's",
 
   // Leaving the game on the horse: both stay where they stopped.
   server.SetUserActor(0, 0);
+  CHECK_FALSE(server.mounts.IsGalloping(riderId));
   CHECK_FALSE(server.mounts.HoldsHorse(horseId));
   CHECK(horse.GetPos() == place);
   CHECK(rider.GetPos() == NiPoint3{1000, 0, saddle});

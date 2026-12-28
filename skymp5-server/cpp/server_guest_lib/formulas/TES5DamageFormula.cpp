@@ -529,6 +529,7 @@ private:
   [[nodiscard]] float CalcDifficultyMult() const;
   // THORNSWOOD PATCH (Thornswood #9823). See HitMods.h.
   [[nodiscard]] float CalcAfterBlockMult() const;
+  [[nodiscard]] float CalcDrawMult() const;
   [[nodiscard]] float CalcHeavySetIncomingMult() const;
 };
 
@@ -1026,6 +1027,29 @@ float TES5DamageFormulaImpl::CalcHeavySetIncomingMult() const
   return cuirass ? mult : 1.f;
 }
 
+// THORNSWOOD PATCH (Thornswood #10560, #9823). A shot does as much of its
+// damage as its bow was drawn, as in the game: 0.35 of it let go at once (the
+// game's fArrowMinPower), all of it from a full draw or a crossbow. Deadeye
+// adds to the full one. See HitMods.h.
+float TES5DamageFormulaImpl::CalcDrawMult() const
+{
+  // A full draw comes as 1; a frame short of it is as good.
+  constexpr float kFullDraw = 0.99f;
+  if (hitData.isBashAttack || IsUnarmedAttack(hitData.source)) {
+    return 1.f;
+  }
+  const auto weapon =
+    espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
+  if (!weapon ||
+      (weapon->animType != espm::WEAP::AnimType::Bow &&
+       weapon->animType != espm::WEAP::AnimType::Crossbow)) {
+    return 1.f;
+  }
+  return hitData.shotPower >= kFullDraw
+    ? HitMods::Of(aggressor, HitMods::kFullDrawMult, 1.f)
+    : hitData.shotPower;
+}
+
 // Thornswood #9063 (upstream skymp #461). See the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcDifficultyMult() const
 {
@@ -1040,6 +1064,7 @@ BlowDamage TES5DamageFormulaImpl::CalculateBlow() const
     ? CalcBashDamage()
     : DetermineDamageFromSource(hitData.source);
   damage *= attack ? attack->damageMult : 1.f;
+  damage *= CalcDrawMult();
   damage *= ActorCombatValues::ReferenceScale(aggressor);
   if (hitData.isPowerAttack) {
     damage = PerkEntryPoints::Apply(EntryPoint::kModPowerAttackDamage,

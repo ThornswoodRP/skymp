@@ -149,6 +149,8 @@ private:
   // does not apply to.
   void OnWeaponHit(MpActor* aggressor, MpObjectReference* targetRef,
                    HitData hitData, bool isUnarmed, bool pacedByServer = false);
+  // Thornswood #9823. Cleave: the others a two-handed power attack lands on.
+  void SweepBlow(MpActor& aggressor, uint32_t struckId, const HitData& struck);
   // Thornswood #8986. A server NPC's blow at its swing's hit frame.
   void LandServerNpcBlow(uint32_t aggressorId, uint64_t aggressorRuntime,
                          uint64_t swing, uint32_t targetId,
