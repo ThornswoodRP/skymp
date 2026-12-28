@@ -20,6 +20,7 @@ class WorldState;
 struct ActorValues;
 class RespawnEvent;
 class ActiveMagicEffectsMap;
+struct SpellCastMessage;
 struct UpdateMovementMessage;
 
 class MpActor : public MpObjectReference
@@ -182,6 +183,24 @@ public:
   void NoteServerShot(uint32_t weaponId,
                       std::chrono::system_clock::time_point until);
   bool TakeServerShot(uint32_t weaponId);
+  // THORNSWOOD (Thornswood #10536). The spell a server NPC is casting: begun
+  // with its swing (BeginServerSwing), and done as it lets a spell fly, or
+  // ended by EndServerCast, which stops it in every game. What breaks a
+  // swing ends the cast too, and so do death and putting the weapon away.
+  struct ServerCast
+  {
+    uint64_t swing = 0;
+    size_t hand = 0;
+    uint32_t spellId = 0;
+    // What the NPC's graph plays when it lets go.
+    const char* stopEvent = "";
+    bool isStreaming = false;
+  };
+  void SetServerCast(const std::optional<ServerCast>& cast);
+  // The cast of that swing, or any when it is 0. Whether there was one.
+  bool EndServerCast(uint64_t swing = 0);
+  // Every game near plays the cast on its copy of this NPC.
+  void PublishServerCast(const SpellCastMessage& cast);
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a

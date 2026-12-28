@@ -15,6 +15,8 @@
 #include "PapyrusUtils.h"
 #include "Quests.h"
 #include "ScampServerListener.h"
+#include "ServerNpcSpells.h"
+#include "SpellHolds.h"
 #include "condition_functions/ConditionFunctionFactory.h"
 #include "formulas/DamageMultConditionalFormula.h"
 #include "formulas/DamageMultFormula.h"
@@ -201,6 +203,9 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
+      InstanceMethod("serverNpcCast", &ScampServer::ServerNpcCast),
+      InstanceMethod("getServerNpcSpells", &ScampServer::GetServerNpcSpells),
+      InstanceMethod("freezeActor", &ScampServer::FreezeActor),
       InstanceMethod("getServerNpcMoves", &ScampServer::GetServerNpcMoves),
       InstanceMethod("setNpcBlocking", &ScampServer::SetNpcBlocking),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -3037,6 +3042,69 @@ Napi::Value ScampServer::ServerNpcShoot(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Number::New(info.Env(),
       partOne->GetActionListener().ServerNpcShoot(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. A server NPC casts: ActionListener::ServerNpcCast.
+Napi::Value ScampServer::ServerNpcCast(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto caster = NapiHelper::ExtractUInt32(info[0], "casterId");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
+    const auto spell = NapiHelper::ExtractUInt32(info[2], "spellId");
+    const auto seconds = info[3].IsUndefined()
+      ? 0.f
+      : NapiHelper::ExtractFloat(info[3], "seconds");
+    return Napi::Number::New(info.Env(),
+                             partOne->GetActionListener().ServerNpcCast(
+                               caster, target, spell, seconds));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. What a server NPC can cast as it stands:
+// ServerNpcSpells::Of.
+Napi::Value ScampServer::GetServerNpcSpells(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto spells =
+      ServerNpcSpells::Of(partOne->worldState.GetFormAt<MpActor>(id));
+    auto result = Napi::Array::New(info.Env(), spells.size());
+    for (uint32_t i = 0; i < spells.size(); ++i) {
+      auto spell = Napi::Object::New(info.Env());
+      spell.Set("id", spells[i].spellId);
+      spell.Set("kind", ServerNpcSpells::NameOf(spells[i].kind));
+      spell.Set("range", spells[i].range);
+      spell.Set("isHeld", spells[i].isHeld);
+      result.Set(i, spell);
+    }
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. A server NPC's frost holds whoever it hit still, when
+// the gamemode says it may: SpellHolds::Land, which asks onSpellHold first.
+Napi::Value ScampServer::FreezeActor(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto causerId = NapiHelper::ExtractUInt32(info[1], "causerId");
+    const auto seconds = NapiHelper::ExtractFloat(info[2], "seconds");
+    const auto sourceId = NapiHelper::ExtractUInt32(info[3], "sourceId");
+    if (!std::isfinite(seconds) || seconds <= 0.f) {
+      throw std::runtime_error("seconds must be a number above 0");
+    }
+    return Napi::Boolean::New(
+      info.Env(),
+      SpellHolds::Land(partOne->worldState.GetFormAt<MpActor>(causerId),
+                       partOne->worldState.GetFormAt<MpActor>(id),
+                       SpellHolds::Kind::Frozen, seconds, sourceId));
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

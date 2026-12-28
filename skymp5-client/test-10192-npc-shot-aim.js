@@ -36,10 +36,15 @@ const OTHER = 0xff000006;         // another person, drawn here as ff000901
 const PLACED = 0x1a66e;           // a placed NPC, drawn here as ff000902
 const local = { [OTHER]: 0xff000901, [PLACED + 0x100000000]: 0xff000902 };
 
+// The real one of worldViewMisc.ts, over the copies above.
+const misc = fs.readFileSync(path.join(__dirname, 'src', 'view', 'worldViewMisc.ts'), 'utf8').split('\r').join('');
+const helper = /^export const serverIdToLocalId = [\s\S]*?^};/m.exec(misc)[0].replace(/^export /, '');
+const serverIdToLocalId = new Function('remoteIdToLocalId', toJs(helper) + '\nreturn serverIdToLocalId;')((id) => local[id] || 0);
+
 const aims = [];
 const stubs = {
   skyrimPlatform: { setShotTarget: (shooter, target) => { aims.push([shooter, target]); } },
-  './worldViewMisc': { remoteIdToLocalId: (id) => local[id] || 0 },
+  './worldViewMisc': { serverIdToLocalId },
   '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: () => ({
     lookupListener: () => ({ getMyRemoteRefrId: () => ME }) }) } },
 };

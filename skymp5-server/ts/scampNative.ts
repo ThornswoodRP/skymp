@@ -248,6 +248,26 @@ export interface ScampServer {
    * out, or drawing, holding and letting go), also when it began before; 0
    * when it has no shot to make. */
   serverNpcShoot(aggressorId: number, targetId: number): number;
+  /** Thornswood #10536. What the NPC can cast as it stands, from its record's
+   * spell list and the staff it holds. range is how far off it casts one at
+   * somebody, 0 for one it casts on itself; one that isHeld (a stream, a
+   * ward, Healing) is cast for a number of seconds. */
+  getServerNpcSpells(formId: number): {
+    id: number;
+    kind: "bolt" | "stream" | "area" | "heal" | "ward" | "armour" | "summon";
+    range: number; isHeld: boolean;
+  }[];
+  /** Thornswood #10536. The NPC casts one of those spells: at the target, or
+   * on itself when targetId is its own. seconds is how long one that isHeld
+   * is held. Returns for how many milliseconds it stands doing that (getting
+   * its hands or the spell ready, or the cast), also when it began before; 0
+   * when it has no such cast to make. Ask again once they are over: the cast
+   * itself comes after its hands are ready. */
+  serverNpcCast(casterId: number, targetId: number, spellId: number, seconds?: number): number;
+  /** Thornswood #10536. Holds an actor still for a time as the causer's doing,
+   * by the spell sourceId, as Paralyze does. onSpellHold is asked first and
+   * may shorten it to nothing. Whether they are held. */
+  freezeActor(formId: number, causerId: number, seconds: number, sourceId: number): boolean;
   /** Thornswood #8986. How long each attack runs and when its blows land,
    *  by behaviour project and event, as JSON text: the content build's
    *  table, set whole. A server NPC swings only an attack it names. */

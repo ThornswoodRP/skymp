@@ -5,6 +5,7 @@ import {
   ObjectReference,
   Spell,
   Ui,
+  Weapon,
   setInventory,
 } from 'skyrimPlatform';
 
@@ -150,6 +151,50 @@ export const applyEquipment = (ac: Actor, eq: Equipment): boolean => {
   syncSpellEquipment(ac, eq.voiceSpell, SpellType.Voice);
   syncSpellEquipment(ac, eq.instantSpell, SpellType.Instant);
 
+  return true;
+};
+
+/*
+  THORNSWOOD (Thornswood #10536). What changes in a server NPC's hands as it
+  goes from its dagger to a spell, and nothing else. applyEquipment takes
+  everything off and puts it on again, so a mage stood there undressed for a
+  moment each time it changed spells. False when more than the hands changed,
+  or a weapon comes back that is more than its record (tempered, enchanted):
+  that takes applyEquipment.
+*/
+export const applyHands = (ac: Actor, was: Equipment | undefined, now: Equipment): boolean => {
+  if (!was) {
+    return false;
+  }
+  const worn = (eq: Equipment) => filterWorn(eq.inv).entries;
+  const key = (e: Entry) => JSON.stringify(removeUnnecessaryExtra({ entries: [e] }, false).entries[0]);
+  const wasKeys = worn(was).map(key);
+  const nowKeys = worn(now).map(key);
+  const off = worn(was).filter((e) => nowKeys.indexOf(key(e)) === -1);
+  const on = worn(now).filter((e) => wasKeys.indexOf(key(e)) === -1);
+  const spells = [
+    [was.leftSpell, now.leftSpell, SpellType.Left],
+    [was.rightSpell, now.rightSpell, SpellType.Right],
+  ].filter(([before, after]) => (before || 0) !== (after || 0));
+  if ((!off.length && !on.length && !spells.length) ||
+      (was.voiceSpell || 0) !== (now.voiceSpell || 0) || (was.instantSpell || 0) !== (now.instantSpell || 0)) {
+    return false;
+  }
+  const plain = ['baseId', 'count', 'worn', 'wornLeft'];
+  if (![...off, ...on].every((e) => Weapon.from(Game.getFormEx(e.baseId))) ||
+      !on.every((e) => Object.keys(e).every((name) =>
+        plain.indexOf(name) !== -1 || (e as unknown as Record<string, unknown>)[name] === undefined))) {
+    return false;
+  }
+
+  off.forEach((e) => ac.removeItem(Game.getFormEx(e.baseId), 1, true, null));
+  spells.filter(([, after]) => !after).forEach(([, , hand]) => syncSpellEquipment(ac, 0, hand as SpellType));
+  on.forEach((e) => {
+    const weapon = Game.getFormEx(e.baseId);
+    ac.addItem(weapon, 1, true);
+    ac.equipItemEx(weapon, e.wornLeft ? 2 : 1, false, false);
+  });
+  spells.filter(([, after]) => after).forEach(([, after, hand]) => syncSpellEquipment(ac, after, hand as SpellType));
   return true;
 };
 

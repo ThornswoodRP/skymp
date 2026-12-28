@@ -3,7 +3,7 @@ import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, O
 import { setShotTarget } from "skyrimPlatform";
 import { Animation, setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
-import { isBadMenuShown, applyEquipment, wornList, Equipment } from "../sync/equipment";
+import { isBadMenuShown, applyEquipment, applyHands, wornList, Equipment } from "../sync/equipment";
 import { getInventory } from "../sync/inventory";
 import { logTrace } from "../logging";
 import { RespawnNeededError } from "../lib/errors";
@@ -18,7 +18,7 @@ import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
 import { NameTag } from "./nameTag";
-import { localIdToRemoteId, remoteIdToLocalId } from "./worldViewMisc";
+import { localIdToRemoteId, remoteIdToLocalId, serverIdToLocalId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
@@ -858,8 +858,10 @@ export class FormView {
           this.spawnMoment > 0
         ) {
           //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
-          if (applyEquipment(ac, model.equipment)) {
+          if ((this.isServerNpc && applyHands(ac, this.eqState.applied, model.equipment)) ||
+              applyEquipment(ac, model.equipment)) {
             this.eqState.lastNumChanges = model.equipment.numChanges;
+            this.eqState.applied = model.equipment;
             if (model.appearance) {
               this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
             }
@@ -1092,7 +1094,7 @@ export class FormView {
   }
 
   private getDefaultEquipState() {
-    return { lastNumChanges: 0, lastEqMoment: 0 };
+    return { lastNumChanges: 0, lastEqMoment: 0, applied: undefined as (undefined | Equipment) };
   };
 
   private getDefaultAppearanceState() {
@@ -1153,10 +1155,7 @@ export class FormView {
       return;
     }
     const mine = SpApiInteractor.getControllerInstance().lookupListener(RemoteServer).getMyRemoteRefrId();
-    // A placed NPC is known here by its id and 2^32 (remoteServer.ts).
-    const target = aimedAt === mine ? 0x14
-      : remoteIdToLocalId(aimedAt < 0xff000000 ? aimedAt + 0x100000000 : aimedAt);
-    setShotTarget(this.refrId, target);
+    setShotTarget(this.refrId, serverIdToLocalId(aimedAt, mine));
   }
 
   getRemoteRefrId(): number {

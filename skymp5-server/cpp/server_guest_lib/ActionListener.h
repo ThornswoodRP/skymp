@@ -1,4 +1,5 @@
 #pragma once
+#include "ServerNpcSpells.h"
 #include "AnimationData.h"
 #include "ConsoleCommands.h"
 #include "CraftService.h"
@@ -126,6 +127,14 @@ public:
   uint32_t ServerNpcShoot(uint32_t aggressorId, uint32_t targetId);
   // How far off the actor can shoot what it holds, 0 when it can't.
   static float GetServerNpcShotRange(const MpActor& actor);
+  // Thornswood #10536. A server NPC casts one of its own spells
+  // (ServerNpcSpells::Of): at the target, or on itself when the target is
+  // the NPC. One that is held (a stream, a ward, Healing) is held for that
+  // many seconds. How many milliseconds what it does now takes (getting its
+  // hands or the spell ready, or the cast, also one begun before), during
+  // which it stands where it is; 0 when it has no such cast to make.
+  uint32_t ServerNpcCast(uint32_t casterId, uint32_t targetId,
+                         uint32_t spellId, float seconds);
 
   virtual void OnUpdateAnimVariables(const RawMessageData& rawMsgData,
                                      const UpdateAnimVariablesMessage& msg);
@@ -163,6 +172,30 @@ private:
                          uint32_t weaponId);
   bool TakeServerNpcShotHit(MpActor& aggressor, MpActor& reporter,
                             const HitData& reported);
+
+  // Thornswood #10536. A server NPC's cast: what it is and whose, for the
+  // timers it runs on.
+  struct ServerNpcCasting
+  {
+    uint32_t casterId = 0;
+    uint64_t casterRuntime = 0;
+    uint64_t swing = 0;
+    uint32_t targetId = 0;
+    uint64_t targetLife = 0;
+    ServerNpcSpells::Spell spell;
+    float seconds = 0.f;
+  };
+  // The caster and target when the cast is still theirs to make.
+  std::pair<MpActor*, MpActor*> FindServerNpcCast(
+    const ServerNpcCasting& casting) const;
+  void PlayServerNpcEvent(MpActor& actor, const char* eventName);
+  void ReadyServerNpcSpell(const ServerNpcCasting& casting);
+  void ReleaseServerNpcSpell(const ServerNpcCasting& casting);
+  void HoldServerNpcStream(const ServerNpcCasting& casting);
+  // It reaches another NPC. A person's own game says when it reaches them.
+  void LandServerNpcSpell(const ServerNpcCasting& casting);
+  bool TakeServerNpcSpellHit(MpActor& aggressor, MpActor& reporter,
+                             const HitData& reported);
 
   void SendPapyrusOnHitEvent(MpActor* aggressor, MpObjectReference* target,
                              const HitData& hitData);
