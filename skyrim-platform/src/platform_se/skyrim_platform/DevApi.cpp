@@ -265,6 +265,26 @@ Napi::Value DevApi::SetCastDurationEvery(const Napi::CallbackInfo& info)
   return info.Env().Undefined();
 }
 
+/*
+  THORNSWOOD PATCH (Thornswood #9823).
+
+    setCastDurationSchool(formId, school, mult)
+
+  Every cast this machine makes for that form, of a spell that holds, whose
+  school is `school` (the actor value of its skill, 18 for Alteration;
+  CastDurationsGame::School says how a spell's school is read), holds `mult`
+  times its usual time, on top of setCastDurationEvery's. mult=1 takes it
+  off.
+*/
+Napi::Value DevApi::SetCastDurationSchool(const Napi::CallbackInfo& info)
+{
+  auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+  auto school = NapiHelper::ExtractUInt32(info[1], "school");
+  auto mult = NapiHelper::ExtractFloat(info[2], "mult");
+  CastDurations::GetSingleton().SetSchool(formId, school, mult);
+  return info.Env().Undefined();
+}
+
 namespace {
 class WrapperScreenShotEventHandler : public RE::MenuEventHandler
 {

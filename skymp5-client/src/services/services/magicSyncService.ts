@@ -184,7 +184,8 @@ export class MagicSyncService extends ClientListener {
             aimHeading: e.aimHeading,
             actorAnimationVariables: this.getAnimationVariablesFromActorConverted(e.caster.getFormID()),
             // THORNSWOOD PATCH (Thornswood #2848): what this machine gave the
-            // cast's own effects (setCastDurationEvery). The server decides
+            // cast's own effects (setCastDurationEvery, setCastDurationSchool
+            // for Thornswood #9823). The server decides
             // what everybody else's gives them. Not in the npm typings this
             // client builds against, hence the cast.
             durationMult: typeof (e as any).durationMult === 'number' ? (e as any).durationMult : 1,
