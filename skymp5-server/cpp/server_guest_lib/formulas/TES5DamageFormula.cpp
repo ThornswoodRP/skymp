@@ -427,7 +427,8 @@ float ResistMult(const MpActor& target, espm::ActorValue av)
     times fArmorScalingFactor 0.12 percent, and fArmorBaseFactor 3 percent
     for each piece; the attacker's perks on Mod Target Damage Resistance
     change that cut, which stops at fMaxArmorRating 80 percent. The rating
-    of what a person wears counts kPersonArmourWorth times.
+    of what a person wears counts kPersonArmourWorth times, and an armour
+    spell on a person who wears none kUnarmouredSpellWorth times.
   - A block (HitData::GetPercentageBlocked): with a shield, (k + ShieldPerks)
     times the shield's rating times fShieldScalingFactor 0.2 percent, plus
     fShieldBaseFactor 0.45; with a weapon or the hands, k times the blow's
@@ -501,6 +502,16 @@ float ThornswoodDifficultyMult(const MpActor& aggressor, const MpActor& target,
 // value DamageResist, a spell's or an enchantment's, counts once, as in the
 // game.
 constexpr float kPersonArmourWorth = 3.6f;
+
+// An armour spell (Oakflesh, Dragonhide: its effect has Skyrim.esm's keyword
+// MagicArmorSpell) is this many times as strong on a person who wears no
+// armour, as Skyrim's three Mage Armor perks make it, for every rank of mage
+// alike. With any piece of armour on, a shield too, it gives its plain number
+// (decided by Patrick, 28 Dec 2026). Nobody has those perks here, so the
+// spells' own extra effects that ask for them never land on a person. An NPC
+// has them or not by its own record.
+constexpr float kUnarmouredSpellWorth = 3.f;
+constexpr uint32_t kMagicArmorSpell = 0x1ea72;
 
 // The worn shield's entry: an armour piece with an equip slot.
 std::optional<Inventory::Entry> WornShieldOf(const MpActor& actor)
@@ -935,6 +946,11 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
   // armour rating, as in the game. A rating under 0 protects no less than
   // none.
   rating += ActorCombatValues::Get(target, espm::ActorValue::DamageResist);
+  if (person && pieces == 0) {
+    rating += (kUnarmouredSpellWorth - 1.f) *
+      target.GetHeldValueDeltaOf(espm::ActorValue::DamageResist,
+                                 kMagicArmorSpell);
+  }
   rating = std::max(rating, 0.f);
 
   float cut = rating * Setting("fArmorScalingFactor", 0.12f) * 0.01f +

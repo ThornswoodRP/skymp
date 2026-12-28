@@ -1325,6 +1325,68 @@ TEST_CASE("THORNSWOOD: CritChance counts a fifth with a weapon, whole with "
   t.target->SetGamemodeValueAdds({});
 }
 
+// Decided by Patrick, 28 Dec 2026: Skyrim's own rule with its three Mage Armor
+// perks, for everybody.
+TEST_CASE("THORNSWOOD: an armour spell is three times as strong on a person "
+          "who wears no armour",
+          "[TES5DamageFormula][espm][armourSpell]")
+{
+  constexpr uint32_t kOakfleshEffect = 0x51b15;   // ArmorFFSelf0
+  constexpr uint32_t kDragonhideEffect = 0xcdb75; // ArmorFFSelf100
+  constexpr uint32_t kMonkRobes = 0x10cff1;       // clothing
+  DamageDuel t(GetPartOne());
+  DamageDuel::Wear(*t.attacker, { DuelWorn(kDuelIronDagger) });
+  const auto dagger = DuelHit(kDuelIronDagger, "attackStart");
+  const auto blow = [&] { return t.Blow(dagger, DamageDuel::kNoCritical); };
+  const auto put = [&](uint32_t effectId, float magnitude) {
+    espm::Effects::Effect effect;
+    effect.effectId = effectId;
+    effect.magnitude = magnitude;
+    effect.duration = 60;
+    t.target->ApplyMagicEffect(effect);
+  };
+  const float bare = blow();
+  REQUIRE(bare > 0.f);
+  DamageDuel::Wear(*t.target, { DuelWorn(kDuelHideBoots) });
+  const float boots = blow() / bare;
+  DamageDuel::Wear(*t.target, { DuelWorn(kDuelIronShield) });
+  const float shield = blow() / bare;
+  REQUIRE(boots < 1.f);
+  REQUIRE(shield < 1.f);
+
+  // 40 points: 3 times 40 * 0.12% in nothing and in robes, and 40 * 0.12%
+  // over a piece of armour or a shield. It follows what is worn.
+  DamageDuel::Wear(*t.target, {});
+  put(kOakfleshEffect, 40.f);
+  REQUIRE(blow() / bare == Catch::Approx(1.f - 0.144f));
+  DamageDuel::Wear(*t.target, { DuelWorn(kMonkRobes) });
+  REQUIRE(blow() / bare == Catch::Approx(1.f - 0.144f));
+  DamageDuel::Wear(*t.target, { DuelWorn(kDuelHideBoots) });
+  REQUIRE(blow() / bare == Catch::Approx(boots - 0.048f));
+  DamageDuel::Wear(*t.target, { DuelWorn(kDuelIronShield) });
+  REQUIRE(blow() / bare == Catch::Approx(shield - 0.048f));
+  DamageDuel::Wear(*t.target, {});
+  REQUIRE(blow() / bare == Catch::Approx(1.f - 0.144f));
+
+  // Only the spell: the skill tree's Resilience counts once.
+  t.target->SetGamemodeValueAdds(
+    { { espm::ActorValue::DamageResist, 100.f } });
+  REQUIRE(blow() / bare == Catch::Approx(1.f - 0.144f - 0.12f));
+  t.target->SetGamemodeValueAdds({});
+
+  // Dragonhide stops the most anything can.
+  t.target->EndHeldValueChangesLike(espm::ActorValue::DamageResist, false,
+                                    kOakfleshEffect, {});
+  put(kDragonhideEffect, 400.f);
+  REQUIRE(blow() / bare == Catch::Approx(0.2f));
+
+  // An NPC's own record says whether it has the perks.
+  t.target = &t.Npc(0xff000d21, kDuelBandit);
+  const float npc = blow();
+  put(kOakfleshEffect, 40.f);
+  REQUIRE(blow() / npc == Catch::Approx(1.f - 0.048f));
+}
+
 TEST_CASE("THORNSWOOD: a perk on an attack's type counts for that attack",
           "[TES5DamageFormula][espm][9089]")
 {
