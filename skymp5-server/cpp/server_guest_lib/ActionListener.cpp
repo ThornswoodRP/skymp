@@ -841,7 +841,6 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     // game's change 2 with a piece more). A view puts on an outfit only when
     // its number differs from the one it holds, so a viewer kept the old
     // outfit until the next change, or for good when that was the last.
-    const uint32_t gameSent = data.numChanges;
     data.numChanges = actor->GetEquipment().numChanges + 1;
     // The neighbours get what was stored, not the client's bytes: the
     // record's number, no refused item in hand, and no name the pack does
@@ -850,11 +849,6 @@ void ActionListener::OnUpdateEquipment(const RawMessageData& rawMsgData,
     stored.idx = msg.idx;
     stored.data = data;
     SendToNeighbours(msg.idx, rawMsgData.userId, stored, true);
-    // One line per stored change of a person's outfit: the number stored,
-    // the number the game sent, and what is worn now.
-    spdlog::info("OnUpdateEquipment {:x} - stored change {} (game sent {}), "
-                 "worn {}",
-                 actorFormId, data.numChanges, gameSent, data.WornList());
     actor->SetEquipment(data);
     for (const auto worn : otherCharge) {
       WeaponCharge::Tell(*actor, worn == Inventory::Worn::Left ? 0 : 1);
@@ -4114,6 +4108,7 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     targetActor.SetLastBlockedHitAt(partOne.worldState.GetTimerNow());
   }
 
+  // TEMPORARY Thornswood #8615, #9552, #8592: what each blow with a person in it did
   // Thornswood #8615 and #8619: testers reported a draugr that took about
   // twenty greatsword swings, and one already nearly dead when first met,
   // and no log said what a swing did. This was a debug line, which the
@@ -4123,19 +4118,24 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
   // did to the target's health. "was" on the first hit of a fight is the
   // health the target met it with.
   // Thornswood #9063: and the attack the blow was struck with.
-  spdlog::info(
-    "weapon hit: {:x} hit {:x} (base {:x}) with {:x}{}{}{}{}{}: {:.2f} "
-    "damage, health {:.1f}% -> {:.1f}% of {:.1f}",
-    aggressor->GetFormId(), hitData.target, targetActor.GetBaseId(),
-    hitData.source, hitData.attackEvent ? ", attack " : "",
-    hitData.attackEvent ? *hitData.attackEvent : std::string(),
-    hitData.isPowerAttack ? ", power" : "",
-    hitData.isBashAttack ? ", bash" : "",
-    hitData.isPerfectBlock     ? ", blocked perfectly"
-      : hitData.isHitBlocked ? ", blocked"
-                             : "",
-    damage, healthPercentage * 100.f,
-    currentActorValues.healthPercentage * 100.f, outBaseHealth);
+  // Thornswood #10723: only a blow a person strikes or takes, which is what
+  // the three issues are about.
+  if (aggressor->IsCreatedAsPlayer() || targetActor.IsCreatedAsPlayer()) {
+    spdlog::info(
+      "weapon hit: {:x} hit {:x} (base {:x}) with {:x}{}{}{}{}{}: {:.2f} "
+      "damage, health {:.1f}% -> {:.1f}% of {:.1f}",
+      aggressor->GetFormId(), hitData.target, targetActor.GetBaseId(),
+      hitData.source, hitData.attackEvent ? ", attack " : "",
+      hitData.attackEvent ? *hitData.attackEvent : std::string(),
+      hitData.isPowerAttack ? ", power" : "",
+      hitData.isBashAttack ? ", bash" : "",
+      hitData.isPerfectBlock     ? ", blocked perfectly"
+        : hitData.isHitBlocked ? ", blocked"
+                               : "",
+      damage, healthPercentage * 100.f,
+      currentActorValues.healthPercentage * 100.f, outBaseHealth);
+  }
+  // END TEMPORARY Thornswood #8615, #9552, #8592
 
   if (!pacedByServer && !isSplash) {
     SweepBlow(*aggressor, targetActor.GetFormId(), hitData);

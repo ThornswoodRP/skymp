@@ -102,7 +102,6 @@ const { SpawnProcess } = load(PROCESS, {
   '../sync/appearance': { applyTints() { } },
   '../sync/movement': {},
   '../extensions/objectReferenceEx': { ObjectReferenceEx: { dealWithRef() { } } },
-  './spawnTrace': { traceSpawnStart() { }, traceSpawnStage() { }, traceSpawnEnd() { } },
 });
 
 function flush() { return new Promise((ok) => setImmediate(ok)); }

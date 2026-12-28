@@ -1,4 +1,5 @@
 #pragma once
+// TEMPORARY Thornswood #7763, #8888: where the game's start goes
 
 /*
   THORNSWOOD PATCH (#6200): where the game's start goes, measured, from the
@@ -44,3 +45,4 @@ void Mark(uint32_t skseMessageType);
 // data load queues (TickHandler). It ends the trace.
 void FirstTick();
 }
+// END TEMPORARY Thornswood #7763, #8888

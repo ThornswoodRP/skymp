@@ -110,6 +110,12 @@ function fixture(save = false, options = {}) {
       return new Proxy({}, {get: () => class {}});
     }};
   vm.runInNewContext(js, sandbox);
+  // Every step of the outfit check, as the record held it when it was taken.
+  const checks = [], proto = sandbox.exports.RemoteServer.prototype, record = proto.recordOwnerOutfit;
+  proto.recordOwnerOutfit = function (stage) {
+    record.call(this, stage);
+    if (stage !== 'inventory-received') checks.push(JSON.parse(sp.storage.ownerOutfitDiagnostic));
+  };
   const remote = new sandbox.exports.RemoteServer(sp, controller);
   const emit = (name, message) => listeners.get(name)({message});
   // Thornswood #1560: the server writes a new character's equipment record
@@ -132,7 +138,7 @@ function fixture(save = false, options = {}) {
       for (let k = 0; k < 8; k++) await Promise.resolve();
     }
   };
-  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get checks() {return Array.isArray(sp.storage.ownerOutfitChecks) ? sp.storage.ownerOutfitChecks.map(line => JSON.parse(line)) : [];}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
+  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, checks, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
 }
 
 (async () => {
@@ -377,19 +383,16 @@ function fixture(save = false, options = {}) {
   const recordDecides = fixture(false, {equipment: []}); recordDecides.spawn(true); await recordDecides.advance(300);
   assert.equal(recordDecides.opens, 1); assert.equal(recordDecides.worn.size, 0, 'the equipment record, not the pack, says what is worn');
   assert.equal(recordDecides.items.get(100), 1, 'and the pack still holds the clothes');
-  // Thornswood #7628: every step of the outfit check is queued for the
-  // front's own small log, none lost to a later one in the same frame, and
-  // each says what the check was still waiting for.
+  // Each step of the outfit check says what it was still waiting for.
   const settled = fixture(false, {nativeDelay: 20}); settled.spawn(true); await settled.advance(300);
   const steps = settled.checks.map(check => check.stage);
   assert.equal(steps[0], 'spawn-snapshot', 'the check starts with the snapshot');
-  assert(steps.includes('outfit-wait-1') && steps.includes('outfit-ready'), 'every step is queued: ' + steps.join(', '));
+  assert(steps.includes('outfit-wait-1') && steps.includes('outfit-ready'), 'every step is taken: ' + steps.join(', '));
   assert(steps.indexOf('outfit-wait-1') < steps.indexOf('outfit-ready'), 'in the order they were taken');
   assert.equal(settled.checks.find(check => check.stage === 'outfit-ready').waiting, undefined, 'a check that is done waits for nothing');
   assert.equal(settled.diagnostic.version, 'native-outfit-v2');
   settled.emit('setInventoryMessage', {inventory: {entries: [{baseId: 102, count: 1}]}}); await settled.advance(10);
   assert.equal(settled.diagnostic.stage, 'inventory-received', 'a pack arriving is still noted');
-  assert(!settled.checks.some(check => check.stage === 'inventory-received'), 'but it is not a step of the check');
   const strayWorn = fixture(false, {returning: true, basePrepared: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 300, count: 1, worn: true}]});
   strayWorn.spawn(); await strayWorn.advance(1400);
   const strayEnd = strayWorn.checks.at(-1);
@@ -416,7 +419,7 @@ function fixture(save = false, options = {}) {
   assert.equal(strayWorn.items.has(100), false, 'and what it took away leaves the game');
   const neverArrives = fixture(false, {exterior: true, sourceCell: 10, returning: true});
   neverArrives.spawn(); await neverArrives.advance(1400);
-  assert.equal(neverArrives.checks.at(-1).stage, 'arrival-failed', 'a spawn that never arrives says so in the outfit log');
+  assert.equal(neverArrives.checks.at(-1).stage, 'arrival-failed', 'a spawn that never arrives says so');
   assert.equal(neverArrives.settling, false, 'and does not hold the pack back either');
   assert.equal(neverArrives.items.get(100), 1); assert.equal(neverArrives.items.get(101), 1);
   const lateFail = fixture(false, {returning: true, basePrepared: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 300, count: 1, worn: true}]});

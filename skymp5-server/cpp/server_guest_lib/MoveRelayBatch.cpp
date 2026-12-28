@@ -479,6 +479,7 @@ MoveRelayBatch::Stats MoveRelayBatch::TakeStats()
   return taken;
 }
 
+// TEMPORARY Thornswood #10723: read next by the work on the server in crowds
 void MoveRelayBatch::MaybeLog()
 {
   const auto now = std::chrono::steady_clock::now();
@@ -503,3 +504,4 @@ void MoveRelayBatch::MaybeLog()
                perRelay(s.inlineNanos, s.relays - s.offloadedRelays),
                perRelay(s.offloadedNanos, s.offloadedRelays));
 }
+// END TEMPORARY Thornswood #10723

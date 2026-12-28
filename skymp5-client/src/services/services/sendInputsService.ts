@@ -11,9 +11,8 @@ import { Animation, AnimationSource } from "../../sync/animation";
 import { Actor, Book, EquipEvent, FormType, Potion, TomeReadEvent } from "skyrimPlatform";
 import { getAppearance } from "../../sync/appearance";
 import { ActorValues, getActorValues } from "../../sync/actorvalues";
-import { getEquipment, wornList } from "../../sync/equipment";
+import { getEquipment } from "../../sync/equipment";
 import { nextHostAttempt } from "../../view/hostAttempts";
-import { traceHostedSend } from "../../view/spawnTrace";
 import { SkympClient } from "./skympClient";
 import { MessageWithRefrId } from "../events/sendMessageWithRefrIdEvent";
 import { UpdateMovementMessage } from "../messages/updateMovementMessage";
@@ -240,11 +239,6 @@ export class SendInputsService extends ClientListener {
             reliability: settled ? "reliable" : "unreliable"
         });
         this.lastMovementSent.set(refrIdStr, { key, settled });
-        if (_refrId !== undefined) {
-            // THORNSWOOD (Thornswood #1287). A hosted reference's place
-            // sent while it is still spawning; logs nothing otherwise.
-            traceHostedSend(owner.getFormID(), _refrId, data.pos);
-        }
     }
 
     private sendActorValuePercentage(_refrId?: number, form?: FormModel) {
@@ -415,10 +409,6 @@ export class SendInputsService extends ClientListener {
                 message,
                 reliability: "reliable"
             });
-            // THORNSWOOD #6746 measurement: the owner's half of one outfit
-            // change. The server's OnUpdateEquipment line and each viewer's
-            // "Equipment" lines are the other two.
-            logTrace(this, `Equipment sent change ${eq.numChanges}, worn ${wornList(eq)}`);
         }
     }
 

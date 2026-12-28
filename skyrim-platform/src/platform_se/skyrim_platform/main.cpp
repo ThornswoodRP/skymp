@@ -18,7 +18,6 @@
 #include "NoBounty.h"
 #include "InteractionLoadCancel.h"
 #include "DoorFade.h"
-#include "DrawGroupTrace.h"
 #include "FurnitureLoadClear.h"
 #include "PrecipitationOcclusion.h"
 #include "PersonBases.h"
@@ -232,9 +231,6 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
     const bool clearSets = FurnitureLoadClear::Install();
     LoadTrace::MarkFurnitureProtection(endInteraction, clearSets);
   }
-  // Before anything is drawn: names what fills the game's 512 draw groups
-  // when a pass reaches half of them (Thornswood #8967). Measures only.
-  DrawGroupTrace::Install();
   // Before anything is drawn: the snow and rain pass runs only when snow or
   // rain can fall, so it never culls a whole cave from above and runs out
   // of the game's 512 draw groups (Thornswood #8967).
@@ -592,9 +588,11 @@ private:
     if (auto app = service->GetMyChromiumApp(); app && pCursorX && pCursorY)
       app->PlaceCursor(*pCursorX, *pCursorY);
     CEFUtils::PagePointer::Start().HandOver();
+    // TEMPORARY Thornswood #10410: where the cursor is as menus open
     spdlog::info("cursor, handed to the game: at {:.0f},{:.0f}{}",
                  pCursorX ? *pCursorX : -1.f, pCursorY ? *pCursorY : -1.f,
                  at.shown ? "" : ", the pointer was outside the window");
+    // END TEMPORARY Thornswood #10410
   }
 
   // The keys held down, and the buttons the page has been told are down: a
@@ -677,6 +675,7 @@ private:
     }
   };
 
+  // TEMPORARY Thornswood #10723: each click, until the menu clicks are seen in the game
   void LogLeftButton(bool down)
   {
     auto ui = RE::UI::GetSingleton();
@@ -730,6 +729,7 @@ private:
                    x, y, cursorMenu ? "open" : "closed");
     }
   }
+  // END TEMPORARY Thornswood #10723
 
   std::shared_ptr<OverlayService> service;
   std::shared_ptr<InputConverter> conv;

@@ -106,7 +106,6 @@ function rig() {
   const stubs = {
     skyrimPlatform: sp,
     './spawnProcess': { SpawnProcess: function () { } },
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
     '../extensions/objectReferenceEx': { ObjectReferenceEx: { getWorldOrCell: function () { return 0x3c; }, getPos: function () { return [0, 0, 0]; }, dealWithRef: function () { } } },
     // The player's world or cell, read once a frame for every view (#6254).
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getWorldOrCell: function () { return 0x3c; } } },

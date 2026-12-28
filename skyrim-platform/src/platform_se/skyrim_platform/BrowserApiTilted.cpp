@@ -39,6 +39,7 @@ std::atomic<bool> g_focusMenuRegistered = false;
 // own menu cursor (MenuScreenData::mousePos, main.cpp), so this says where
 // that is, whether the Cursor Menu is up, and where the Windows pointer is,
 // at the moments that decide it. Measurement only: nothing here moves either.
+// TEMPORARY Thornswood #10410: where the cursor is as menus open
 void LogCursor(const char* when)
 {
   auto ui = RE::UI::GetSingleton();
@@ -58,6 +59,7 @@ void LogCursor(const char* when)
                pointer ? p.y : -1, pointer ? "" : " (unknown)",
                size ? r.right - r.left : -1, size ? r.bottom - r.top : -1);
 }
+// END TEMPORARY Thornswood #10410
 
 inline CEFUtils::MyChromiumApp& GetApp()
 {
@@ -172,23 +174,12 @@ public:
     } else if (event->menuName == RE::CursorMenu::MENU_NAME) {
       LogCursor(event->opening ? "Cursor Menu opening"
                                : "Cursor Menu closing");
-    } else if (event->menuName == RE::MainMenu::MENU_NAME ||
-               event->menuName == RE::JournalMenu::MENU_NAME ||
-               event->menuName == RE::FaderMenu::MENU_NAME) {
-      // Thornswood #6885: after Quit to Main Menu from the Esc menu the
-      // plugins' 'update' stops, and with it every line they write, so the
-      // platform says itself which of the menus around a quit came and went.
-      auto ui = RE::UI::GetSingleton();
-      spdlog::info("{} {}, the game's pause count {}", event->menuName.c_str(),
-                   event->opening ? "opened" : "closed",
-                   ui ? static_cast<int>(ui->numPausesGame) : -1);
+    } else if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
+      EventHandler::SendSimpleEventOnTick("mainMenuOpened");
       // The paused title may never deliver the normal Papyrus menu event.
-      if (event->opening && event->menuName == RE::MainMenu::MENU_NAME) {
-        EventHandler::SendSimpleEventOnTick("mainMenuOpened");
-        CameraApi::ClearRoomCamera(false);
-        CameraApi::ClearCharacterPortrait(false);
-        CameraApi::ClearLoadedObservation(false);
-      }
+      CameraApi::ClearRoomCamera(false);
+      CameraApi::ClearCharacterPortrait(false);
+      CameraApi::ClearLoadedObservation(false);
     }
     return RE::BSEventNotifyControl::kContinue;
   }

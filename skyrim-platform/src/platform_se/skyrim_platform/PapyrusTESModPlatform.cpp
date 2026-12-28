@@ -120,10 +120,6 @@ private:
                    "call sent {} ms ago without running it; the next frame "
                    "sends another",
                    ended.waited);
-    } else if (ended.waitWasWritten) {
-      spdlog::info("TESModPlatform: the Papyrus update call ran {} ms after "
-                   "it was sent",
-                   ended.waited);
     }
   }
 
@@ -134,6 +130,7 @@ private:
 // Set when TESModPlatform.pex or one it needs is missing: a call would crash
 // the game, so none is ever sent.
 std::atomic<bool> papyrusSourcesMissing = false;
+// TEMPORARY Thornswood #8752: the move between cells before that crash
 // Keep this on the native event path. The loading screen can stop Papyrus
 // updates, so its deferred positionPlayer events may never reach the log.
 class PlayerMoveTrace : public RE::BSTEventSink<RE::PositionPlayerEvent>
@@ -156,6 +153,7 @@ public:
     return RE::BSEventNotifyControl::kContinue;
   }
 };
+// END TEMPORARY Thornswood #8752
 }
 
 int32_t TESModPlatform::Add(IVM* vm, StackID stackId, RE::StaticFunctionTag*,
@@ -195,16 +193,20 @@ void TESModPlatform::MoveRefrToPosition(
   auto* player = RE::PlayerCharacter::GetSingleton();
   const bool movingPlayer = player == refr;
   if (movingPlayer) {
+    // TEMPORARY Thornswood #8752: the move between cells before that crash
     PlayerMoveTrace::Watch(*player);
     spdlog::info("Player MoveTo: begin, cell {:08x}, world {:08x}",
                  cell ? cell->GetFormID() : 0, world ? world->GetFormID() : 0);
+    // END TEMPORARY Thornswood #8752
   }
 
   auto handle = Offsets::GetInvalidRefHandle();
   RE::NiPoint3 pos = { posX, posY, posZ }, rot = { rotX, rotY, rotZ };
   refr->MoveTo_Impl(handle, cell, world, pos, rot);
   if (movingPlayer) {
+    // TEMPORARY Thornswood #8752: the move between cells before that crash
     spdlog::info("Player MoveTo: native call returned");
+    // END TEMPORARY Thornswood #8752
   }
 }
 
@@ -545,13 +547,6 @@ void TESModPlatform::ResizeHeadpartsArray(IVM* vm, StackID stackId,
   // through its own heap, so it is allocated there. The array it replaces is
   // not freed here: a clone made by CloneNpc shares its source's array until
   // this call, so freeing it would free the source record's array.
-  //
-  // The log line writes the array's address for each record, so a quit crash
-  // that still happens can be read against the address freed in its crash
-  // log's registers. skyrim-platform.log flushes at info, so the line
-  // outlives the crash. Remove it once #2025 is closed.
-  const void* before = npc->headParts;
-
   if (newSize <= 0) {
     npc->headParts = nullptr;
     npc->numHeadParts = 0;
@@ -559,12 +554,6 @@ void TESModPlatform::ResizeHeadpartsArray(IVM* vm, StackID stackId,
     npc->headParts = RE::calloc<RE::BGSHeadPart*>(newSize);
     npc->numHeadParts = npc->headParts ? newSize : 0;
   }
-
-  spdlog::info("[#2025] ResizeHeadpartsArray npc {:08X}: headParts {:#X} -> "
-               "{:#X} (size {})",
-               npc->formID, reinterpret_cast<std::uintptr_t>(before),
-               reinterpret_cast<std::uintptr_t>(npc->headParts),
-               static_cast<int>(newSize));
 }
 
 void TESModPlatform::ResizeTintsArray(IVM* vm, StackID stackId,
@@ -1098,65 +1087,12 @@ public:
   }
 };
 
-// Thornswood #6885. What the game and its Papyrus VM were doing while the
-// update call waited, read only, for the wait's log line: whether the VM's
-// clocks still move (SkyrimVM::Update still runs), whether the VM is frozen
-// or overstressed and how many stacks it holds, frozen, running or waiting
-// on a latent return, the game's pause count and the menus around a quit,
-// and Main's flags for a game being reset. After a Quit to Main Menu from the
-// Esc menu on 25 Nov 2026 a call waited for good and nothing said why.
-static std::string VmWhileWaiting()
-{
-  std::stringstream ss;
-  auto skyrimVm = RE::SkyrimVM::GetSingleton();
-  if (!skyrimVm) {
-    ss << "no SkyrimVM";
-  } else {
-    ss << "VM time " << skyrimVm->currentVMTime << " menu mode time "
-       << skyrimVm->currentVMMenuModeTime << " frozen " << skyrimVm->isFrozen;
-    auto impl = static_cast<RE::BSScript::Internal::VirtualMachine*>(
-      skyrimVm->impl.get());
-    if (impl) {
-      ss << " freeze state "
-         << static_cast<uint32_t>(impl->freezeState.underlying())
-         << " frozen stacks " << impl->frozenStacksCount << " running stacks "
-         << impl->allRunningStacks.size() << " latent "
-         << impl->waitingLatentReturns.size() << " waiting messages "
-         << impl->uiWaitingFunctionMessages << " overstressed "
-         << impl->overstressed << " initialized " << impl->initialized;
-    }
-  }
-  if (auto ui = RE::UI::GetSingleton()) {
-    ss << "; pause count " << ui->numPausesGame << " menus";
-    for (auto name : { RE::MainMenu::MENU_NAME, RE::LoadingMenu::MENU_NAME,
-                       RE::JournalMenu::MENU_NAME, RE::FaderMenu::MENU_NAME,
-                       RE::CursorMenu::MENU_NAME }) {
-      if (ui->IsMenuOpen(name)) {
-        ss << " [" << name << "]";
-      }
-    }
-  }
-  if (auto main = RE::Main::GetSingleton()) {
-    ss << "; game active " << main->gameActive << " reset " << main->resetGame
-       << " full reset " << main->fullReset << " quit " << main->quitGame
-       << " freeze time " << main->freezeTime;
-  }
-  return ss.str();
-}
-
 void TESModPlatform::Update()
 {
   if (papyrusSourcesMissing) {
     return;
   }
-  int64_t waited = -1;
-  if (!updateWay.Open(NowMs(), &waited)) {
-    if (waited >= 0) {
-      spdlog::warn("TESModPlatform: the Papyrus update call sent {} ms ago "
-                   "has not run yet, so no 'update' event comes until it "
-                   "does; {}",
-                   waited, VmWhileWaiting());
-    }
+  if (!updateWay.Open()) {
     return;
   }
 
