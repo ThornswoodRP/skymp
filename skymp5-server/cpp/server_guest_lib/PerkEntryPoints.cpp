@@ -36,6 +36,9 @@ struct Value
   std::string why;
 };
 
+// The NPC_ record named Player, which is every person's base.
+constexpr uint32_t kPlayerBaseId = 0x7;
+
 // The functions an entry's data can use (PERK DATA's second byte).
 enum EntryFunction : uint8_t
 {
@@ -280,7 +283,15 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
       break;
     case kGetIsID:
       if (actor) {
-        return { actor->GetBaseId() == formParam() ? 1.f : 0.f };
+        const auto baseId = formParam();
+        // Thornswood #10534. Every person here has the base Player, and in
+        // the game a cast is worked out in that is its own person alone.
+        // Harmony asks for it to leave out its caster, not everybody else.
+        if (baseId == kPlayerBaseId && subject.caster &&
+            subject.caster != actor && subject.caster->IsCreatedAsPlayer()) {
+          return { 0.f };
+        }
+        return { actor->GetBaseId() == baseId ? 1.f : 0.f };
       }
       break;
     case kGetInFaction:
@@ -322,6 +333,25 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
         }
         return { std::nullopt,
                  "IsEssential of an NPC whose record is unread" };
+      }
+      break;
+    // Thornswood #10534: what the spells that hold an actor ask of it.
+    case kGetRestrained:
+      // No script here restrains anybody (Actor.SetRestrained).
+      if (actor) {
+        return { 0.f };
+      }
+      break;
+    case kGetIsRace:
+      if (actor) {
+        return { actor->GetRaceId() == formParam() ? 1.f : 0.f };
+      }
+      break;
+    case kIsChild:
+      if (actor) {
+        const auto race =
+          espm::GetData<espm::RACE>(actor->GetRaceId(), actor->GetParent());
+        return { race.flags & espm::RACE::Flags::kChild ? 1.f : 0.f };
       }
       break;
     case kIsUndead:

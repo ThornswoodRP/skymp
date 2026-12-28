@@ -3,6 +3,7 @@
 #include "Explosions.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
+#include "SpellHolds.h"
 #include "SpellLanding.h"
 #include "WorldState.h"
 #include "formulas/TES5DamageFormula.h"
@@ -101,11 +102,18 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
     if (!SpellLanding::Lands(caster, target, cast, effect, landed)) {
       return;
     }
+    const auto spellId = cast.ToGlobalId(cast.rec->GetId());
     const auto effectId = cast.ToGlobalId(effect.effectFormId);
     const auto keywords = KeywordsOf(world, effectId);
     landed.insert(landed.end(), keywords.begin(), keywords.end());
-    Land(caster, target, cast.ToGlobalId(cast.rec->GetId()), effectId,
-         *effect.effectItem, durationMult);
+    const auto& item = *effect.effectItem;
+    if (const auto kind = SpellHolds::KindOf(
+          espm::GetData<espm::MGEF>(effectId, &world).data)) {
+      SpellHolds::Land(caster, target, *kind, item.duration * durationMult,
+                       spellId);
+    } else {
+      Land(caster, target, spellId, effectId, item, durationMult);
+    }
   };
 
   for (const auto& effect : effects) {
@@ -122,8 +130,11 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
       if (share == Share::OwnAndOthers) {
         landOn(caster, effect);
       }
-    } else if (!magic->GetData(world.GetEspmCache())
-                  .data.IsFlagSet(Flags::Hostile)) {
+    } else if (const auto data = magic->GetData(world.GetEspmCache()).data;
+               !data.IsFlagSet(Flags::Hostile)) {
+      // Thornswood #10534. Harmony is for whoever the caster is fighting; a
+      // heal or an armour spell is for everybody else.
+      const bool forEnemiesToo = SpellHolds::KindOf(data).has_value();
       // The caster is not among them: such a spell gives its caster an
       // effect of its own beside it (Grand Healing, Mara's Embrace).
       for (const auto id :
@@ -131,7 +142,7 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
         const auto form = world.LookupFormById(id);
         const auto actor = form ? form->AsActor() : nullptr;
         if (!actor || actor == &caster || actor->IsDead() ||
-            PerkEntryPoints::IsFighting(*actor, caster)) {
+            (!forEnemiesToo && PerkEntryPoints::IsFighting(*actor, caster))) {
           continue;
         }
         landOn(*actor, effect);

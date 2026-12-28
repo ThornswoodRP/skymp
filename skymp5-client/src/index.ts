@@ -14,6 +14,7 @@ import { SendInputsService } from './services/services/sendInputsService';
 import { SinglePlayerService } from './services/services/singlePlayerService';
 import { SpApiInteractor } from './services/spApiInteractor';
 import { TimeService } from "./services/services/timeService";
+import { FrozenService } from "./services/services/frozenService";
 import { ValueModsService } from "./services/services/valueModsService";
 import { SpVersionCheckService } from "./services/services/spVersionCheckService";
 import { ConsoleCommandsService } from "./services/services/consoleCommandsService";
@@ -97,6 +98,7 @@ const main = () => {
       new RemoteServer(sp, controller),
       new SpSnippetService(sp, controller),
       new ValueModsService(sp, controller),
+      new FrozenService(sp, controller),
       new SettingsService(sp, controller),
       new SweetTaffyDynamicPerksService(sp, controller),
       new SweetTaffyStaticPerksService(sp, controller),

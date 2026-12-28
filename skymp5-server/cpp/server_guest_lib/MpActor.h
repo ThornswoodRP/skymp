@@ -4,6 +4,7 @@
 #include "Equipment.h"
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
+#include "SpellHolds.h"
 #include "libespm/espm.h"
 #include <chrono>
 #include <map>
@@ -150,9 +151,21 @@ public:
   bool SetServerBlocking(bool up);
   bool StaggerServerNpc();
   bool IsServerNpcStaggered() const;
+  // THORNSWOOD (Thornswood #10534). What a spell holds this actor in. Called
+  // by SpellHolds::Land, which asks the gamemode first. One of a kind takes
+  // the last one's place, and so does a mood another mood's. A freeze or a
+  // mood breaks the swing the actor has begun.
+  void HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
+                   std::chrono::milliseconds time);
+  std::optional<SpellHolds::Hold> GetSpellHold(SpellHolds::Kind kind) const;
+  // Calm, Fear or Frenzy, whichever holds it.
+  std::optional<SpellHolds::Hold> GetMood() const;
+  bool IsFrozen() const;
+  void EndSpellHold(SpellHolds::Kind kind);
   // Thornswood #8986. A server NPC's swing: begun now and over at end, on
   // the world's timer clock, its blows landing at their hit frames on
-  // timers. A later swing or a stagger ends it, and so does death or being
+  // timers. A later swing, a stagger or a spell that holds it (HoldBySpell)
+  // ends it, and so does death or being
   // disabled, so a blow still waiting for its hit frame does not land.
   // firstHit is when its first blow lands (Thornswood #10552).
   uint64_t BeginServerSwing(std::chrono::system_clock::time_point end,
@@ -717,6 +730,8 @@ public:
   Inventory GetInventoryWithBenchStock();
 
 private:
+  void BreakServerSwing();
+
   struct Impl;
   std::shared_ptr<Impl> pImpl;
   bool factionsLoaded = false;
