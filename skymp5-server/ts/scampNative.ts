@@ -251,6 +251,12 @@ export interface ScampServer {
    * game is told, at most 1000. Games already showing one of the people whose
    * name changed are sent it at once. */
   setKnownNames(listenerFormId: number, knownFormIds: number[]): void;
+  /** Thornswood #10547. Every garment only a faction's members may cast in.
+   * None of them is a robe to anybody else, whatever its record is named. */
+  setMemberRobes(formIds: number[]): void;
+  /** Thornswood #10547. Which of them are a robe for this character, whole.
+   * Not saved. Their own game is told at once. */
+  setOwnRobes(actorFormId: number, formIds: number[]): void;
   getLoadedNpcIds(): number[];
   /** Thornswood #10195. Whether the world holds a form at this id, loading it
    * first as get does. False for one the server never makes. */

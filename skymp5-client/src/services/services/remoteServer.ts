@@ -1506,6 +1506,12 @@ export class RemoteServer extends ClientListener {
       return;
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
+    // THORNSWOOD (Thornswood #10547). What our own character may cast in
+    // changed while it stands here: a faction took it in, or let it go.
+    if (msg.propName === 'spellcastingRobes' && Array.isArray(msgData)
+        && i === this.worldModel.playerCharacterFormIdx) {
+      this.setSpellcastingRobes(msgData);
+    }
     // THORNSWOOD (Thornswood #6247). See FormModel.numHostedByOtherChanges.
     if (msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;

@@ -245,6 +245,32 @@ TEST_CASE("Only a worn body robe qualifies for ordinary hand spells",
   CHECK_FALSE(SpellcastingRobes::HasWornRobe(equipment, robes));
 }
 
+TEST_CASE("A faction's clothes are a robe for its members alone",
+          "[SpellcastingRobes]")
+{
+  constexpr uint32_t starterRobe = 0x10cff1;
+  constexpr uint32_t furs = 0xd8d50;
+  const std::vector<uint32_t> everybody{ starterRobe };
+  const std::vector<uint32_t> members{ furs };
+  const SpellcastingRobes::RobesFor member{ &everybody, &members };
+  const SpellcastingRobes::RobesFor stranger{ &everybody, nullptr };
+  Equipment equipment;
+  equipment.inv.entries = { { furs, 1, kExtraWornTrue } };
+  CHECK(SpellcastingRobes::HasWornRobe(equipment, member));
+  CHECK_FALSE(SpellcastingRobes::HasWornRobe(equipment, stranger));
+  equipment.inv.entries = { { starterRobe, 1, kExtraWornTrue } };
+  CHECK(SpellcastingRobes::HasWornRobe(equipment, member));
+
+  // Only a change is told on, and a member who leaves is left with nothing.
+  WorldState world;
+  CHECK(world.SetOwnRobes(0xff000abc, { furs, starterRobe, furs }));
+  CHECK_FALSE(world.SetOwnRobes(0xff000abc, { starterRobe, furs }));
+  CHECK_FALSE(world.SetOwnRobes(0xff000abd, {}));
+  CHECK(world.SetOwnRobes(0xff000abc, {}));
+  CHECK(world.SetMemberRobes({ furs }));
+  CHECK_FALSE(world.SetMemberRobes({ furs, furs }));
+}
+
 TEST_CASE("Thornswood applies an ordinary spell only with a worn robe",
           "[SpellcastingRobes][espm]")
 {
@@ -296,6 +322,31 @@ TEST_CASE("Thornswood applies an ordinary spell only with a worn robe",
   actor.SetEquipment(equipment);
   server.GetActionListener().OnSpellCast(raw, cast);
   CHECK(actor.GetHeldValueDelta(espm::ActorValue::DamageResist) == 40.f);
+
+  // Thornswood #10547. The apron becomes a faction's own: nobody's robe until
+  // the actor is a member, then theirs, and their own game is told each time.
+  const auto toldRobes = [&] {
+    std::vector<nlohmann::json> told;
+    for (const auto& sent : server.Messages()) {
+      if (sent.j.value("propName", "") == "spellcastingRobes") {
+        told.push_back(sent.j["data"]);
+      }
+    }
+    server.Messages().clear();
+    return told;
+  };
+  server.Messages().clear();
+  server.SetMemberRobes({ robe, apron });
+  auto rule = server.worldState.GetSpellcastingRobesFor(actorId);
+  CHECK_FALSE(SpellcastingRobes::HasWornRobe(equipment, rule));
+  CHECK(toldRobes().size() == 1);
+  server.SetOwnRobes(actorId, { robe });
+  server.SetOwnRobes(actorId, { robe });
+  rule = server.worldState.GetSpellcastingRobesFor(actorId);
+  CHECK(SpellcastingRobes::HasWornRobe(equipment, rule));
+  CHECK_FALSE(SpellcastingRobes::HasWornRobe(
+    equipment, server.worldState.GetSpellcastingRobesFor(actorId + 1)));
+  CHECK(toldRobes().size() == 1);
 }
 
 TEST_CASE("Formula takes weapon damage into account", "[TES5DamageFormula]")
