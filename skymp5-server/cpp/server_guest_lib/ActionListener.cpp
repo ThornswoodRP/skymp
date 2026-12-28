@@ -20,6 +20,7 @@
 #include "Overloaded.h"
 #include "PerkEntryPoints.h"
 #include "WorldState.h"
+#include "gamemode_events/BlowEvent.h"
 #include "gamemode_events/EffectBanishEvent.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
@@ -1623,6 +1624,24 @@ float CalculateCurrentHealthPercentage(MpActor& actor, float damage,
 
   /// TODO add check for nan and inf!
   return currentHealthPercentage <= 0.f ? 0.f : currentHealthPercentage;
+}
+
+// THORNSWOOD (Thornswood #10527, #10530). What the hit takes once the
+// gamemode has been asked (BlowEvent.h). A hit that comes to nothing and that
+// no block stopped anything of is not asked about.
+float AskOnBlow(WorldState& worldState, MpActor& target,
+                const MpActor& aggressor, uint32_t source,
+                const BlowDamage& blow, const BlowEvent::Kind& kind)
+{
+  if (blow.landed <= 0.f && blow.stopped <= 0.f) {
+    return blow.landed;
+  }
+  const float health = target.GetChangeForm().actorValues.healthPercentage *
+    target.GetMaximumValues().health;
+  BlowEvent event(target, aggressor, source, blow.landed, blow.stopped, health,
+                  kind);
+  event.Fire(&worldState);
+  return event.GetDamage();
 }
 
 // THORNSWOOD (Thornswood #9063, upstream skymp #491). How far a blow
@@ -3336,9 +3355,6 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
   SendPapyrusOnHitEvent(aggressor, targetRef, hitData);
   if (!lease.Current()) return;
 
-  auto targetActorValues = targetActorPtr->GetChangeForm().actorValues;
-  const auto previousHealth = targetActorValues.healthPercentage;
-
   SpellCastData spellCastData{ aggressor->GetFormId(),
                                targetActorPtr->GetFormId(),
                                hitData.source,
@@ -3349,6 +3365,15 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
   float damage =
     partOne.CalculateDamage(*aggressor, *targetActorPtr, spellCastData);
   damage = damage <= 0.f ? 0.f : damage;
+  BlowEvent::Kind kind;
+  kind.spell = true;
+  damage = AskOnBlow(partOne.worldState, *targetActorPtr, *aggressor,
+                     hitData.source, { damage, 0.f }, kind);
+  if (!lease.Current()) return;
+
+  // Read after the event: its listener may have written the target's values.
+  auto targetActorValues = targetActorPtr->GetChangeForm().actorValues;
+  const auto previousHealth = targetActorValues.healthPercentage;
 
   targetActorValues.healthPercentage = CalculateCurrentHealthPercentage(
     *targetActorPtr, damage, targetActorValues.healthPercentage, nullptr);
@@ -3477,12 +3502,23 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     return;
   }
 
+  BlowDamage blow = partOne.CalculateBlow(*aggressor, targetActor, hitData);
+  blow.landed = blow.landed < 0.f ? 0.f : blow.landed;
+  BlowEvent::Kind kind;
+  kind.power = hitData.isPowerAttack;
+  kind.bash = hitData.isBashAttack;
+  kind.sneak = hitData.isSneakAttack;
+  kind.blocked = hitData.isHitBlocked;
+  const float damage = AskOnBlow(partOne.worldState, targetActor, *aggressor,
+                                 hitData.source, blow, kind);
+  if (!lease.Current()) return;
+
+  // Read after the event: its listener may have written the target's values,
+  // the stamina a block costs for one.
   ActorValues currentActorValues = targetActor.GetChangeForm().actorValues;
 
   float healthPercentage = currentActorValues.healthPercentage;
 
-  float damage = partOne.CalculateDamage(*aggressor, targetActor, hitData);
-  damage = damage < 0.f ? 0.f : damage;
   float outBaseHealth = 0.f;
   currentActorValues.healthPercentage = CalculateCurrentHealthPercentage(
     targetActor, damage, healthPercentage, &outBaseHealth);

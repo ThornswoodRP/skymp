@@ -64,11 +64,18 @@ SweetPieSpellDamageFormula::SweetPieSpellDamageFormula(
   }
 }
 
-float SweetPieSpellDamageFormula::CalculateDamage(const MpActor& aggressor,
-                                                  const MpActor& target,
-                                                  const HitData& hitData) const
+float SweetPieSpellDamageFormula::CalculateDamage(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
 {
-  return baseFormula->CalculateDamage(aggressor, target, hitData);
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage SweetPieSpellDamageFormula::CalculateBlow(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
+{
+  return baseFormula->CalculateBlow(aggressor, target, hitData);
 }
 
 float SweetPieSpellDamageFormula::CalculateDamage(

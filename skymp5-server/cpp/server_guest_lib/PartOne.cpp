@@ -862,15 +862,26 @@ PartOneSendTargetWrapper& PartOne::GetSendTarget() const
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
                                const HitData& hitData) const
 {
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage PartOne::CalculateBlow(const MpActor& aggressor,
+                                  const MpActor& target,
+                                  const HitData& hitData) const
+{
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
   if (!aggressor.CanHarm(target)) {
-    return 0.f; // Thornswood #10494
+    return {}; // Thornswood #10494
   }
-  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
-    aggressor.GetNpcDamageMultiplier();
-  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
+  BlowDamage blow =
+    pImpl->damageFormula->CalculateBlow(aggressor, target, hitData);
+  blow.Scale(aggressor.GetNpcDamageMultiplier());
+  if (blow.landed > 0.f || blow.stopped > 0.f) {
+    blow.Scale(worldState.CombatDirectionMultiplier(aggressor, target));
+  }
+  return blow;
 }
 
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,

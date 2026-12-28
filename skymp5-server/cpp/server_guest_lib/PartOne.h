@@ -156,6 +156,10 @@ public:
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const HitData& hitData) const;
 
+  // THORNSWOOD (Thornswood #10527). See BlowDamage in IDamageFormula.h.
+  BlowDamage CalculateBlow(const MpActor& aggressor, const MpActor& target,
+                           const HitData& hitData) const;
+
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const SpellCastData& spellCastData) const;
 

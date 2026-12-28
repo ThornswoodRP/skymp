@@ -65,15 +65,21 @@ SweetPieDamageFormulaSettings SweetPieDamageFormula::ParseConfig(
   return result;
 }
 
-float SweetPieDamageFormula::CalculateDamage(const MpActor& aggressor,
-                                             const MpActor& target,
-                                             const HitData& hitData) const
+float SweetPieDamageFormula::CalculateDamage(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
 {
-  const float baseDamage =
-    baseFormula->CalculateDamage(aggressor, target, hitData);
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage SweetPieDamageFormula::CalculateBlow(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
+{
+  BlowDamage blow = baseFormula->CalculateBlow(aggressor, target, hitData);
 
   if (!settings) {
-    return baseDamage;
+    return blow;
   }
 
   const uint32_t weaponFormId = hitData.source;
@@ -105,13 +111,15 @@ float SweetPieDamageFormula::CalculateDamage(const MpActor& aggressor,
     const auto& levelItemsFormIds = it->second;
     for (int lvl = 4; lvl >= 1; --lvl) {
       if (aggressor.GetInventory().HasItem(levelItemsFormIds[lvl - 1])) {
-        return baseDamage * settings->damageMultByLevel[lvl];
+        blow.Scale(settings->damageMultByLevel[lvl]);
+        return blow;
       }
     }
-    return baseDamage * settings->damageMultByLevel[0];
+    blow.Scale(settings->damageMultByLevel[0]);
+    return blow;
   }
 
-  return baseDamage;
+  return blow;
 }
 
 float SweetPieDamageFormula::CalculateDamage(
