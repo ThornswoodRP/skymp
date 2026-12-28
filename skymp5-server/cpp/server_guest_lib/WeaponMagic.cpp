@@ -29,26 +29,19 @@ std::vector<uint32_t> KeywordsOf(const MpActor& actor, uint32_t effectId)
     world.GetEspmCache());
 }
 
-void KeepKeywords(const MpActor& actor, uint32_t effectId,
-                  std::vector<uint32_t>& landed)
-{
-  const auto keywords = KeywordsOf(actor, effectId);
-  landed.insert(landed.end(), keywords.begin(), keywords.end());
-}
-
 // What somebody brewed or enchanted names its effects by their own ids, and
 // has no conditions but the effects' own.
 std::vector<Landing> OfMade(const MpActor& striker, const MpActor& target,
                             uint32_t sourceId, const Made& made)
 {
   std::vector<Landing> res;
-  std::vector<uint32_t> landedKeywords;
+  PerkEntryPoints::Landed landed;
   for (const auto& effect : made) {
     if (!SpellLanding::EffectLands(striker, target, effect.effectId,
-                                   effect.magnitude, landedKeywords)) {
+                                   effect.magnitude, landed)) {
       continue;
     }
-    KeepKeywords(striker, effect.effectId, landedKeywords);
+    SpellLanding::Note(*striker.GetParent(), effect.effectId, landed);
     Landing landing;
     landing.sourceId = sourceId;
     landing.effectId = effect.effectId;
@@ -65,14 +58,13 @@ std::vector<Landing> OfRecord(const MpActor& striker, const MpActor& target,
                               const std::vector<espm::SPEL::Effect>& effects)
 {
   std::vector<Landing> res;
-  std::vector<uint32_t> landedKeywords;
+  PerkEntryPoints::Landed landed;
   for (const auto& effect : effects) {
-    if (!SpellLanding::Lands(striker, target, source, effect,
-                             landedKeywords)) {
+    if (!SpellLanding::Lands(striker, target, source, effect, landed)) {
       continue;
     }
     const auto effectId = source.ToGlobalId(effect.effectFormId);
-    KeepKeywords(striker, effectId, landedKeywords);
+    SpellLanding::Note(*striker.GetParent(), effectId, landed);
     res.push_back({ source.ToGlobalId(source.rec->GetId()), effectId,
                     *effect.effectItem });
   }
@@ -250,11 +242,13 @@ void LandPoison(MpActor& striker, MpActor& target,
     target.EndHeldValueChangesLike(
       data.primaryAV, data.IsFlagSet(Flags::Detrimental), effect.effectId,
       KeywordsOf(striker, effect.effectId));
-    target.ApplyMagicEffect(landed, false, false, striker.GetFormId());
+    target.ApplyMagicEffect(landed, false, false, striker.GetFormId(),
+                            effect.sourceId);
     if (world.LookupFormById(target.GetFormId()) == targetForm &&
         target.GetRuntimeLifeIdentity() == targetLife &&
         world.LookupFormById(striker.GetFormId()) == strikerForm) {
-      world.GetMagicEffectScripts().OnEffectApplied(target, &striker, landed);
+      world.GetMagicEffectScripts().OnEffectApplied(target, &striker, landed,
+                                                    false, effect.sourceId);
     }
     if (world.LookupFormById(target.GetFormId()) != targetForm ||
         target.GetRuntimeLifeIdentity() != targetLife ||

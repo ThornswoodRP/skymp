@@ -18,7 +18,9 @@ import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
 import { ModelApplyUtils } from "./modelApplyUtils";
 import { NameTag } from "./nameTag";
-import { localIdToRemoteId, remoteIdToLocalId, serverIdToLocalId } from "./worldViewMisc";
+import { kShimmerWithin, setShimmer } from "./invisible";
+import { setCastsQuietly } from "./quietCasting";
+import { localIdToRemoteId, serverIdToLocalId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
@@ -555,6 +557,20 @@ export class FormView {
       });
     }
 
+    this.applyCastsQuietly(0);
+
+    const unseenId = this.unseenOn;
+    if (unseenId) {
+      this.unseenOn = 0;
+      once("update", () => {
+        const ac = this.unseenOn !== unseenId && Actor.from(Game.getFormEx(unseenId));
+        if (ac) {
+          setShimmer(ac, false);
+          ac.setAlpha(1, false);
+        }
+      });
+    }
+
     const adoptedId = this.adoptedRefrId;
     const localHealRate = this.npcLocalHealRate;
     if (adoptedId) {
@@ -667,9 +683,11 @@ export class FormView {
       ModelApplyUtils.applyModelLockLatch(refr, model.refrId || 0, model.lockLatch);
       ModelApplyUtils.applyModelLockLevel(refr, model.lockLevel);
     }
+    this.applyCastsQuietly(model.castsQuietly === true ? this.refrId : 0);
     this.applyCriticalStage(refr, model.criticalStage || 0);
     // A person's own game stops them, and their copy here does as they do.
     this.applyFrozen(refr, model.isFrozen === true && !model.appearance);
+    this.applyInvisible(refr, model.isInvisible === true);
     if (!this.isSetNodeScaleApplied) {
       this.isSetNodeScaleApplied = true;
       ModelApplyUtils.applyModelNodeScale(refr, model.setNodeScale);
@@ -889,7 +907,7 @@ export class FormView {
     (drawEachFrame), and applyAll runs it as part of a whole update.
   */
   drawEachFrame(model: FormModel): void {
-    if (!model.appearance || !this.refrId) {
+    if ((!model.appearance && !model.isInvisible) || !this.refrId) {
       return;
     }
     const refr = ObjectReference.from(Game.getFormEx(this.refrId));
@@ -898,6 +916,8 @@ export class FormView {
       this.settled = false;
       return;
     }
+    // How far off they are changes with every step of either.
+    this.applyInvisible(refr, model.isInvisible === true);
     this.drawOverHead(refr, model);
   }
 
@@ -943,6 +963,7 @@ export class FormView {
       const playerActor = Game.getPlayer()!;
       const distance = playerActor.getDistance(refr);
       const isVisibleByPlayer = !model.movement?.isSneaking
+        && !model.isInvisible
         && distance <= NameTag.maxDrawDistance
         && playerActor.hasLOS(refr)
         && !NameTag.isHiddenByOutfit(refr);
@@ -1227,6 +1248,60 @@ export class FormView {
     actor.setActorValue("Paralysis", frozen ? 1 : 0);
   }
   private frozenOn = 0;
+
+  // THORNSWOOD (Thornswood #10550). Somebody the server says is invisible is
+  // a shimmer within three metres and nothing further off. A body drawn anew
+  // is drawn whole, so what is applied counts only while it stands drawn.
+  private applyInvisible(refr: ObjectReference, invisible: boolean): void {
+    if (!invisible && !this.unseenOn) {
+      return;
+    }
+    const actor = Actor.from(refr);
+    if (!actor) {
+      return;
+    }
+    if (!invisible) {
+      this.unseenOn = 0;
+      this.unseenGone = undefined;
+      setShimmer(actor, false);
+      actor.setAlpha(1, false);
+      return;
+    }
+    if (!actor.is3DLoaded()) {
+      this.unseenGone = undefined;
+      return;
+    }
+    if (this.unseenOn !== this.refrId || this.unseenGone === undefined) {
+      this.unseenOn = this.refrId;
+      this.unseenGone = undefined;
+      setShimmer(actor, true);
+    }
+    const me = Game.getPlayer();
+    const gone = !me || me.getDistance(actor) > kShimmerWithin;
+    if (gone !== this.unseenGone) {
+      actor.setAlpha(gone ? 0 : 1, this.unseenGone !== undefined);
+      this.unseenGone = gone;
+    }
+  }
+  private unseenOn = 0;
+
+  // THORNSWOOD (Thornswood #9823). The reference whose spells make no sound,
+  // 0 for none. The game gives a gone reference's id to the next one, so an
+  // id this view lets go is taken off.
+  private applyCastsQuietly(refrId: number): void {
+    if (refrId === this.quietOn) {
+      return;
+    }
+    if (this.quietOn) {
+      setCastsQuietly(this.quietOn, false);
+    }
+    this.quietOn = refrId;
+    if (refrId) {
+      setCastsQuietly(refrId, true);
+    }
+  }
+  private quietOn = 0;
+  private unseenGone: boolean | undefined = undefined;
   private criticalStage = 0;
   private criticalStageOn = 0;
   private npcLocalHealRate?: number;

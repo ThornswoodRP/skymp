@@ -103,7 +103,7 @@ TEST_CASE("THORNSWOOD: hitMods takes only its own names and fair numbers",
     { { "sneakAttackMult", 1.5 }, { "afterBlockSeconds", 2 } });
   REQUIRE(mods.size() == 2);
   REQUIRE(mods.at("sneakAttackMult") == Catch::Approx(1.5f));
-  REQUIRE(HitMods::Names().size() == 14);
+  REQUIRE(HitMods::Names().size() == 15);
 
   REQUIRE_THROWS_AS(HitMods::FromNames({ { "noSuchMod", 1 } }),
                     std::runtime_error);

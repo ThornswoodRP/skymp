@@ -1,8 +1,11 @@
 #include "SpellValues.h"
 
 #include "Explosions.h"
+#include "HitMods.h"
+#include "MagicEffectScripts.h"
 #include "MpActor.h"
 #include "PerkEntryPoints.h"
+#include "SpellEffects.h"
 #include "SpellHolds.h"
 #include "SpellLanding.h"
 #include "WorldState.h"
@@ -90,31 +93,45 @@ enum class Share
 
 void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
                          const std::vector<espm::SPEL::Effect>& effects,
-                         float durationMult, Share share)
+                         float durationMult, Share share, bool streamed)
 {
   auto& world = *caster.GetParent();
   // Held: a heal burns somebody who rose, and may take them out of the world.
   const auto casterForm = world.LookupFormById(caster.GetFormId());
   const auto runtime = caster.GetRuntimeIdentity();
-  std::map<uint32_t, std::vector<uint32_t>> landedKeywords;
+  const auto casterHere = [&, casterId = caster.GetFormId()] {
+    return world.LookupFormById(casterId) == casterForm &&
+      static_cast<MpActor&>(*casterForm).HasRuntimeIdentity(runtime);
+  };
+  std::map<uint32_t, PerkEntryPoints::Landed> landed;
 
   const auto landOn = [&](MpActor& target, const espm::SPEL::Effect& effect) {
-    auto& landed = landedKeywords[target.GetFormId()];
-    if (!SpellLanding::Lands(caster, target, cast, effect, landed)) {
+    auto& before = landed[target.GetFormId()];
+    if (const auto waits = SpellLanding::WithoutFight(effect); waits &&
+        &target == &caster &&
+        SpellLanding::Lands(caster, target, cast, *waits, before)) {
+      const auto& item = *effect.effectItem;
+      world.GetMagicEffectScripts().KeepForFights(
+        target.GetFormId(), cast.ToGlobalId(cast.rec->GetId()),
+        { cast.ToGlobalId(effect.effectFormId), item.magnitude,
+          item.areaOfEffect, SpellEffects::SecondsOf(item, durationMult) });
+    }
+    if (!SpellLanding::Lands(caster, target, cast, effect, before)) {
       return;
     }
-    const auto spellId = cast.ToGlobalId(cast.rec->GetId());
     const auto effectId = cast.ToGlobalId(effect.effectFormId);
-    const auto keywords = KeywordsOf(world, effectId);
-    landed.insert(landed.end(), keywords.begin(), keywords.end());
-    const auto& item = *effect.effectItem;
-    if (const auto kind = SpellHolds::KindOf(
-          espm::GetData<espm::MGEF>(effectId, &world).data)) {
-      SpellHolds::Land(caster, target, *kind, item.duration * durationMult,
-                       spellId);
-    } else {
-      Land(caster, target, spellId, effectId, item, durationMult);
-    }
+    SpellLanding::Note(world, effectId, before);
+    SpellEffects::Cast how;
+    how.spellId = cast.ToGlobalId(cast.rec->GetId());
+    how.durationMult = durationMult;
+    how.streamed = streamed;
+    how.bothStillHere = [&, targetId = target.GetFormId(),
+                         targetForm =
+                           world.LookupFormById(target.GetFormId())] {
+      return casterHere() && world.LookupFormById(targetId) == targetForm;
+    };
+    static_cast<void>(
+      SpellEffects::Land(caster, target, how, effectId, *effect.effectItem));
   };
 
   for (const auto& effect : effects) {
@@ -134,8 +151,9 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
     } else if (const auto data = magic->GetData(world.GetEspmCache()).data;
                share != Share::Own && !data.IsFlagSet(Flags::Hostile)) {
       // Thornswood #10534. Harmony is for whoever the caster is fighting; a
-      // heal or an armour spell is for everybody else.
-      const bool forEnemiesToo = SpellHolds::KindOf(data).has_value();
+      // heal, an armour spell or Cloak Other is for everybody else.
+      const auto kind = SpellHolds::KindOf(data);
+      const bool forEnemiesToo = kind && SpellHolds::IsForEnemiesToo(*kind);
       // The caster is not among them: such a spell gives its caster an
       // effect of its own beside it (Grand Healing, Mara's Embrace).
       for (const auto id :
@@ -147,10 +165,12 @@ void LandOnSelfAndAround(MpActor& caster, const espm::LookupResult& cast,
           continue;
         }
         landOn(*actor, effect);
+        if (!casterHere()) {
+          return;
+        }
       }
     }
-    if (world.LookupFormById(caster.GetFormId()) != casterForm ||
-        !caster.HasRuntimeIdentity(runtime)) {
+    if (!casterHere()) {
       return;
     }
   }
@@ -170,7 +190,8 @@ void QueueStreamSecond(WorldState& world, uint32_t casterId, size_t hand,
       const auto cast = world.GetEspm().GetBrowser().LookupById(spellId);
       if (const auto read =
             SpellLanding::ReadHandCast(cast, world.GetEspmCache())) {
-        LandOnSelfAndAround(*caster, cast, read->effects, 1.f, Share::Others);
+        LandOnSelfAndAround(*caster, cast, read->effects, 1.f, Share::Others,
+                            true);
       }
       QueueStreamSecond(world, casterId, hand, streamId, spellId);
     });
@@ -246,6 +267,11 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   if (!std::isfinite(landed.magnitude) || landed.magnitude <= 0.f) {
     return;
   }
+  // Thornswood #9823. Stoneskin.
+  if (!harmful && effect.magicSkill == espm::ActorValue::Alteration &&
+      effect.primaryAV == espm::ActorValue::DamageResist) {
+    landed.magnitude += HitMods::Of(caster, HitMods::kArmourSpellAdd, 0.f);
+  }
 
   if (effect.effectType == EffectType::Absorb) {
     // What it takes from the target's health is its damage, dealt at the
@@ -278,7 +304,8 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   const bool atOnce = landed.duration == 0 &&
     effect.effectType == EffectType::ValueMod &&
     !effect.IsFlagSet(Flags::Recover) && IsPool(effect.primaryAV);
-  if (atOnce && !harmful && &target == &caster) {
+  if (atOnce && !harmful && &target == &caster &&
+      personsGame == PersonsGame::TakesIt) {
     // The caster's own game healed them as it sent the cast, so none of its
     // vitals from before the heal can follow it here, as they can for
     // somebody else's (UpdateNextRestorationTime).
@@ -287,7 +314,7 @@ void Land(MpActor& caster, MpActor& target, uint32_t spellId,
   }
   const float healed =
     &target == &caster ? 0.f : HealthGiven(target, effect, landed);
-  target.ApplyMagicEffect(landed, false, false, caster.GetFormId());
+  target.ApplyMagicEffect(landed, false, false, caster.GetFormId(), spellId);
   SayHealed(caster, target, spellId, healed);
 }
 
@@ -304,7 +331,7 @@ void CastOnSelf(MpActor& caster, const espm::LookupResult& cast,
     return;
   }
   LandOnSelfAndAround(caster, cast, read->effects, durationMult,
-                      Share::OwnAndOthers);
+                      Share::OwnAndOthers, false);
 }
 
 void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast)
@@ -315,7 +342,7 @@ void HoldOnSelf(MpActor& caster, const espm::LookupResult& cast)
       read->delivery != espm::SPEL::Delivery::Self) {
     return;
   }
-  LandOnSelfAndAround(caster, cast, read->effects, 1.f, Share::Own);
+  LandOnSelfAndAround(caster, cast, read->effects, 1.f, Share::Own, true);
 }
 
 void HoldStream(MpActor& caster, size_t hand, uint64_t streamId,

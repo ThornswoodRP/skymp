@@ -6,6 +6,7 @@
 #include "EventsApi.h"
 #include "FavoritesMenuUnpaused.h"
 #include "GameplayMenuUnpaused.h"
+#include "InvisibilityLeftToServer.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
 #include "ParalysisLeftToServer.h"
@@ -106,6 +107,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       // before the first focus a plugin asks for (Thornswood #6215).
       BrowserApiTilted::WatchMenus();
       ParalysisLeftToServer::Install();
+      InvisibilityLeftToServer::Install();
       TickHandler::GetSingleton()->Update();
 
       EventManager::Init();

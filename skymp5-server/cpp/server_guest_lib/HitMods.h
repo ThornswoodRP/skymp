@@ -49,6 +49,9 @@ class MpActor;
                            each hand holds a weapon (Dual wield, a twentieth
                            more a point). Its own game plays the swings that
                            fast; this moves the pace the server holds them to
+    armourSpellAdd         armour points added to every Alteration spell this
+                           actor casts that gives armour, on whomever it
+                           lands (Stoneskin; SpellValues::Land)
 
   And one that is about a pocket and not a hit, kept here because it is the
   same thing, a perk the engine has to know about:
@@ -80,6 +83,7 @@ inline constexpr std::string_view kMountedMult = "mountedMult";
 inline constexpr std::string_view kFullDrawMult = "fullDrawMult";
 inline constexpr std::string_view kPowerSweepAngle = "powerSweepAngle";
 inline constexpr std::string_view kDualWieldSpeedMult = "dualWieldSpeedMult";
+inline constexpr std::string_view kArmourSpellAdd = "armourSpellAdd";
 inline constexpr std::string_view kPickpocketWornJewellery =
   "pickpocketWornJewellery";
 

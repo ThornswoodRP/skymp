@@ -19,8 +19,37 @@ const char* NameOf(Kind kind)
       return "frenzy";
     case Kind::Rally:
       return "rally";
+    case Kind::Invisible:
+      return "invisible";
+    case Kind::Command:
+      return "command";
+    case Kind::Blind:
+      return "blind";
+    case Kind::Rooted:
+      return "rooted";
   }
   return "";
+}
+
+bool IsMood(Kind kind)
+{
+  return kind == Kind::Calm || kind == Kind::Fear || kind == Kind::Frenzy ||
+    kind == Kind::Command || kind == Kind::Blind;
+}
+
+bool IsForEnemiesToo(Kind kind)
+{
+  return kind != Kind::Invisible;
+}
+
+std::optional<Kind> KindNamed(std::string_view name)
+{
+  for (size_t i = 0; i < kKinds; ++i) {
+    if (name == NameOf(static_cast<Kind>(i))) {
+      return static_cast<Kind>(i);
+    }
+  }
+  return std::nullopt;
 }
 
 std::optional<Kind> KindOf(const espm::MGEF::DATA& effect)
@@ -38,20 +67,22 @@ std::optional<Kind> KindOf(const espm::MGEF::DATA& effect)
       return Kind::Frenzy;
     case EffectType::Rally:
       return Kind::Rally;
+    case EffectType::Invisibility:
+      return Kind::Invisible;
     default:
       return std::nullopt;
   }
 }
 
-bool Land(MpActor& causer, MpActor& target, Kind kind, float seconds,
-          uint32_t sourceId)
+float Land(MpActor& causer, MpActor& target, Kind kind, float seconds,
+           uint32_t sourceId, uint32_t effectId)
 {
   // Fury gives courage beside its frenzy. A frenzied one runs from nobody as
   // it is, and one made to fear later should.
   if (target.IsDead() ||
       (kind == Kind::Fear && target.GetSpellHold(Kind::Rally)) ||
       (kind == Kind::Rally && target.GetSpellHold(Kind::Frenzy))) {
-    return false;
+    return 0.f;
   }
   auto& world = *target.GetParent();
   // Held: whoever listens may take the target out of the world.
@@ -65,12 +96,13 @@ bool Land(MpActor& causer, MpActor& target, Kind kind, float seconds,
   if (target.GetRuntimeLifeIdentity() != life ||
       world.LookupFormById(target.GetFormId()) != targetForm ||
       event.GetSeconds() <= 0.f) {
-    return false;
+    return 0.f;
   }
   target.HoldBySpell(kind, causerId,
                      std::chrono::milliseconds(
-                       static_cast<int64_t>(event.GetSeconds() * 1000.f)));
-  return true;
+                       static_cast<int64_t>(event.GetSeconds() * 1000.f)),
+                     sourceId, effectId);
+  return event.GetSeconds();
 }
 
 }

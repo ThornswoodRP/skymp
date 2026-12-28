@@ -1,5 +1,6 @@
 #include "ActionListener.h"
 #include "SpellLanding.h"
+#include "SpellEffects.h"
 #include "SpellHolds.h"
 #include "SpellValues.h"
 #include "SpellWards.h"
@@ -27,7 +28,6 @@
 #include "WeaponMagic.h"
 #include "WorldState.h"
 #include "gamemode_events/BlowEvent.h"
-#include "gamemode_events/EffectBanishEvent.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
 #include "gamemode_events/SpellCastEvent.h"
@@ -400,6 +400,17 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
   if (event.rfind("attackstart", 0) == 0 ||
       event.rfind("attackpowerstart", 0) == 0) {
     myActor->RememberSwing();
+    myActor->EndSpellHold(SpellHolds::Kind::Invisible);
+    // Thornswood #10588. A person's game tells when a swing begins, not when
+    // it would hit: their effects hear of the swing here (Enfeeble).
+    partOne.worldState.GetMagicEffectScripts().OnAnimationEvent(
+      myActor->GetFormId(), "HitFrame");
+  }
+  // Thornswood #10550. bashStart, bashPowerStart, bowAttackStart and
+  // crossbowAttackStart begin no swing, and end being invisible as one does.
+  if (event.rfind("bash", 0) == 0 || event.rfind("bowattack", 0) == 0 ||
+      event.rfind("crossbowattack", 0) == 0) {
+    myActor->EndSpellHold(SpellHolds::Kind::Invisible);
   }
 
   partOne.animationSystem.Process(targetActor, msg.data);
@@ -982,6 +993,10 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
       partOne.mounts.Begin(partOne, *ac, *horse);
       return;
     }
+  }
+  // Thornswood #10550. Whoever opens, takes or uses something is seen.
+  if (msg.data.caster == 0x14) {
+    ac->EndSpellHold(SpellHolds::Kind::Invisible);
   }
   // Ordinary activation and deliberate robbery are distinct actions.
   // Absent preserves the older client's activation protocol. A requested
@@ -2668,7 +2683,19 @@ void ActionListener::LandServerNpcBlow(uint32_t aggressorId,
   auto targetForm = partOne.worldState.LookupFormByIdNoLoad(targetId);
   auto aggressor = aggressorForm ? aggressorForm->AsActor() : nullptr;
   auto target = targetForm ? targetForm->AsActor() : nullptr;
-  if (!aggressor || !target || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+  if (!aggressor || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
+      !aggressor->IsServerSwingCurrent(swing)) {
+    return;
+  }
+  // Thornswood #10588. Its own effects may have it drop the weapon, which
+  // still lands this blow (Enfeeble).
+  partOne.worldState.GetMagicEffectScripts().OnAnimationEvent(aggressorId,
+                                                              "HitFrame");
+  if (partOne.worldState.LookupFormByIdNoLoad(aggressorId) != aggressorForm ||
+      partOne.worldState.LookupFormByIdNoLoad(targetId) != targetForm) {
+    return;
+  }
+  if (!target || !aggressor->HasRuntimeIdentity(aggressorRuntime) ||
       !aggressor->IsServerSwingCurrent(swing) || !targetLife ||
       target->GetRuntimeLifeIdentity() != targetLife || target->IsDead() ||
       target->IsDisabled() ||
@@ -3121,68 +3148,11 @@ void GiveSpellPerks(MpActor& caster, const espm::LookupResult& lookup,
   }
 }
 
-// THORNSWOOD (Thornswood #9672). A spell cast on oneself starts its effects'
-// scripts on the server, as an aimed spell's start when it lands on someone
-// (LandSpellEffects). Nobody's own game runs them: the client blocks
-// every script event there, so what a script does happens here or nowhere.
-// Odin's Latch Crack lowers the locks around its caster through a quest its
-// effect's script starts, and the server's run of it keeps the lowered level
-// for everybody (Patrick's answer B on q-9672-lowered-lock-shared). An
-// effect with no script of its own starts nothing here.
-void StartSelfEffectScripts(MpActor& caster, const espm::LookupResult& lookup,
-                            float durationMult)
-{
-  auto& world = *caster.GetParent();
-  if (!world.HasEspm()) {
-    return;
-  }
-  auto& cache = world.GetEspmCache();
-  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
-  if (!cast || cast->castType != espm::SPEL::CastType::FireAndForget ||
-      cast->delivery != espm::SPEL::Delivery::Self) {
-    return;
-  }
-
-  for (const auto& effect : cast->effects) {
-    const auto* item = effect.effectItem;
-    if (!item || !effect.validConditions ||
-        !PerkEntryPoints::SelfEffectConditionsHold(caster, lookup,
-                                                   effect.conditions)) {
-      continue;
-    }
-    const auto duration = static_cast<uint32_t>(std::clamp(
-      std::round(static_cast<double>(item->duration) * durationMult), 0.0,
-      static_cast<double>(std::numeric_limits<uint32_t>::max())));
-    // Thornswood #9919. A harmful effect with an area on a spell cast on
-    // oneself is for those around (Blizzard's slow): each of them is hit
-    // (LandSpellEffects), and the caster is not.
-    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
-    if (item->areaOfEffect &&
-        espm::GetData<espm::MGEF>(effectId, &world)
-          .data.IsFlagSet(espm::MGEF::Flags::Hostile)) {
-      continue;
-    }
-    const espm::Effects::Effect applied{ effectId, item->magnitude,
-                                         item->areaOfEffect, duration };
-    world.GetMagicEffectScripts().OnEffectApplied(caster, &caster, applied);
-  }
-}
-
-// The effects the server starts the scripts of when their spell lands: those
-// that are nothing but a script and, since Thornswood #9919, a Soul Trap,
-// whose script takes the soul, and a Banish, whose script shows it. What the
-// others do to a value lands with them (SpellValues).
-bool RunsScriptsWhenItLands(espm::MGEF::EffectType effectType)
-{
-  using EffectType = espm::MGEF::EffectType;
-  return effectType == EffectType::Script ||
-    effectType == EffectType::SoulTrap || effectType == EffectType::Banish;
-}
-
 // THORNSWOOD (Thornswood #9889). A spell cast at somebody else is kept until
-// it lands (MpActor::RecordSpellInFlight), when one of its effects is a
-// script of its own or changes a value. It is in the air for as long as the
-// slowest of its effects' projectiles needs to fly its whole range.
+// it lands (MpActor::RecordSpellInFlight), when one of its effects has a
+// script of its own, changes a value or holds somebody. It is in the air for
+// as long as the slowest of its effects' projectiles needs to fly its whole
+// range.
 void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
                        float durationMult, size_t hand)
 {
@@ -3198,8 +3168,8 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   bool landsWithHit = false;
   float flightSeconds = 0.f;
   for (const auto& effect : cast->effects) {
-    const auto magicLookup =
-      browser.LookupById(lookup.ToGlobalId(effect.effectFormId));
+    const auto effectId = lookup.ToGlobalId(effect.effectFormId);
+    const auto magicLookup = browser.LookupById(effectId);
     const auto* magic = espm::Convert<espm::MGEF>(magicLookup.rec);
     if (!magic) {
       continue;
@@ -3207,9 +3177,10 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
     const auto magicData = magic->GetData(cache);
     // One cast on oneself reaches others only with an area (Blizzard).
     landsWithHit = landsWithHit ||
-      ((RunsScriptsWhenItLands(magicData.data.effectType) ||
+      ((magicData.data.effectType == espm::MGEF::EffectType::Banish ||
         SpellValues::ChangesValue(magicData.data) ||
-        SpellHolds::KindOf(magicData.data)) &&
+        SpellHolds::KindOf(magicData.data) ||
+        world.GetMagicEffectScripts().CanRunWhole(effectId)) &&
        (!onSelf || (effect.effectItem && effect.effectItem->areaOfEffect)));
     if (!magicData.projectile) {
       continue;
@@ -3250,87 +3221,14 @@ void KeepSpellInFlight(MpActor& caster, const espm::LookupResult& lookup,
   }
 }
 
-// One effect whose conditions are met lands on target: what it does to a
-// value, what it makes them do, or its scripts. What a harmful one takes from
-// their health is not here, since that is the hit's damage. Whether either of
-// the two may still be read afterwards: whoever listens, or a script, may take
-// them out of the world.
-bool LandEffect(MpActor& caster, MpActor& target, uint32_t sourceId,
-                uint32_t effectId, const espm::SPEL::EFIT& item,
-                float durationMult, bool streamed,
-                SpellValues::PersonsGame personsGame,
-                const std::function<bool()>& bothStillHere)
-{
-  auto& world = *caster.GetParent();
-  const auto effect = espm::GetData<espm::MGEF>(effectId, &world).data;
-  const bool hostile = effect.IsFlagSet(espm::MGEF::Flags::Hostile);
-  if (SpellValues::ChangesValue(effect)) {
-    if (hostile && !target.IsDead()) {
-      target.RecordServerCombatTarget(caster.GetFormId());
-    }
-    SpellValues::Land(caster, target, sourceId, effectId, item, durationMult,
-                      personsGame);
-    return bothStillHere();
-  }
-  // Thornswood #10534.
-  if (const auto kind = SpellHolds::KindOf(effect)) {
-    if (hostile) {
-      if (!caster.CanHarm(target)) {
-        return true;
-      }
-      target.RecordServerCombatTarget(caster.GetFormId());
-    }
-    SpellHolds::Land(caster, target, *kind,
-                     static_cast<float>(item.duration) * durationMult,
-                     sourceId);
-    return bothStillHere();
-  }
-  const bool banishes = effect.effectType == espm::MGEF::EffectType::Banish;
-  if (!RunsScriptsWhenItLands(effect.effectType) ||
-      (banishes && !PerkEntryPoints::IsCommanded(target))) {
-    return true; // Only what somebody summoned goes home.
-  }
-  if (hostile && !target.IsDead()) {
-    target.RecordServerCombatTarget(caster.GetFormId());
-  }
-  if (world.GetMagicEffectScripts().CanRunWhole(effectId)) {
-    const auto duration = static_cast<uint32_t>(std::clamp(
-      std::round(static_cast<double>(item.duration) * durationMult), 0.0,
-      static_cast<double>(std::numeric_limits<uint32_t>::max())));
-    world.GetMagicEffectScripts().OnEffectApplied(
-      target, &caster,
-      { effectId, item.magnitude, item.areaOfEffect, duration }, streamed);
-    if (!bothStillHere()) {
-      return false;
-    }
-  }
-  if (banishes) {
-    EffectBanishEvent(target.GetFormId(), caster.GetFormId(), effectId)
-      .Fire(&world);
-    return false; // Whoever listens sends it back.
-  }
-  return true;
-}
-
-// THORNSWOOD (Thornswood #9889). A spell that hit an actor starts the
-// scripts of its effects that are nothing but a script, on that actor, as
-// one cast on oneself does (StartSelfEffectScripts): Odin's Simulacrum
-// places its copy of whoever it hits from its effect's script. Until this
-// nobody ran them, since every client blocks script events.
+// THORNSWOOD (Thornswood #9889). A spell that hit an actor does to it what
+// its effects say (SpellEffects::Land).
 //
 // Which effects land is the server's answer, not the client's: each one's
 // conditions, the spell's and the magic effect's own, and the level of the
 // one it hits. They land in the spell's order, because a later one may ask
 // what an earlier one did (Simulacrum's asks for the keyword of the effect
-// that tried the level). An effect whose scripts call something the server
-// lacks does not start (MagicEffectScripts::CanRunWhole).
-//
-// THORNSWOOD (Thornswood #10532, #10533). An effect that changes a value
-// (Heal Other, Corrosion, Courage) changes it here, on whoever it landed on.
-//
-// THORNSWOOD (Thornswood #9919). The conditions also say what lands on the
-// dead: Odin's Accelerated Decay asks for a body. A Banish that lands on a
-// summoned creature is told to the gamemode, which sends it back.
+// that tried the level).
 void LandSpellEffects(MpActor& caster, MpActor& target, uint32_t spellId,
                       const std::function<bool()>& bothStillHere)
 {
@@ -3343,41 +3241,33 @@ void LandSpellEffects(MpActor& caster, MpActor& target, uint32_t spellId,
   if (!durationMult) {
     return;
   }
-  const auto& browser = world.GetEspm().GetBrowser();
-  auto& cache = world.GetEspmCache();
-  const auto lookup = browser.LookupById(spellId);
-  const auto cast = SpellLanding::ReadHandCast(lookup, cache);
+  const auto lookup = world.GetEspm().GetBrowser().LookupById(spellId);
+  const auto cast = SpellLanding::ReadHandCast(lookup, world.GetEspmCache());
   if (!cast) {
     return;
   }
-  const bool streamed =
-    cast->castType == espm::SPEL::CastType::Concentration;
 
-  std::vector<uint32_t> landedKeywords;
+  SpellEffects::Cast how;
+  how.spellId = spellId;
+  how.durationMult = *durationMult;
+  how.streamed = cast->castType == espm::SPEL::CastType::Concentration;
+  how.bothStillHere = bothStillHere;
+  PerkEntryPoints::Landed landed;
   for (const auto& effect : cast->effects) {
-    if (!SpellLanding::Lands(caster, target, lookup, effect,
-                             landedKeywords)) {
+    if (!SpellLanding::Lands(caster, target, lookup, effect, landed)) {
       continue;
     }
     const auto effectId = lookup.ToGlobalId(effect.effectFormId);
-    const auto magicLookup = browser.LookupById(effectId);
-    const auto magicData =
-      espm::Convert<espm::MGEF>(magicLookup.rec)->GetData(cache);
-    const auto keywords = magicLookup.GetGlobalKeywordIds(cache);
-    landedKeywords.insert(landedKeywords.end(), keywords.begin(),
-                          keywords.end());
-
+    SpellLanding::Note(world, effectId, landed);
     // What a spell cast on oneself gives those around, it gave them at the
     // cast (SpellValues::CastOnSelf).
     if (cast->delivery == espm::SPEL::Delivery::Self &&
-        !magicData.data.IsFlagSet(espm::MGEF::Flags::Hostile) &&
-        (SpellValues::ChangesValue(magicData.data) ||
-         SpellHolds::KindOf(magicData.data))) {
+        !espm::GetData<espm::MGEF>(effectId, &world)
+           .data.IsFlagSet(espm::MGEF::Flags::Hostile)) {
       continue;
     }
-    if (!LandEffect(caster, target, spellId, effectId, *effect.effectItem,
-                    *durationMult, streamed, SpellValues::PersonsGame::TakesIt,
-                    bothStillHere)) {
+    if (!SpellEffects::Land(caster, target, how, effectId,
+                            *effect.effectItem)) {
       return;
     }
   }
@@ -3528,6 +3418,9 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   // (SpellCastEvent.h). The caster's own machine already gave its own
   // effects what it asked for.
 
+  // Thornswood #10550. Before what this one does: it may be Invisibility.
+  caster->EndSpellHold(SpellHolds::Kind::Invisible);
+
   SpellCastEvent spellCastEvent(caster, spellCastData.spell,
                                 msg.data.durationMult.value_or(1.f));
   spellCastEvent.Fire(&partOne.worldState);
@@ -3565,7 +3458,6 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   if (itemCast ||
       (ownHand && equipped == spellCastData.spell &&
        caster->IsSpellLearned(spellCastData.spell))) {
-    StartSelfEffectScripts(*caster, spell, spellCastEvent.GetDurationMult());
     KeepSpellInFlight(*caster, spell, spellCastEvent.GetDurationMult(),
                       spellCastData.castingSource);
     SpellValues::CastOnSelf(*caster, spell, spellCastEvent.GetDurationMult());
@@ -3825,9 +3717,6 @@ void ActionListener::ReleaseServerNpcSpell(const ServerNpcCasting& casting)
   caster->PublishServerCast(cast);
 
   const float durationMult = spellCastEvent.GetDurationMult();
-  StartSelfEffectScripts(*caster, lookup, durationMult);
-  if (!lease.Current())
-    return;
   KeepSpellInFlight(*caster, lookup, durationMult, casting.spell.hand);
   SpellValues::CastOnSelf(*caster, lookup, durationMult);
   if (!lease.Current())
@@ -4167,11 +4056,13 @@ void ActionListener::OnWeaponHit(MpActor* aggressor,
     }
     // Before the health is taken: a soul trap on the blow that kills has to
     // be on its target when they die.
-    const auto bothStillHere = [&] { return lease.Current(); };
+    SpellEffects::Cast how;
+    how.personsGame = SpellValues::PersonsGame::LeavesIt;
+    how.bothStillHere = [&] { return lease.Current(); };
     for (const auto& effect : enchantment) {
-      if (!LandEffect(*aggressor, targetActor, effect.sourceId,
-                      effect.effectId, effect.item, 1.f, false,
-                      SpellValues::PersonsGame::LeavesIt, bothStillHere)) {
+      how.spellId = effect.sourceId;
+      if (!SpellEffects::Land(*aggressor, targetActor, how, effect.effectId,
+                              effect.item)) {
         return;
       }
       WeaponMagic::TakeSecondValue(*aggressor, targetActor, effect);

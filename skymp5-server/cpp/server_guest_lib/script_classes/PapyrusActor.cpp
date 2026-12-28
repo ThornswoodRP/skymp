@@ -1,5 +1,6 @@
 #include "PapyrusActor.h"
 
+#include "ActiveEffects.h"
 #include "ActorCombatValues.h"
 #include "ConditionsEvaluator.h"
 #include "condition_functions/GetEquippedItemType.h"
@@ -8,6 +9,7 @@
 #include "PapyrusFormList.h"
 #include "PapyrusObjectReference.h"
 #include "PerkEntryPoints.h"
+#include "ScriptedCast.h"
 #include "SoulTrap.h"
 #include "SpSnippetFunctionGen.h"
 #include "script_objects/EspmGameObject.h"
@@ -16,6 +18,7 @@
 #include "EvaluateTemplate.h"
 #include "papyrus-vm/CIString.h"
 #include <algorithm>
+#include <utility>
 
 namespace {
 espm::ActorValue ConvertToAV(CIString actorValueName)
@@ -50,6 +53,49 @@ void DealBlow(MpActor& target, ActiveMagicEffectGameObject* effect, Fn&& blow)
       !target.IsDead()) {
     effect->SetDeathRefused();
   }
+}
+
+// Thornswood #10588. The magic effect whose script this is, if it is one's.
+std::shared_ptr<ActiveMagicEffectGameObject> RunningEffect(
+  IPapyrusCompatibilityPolicy* policy, const VarValue& self)
+{
+  return policy && self.HasMetaStackId()
+    ? policy->FindRunningEffect(self.GetMetaStackId())
+    : nullptr;
+}
+
+// An effect's script holds an actor for as long as the effect lasts.
+void HoldByEffect(MpActor& actor, ActiveMagicEffectGameObject& effect,
+                  SpellHolds::Kind kind)
+{
+  if (!effect.AsksToHold(kind)) {
+    return;
+  }
+  const auto form =
+    actor.GetParent()->LookupFormByIdNoLoad(effect.GetCasterId());
+  const auto caster = form ? form->AsActor() : nullptr;
+  SpellHolds::Land(caster ? *caster : actor, actor, kind, effect.GetDuration(),
+                   effect.GetSpellId(), effect.GetBaseEffectId());
+}
+
+void EndHoldOfEffect(MpActor& actor, const ActiveMagicEffectGameObject& effect,
+                     SpellHolds::Kind kind)
+{
+  const auto hold = actor.GetSpellHold(kind);
+  if (hold && hold->causerId == effect.GetCasterId() &&
+      hold->effectId == effect.GetBaseEffectId()) {
+    actor.EndSpellHold(kind);
+  }
+}
+
+VarValue ItemOrNone(const MpActor& actor,
+                    const std::optional<Inventory::Entry>& entry)
+{
+  if (!entry) {
+    return VarValue::None();
+  }
+  return VarValue(std::make_shared<EspmGameObject>(
+    actor.GetParent()->GetEspm().GetBrowser().LookupById(entry->baseId)));
 }
 
 // The value a script names, or None with a line in the log.
@@ -423,6 +469,19 @@ VarValue PapyrusActor::UnequipItem(VarValue self,
   }
 
   if (auto actor = GetFormPtr<MpActor>(self)) {
+    // Thornswood #10588. No game holds the outfit of an NPC the server runs.
+    if (actor->IsServerControlled()) {
+      const auto item = GetRecordPtr(arguments[0]);
+      auto equipment = actor->GetEquipment();
+      const auto itemId = item.rec ? item.ToGlobalId(item.rec->GetId()) : 0;
+      if (std::erase_if(equipment.inv.entries, [itemId](const auto& entry) {
+            return entry.baseId == itemId &&
+              entry.GetWorn() != Inventory::Worn::None;
+          })) {
+        actor->ReplaceEquipment(equipment);
+      }
+      return VarValue::None();
+    }
     SpSnippet(
       GetName(), "UnequipItem",
       SpSnippetFunctionGen::SerializeArguments(arguments, actor->GetParent()),
@@ -438,6 +497,14 @@ VarValue PapyrusActor::SetDontMove(VarValue self,
   if (auto actor = GetFormPtr<MpActor>(self)) {
     if (arguments.size() < 1) {
       throw std::runtime_error("SetDontMove requires at least one argument");
+    }
+    // Thornswood #10588. A spell that holds somebody where they stand does it
+    // on the server, which moves the creatures and can tell everybody.
+    if (const auto effect = RunningEffect(compatibilityPolicy.get(), self)) {
+      static_cast<bool>(arguments[0].CastToBool())
+        ? HoldByEffect(*actor, *effect, SpellHolds::Kind::Rooted)
+        : EndHoldOfEffect(*actor, *effect, SpellHolds::Kind::Rooted);
+      return VarValue::None();
     }
     SpSnippet(
       GetName(), "SetDontMove",
@@ -891,7 +958,17 @@ VarValue PapyrusActor::SetPlayerTeammate(
 {
   // The one person of the game a teammate stands by. A server has many, so
   // whose creature this is comes from the effect that placed it
-  // (EffectPlacedActorEvent), and there is nothing to keep here.
+  // (EffectPlacedActorEvent). Somebody a spell lands on stands by its caster
+  // while it lasts (Thornswood #10588: Command, Subjugate and Dominate).
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    const auto effect = RunningEffect(compatibilityPolicy.get(), self);
+    if (effect && effect->GetTargetId() == actor->GetFormId()) {
+      const bool stands =
+        arguments.empty() || static_cast<bool>(arguments[0].CastToBool());
+      stands ? HoldByEffect(*actor, *effect, SpellHolds::Kind::Command)
+             : EndHoldOfEffect(*actor, *effect, SpellHolds::Kind::Command);
+    }
+  }
   return VarValue::None();
 }
 
@@ -1035,11 +1112,222 @@ VarValue PapyrusActor::TrapSoul(VarValue self,
   return VarValue(true);
 }
 
+VarValue PapyrusActor::GetBaseActorValue(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("Actor.GetBaseActorValue requires one argument");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto av = NamedValue("GetBaseActorValue", arguments[0]);
+  if (!actor || av == espm::ActorValue::None) {
+    return VarValue(0.f);
+  }
+  // Without what a spell, a potion or a script holds on it for a time.
+  if (av != espm::ActorValue::Health && av != espm::ActorValue::Magicka &&
+      av != espm::ActorValue::Stamina) {
+    return VarValue(ActorCombatValues::Get(*actor, av) -
+                    actor->GetHeldValueDelta(av));
+  }
+  constexpr uint32_t kPersonBase = 0x7;
+  const auto& adds = actor->GetGamemodeValueAdds();
+  const auto it = adds.find(av);
+  const float earned =
+    actor->GetBaseId() == kPersonBase && it != adds.end() ? it->second : 0.f;
+  return VarValue(actor->GetBaseValues().GetValue(av) + earned);
+}
+
+VarValue PapyrusActor::GetLevel(VarValue self,
+                                const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto level = actor ? PerkEntryPoints::LevelOf(*actor) : std::nullopt;
+  return VarValue(static_cast<int32_t>(level.value_or(1)));
+}
+
+VarValue PapyrusActor::SetFactionRank(VarValue self,
+                                      const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("Actor.SetFactionRank requires two arguments");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto faction = GetRecordPtr(arguments[0]);
+  if (!actor || !faction.rec) {
+    return VarValue::None();
+  }
+  const auto desc = FormDesc::FromFormId(
+    faction.ToGlobalId(faction.rec->GetId()), actor->GetParent()->espmFiles);
+  Faction joined;
+  joined.formDesc = desc;
+  joined.rank =
+    static_cast<int8_t>(static_cast<int>(arguments[1].CastToInt()));
+  if (actor->IsInFaction(desc)) {
+    actor->RemoveFromFaction(desc);
+  }
+  actor->AddToFaction(joined);
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::GetEquippedSpell(VarValue self,
+                                        const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  if (!actor || arguments.empty()) {
+    return VarValue::None();
+  }
+  // 0 the left hand, 1 the right. The others are the shout's and a power's.
+  const auto source = static_cast<int32_t>(arguments[0].CastToInt());
+  const auto& equipment = actor->GetEquipment();
+  const auto spellId = source == 0 ? equipment.leftSpell
+    : source == 1                  ? equipment.rightSpell
+                                   : std::nullopt;
+  if (!spellId || *spellId == 0) {
+    return VarValue::None();
+  }
+  const auto spell =
+    actor->GetParent()->GetEspm().GetBrowser().LookupById(*spellId);
+  return spell.rec ? VarValue(std::make_shared<EspmGameObject>(spell))
+                   : VarValue::None();
+}
+
+VarValue PapyrusActor::GetEquippedWeapon(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  if (!actor) {
+    return VarValue::None();
+  }
+  const bool left =
+    !arguments.empty() && static_cast<bool>(arguments[0].CastToBool());
+  return ItemOrNone(*actor, actor->GetEquippedWeapon()[left ? 0 : 1]);
+}
+
+VarValue PapyrusActor::GetEquippedShield(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  return actor ? ItemOrNone(*actor, actor->GetEquippedShield()[0])
+               : VarValue::None();
+}
+
+VarValue PapyrusActor::DoCombatSpellApply(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error(
+      "Actor.DoCombatSpellApply requires two arguments");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto spell = GetRecordPtr(arguments[0]);
+  const auto target = GetFormPtr<MpObjectReference>(arguments[1]);
+  if (actor && spell.rec && target) {
+    ScriptedCast::Cast(*actor, *target, spell.ToGlobalId(spell.rec->GetId()));
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::DispelSpell(VarValue self,
+                                   const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("Actor.DispelSpell requires one argument");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto spell = GetRecordPtr(arguments[0]);
+  return VarValue(
+    actor && spell.rec &&
+    ActiveEffects::EndSpell(*actor, spell.ToGlobalId(spell.rec->GetId())));
+}
+
+VarValue PapyrusActor::DispelAllSpells(VarValue self,
+                                       const std::vector<VarValue>& arguments)
+{
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    ActiveEffects::EndEverySpell(*actor);
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::StopCombat(VarValue self,
+                                  const std::vector<VarValue>& arguments)
+{
+  if (const auto actor = GetFormPtr<MpActor>(self)) {
+    actor->ForgetServerCombatTarget();
+  }
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::SetHeadTracking(VarValue self,
+                                       const std::vector<VarValue>& arguments)
+{
+  // Whether an actor's head turns to what it notices is each game's to draw.
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::KeepOffsetFromActor(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 4) {
+    throw std::runtime_error(
+      "Actor.KeepOffsetFromActor requires the actor and "
+      "how far to stay from it");
+  }
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto effect = RunningEffect(compatibilityPolicy.get(), self);
+  if (!actor || !effect || GetFormPtr<MpActor>(arguments[0]) != actor) {
+    static bool said = false;
+    if (!std::exchange(said, true)) {
+      spdlog::warn("Actor.KeepOffsetFromActor - the server has nobody follow "
+                   "somebody else for a script (said once)");
+    }
+    return VarValue::None();
+  }
+  // Odin keeps an actor at an offset from itself: none holds it where it
+  // stands (Immobilize), and one ahead of it has it run on without end
+  // (Dazzling Flash).
+  const bool still = std::all_of(
+    arguments.begin() + 1, arguments.begin() + 4, [](const VarValue& offset) {
+      return static_cast<double>(offset.CastToFloat()) == 0.0;
+    });
+  HoldByEffect(*actor, *effect,
+               still ? SpellHolds::Kind::Rooted : SpellHolds::Kind::Blind);
+  return VarValue::None();
+}
+
+VarValue PapyrusActor::ClearKeepOffsetFromActor(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  if (const auto effect = RunningEffect(compatibilityPolicy.get(), self);
+      actor && effect) {
+    EndHoldOfEffect(*actor, *effect, SpellHolds::Kind::Rooted);
+    EndHoldOfEffect(*actor, *effect, SpellHolds::Kind::Blind);
+  }
+  return VarValue::None();
+}
+
 void PapyrusActor::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
   compatibilityPolicy = policy;
 
+  // Thornswood #10588. The game's scripts use either name of the first.
+  AddMethod(vm, "GetBaseActorValue", &PapyrusActor::GetBaseActorValue);
+  AddMethod(vm, "GetBaseAV", &PapyrusActor::GetBaseActorValue);
+  AddMethod(vm, "GetLevel", &PapyrusActor::GetLevel);
+  AddMethod(vm, "SetFactionRank", &PapyrusActor::SetFactionRank);
+  AddMethod(vm, "GetEquippedSpell", &PapyrusActor::GetEquippedSpell);
+  AddMethod(vm, "GetEquippedWeapon", &PapyrusActor::GetEquippedWeapon);
+  AddMethod(vm, "GetEquippedShield", &PapyrusActor::GetEquippedShield);
+  AddMethod(vm, "DoCombatSpellApply", &PapyrusActor::DoCombatSpellApply);
+  AddMethod(vm, "DispelSpell", &PapyrusActor::DispelSpell);
+  AddMethod(vm, "DispelAllSpells", &PapyrusActor::DispelAllSpells);
+  AddMethod(vm, "StopCombat", &PapyrusActor::StopCombat);
+  AddMethod(vm, "SetHeadTracking", &PapyrusActor::SetHeadTracking);
+  AddMethod(vm, "KeepOffsetFromActor", &PapyrusActor::KeepOffsetFromActor);
+  AddMethod(vm, "ClearKeepOffsetFromActor",
+            &PapyrusActor::ClearKeepOffsetFromActor);
   AddMethod(vm, "Kill", &PapyrusActor::Kill);
   AddMethod(vm, "SetGhost", &PapyrusActor::SetGhost);
   AddMethod(vm, "IsGhost", &PapyrusActor::IsGhost);

@@ -140,6 +140,8 @@ public:
   Napi::Value ServerNpcCast(const Napi::CallbackInfo& info);
   Napi::Value GetServerNpcSpells(const Napi::CallbackInfo& info);
   Napi::Value FreezeActor(const Napi::CallbackInfo& info);
+  Napi::Value IsActorInvisible(const Napi::CallbackInfo& info);
+  Napi::Value EndSpellHold(const Napi::CallbackInfo& info);
   Napi::Value GetServerNpcMoves(const Napi::CallbackInfo& info);
   Napi::Value SetNpcBlocking(const Napi::CallbackInfo& info);
   Napi::Value StaggerNpc(const Napi::CallbackInfo& info);

@@ -4,8 +4,8 @@
 #include <cstdint>
 
 // THORNSWOOD (Thornswood #10534). Asked before a spell freezes, calms,
-// frightens, enrages or rallies an actor. A listener changes how long it
-// holds with the target's spellHoldSeconds property, readable and writable
+// frightens, enrages, rallies or hides an actor. A listener changes how long
+// it holds with the target's spellHoldSeconds property, readable and writable
 // only inside its own onSpellHold: 0 lets the spell do nothing. What it
 // returns is not read.
 class SpellHoldEvent : public GameModeEvent
@@ -16,8 +16,8 @@ public:
 
   const char* GetName() const override;
 
-  // [targetId, causerId, "frozen"|"calm"|"fear"|"frenzy"|"rally", seconds,
-  //  the spell, enchantment or weapon]
+  // [targetId, causerId, "frozen"|"calm"|"fear"|"frenzy"|"rally"|
+  //  "invisible", seconds, the spell, enchantment or weapon]
   std::string GetArgumentsJsonArray() const override;
 
   uint32_t GetTargetId() const noexcept;

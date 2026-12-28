@@ -3,6 +3,7 @@ import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { RemoteServer } from "./remoteServer";
 
 const kAppliedKey = "frozenApplied";
+const kStillKey = "standStillApplied";
 
 /*
   THORNSWOOD (Thornswood #10534). The server says when a spell freezes this
@@ -12,7 +13,9 @@ const kAppliedKey = "frozenApplied";
   moment the projectile lands in this game.
 
   Frozen, they stand where they are: no step, and the swing or the spell they
-  had begun ends. The server refuses what they would strike or cast.
+  had begun ends. The server refuses what they would strike or cast. Rooted
+  (isRooted, Thornswood #10588), they take no step either, and strike and cast
+  as they like.
 
   What is applied is kept in storage, which outlives a reload of this script
   as the character does. A loaded save is a new character, and free.
@@ -20,7 +23,10 @@ const kAppliedKey = "frozenApplied";
 export class FrozenService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
-    this.controller.on("loadGame", () => { this.sp.storage[kAppliedKey] = false; });
+    this.controller.on("loadGame", () => {
+      this.sp.storage[kAppliedKey] = false;
+      this.sp.storage[kStillKey] = false;
+    });
     this.controller.on("update", () => this.onUpdate());
   }
 
@@ -31,7 +37,10 @@ export class FrozenService extends ClientListener {
       return;
     }
     const frozen = own.isFrozen === true;
-    if (frozen === (this.sp.storage[kAppliedKey] === true)) {
+    const still = frozen || own.isRooted === true;
+    const wasFrozen = this.sp.storage[kAppliedKey] === true;
+    const wasStill = this.sp.storage[kStillKey] === true;
+    if (frozen === wasFrozen && still === wasStill) {
       return;
     }
     const player = this.sp.Game.getPlayer();
@@ -39,14 +48,17 @@ export class FrozenService extends ClientListener {
       return;
     }
     this.sp.storage[kAppliedKey] = frozen;
-    if (frozen) {
+    this.sp.storage[kStillKey] = still;
+    if (frozen && !wasFrozen) {
       player.interruptCast();
       this.sp.Debug.sendAnimationEvent(player, "attackStop");
     }
-    player.setActorValue("Paralysis", frozen ? 1 : 0);
+    if (frozen !== wasFrozen) {
+      player.setActorValue("Paralysis", frozen ? 1 : 0);
+    }
     // Somebody down is held by DeathService, which lets them go as they rise.
-    if (frozen || !own.isDead) {
-      player.setDontMove(frozen);
+    if (still !== wasStill && (still || !own.isDead)) {
+      player.setDontMove(still);
     }
   }
 }

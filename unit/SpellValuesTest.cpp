@@ -1,6 +1,7 @@
 #include "ActionListener.h"
 #include "ActorCombatValues.h"
 #include "HitMessage.h"
+#include "HitMods.h"
 #include "PerkEntryPoints.h"
 #include "SpellCastMessage.h"
 #include "TestUtils.hpp"
@@ -275,6 +276,22 @@ TEST_CASE("An armour spell takes the place of the one before it",
   w.Pass(31s);
   REQUIRE(armour() == 60.f);
   w.Pass(30s);
+  REQUIRE(armour() == 0.f);
+}
+
+TEST_CASE("Stoneskin adds to an armour spell and to nothing else",
+          "[SpellValues][espm]")
+{
+  SpellValuesWorld w;
+  w.Caster().SetGamemodeHitMods(
+    HitMods::FromNames({ { "armourSpellAdd", 20 } }));
+  const auto armour = [&] {
+    return w.Caster().GetHeldValueDelta(espm::ActorValue::DamageResist);
+  };
+  w.Hold(kValueOakflesh);
+  w.Cast(kValueOakflesh);
+  REQUIRE(armour() == 60.f);
+  w.Pass(61s);
   REQUIRE(armour() == 0.f);
 }
 

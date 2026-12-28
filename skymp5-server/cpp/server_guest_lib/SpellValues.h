@@ -24,9 +24,11 @@ namespace SpellValues {
 // Whether an effect is one that lands here.
 bool ChangesValue(const espm::MGEF::DATA& effect);
 
-// Whether a person's own game takes the stamina and magicka the effect costs
-// them, as it does for a spell that lands on them there. It leaves what a
-// weapon's enchantment does to them to the server (ValueModifierEffectHook).
+// Whether a person's own game does its part of the effect, as it does for a
+// spell that lands on them there: it takes the stamina and magicka the effect
+// costs them, and gives a caster what they cast on themselves. It leaves what
+// a weapon's enchantment does to them to the server (ValueModifierEffectHook),
+// and what a script cast (ScriptedCast) never reached it.
 enum class PersonsGame
 {
   TakesIt,

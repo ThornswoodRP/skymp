@@ -15,7 +15,9 @@
 //   2. a reload of the script (storage kept) neither freezes nor frees twice,
 //      and a loaded save starts free;
 //   3. somebody who fell while frozen stays held by the death;
-//   4. an NPC's copy is told once, a new copy again, and a person's copy and
+//   4. somebody rooted (isRooted) takes no step, and only that, also when a
+//      freeze comes and goes meanwhile;
+//   5. an NPC's copy is told once, a new copy again, and a person's copy and
 //      a thing that is no actor are left alone.
 'use strict';
 
@@ -100,6 +102,21 @@ on.update(); took();
 world.forms[0] = { isFrozen: false, isDead: true };
 on.update();
 yes('somebody who fell stays held by the death', took() === 'Paralysis 0');
+// Thornswood #10588. Rooted, no step and nothing else.
+start();
+on.loadGame();
+world.forms[0] = { isRooted: true };
+on.update(); on.update();
+yes('somebody rooted takes no step and may go on striking', took() === 'held');
+world.forms[0].isFrozen = true;
+on.update();
+yes('frozen on top of it, they are stopped', took() === 'no spell, attackStop, Paralysis 1');
+world.forms[0].isFrozen = false;
+on.update();
+yes('and stay rooted when the freeze ends', took() === 'Paralysis 0');
+world.forms[0].isRooted = false;
+on.update();
+yes('until that ends too', took() === 'let go');
 yes('the client starts the service', /new FrozenService\(sp, controller\)/.test(read('index.ts')));
 
 const src = read('view', 'formView.ts');

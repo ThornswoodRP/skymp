@@ -10,11 +10,14 @@ namespace HitMods {
 const std::vector<std::string_view>& Names()
 {
   static const std::vector<std::string_view> names = {
-    kSneakAttackMult,     kDaggerSneakAttackMult,  kHeavySetIncomingMult,
-    kBlockStopsShots,     kAfterBlockMult,         kAfterBlockSeconds,
-    kSwordCriticalChance, kBluntArmourMult,        kBowArmourMult,
-    kMountedMult,         kFullDrawMult,           kPowerSweepAngle,
-    kDualWieldSpeedMult,  kPickpocketWornJewellery
+    kSneakAttackMult,      kDaggerSneakAttackMult,
+    kHeavySetIncomingMult, kBlockStopsShots,
+    kAfterBlockMult,       kAfterBlockSeconds,
+    kSwordCriticalChance,  kBluntArmourMult,
+    kBowArmourMult,        kMountedMult,
+    kFullDrawMult,         kPowerSweepAngle,
+    kDualWieldSpeedMult,   kPickpocketWornJewellery,
+    kArmourSpellAdd
   };
   return names;
 }

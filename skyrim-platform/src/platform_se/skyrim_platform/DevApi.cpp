@@ -5,6 +5,7 @@
 #include "NullPointerException.h"
 #include "CastDurations.h"
 #include "OverEncumberedIgnores.h"
+#include "QuietCasters.h"
 #include "PapyrusTESModPlatform.h"
 #include "Settings.h"
 #include "Validators.h"
@@ -244,6 +245,22 @@ Napi::Value DevApi::IsOverEncumberedIgnored(const Napi::CallbackInfo& info)
   auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
   return Napi::Boolean::New(info.Env(),
                             OverEncumberedIgnores::GetSingleton().Has(formId));
+}
+
+/*
+  THORNSWOOD PATCH (Thornswood #9823).
+
+    setCastsQuietly(formId, quiet)
+
+  While quiet, no spell of that form's makes its own sounds on this machine
+  (QuietCastingHook.cpp).
+*/
+Napi::Value DevApi::SetCastsQuietly(const Napi::CallbackInfo& info)
+{
+  auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+  bool quiet = NapiHelper::ExtractBoolean(info[1], "quiet");
+  QuietCasters::GetSingleton().Set(formId, quiet);
+  return info.Env().Undefined();
 }
 
 /*

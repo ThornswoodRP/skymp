@@ -17,6 +17,8 @@ import { TimeService } from "./services/services/timeService";
 import { BladePoisonService } from "./services/services/bladePoisonService";
 import { WeaponChargeService } from "./services/services/weaponChargeService";
 import { FrozenService } from "./services/services/frozenService";
+import { InvisibleService } from "./services/services/invisibleService";
+import { QuietCastingService } from "./services/services/quietCastingService";
 import { ValueModsService } from "./services/services/valueModsService";
 import { SpVersionCheckService } from "./services/services/spVersionCheckService";
 import { ConsoleCommandsService } from "./services/services/consoleCommandsService";
@@ -101,6 +103,8 @@ const main = () => {
       new SpSnippetService(sp, controller),
       new ValueModsService(sp, controller),
       new FrozenService(sp, controller),
+      new InvisibleService(sp, controller),
+      new QuietCastingService(sp, controller),
       new BladePoisonService(sp, controller),
       new WeaponChargeService(sp, controller),
       new SettingsService(sp, controller),

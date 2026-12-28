@@ -23,6 +23,11 @@ public:
                                    const std::vector<VarValue>& arguments);
   VarValue RegisterForUpdate(VarValue self,
                              const std::vector<VarValue>& arguments);
+  // Thornswood #10588
+  VarValue RegisterForAnimationEvent(VarValue self,
+                                     const std::vector<VarValue>& arguments);
+  VarValue UnregisterForAnimationEvent(VarValue self,
+                                       const std::vector<VarValue>& arguments);
   VarValue UnregisterForUpdate(VarValue self,
                                const std::vector<VarValue>& arguments);
 

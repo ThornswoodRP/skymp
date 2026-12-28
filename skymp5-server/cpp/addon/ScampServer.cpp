@@ -206,6 +206,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("serverNpcCast", &ScampServer::ServerNpcCast),
       InstanceMethod("getServerNpcSpells", &ScampServer::GetServerNpcSpells),
       InstanceMethod("freezeActor", &ScampServer::FreezeActor),
+      InstanceMethod("isActorInvisible", &ScampServer::IsActorInvisible),
+      InstanceMethod("endSpellHold", &ScampServer::EndSpellHold),
       InstanceMethod("getServerNpcMoves", &ScampServer::GetServerNpcMoves),
       InstanceMethod("setNpcBlocking", &ScampServer::SetNpcBlocking),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
@@ -2855,9 +2857,14 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isServerControlled", actor.IsServerControlled());
     result.Set("isStaggered", actor.IsServerNpcStaggered());
     // Thornswood #10534. What a spell holds it in, "" for nothing, and who
-    // cast it. A freeze is said before a mood. isRallied: it does not run.
+    // cast it. A freeze is said before a mood, and a mood before being held
+    // where it stands (Thornswood #10588), which stops no blow of its own.
+    // isRallied: it does not run.
     const auto frozen = actor.GetSpellHold(SpellHolds::Kind::Frozen);
-    const auto hold = frozen ? frozen : actor.GetMood();
+    const auto mood = actor.GetMood();
+    const auto hold = frozen ? frozen
+      : mood                 ? mood
+                             : actor.GetSpellHold(SpellHolds::Kind::Rooted);
     result.Set("spellHold", hold ? SpellHolds::NameOf(hold->kind) : "");
     result.Set("spellHoldFrom", hold ? hold->causerId : 0);
     result.Set("isRallied",
@@ -3121,7 +3128,37 @@ Napi::Value ScampServer::FreezeActor(const Napi::CallbackInfo& info)
       info.Env(),
       SpellHolds::Land(partOne->worldState.GetFormAt<MpActor>(causerId),
                        partOne->worldState.GetFormAt<MpActor>(id),
-                       SpellHolds::Kind::Frozen, seconds, sourceId));
+                       SpellHolds::Kind::Frozen, seconds, sourceId) > 0.f);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Whether a spell or a potion hides an actor now.
+Napi::Value ScampServer::IsActorInvisible(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    return Napi::Boolean::New(
+      info.Env(), partOne->worldState.GetFormAt<MpActor>(id).IsInvisible());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Ends what a spell holds somebody in before its time,
+// by the name getNpcAIState and onSpellHold give it.
+Napi::Value ScampServer::EndSpellHold(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto name = NapiHelper::ExtractString(info[1], "kind");
+    const auto kind = SpellHolds::KindNamed(name);
+    if (!kind) {
+      throw std::runtime_error("No spell holds anybody as '" + name + "'");
+    }
+    partOne->worldState.GetFormAt<MpActor>(id).EndSpellHold(*kind);
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
