@@ -12,7 +12,8 @@
 // each target and one more for the projectile, all in the same moment.
 //
 // Checks 9 to 12 are Thornswood #10192: an arrow a server NPC shot at me is
-// told by my game, and nobody else's.
+// told by my game, and nobody else's. Checks 13 to 15 are Thornswood #10535:
+// a spell that reached a ward.
 //
 // HITSERVICE=<file> runs it against another copy; against the code before the
 // change, checks 1, 3, 5, 6 and 7 fail.
@@ -83,15 +84,20 @@ const wolves = [1, 2, 3].map((n) => actor(0xff000100 + n));
 function told(...events) {
   const sent = [];
   let hear = null;
+  let hearWard = null;
   new mod.exports.HitService({
     Weapon: from('weapon'), Spell: from('spell'), Scroll: from('scroll'),
     Enchantment: from('enchantment'), Actor: from('actor'),
     hooks: { sendAnimationEvent: { add: () => { } } },
   }, {
-    on: (name, f) => { if (name === 'hit') { hear = f; } },
+    on: (name, f) => { if (name === 'hit') { hear = f; } if (name === 'wardHit') { hearWard = f; } },
     emitter: { emit: (name, e) => { if (name === 'sendMessage') { sent.push(e.message.data); } } },
   });
   for (const [aggressor, target, source, later, projectile, isBashAttack] of events) {
+    if (later === 'ward') {
+      hearWard({ caster: aggressor, target, spell: source, status: 1 });
+      continue;
+    }
     now += later || 0;
     hear({ aggressor, target, source, projectile: projectile || null, isBashAttack: !!isBashAttack });
   }
@@ -134,6 +140,14 @@ same('11. a server NPC\'s bash or sword is the server\'s own to deal',
   told([archer, me, bow, 0, null, true], [archer, me, sword]), []);
 same('12. nor is an arrow of a copy the server does not run and this game does not host',
   told([notServers, me, bow, 0, arrow]), []);
+
+// Thornswood #10535. My game raises this for a spell that reached a ward.
+same('13. a spell a ward swallowed is told, though nobody was hit',
+  told([me, wolves[0], fireball, 'ward']), hits(fireball, wolves[0]));
+same('14. one the game reports as a hit too is told once',
+  told([me, wolves[0], fireball, 'ward'], [me, wolves[0], fireball]), hits(fireball, wolves[0]));
+same('15. a spell somebody else cast is theirs to tell',
+  told([archer, me, fireball, 'ward']), []);
 
 console.log(failed ? failed + ' failed' : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -15,6 +15,8 @@ MGEF::Data MGEF::GetData(
       if (!std::memcmp(type, "DATA", 4) && size >= 0x48) {
         std::memcpy(&result.associatedFormId, data + 0x08,
                     sizeof(result.associatedFormId));
+        std::memcpy(&result.data.baseCost, data + 0x04,
+                    sizeof(result.data.baseCost));
         result.data.flags = *reinterpret_cast<const Flags*>(data);
         result.data.effectType = EffectType{
           *reinterpret_cast<const std::underlying_type_t<EffectType>*>(data +

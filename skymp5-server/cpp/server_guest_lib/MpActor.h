@@ -5,6 +5,7 @@
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
 #include "SpellHolds.h"
+#include "SpellWards.h"
 #include "libespm/espm.h"
 #include <chrono>
 #include <map>
@@ -303,6 +304,8 @@ public:
                              std::chrono::system_clock::time_point now);
   [[nodiscard]] bool IsStreamingSpell(size_t hand, uint32_t spellId) const;
   [[nodiscard]] bool IsSpellStreaming(size_t hand, uint64_t streamId) const;
+  // Thornswood #10535. Only SpellWards reads or writes it.
+  SpellWards::State& EditSpellWards();
   [[nodiscard]] std::optional<float> TakeSpellLanding(
     uint32_t spellId, uint32_t targetId,
     std::chrono::system_clock::time_point now);
