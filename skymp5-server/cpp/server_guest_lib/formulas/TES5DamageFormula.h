@@ -51,6 +51,16 @@ public:
   // value that resists the effect let through.
   static float ResistanceMult(const MpActor& target,
                               espm::ActorValue resistValue);
+  // The same for a poison, which magic resistance does nothing against.
+  static float ValueResistanceMult(const MpActor& target,
+                                   espm::ActorValue resistValue);
+
+  // THORNSWOOD (Thornswood #10528). The damage one effect of a weapon's
+  // enchantment does to the target's health, worked out as a spell's: 0 for
+  // an effect that takes none.
+  static float EffectDamage(const MpActor& aggressor, const MpActor& target,
+                            uint32_t effectId, float magnitude,
+                            uint32_t duration);
 
 private:
   CriticalRoll criticalRoll;

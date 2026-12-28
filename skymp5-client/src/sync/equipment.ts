@@ -67,7 +67,11 @@ const removeUnnecessaryExtra = (inv: Inventory, ignoreAmmo: boolean): Inventory 
   return {
     entries: inv.entries.map((x) => {
       const r: Entry = JSON.parse(JSON.stringify(x));
-      r.chargePercent = r.maxCharge;
+      // Thornswood #10528: how much somebody else's weapon has left is not this
+      // game's to know. Their copy is full.
+      if (!ignoreAmmo) {
+        delete r.chargePercent;
+      }
       if (ignoreAmmo) {
         r.count = Ammo.from(Game.getFormEx(x.baseId)) ? r.count : 1;
       } else {
@@ -77,6 +81,13 @@ const removeUnnecessaryExtra = (inv: Inventory, ignoreAmmo: boolean): Inventory 
       // Thornswood #9080: what is worn says nothing of whose it was. The
       // stolen mark is the pack's, and the server keeps it there.
       delete r.owner;
+      // Thornswood #10529: the server lands the poison on somebody else's
+      // blade. Their copy here would poison this person a second time.
+      if (!ignoreAmmo) {
+        delete r.poisonId;
+        delete r.poisonCount;
+        delete r.madePoison;
+      }
       return r;
     }),
   };

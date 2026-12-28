@@ -21,6 +21,8 @@ export interface InventorySnapshot {
       effectId: number; magnitude: number; area: number; duration: number}[]};
     madeEnchantment?: {weapon: boolean; effects: {
       effectId: number; magnitude: number; area: number; duration: number}[]};
+    madePoison?: {name: string; poison: boolean; effects: {
+      effectId: number; magnitude: number; area: number; duration: number}[]};
     npcEquipment?: boolean;
   }[];
 }

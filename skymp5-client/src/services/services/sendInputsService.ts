@@ -8,7 +8,7 @@ import { getMovement } from "../../sync/movementGet";
 import * as worldViewMisc from "../../view/worldViewMisc";
 
 import { Animation, AnimationSource } from "../../sync/animation";
-import { Actor, Book, EquipEvent, FormType, TomeReadEvent } from "skyrimPlatform";
+import { Actor, Book, EquipEvent, FormType, Potion, TomeReadEvent } from "skyrimPlatform";
 import { getAppearance } from "../../sync/appearance";
 import { ActorValues, getActorValues } from "../../sync/actorvalues";
 import { getEquipment, wornList } from "../../sync/equipment";
@@ -83,6 +83,12 @@ export class SendInputsService extends ClientListener {
 
         // The read of this tome was asked about already (onTomeRead).
         if (this.tomeReadsAsked && type === FormType.Book && Book.from(event.baseObj)?.getSpell()) {
+            return;
+        }
+
+        // Thornswood #10529. Nobody drinks a poison: it goes on a weapon, and
+        // BladePoisonService says which.
+        if (type === FormType.Potion && Potion.from(event.baseObj)?.isPoison()) {
             return;
         }
 

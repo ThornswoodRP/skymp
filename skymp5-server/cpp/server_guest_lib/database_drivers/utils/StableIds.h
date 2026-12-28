@@ -36,25 +36,27 @@
 // The fields, all of them that hold a plugin's form id:
 //   inv.entries[]          baseId, enchantmentId, poisonId,
 //                          made.effects[].effectId,
-//                          madeEnchantment.effects[].effectId
+//                          madeEnchantment.effects[].effectId,
+//                          madePoison.effects[].effectId
 //   equipmentDump          inv.entries[] (as above), leftSpell, rightSpell,
 //                          voiceSpell, instantSpell
 //   learnedSpells[]
 //   learnedEnchantments[]  (Thornswood #4579)
 //   appearanceDump         raceId, headpartIds[], headTextureSetId
 //   effects[]              effectId
-//   pickupExtra            enchantmentId, poisonId, made and
-//                          madeEnchantment effects
+//   pickupExtra            enchantmentId, poisonId, made, madeEnchantment
+//                          and madePoison effects
 // dynamicFields belong to the gamemode, which writes what it likes there.
 //
 // Ids that stay numbers: 0 (none), and ids at or above 0xFF000000, which the
 // server or a game session made and no plugin owns. One exception, the made
 // ids: a brewed bottle's baseId is Inventory::MadeBaseId of what is in it,
-// and a made enchantment's enchantmentId is Inventory::MadeEnchantmentId of
-// it, hashes over its magic effects' raw ids. A load order change changes
-// those raw ids, so the hash has to change with them. Encode writes "made"
-// in place of such an id when it is the hash of what the entry carries, and
-// Decode puts back the hash of the decoded effects.
+// as is the poisonId of a blade it was put on (madePoison), and a made
+// enchantment's enchantmentId is Inventory::MadeEnchantmentId of it, hashes
+// over its magic effects' raw ids. A load order change changes those raw ids,
+// so the hash has to change with them. Encode writes "made" in place of such
+// an id when it is the hash of what the entry carries, and Decode puts back
+// the hash of the decoded effects.
 //
 // A descriptor whose plugin is not loaded stops the load: the world is left
 // as it was and the error names the form, the field and the plugin. A

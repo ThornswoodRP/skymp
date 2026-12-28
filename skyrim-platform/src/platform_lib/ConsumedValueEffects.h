@@ -19,16 +19,22 @@
   Only the change of health, stamina or magicka the person makes to
   themselves with a potion (food too) or an ingredient is left to the
   server. Everything else of the item still runs in the game: its other
-  values, its paralysis, its look. A poison on somebody else's blade is that
-  somebody's (the caster is not the person), and a Peak Value Modifier
-  effect (Fortify Health) is another effect class whose own change the game
-  keeps, so its maximum moves in the game as it does on the server.
+  values, its paralysis, its look. A Peak Value Modifier effect (Fortify
+  Health) is another effect class whose own change the game keeps, so its
+  maximum moves in the game as it does on the server.
+
+  THORNSWOOD (Thornswood #10528). A weapon's enchantment is the server's too,
+  whoever struck: it lands the fire, the frost and what is absorbed with the
+  blow it worked out (WeaponMagic). In the struck person's game the copy of
+  whoever struck them holds the same sword, so its enchantment landed there a
+  second time, and in the striker's game what they absorbed came twice.
 */
 namespace ConsumedValueEffects {
 enum class Source
 {
   Potion,     // an AlchemyItem: potions, poisons, food
   Ingredient, // an IngredientItem
+  Weapon,     // the enchantment on a weapon, never a staff's
   Other       // a spell, an enchantment, a scroll, a shout
 };
 
@@ -43,7 +49,9 @@ enum class Value
 inline bool LeftToServer(bool onThePerson, bool byThePerson, Source source,
                          Value value)
 {
-  return onThePerson && byThePerson && source != Source::Other &&
-    value != Value::Other;
+  if (!onThePerson || value == Value::Other) {
+    return false;
+  }
+  return source == Source::Weapon || (byThePerson && source != Source::Other);
 }
 }

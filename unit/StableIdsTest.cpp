@@ -71,6 +71,14 @@ MpChangeForm Character(const espm::LoadOrder& order)
   poisoned.poisonCount = 3;
   f.inv.AddItems({ { Id(order, "803:Sword.esp"), 1, poisoned } });
 
+  // Thornswood #10529: a dagger with a brewed poison on its blade.
+  Inventory::ExtraData blade;
+  blade.madePoison = Brew(order);
+  blade.madePoison->poison = true;
+  blade.poisonId = Inventory::MadeBaseId(*blade.madePoison);
+  blade.poisonCount = 1;
+  f.inv.AddItems({ { Id(order, "1397e:Skyrim.esm"), 1, blade } });
+
   Inventory::ExtraData bottle;
   bottle.made = Brew(order);
   f.inv.AddItems({ { Inventory::MadeBaseId(*bottle.made), 2, bottle } });
@@ -153,6 +161,7 @@ TEST_CASE("Stable ids: a load order change keeps every item, spell, head "
   REQUIRE_THAT(stored, ContainsSubstring("\"827:Beards.esl\""));
   REQUIRE_THAT(stored, ContainsSubstring("\"baseId\":\"made\""));
   REQUIRE_THAT(stored, ContainsSubstring("\"enchantmentId\":\"made\""));
+  REQUIRE_THAT(stored, ContainsSubstring("\"poisonId\":\"made\""));
 
   // Read under the new order, it is the character as the new order gives
   // it: every id moved with its plugin, and the made ids are the hashes of
@@ -260,8 +269,13 @@ TEST_CASE("Stable ids: a forgotten plugin's items, spells and parts are "
   REQUIRE(!notes.empty());
 
   // Gold stays; the sword, the poisoned piece and the bottle with a Sword.esp
-  // effect go. The enchanted piece is from Sword.esp too.
-  REQUIRE(f.inv.entries.size() == 1);
+  // effect go. The enchanted piece is from Sword.esp too. The game's own
+  // dagger stays, without the poison somebody mixed from it.
+  REQUIRE(f.inv.entries.size() == 2);
+  REQUIRE(f.inv.entries[1].baseId == Id(withoutSword, "1397e:Skyrim.esm"));
+  REQUIRE(!f.inv.entries[1].poisonId);
+  REQUIRE(!f.inv.entries[1].poisonCount);
+  REQUIRE(!f.inv.entries[1].madePoison);
   REQUIRE(f.inv.entries[0].baseId == Id(withoutSword, "f:Skyrim.esm"));
   REQUIRE(f.inv.entries[0].count == 300);
 

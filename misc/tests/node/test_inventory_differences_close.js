@@ -83,7 +83,7 @@ function makeGame() {
         if (l.wornLeft) extras.push({ type: 'WornLeft' });
         if (l.enchantmentId) extras.push({ type: 'Enchantment', enchantmentId: l.enchantmentId,
           maxCharge: l.maxCharge, removeOnUnequip: l.removeEnchantmentOnUnequip });
-        if (l.chargePercent) extras.push({ type: 'Charge', charge: l.chargePercent });
+        if (l.chargePercent !== undefined) extras.push({ type: 'Charge', charge: l.chargePercent });
         if (l.soul) extras.push({ type: 'Soul', soul: l.soul });
         if (l.poisonId) extras.push({ type: 'Poison', poisonId: l.poisonId, count: l.poisonCount });
         e.extendDataList.push(extras);
@@ -118,7 +118,7 @@ function makeGame() {
           if (worn) l.worn = true;
           if (wornLeft) l.wornLeft = true;
           if (ench) Object.assign(l, { enchantmentId: ench.getFormID(), maxCharge, removeEnchantmentOnUnequip: rm });
-          if (charge) l.chargePercent = charge;
+          if (charge >= 0) l.chargePercent = charge;
           if (soul) l.soul = soul;
           if (poison) Object.assign(l, { poisonId: poison.getFormID(), poisonCount });
           game.lists.push(l);

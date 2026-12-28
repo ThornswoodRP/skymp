@@ -15,6 +15,8 @@ MGEF::Data MGEF::GetData(
       if (!std::memcmp(type, "DATA", 4) && size >= 0x48) {
         std::memcpy(&result.associatedFormId, data + 0x08,
                     sizeof(result.associatedFormId));
+        std::memcpy(&result.data.baseCost, data + 0x04,
+                    sizeof(result.data.baseCost));
         result.data.flags = *reinterpret_cast<const Flags*>(data);
         result.data.effectType = EffectType{
           *reinterpret_cast<const std::underlying_type_t<EffectType>*>(data +
@@ -29,6 +31,13 @@ MGEF::Data MGEF::GetData(
         result.data.resistValue = ActorValue(
           *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(data +
                                                                        0x10));
+        std::memcpy(&result.data.secondAVWeight, data + 0x3C,
+                    sizeof(result.data.secondAVWeight));
+        if (size >= 0x5C) {
+          result.data.secondAV = ActorValue(
+            *reinterpret_cast<const std::underlying_type_t<ActorValue>*>(
+              data + 0x58));
+        }
         if (size >= 0x4C) {
           std::memcpy(&result.projectile, data + 0x48,
                       sizeof(result.projectile));
