@@ -114,7 +114,7 @@ TEST_CASE("An animal has the values its record gives it",
   };
   constexpr uint32_t chicken = 0xa91a0, hare = 0x6dc9d, wildGoat = 0x2ebe2,
                      horker = 0x23ab1, farmGoat = 0x4359c,
-                     dragonPriest = 0x2025c;
+                     dragonPriest = 0x23a93;
 
   for (const uint32_t animal : { chicken, hare, wildGoat, horker }) {
     CAPTURE(animal);
