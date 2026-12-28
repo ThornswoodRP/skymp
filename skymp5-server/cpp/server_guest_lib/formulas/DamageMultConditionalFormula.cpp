@@ -33,10 +33,17 @@ float DamageMultConditionalFormula::CalculateDamage(
   const MpActor& aggressor, const MpActor& target,
   const HitData& hitData) const
 {
-  float baseDamage = baseFormula->CalculateDamage(aggressor, target, hitData);
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage DamageMultConditionalFormula::CalculateBlow(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
+{
+  BlowDamage blow = baseFormula->CalculateBlow(aggressor, target, hitData);
 
   if (!settings) {
-    return baseDamage;
+    return blow;
   }
 
   for (auto& pair : settings->entries) {
@@ -45,7 +52,7 @@ float DamageMultConditionalFormula::CalculateDamage(
     if (value.physicalDamageMultiplier.has_value()) {
       auto callback = [&](bool evalRes, std::vector<std::string>& strings) {
         if (evalRes) {
-          baseDamage *= *value.physicalDamageMultiplier;
+          blow.Scale(*value.physicalDamageMultiplier);
         }
 
         if (!strings.empty()) {
@@ -74,7 +81,7 @@ float DamageMultConditionalFormula::CalculateDamage(
     }
   }
 
-  return baseDamage;
+  return blow;
 }
 
 float DamageMultConditionalFormula::CalculateDamage(

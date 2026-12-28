@@ -57,15 +57,22 @@ DamageMultFormula::DamageMultFormula(
   settings = ParseConfig(config_);
 }
 
-float DamageMultFormula::CalculateDamage(const MpActor& aggressor,
-                                         const MpActor& target,
-                                         const HitData& hitData) const
+float DamageMultFormula::CalculateDamage(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
 {
-  float baseDamage = baseFormula->CalculateDamage(aggressor, target, hitData);
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage DamageMultFormula::CalculateBlow(
+  const MpActor& aggressor, const MpActor& target,
+  const HitData& hitData) const
+{
+  BlowDamage blow = baseFormula->CalculateBlow(aggressor, target, hitData);
 
   auto worldState = aggressor.GetParent();
   if (!worldState) {
-    return baseDamage;
+    return blow;
   }
 
   /*
@@ -73,12 +80,12 @@ float DamageMultFormula::CalculateDamage(const MpActor& aggressor,
     header for what Patrick measured and why the second one has to exist.
   */
   if (IsNonPlayerBaseId(aggressor) && !IsNonPlayerBaseId(target)) {
-    baseDamage *= settings.multiplier;
+    blow.Scale(settings.multiplier);
   } else if (!IsNonPlayerBaseId(aggressor) && IsNonPlayerBaseId(target)) {
-    baseDamage *= settings.playerMultiplier;
+    blow.Scale(settings.playerMultiplier);
   }
 
-  return baseDamage;
+  return blow;
 }
 
 float DamageMultFormula::CalculateDamage(

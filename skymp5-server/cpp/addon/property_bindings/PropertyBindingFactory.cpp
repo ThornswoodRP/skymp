@@ -4,6 +4,7 @@
 #include "AngleBinding.h"
 #include "AppearanceBinding.h"
 #include "BaseDescBinding.h"
+#include "BlowDamageBinding.h"
 #include "ConsoleCommandsAllowedBinding.h"
 #include "CraftOutputBinding.h"
 #include "CraftStockBinding.h"
@@ -52,6 +53,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["angle"] = std::make_shared<AngleBinding>();
   result["appearance"] = std::make_shared<AppearanceBinding>();
   result["baseDesc"] = std::make_shared<BaseDescBinding>();
+  // Thornswood #10530. See BlowEvent.h.
+  result["blowDamage"] = std::make_shared<BlowDamageBinding>();
   result["craftOutput"] = std::make_shared<CraftOutputBinding>();
   // Thornswood #3159. See CraftStockBinding.h.
   result["craftStock"] = std::make_shared<CraftStockBinding>();

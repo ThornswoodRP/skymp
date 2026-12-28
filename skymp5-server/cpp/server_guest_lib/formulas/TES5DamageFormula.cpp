@@ -474,7 +474,7 @@ public:
                         const HitData& hitData_,
                         const TES5DamageFormula::CriticalRoll& criticalRoll_);
 
-  [[nodiscard]] float CalculateDamage() const;
+  [[nodiscard]] BlowDamage CalculateBlow() const;
 
 private:
   const MpActor& aggressor;
@@ -972,7 +972,7 @@ float TES5DamageFormulaImpl::CalcDifficultyMult() const
   return ThornswoodDifficultyMultOn(target, *espmProvider);
 }
 
-float TES5DamageFormulaImpl::CalculateDamage() const
+BlowDamage TES5DamageFormulaImpl::CalculateBlow() const
 {
   using PerkEntryPoints::EntryPoint;
   // The blow (HitData::Populate).
@@ -1007,11 +1007,10 @@ float TES5DamageFormulaImpl::CalculateDamage() const
   // What lands: through the armour and the block, at the difficulty.
   damage *= CalcArmorDamagePenalty();
   damage *= CalcWeaponResistMult();
-  if (hitData.isHitBlocked) {
-    damage *= 1.f - CalcPercentBlocked();
-  }
-  damage *= CalcDifficultyMult();
-  return damage;
+  const float blocked = hitData.isHitBlocked ? CalcPercentBlocked() : 0.f;
+  BlowDamage blow{ damage * (1.f - blocked), damage * blocked };
+  blow.Scale(CalcDifficultyMult());
+  return blow;
 }
 
 class TES5SpellDamageFormulaImpl
@@ -1122,9 +1121,16 @@ float TES5DamageFormula::CalculateDamage(const MpActor& aggressor,
                                          const MpActor& target,
                                          const HitData& hitData) const
 {
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage TES5DamageFormula::CalculateBlow(const MpActor& aggressor,
+                                            const MpActor& target,
+                                            const HitData& hitData) const
+{
   return internal::TES5DamageFormulaImpl(aggressor, target, hitData,
                                          criticalRoll)
-    .CalculateDamage();
+    .CalculateBlow();
 }
 
 float TES5DamageFormula::CalculateDamage(
