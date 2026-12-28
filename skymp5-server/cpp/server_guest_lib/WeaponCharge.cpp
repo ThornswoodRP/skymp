@@ -51,7 +51,7 @@ struct Enchantment
   bool isHeld = false;
 };
 
-// The wielder's share of what an effect of a staff costs.
+// The wielder's share of what an effect costs.
 float ShareOf(WorldState& world, const MpActor* wielder, uint32_t effectId)
 {
   return wielder
@@ -81,9 +81,10 @@ std::optional<Enchantment> Read(WorldState& world,
     }
     res.most = weapon.maxCharge.value_or(0.f);
     for (const auto& e : weapon.madeEnchantment->effects) {
-      res.cost += EffectCost(
-        espm::GetData<espm::MGEF>(e.effectId, &world).data.baseCost,
-        e.magnitude, e.duration);
+      res.cost +=
+        EffectCost(espm::GetData<espm::MGEF>(e.effectId, &world).data.baseCost,
+                   e.magnitude, e.duration) *
+        ShareOf(world, wielder, e.effectId);
     }
     return res;
   }
@@ -109,9 +110,6 @@ std::optional<Enchantment> Read(WorldState& world,
   }
   res.isHeld = res.isStaff &&
     ench.enchantmentItem->castType == espm::SPEL::CastType::Concentration;
-  if (!res.isStaff) {
-    wielder = nullptr;
-  }
   if (ench.enchantmentItem->flags & kCostTypedIn) {
     // Its first effect's school stands for the whole.
     res.cost = static_cast<float>(ench.enchantmentItem->cost) *
@@ -251,7 +249,7 @@ bool SpendOnBlow(MpActor& striker, size_t hand)
   if (!held || striker.GetUserId() == Networking::InvalidUserId) {
     return true;
   }
-  const auto charge = Of(*striker.GetParent(), *held);
+  const auto charge = Of(*striker.GetParent(), *held, &striker);
   if (!charge || charge->isStaff) {
     return true;
   }

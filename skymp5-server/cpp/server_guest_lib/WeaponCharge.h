@@ -34,8 +34,9 @@ struct Charge
 
 // None for a weapon that never runs out: one with no enchantment, one whose
 // record holds no charge (Keening, the bound weapons) and one whose enchantment
-// costs nothing (Mehrunes' Razor). A staff costs its wielder less the better
-// they are at its school; with nobody named it is what it costs the unskilled.
+// costs nothing (Mehrunes' Razor). It costs its wielder less the better they
+// are at its school; with nobody named it is what it costs the unskilled.
+// (Thornswood #10772: until then only a staff did.)
 std::optional<Charge> Of(WorldState& worldState,
                          const Inventory::Entry& weapon,
                          const MpActor* wielder = nullptr);
