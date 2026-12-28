@@ -19,10 +19,25 @@ namespace {
 // 06 stores 5 for the 47 the game takes).
 constexpr uint32_t kCostTypedIn = 1;
 
-float EffectCost(WorldState& world, uint32_t effectId, float magnitude,
-                 uint32_t duration)
+// The effect's base cost as an enchantment of that plugin takes it. The game
+// works the cost out as it loads the enchantment, when no later plugin has
+// changed the effect yet: Dragonborn makes Flames dearer (1.5 to 2.5 for each
+// point), and Skyrim's own Staff of Flames costs 14 a second all the same.
+float BaseCostFor(WorldState& world, uint32_t effectId, uint16_t fileIdx)
 {
-  const float base = espm::GetData<espm::MGEF>(effectId, &world).data.baseCost;
+  float cost = 0.f;
+  for (const auto& version :
+       world.GetEspm().GetBrowser().LookupByIdAll(effectId)) {
+    const auto* effect = espm::Convert<espm::MGEF>(version.rec);
+    if (effect && version.fileIdx <= fileIdx) {
+      cost = effect->GetData(world.GetEspmCache()).data.baseCost;
+    }
+  }
+  return cost;
+}
+
+float EffectCost(float base, float magnitude, uint32_t duration)
+{
   const float size = std::max(magnitude, 1.f) *
     static_cast<float>(duration ? duration : 10) / 10.f;
   return base * std::pow(size, 1.1f);
@@ -66,7 +81,9 @@ std::optional<Enchantment> Read(WorldState& world,
     }
     res.most = weapon.maxCharge.value_or(0.f);
     for (const auto& e : weapon.madeEnchantment->effects) {
-      res.cost += EffectCost(world, e.effectId, e.magnitude, e.duration);
+      res.cost += EffectCost(
+        espm::GetData<espm::MGEF>(e.effectId, &world).data.baseCost,
+        e.magnitude, e.duration);
     }
     return res;
   }
@@ -108,7 +125,8 @@ std::optional<Enchantment> Read(WorldState& world,
     // What is held costs the same each second, however long its effects last.
     const auto effectId = found.ToGlobalId(e.effectId);
     res.cost +=
-      EffectCost(world, effectId, e.magnitude, res.isHeld ? 0 : e.duration) *
+      EffectCost(BaseCostFor(world, effectId, found.fileIdx), e.magnitude,
+                 res.isHeld ? 0 : e.duration) *
       ShareOf(world, wielder, effectId);
   }
   return res;

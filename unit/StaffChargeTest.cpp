@@ -222,9 +222,8 @@ TEST_CASE("A staff's cast costs the game's own numbers", "[StaffCharge][espm]")
   const float bolt = RodBoltCost(0.f);
   CHECK(bolt > 41.f);
   CHECK(bolt < 42.f);
-  const float second = RodFlamesCost();
-  CHECK(second > 14.f);
-  CHECK(second < 15.f);
+  // Not Dragonborn's dearer Flames, which it loads too late for this staff.
+  CHECK(RodFlamesCost() == Catch::Approx(14.77f).margin(0.02f));
   // A master of Destruction gets about 1.7 times the casts.
   CHECK(RodBoltCost(100.f) == Catch::Approx(bolt * 0.5939f).epsilon(0.001));
 }
