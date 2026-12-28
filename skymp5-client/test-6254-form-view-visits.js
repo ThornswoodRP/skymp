@@ -213,6 +213,14 @@ function rig() {
   };
   w.localToRemote = {};
   const common = {
+    '../extensions/objectReferenceEx': {
+      ObjectReferenceEx: {
+        // The real one: getWorldSpace, then getFormID, on the player.
+        getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },
+        getPos: function () { return [0, 0, 0]; },
+        dealWithRef: function (refr) { refr.getFormID(); },
+      },
+    },
     skyrimPlatform: sp,
     '../logging': { logTrace: function () { }, logError: function () { } },
     '../sync/inventory': { applyInventory: function () { }, getInventory: function () { return { entries: [] }; } },
@@ -243,14 +251,6 @@ function rig() {
       if (w.pendingSpawns) w.pendingSpawns.push(done);
       else done();
     } },
-    '../extensions/objectReferenceEx': {
-      ObjectReferenceEx: {
-        // The real one: getWorldSpace, then getFormID, on the player.
-        getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },
-        getPos: function () { return [0, 0, 0]; },
-        dealWithRef: function (refr) { refr.getFormID(); },
-      },
-    },
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: holder },
     './hostAttempts': { lastTryHost: {}, tryHost: function () { } },
     './modelApplyUtils': { ModelApplyUtils: ModelApplyUtils },
@@ -498,8 +498,10 @@ run('an item is replaced while its first spawn is pending', function () {
   const item = { refrId: 0xff000100, baseId: ITEM_BASE, numMovementChanges: 0, isDisabled: true,
     movement: { worldOrCell: WORLD, pos: [3, 4, 5], rot: [0, 0, 0] } };
   w.world.forms.push(item);
-  w.frame();
+  w.frame(); // Allocate the view.
+  w.frame(); // Start the spawn.
   const gone = w.localOf(0);
+  yes('the first local item is waiting for completion', gone >= 0xff000000 && w.pendingSpawns.length === 1);
   delete w.forms[gone];
   w.frame();
   const id = w.localOf(0);
