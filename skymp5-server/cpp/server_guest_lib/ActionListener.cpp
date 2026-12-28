@@ -3271,7 +3271,8 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   }
   // The current cast began on the client before its strain price was updated.
   const bool canHeal = ownHand && spellCastData.spell == kHealingSpell &&
-    equipped == spellCastData.spell && !IsRestorationRefused(*caster);
+    equipped == spellCastData.spell && !IsRestorationRefused(*caster) &&
+    !caster->IsRisen();
   const auto healing = canHeal ? GetSelfHealingRate(spell, *caster)
                               : SelfHealingRate{};
   constexpr uint32_t kOakflesh = 0x5ad5c; // Skyrim.esm

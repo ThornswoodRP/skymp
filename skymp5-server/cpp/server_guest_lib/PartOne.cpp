@@ -840,6 +840,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
+  if (!aggressor.CanHarm(target)) {
+    return 0.f; // Thornswood #10494
+  }
   const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
     aggressor.GetNpcDamageMultiplier();
   return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
@@ -850,6 +853,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
 {
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
+  }
+  if (!aggressor.CanHarm(target)) {
+    return 0.f; // Thornswood #10494
   }
   const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target,
                                                spellCastData) * aggressor.GetNpcDamageMultiplier();

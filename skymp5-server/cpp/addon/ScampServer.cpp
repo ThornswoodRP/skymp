@@ -180,6 +180,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setCraftingEditorOverrides", &ScampServer::SetCraftingEditorOverrides),
       InstanceMethod("configureDungeonReward", &ScampServer::ConfigureDungeonReward),
       InstanceMethod("setNpcCombatStats", &ScampServer::SetNpcCombatStats),
+      InstanceMethod("setRisen", &ScampServer::SetRisen),
       InstanceMethod("getPersistenceCapabilities", &ScampServer::GetPersistenceCapabilities),
       InstanceMethod("beginPersistenceFence", &ScampServer::BeginPersistenceFence),
       InstanceMethod("pollPersistenceFence", &ScampServer::PollPersistenceFence),

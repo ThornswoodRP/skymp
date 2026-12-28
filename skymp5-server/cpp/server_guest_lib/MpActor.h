@@ -95,6 +95,18 @@ public:
   void SetNpcCombatStats(const nlohmann::json& stats);
   std::optional<float> GetNpcOwnHealth() const;
   std::pair<float, float> GetNpcCombatStats() const;
+  // Thornswood #10494. A person who died and rose again: until it is taken
+  // off, the actor counts as undead wherever the server asks for the game's
+  // ActorTypeUndead keyword (PerkEntryPoints.cpp, ActorKeywords), and nothing
+  // it does harms an actor that is undead (CanHarm): not a blow, a spell, a
+  // poison, nor an explosion it set off. What restores health takes that much
+  // from it (RestoreActorValue), and its own healing spells give nothing
+  // (ActionListener.cpp). The game has no undead race a person
+  // could be turned into and back without losing how they look. Kept with
+  // the actor, so a restart leaves it on.
+  void SetRisen(bool risen);
+  bool IsRisen() const;
+  bool CanHarm(const MpActor& target) const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
   // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,

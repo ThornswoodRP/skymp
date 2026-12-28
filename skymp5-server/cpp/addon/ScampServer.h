@@ -116,6 +116,7 @@ public:
   Napi::Value SetCraftingEditorOverrides(const Napi::CallbackInfo& info);
   Napi::Value ConfigureDungeonReward(const Napi::CallbackInfo& info);
   Napi::Value SetNpcCombatStats(const Napi::CallbackInfo& info);
+  Napi::Value SetRisen(const Napi::CallbackInfo& info);
   Napi::Value GetPersistenceCapabilities(const Napi::CallbackInfo& info);
   Napi::Value BeginPersistenceFence(const Napi::CallbackInfo& info);
   Napi::Value PollPersistenceFence(const Napi::CallbackInfo& info);
