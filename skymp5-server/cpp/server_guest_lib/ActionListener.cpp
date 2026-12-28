@@ -3332,12 +3332,16 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
       return;
     }
     if (ownHand) {
+      const bool isStaffs =
+        caster->GetSpellStreamStaff(spellCastData.castingSource) != 0;
       caster->EndSelfHealing(spellCastData.castingSource, spellCastData.spell,
                              partOne.worldState.GetTimerNow());
       caster->EndSpellStream(spellCastData.castingSource,
                              partOne.worldState.GetTimerNow());
-      // Thornswood #10579. Their game took its own cost off a staff.
-      WeaponCharge::Tell(*caster, spellCastData.castingSource);
+      // Thornswood #10579. Their game took its own cost off the staff.
+      if (isStaffs) {
+        WeaponCharge::Tell(*caster, spellCastData.castingSource);
+      }
     }
     // Thornswood #8550. Sent once and never again, so it goes reliable and
     // in order behind its cast: relayed unreliably, a dropped stop left a
