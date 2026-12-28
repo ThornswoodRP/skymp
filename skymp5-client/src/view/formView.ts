@@ -10,6 +10,7 @@ import { applyMovement } from "../sync/movementApply";
 import { setActorValuePercentage } from "../sync/actorvalues";
 import { SpawnProcess } from "./spawnProcess";
 import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
+import { FormTypeEx } from "../extensions/formTypeEx";
 import { PlayerCharacterDataHolder } from "./playerCharacterDataHolder";
 import { getMovement } from "../sync/movementGet";
 import { lastTryHost, tryHost } from "./hostAttempts";
@@ -103,9 +104,10 @@ export class FormView {
       the crosshair, a form the gamemode's neighbour scripts read (they are
       written to run every frame), or this game starting or stopping
       hosting it;
-    - one of its own clocks is due: the open state every 133 ms (only for
-      what has one), harvested and enabled every 666 ms, and a move every
-      2 s. These were already that often; they are kept as they were.
+    - a local check is due: open every 133 ms, harvested and enabled every
+      666 ms, and movement every 2 s. For an ordinary door or dropped item
+      a matching local state finishes the check here. Only a server-hosted
+      item takes another move after its initial placement.
 
     A person's face and name over the head follow the camera, so those are
     drawn every frame on their own (drawEachFrame).
@@ -124,15 +126,40 @@ export class FormView {
     if (gamemodeUpdateService.hasNeighborWork(model)) {
       return true;
     }
-    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
+    if (model.movement && !model.placedTransform && (!this.item || model.isHostedByOther)
+        && now - this.movState.lastApply > FormView.moveEveryMs) {
       return true;
     }
-    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
+    const checkOpen = this.opens && now - this.lastOpenApply > FormView.openEveryMs;
+    const checkEnabled = now - this.lastHarvestedApply > FormView.harvestedEveryMs;
+    if (!checkOpen && !checkEnabled) {
+      return false;
+    }
+
+    // THORNSWOOD (#6254, #8486). A settled door or dropped item needs only
+    // these reads. A missing or replaced reference, or any drift, still goes
+    // through update for load handling, correction notes and the actual change.
+    if (!this.plainDoor && !this.item) {
       return true;
     }
-    if (model.movement && !model.placedTransform && now - this.movState.lastApply > FormView.moveEveryMs) {
+    const refr = ObjectReference.from(Game.getFormEx(this.refrId));
+    if (!refr || (this.item && refr.getBaseObject()?.getFormID() !== model.baseId)) {
       return true;
     }
+    if (model.movement) {
+      const world = PlayerCharacterDataHolder.getWorldOrCell();
+      if (world && world !== model.movement.worldOrCell) {
+        return true;
+      }
+    }
+    if (checkOpen && !ModelApplyUtils.doorStateMatches(refr.getOpenState(), !!model.isOpen)) {
+      return true;
+    }
+    if (checkEnabled && refr.isDisabled() !== this.objectDisabled(model)) {
+      return true;
+    }
+    if (checkOpen) this.lastOpenApply = now;
+    if (checkEnabled) this.lastHarvestedApply = now;
     return false;
   }
 
@@ -279,6 +306,10 @@ export class FormView {
         this.destroy();
 
         const player = Game.getPlayer() as Actor;
+        // A replacement can spawn before the last setPosition resolves.
+        // Only this spawn may apply the next step or mark the view ready.
+        const generation = this.spawnGeneration;
+        const stillSpawning = () => this.spawnGeneration === generation;
 
         const spawnMethodOriginal = {
           spawn(baseForm: Form, _spawnPosition: [number, number, number], _spawnRotation: [number, number, number]): ObjectReference {
@@ -295,7 +326,8 @@ export class FormView {
               appearance,
               spawnPosition,
               spawningRefr.getFormID(),
-              callback
+              callback,
+              stillSpawning
             );
           }
         };
@@ -416,6 +448,7 @@ export class FormView {
 
         if (refr) {
           const onReady = () => {
+            if (!stillSpawning()) return;
             this.ready = true;
             this.spawnMoment = Date.now();
           };
@@ -474,12 +507,14 @@ export class FormView {
     */
     if (!refr) {
       this.dealtWith = false;
+      // A reloaded door can start with its plugin lock again even when
+      // the server has no new lock packet for this same reference.
+      this.kindOf = this.harvestedSetOn = this.openSetOn = this.lockSetOn = 0;
     } else if (refId && !this.dealtWith) {
       const base = refr.getBaseObject();
-      if (base) {
-        ObjectReferenceEx.dealWithRef(refr, base);
-        this.dealtWith = true;
-      }
+      if (!base) return;
+      ObjectReferenceEx.dealWithRef(refr, base);
+      this.dealtWith = true;
     }
     if (refr) {
       const actor = Actor.from(refr);
@@ -507,6 +542,7 @@ export class FormView {
   }
 
   destroy(): void {
+    ++this.spawnGeneration;
     this.isOnScreen = false;
     this.spawnMoment = 0;
     const refrId = this.refrId;
@@ -619,6 +655,11 @@ export class FormView {
   private isSetNodeTextureSetApplied = false;
   private isSetNodeScaleApplied = false;
 
+  // For a door or item either flag hides the same reference (#2328).
+  private objectDisabled(model: FormModel): boolean {
+    return !!(model.isHarvested || model.isDisabled || model.disabled);
+  }
+
   // Whether something is left to do on a later frame (see wants()).
   private applyAll(refr: ObjectReference, model: FormModel): boolean {
     let forcedWeapDrawn: boolean | null = null;
@@ -634,28 +675,45 @@ export class FormView {
     // their views due that often (wants()). Read once for each reference.
     this.isActorView = !!Actor.from(refr);
     if (this.kindOf !== this.refrId) {
-      this.kindOf = this.refrId;
-      const type = this.isActorView ? FormType.NPC : refr.getBaseObject()?.getType();
+      const base = this.isActorView ? null : refr.getBaseObject();
+      const type = this.isActorView ? FormType.NPC : base?.getType();
+      this.kindOf = type ? this.refrId : 0;
       this.baseType = type || 0;
+      this.item = !!type && !this.isActorView && FormTypeEx.isItem(type);
+      // A replacement item needs its own first move, including sequence 0.
+      if (this.item) this.movState.everApplied = false;
+      this.plainDoor = type === FormType.Door && this.refrId < 0xff000000 &&
+        base?.getFormID() !== ModelApplyUtils.parentDoorBaseId;
       this.opens = type === FormType.Door || type === FormType.Container ||
         type === FormType.Activator || type === FormType.Furniture;
     }
-    if (now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
+    // Server changes take effect as soon as this reference is ready. The
+    // clocks check the game's own changes and never delay a new value.
+    const doorOrItem = this.item || this.baseType === FormType.Door;
+    const hidden = doorOrItem ? this.objectDisabled(model) : !!model.isHarvested;
+    const sameHarvest = this.harvestedSet === hidden && this.harvestedSetOn === this.refrId;
+    if ((doorOrItem && !sameHarvest) || now - this.lastHarvestedApply > FormView.harvestedEveryMs) {
       this.lastHarvestedApply = now;
-      const harvested = !!model.isHarvested;
-      // THORNSWOOD (Thornswood #8486). Whether the game changed it since this
-      // view set it (noteViewCorrection).
-      if (this.harvestedSet === harvested && this.harvestedSetOn === this.refrId) {
-        this.noteHarvested(refr, harvested);
+      if (doorOrItem) {
+        // Disable and Enable are latent. A fast reversal can leave the old
+        // disable queued, or the harvest callback can delete a re-enabled item.
+        if (refr.isDisabled() !== hidden) {
+          if (sameHarvest) this.noteDisabled(refr, hidden, !!model.isHarvested);
+          if (hidden) refr.disableNoWait(false);
+          else refr.enableNoWait(true);
+        }
+      } else {
+        if (sameHarvest) this.noteHarvested(refr, hidden);
+        ModelApplyUtils.applyModelIsHarvested(refr, hidden);
       }
-      ModelApplyUtils.applyModelIsHarvested(refr, harvested);
-      this.harvestedSet = harvested;
+      this.harvestedSet = hidden;
       this.harvestedSetOn = this.refrId;
     }
-    if (this.opens && now - this.lastOpenApply > FormView.openEveryMs) {
+    const open = !!model.isOpen;
+    const sameOpen = this.openSet === open && this.openSetOn === this.refrId;
+    if (this.opens && (!sameOpen || now - this.lastOpenApply > FormView.openEveryMs)) {
       this.lastOpenApply = now;
-      const open = !!model.isOpen;
-      if (this.openSet === open && this.openSetOn === this.refrId) {
+      if (sameOpen) {
         this.noteOpen(refr, open);
       }
       ModelApplyUtils.applyModelIsOpen(refr, open);
@@ -749,6 +807,7 @@ export class FormView {
       // (isHostedByOther false), which is when the branch below asks.
 
       if (
+        (this.item && !this.movState.everApplied) ||
         +(model.numMovementChanges as number) !==
         this.movState.lastNumChanges ||
         Date.now() - this.movState.lastApply > FormView.moveEveryMs
@@ -988,6 +1047,12 @@ export class FormView {
     noteViewCorrection(what, refr, this.remoteRefrId || 0, had, server, extra);
   }
 
+  private noteDisabled(refr: ObjectReference, disabled: boolean, harvested: boolean): void {
+    this.note("enabled", refr, disabled ? "enabled" : "disabled",
+      disabled ? (harvested ? "disabled (harvested)" : "disabled") : "enabled",
+      { kind: this.isActorView ? "actor" : String(this.baseType) });
+  }
+
   private noteHarvested(refr: ObjectReference, harvested: boolean): void {
     try {
       const type = this.baseType;
@@ -996,8 +1061,7 @@ export class FormView {
           this.note("harvested", refr, !harvested, harvested);
         }
       } else if (refr.isDisabled() !== harvested) {
-        this.note("enabled", refr, harvested ? "enabled" : "disabled",
-          harvested ? "disabled (harvested)" : "enabled", { kind: this.isActorView ? "actor" : String(type) });
+        this.noteDisabled(refr, harvested, harvested);
       }
     } catch (e) {
       // A note is a measurement; it never stops the view.
@@ -1144,6 +1208,7 @@ export class FormView {
 
   private refrId = 0;
   private adoption?: { id: number };
+  private spawnGeneration = 0;
   private ready = false;
   // Whether the loaded placed reference has been through dealWithRef (#7470).
   private dealtWith = false;
@@ -1271,6 +1336,8 @@ export class FormView {
   private settled = false;
   private seenChanges = -1;
   private isActorView = false;
+  private item = false;
+  private plainDoor = false;
   private opens = false;
   private kindOf = 0;
   private baseType = 0;

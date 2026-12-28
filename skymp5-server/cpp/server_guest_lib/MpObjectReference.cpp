@@ -815,6 +815,22 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
   }
 }
 
+void MpObjectReference::NotifyReferenceSwitched()
+{
+  if (auto world = GetParent()) {
+    // Thornswood #6254, #8486. Placed doors keep their FormView while
+    // disabled. A script's Enable/Disable snippet changes the game reference
+    // alone, so the next view check would put the old creation flag back.
+    if (IsEspmForm() && !AsActor() && GetBaseType() == "DOOR" &&
+        !GetActorListeners().empty() && world->HasEspm()) {
+      const auto message = CreatePropertyMessage_(
+        this, "isDisabled", IsDisabled() ? "true" : "false");
+      SendMessageToActorListeners(message, true);
+    }
+    world->OnReferenceSwitched(*this);
+  }
+}
+
 void MpObjectReference::Disable()
 {
   if (ChangeForm().isDisabled) {
@@ -837,9 +853,7 @@ void MpObjectReference::Disable()
     }
   }
 
-  if (auto worldState = GetParent()) {
-    worldState->OnReferenceSwitched(*this);
-  }
+  NotifyReferenceSwitched();
 }
 
 void MpObjectReference::Enable()
@@ -855,9 +869,7 @@ void MpObjectReference::Enable()
     ForceSubscriptionsUpdate();
   }
 
-  if (auto worldState = GetParent()) {
-    worldState->OnReferenceSwitched(*this);
-  }
+  NotifyReferenceSwitched();
   SendOnLoadIfShown();
 }
 

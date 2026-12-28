@@ -85,7 +85,7 @@ function rig() {
     ObjectReference: { from: function (f) { return f || null; } },
     Actor: { from: function () { return null; } },
     TESModPlatform: { setWeaponDrawnMode: function () { } },
-    FormType: { NPC: 43 },
+    FormType: { NPC: 43, Door: DOOR_TYPE },
     Utility: {},
   };
   const neighbour = { updateNeighbor: function () { } };
@@ -95,12 +95,16 @@ function rig() {
     skyrimPlatform: sp,
     '../extensions/objectReferenceEx': { ObjectReferenceEx: { dealWithRef: function (refr) { w.dealt.push(refr); } } },
     '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
-    './modelApplyUtils': { ModelApplyUtils: { applyModelIsHarvested: noop, applyModelIsOpen: noop, applyModelNodeScale: noop, applyModelNodeTextureSet: noop, applyModelInventory: noop } },
+    './modelApplyUtils': { ModelApplyUtils: {
+      applyModelIsOpen: noop, applyModelNodeScale: noop, applyModelNodeTextureSet: noop, applyModelInventory: noop,
+      applyModelIsLocked: noop, applyModelLockLatch: noop, applyModelLockLevel: noop,
+    } },
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getCrosshairRefId: function () { return 0; } } },
     '../sync/animation': { setDefaultAnimsDisabled: noop, applyAnimation: noop },
     '../sync/equipment': { isBadMenuShown: function () { return false; } },
     './worldViewMisc': { localIdToRemoteId: function (id) { return id; } },
   };
+  stubs['../extensions/formTypeEx'] = load(path.join(__dirname, 'src', 'extensions', 'formTypeEx.ts'), stubs);
   w.FormView = load(FORMVIEW, stubs).FormView;
   w.model = function () { return { refrId: DOOR, baseId: BASE, isOpen: false, numAppearanceChanges: 0 }; };
   return w;

@@ -622,6 +622,7 @@ protected:
   void VisitCurrentActorListeners(const std::function<void(MpActor&)>& visitor) const;
 
 private:
+  void NotifyReferenceSwitched();
   void SendOnLoadIfShown(MpActor* arrived = nullptr);
   static bool IsPersonHere(const MpActor* actor);
   bool IsAnybodyNear() const;
