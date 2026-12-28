@@ -130,14 +130,12 @@ function rig(realSpawn = false) {
     skyrimPlatform: sp,
     './spawnProcess': { SpawnProcess: function (app, pos, id) { w.spawnProcess.push(id); } },
     // The spawn log (Thornswood #1287) only reads; stood in so it writes nothing here.
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
     '../extensions/objectReferenceEx': { ObjectReferenceEx: { getWorldOrCell: function () { return 0x3c; }, getPos: function () { return [0, 0, 0]; }, dealWithRef: function () { } } },
     // The player's world or cell, read once a frame for every view (#6254).
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getWorldOrCell: function () { return 0x3c; } } },
     '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
   };
   if (realSpawn) {
-    Object.assign(stubs['./spawnTrace'], { traceSpawnStart() {}, traceSpawnStage() {}, traceSpawnEnd() {} });
     stubs['./spawnProcess'] = load(path.join(__dirname, 'src', 'view', 'spawnProcess.ts'), stubs);
   }
   w.FormView = load(FORMVIEW, stubs).FormView;

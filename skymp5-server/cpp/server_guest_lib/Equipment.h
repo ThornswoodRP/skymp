@@ -5,11 +5,6 @@ struct Equipment
 {
   [[nodiscard]] bool IsSpellEquipped(uint32_t spellFormId) const;
 
-  // THORNSWOOD #6746. What is worn, for one log line: the base ids in hex,
-  // an L after a left-hand one, then the spells by hand. Nothing carried
-  // but not worn.
-  [[nodiscard]] std::string WornList() const;
-
   // THORNSWOOD PATCH (Thornswood #4707). Gives each entry the name of a
   // stack the server's pack holds of that record, never a name the game
   // reported that the pack has no stack by. `record` is the equipment the

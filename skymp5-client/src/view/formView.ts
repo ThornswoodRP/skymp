@@ -1,17 +1,14 @@
-import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, Utility, worldPointToScreenPoint } from "skyrimPlatform";
+import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, worldPointToScreenPoint } from "skyrimPlatform";
 // @ts-expect-error Thornswood's Skyrim Platform call (ShotAimApi.cpp in skyrim-platform)
 import { setShotTarget } from "skyrimPlatform";
 import { Animation, setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
 import { Appearance, applyAppearance } from "../sync/appearance";
-import { isBadMenuShown, applyEquipment, applyHands, wornList, Equipment } from "../sync/equipment";
-import { getInventory } from "../sync/inventory";
-import { logTrace } from "../logging";
+import { isBadMenuShown, applyEquipment, applyHands, Equipment } from "../sync/equipment";
 import { RespawnNeededError } from "../lib/errors";
 import { FormModel } from "./model";
 import { applyMovement } from "../sync/movementApply";
 import { setActorValuePercentage } from "../sync/actorvalues";
 import { SpawnProcess } from "./spawnProcess";
-import { traceRespawnNeeded, traceSpawnChosen } from "./spawnTrace";
 import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
 import { PlayerCharacterDataHolder } from "./playerCharacterDataHolder";
 import { getMovement } from "../sync/movementGet";
@@ -270,17 +267,12 @@ export class FormView {
       let refr = ObjectReference.from(Game.getFormEx(this.refrId));
 
       let respawnRequired = false;
-      // Why, for the spawn log only (Thornswood #1287).
-      let respawnReason = "";
       if (!refr) {
         respawnRequired = true;
-        respawnReason = "no-reference";
       } else if (!refr.getBaseObject()) {
         respawnRequired = true;
-        respawnReason = "no-base";
       } else if ((refr.getBaseObject() as Form).getFormID() !== base.getFormID()) {
         respawnRequired = true;
-        respawnReason = "base-changed";
       }
 
       if (respawnRequired) {
@@ -423,18 +415,6 @@ export class FormView {
         }
 
         if (refr) {
-          // THORNSWOOD (Thornswood #1287). One "chosen" line in
-          // thornswood-spawn.log before the spawn runs. Reads only.
-          traceSpawnChosen({
-            remote: model.refrId || 0,
-            local: refr.getFormID(),
-            base: base.getFormID(),
-            method: adopted ? "adopted" : (spawnUsingStubMethod ? "stub" : "placeAtMe"),
-            reason: respawnReason,
-            target: spawnPos,
-            hostedByOther: !!model.isHostedByOther,
-            isDead: !!model.isDead,
-          });
           const onReady = () => {
             this.ready = true;
             this.spawnMoment = Date.now();
@@ -795,7 +775,6 @@ export class FormView {
             }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
-              traceRespawnNeeded("cell", model.refrId, this.refrId);
               this.lastWorldOrCell = model.movement.worldOrCell;
               this.destroy();
               this.refrId = 0;
@@ -889,9 +868,6 @@ export class FormView {
               applyEquipment(ac, model.equipment)) {
             this.eqState.lastNumChanges = model.equipment.numChanges;
             this.eqState.applied = model.equipment;
-            if (model.appearance) {
-              this.traceEquipmentDrawn(ac, model.refrId || 0, model.equipment);
-            }
           }
           this.eqState.lastEqMoment = Date.now();
           //}
@@ -1095,32 +1071,6 @@ export class FormView {
     }
 
     return this.leveledBaseId;
-  }
-
-  // THORNSWOOD #6746 measurement: a viewer's second half of one outfit
-  // change. The line when it is put on, and three seconds later what the
-  // game really draws on that actor, so a put-on outfit that does not show
-  // is told apart from one never put on.
-  private traceEquipmentDrawn(ac: Actor, remoteId: number, eq: Equipment) {
-    const who = remoteId.toString(16);
-    const wanted = wornList(eq);
-    logTrace("FormView", `Equipment applied on ${who} change ${eq.numChanges}, worn ${wanted}`);
-    const localId = ac.getFormID();
-    Utility.wait(3).then(() => {
-      const now = Actor.from(Game.getFormEx(localId));
-      if (!now || this.eqState.lastNumChanges !== eq.numChanges) {
-        return;
-      }
-      const drawnEq: Equipment = {
-        inv: getInventory(now), numChanges: eq.numChanges,
-        leftSpell: eq.leftSpell, rightSpell: eq.rightSpell,
-        voiceSpell: eq.voiceSpell, instantSpell: eq.instantSpell,
-      };
-      const sorted = (list: string) => list.replace(/^\[|\].*$/g, '').split(',').sort().join(',');
-      const drawn = wornList(drawnEq);
-      logTrace("FormView", `Equipment drawn on ${who} change ${eq.numChanges}: `
-        + (sorted(drawn) === sorted(wanted) ? 'matches' : `DIFFERS, drawn ${drawn}, wanted ${wanted}`));
-    });
   }
 
   private getDefaultEquipState() {

@@ -103,6 +103,7 @@ static FILE* InputLog()
   return f;
 }
 
+// TEMPORARY Thornswood #7763: the mouse reads after the data load
 /*
   The trace of the mouse (#6200, the note above). The first
   MouseTraceAcquires times the game acquires the mouse or lets go of it are
@@ -129,6 +130,7 @@ static const char* InFront(HWND gameWindow)
 {
   return GetForegroundWindow() == gameWindow ? "the game" : "another window";
 }
+// END TEMPORARY Thornswood #7763
 
 /*
   THORNSWOOD PATCH, third pass. Who else is on the keyboard.

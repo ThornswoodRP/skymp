@@ -522,6 +522,9 @@ struct SkyrimPlatform::Impl
   std::mutex syncLock;
   std::condition_variable conditionalVariable;
   bool complete;
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  NativeCallTimes::Call marks;
+  // END TEMPORARY Thornswood #10724
   std::shared_ptr<SPWorkGuard> workGuard;
   void RunInIOContext(RE::BSTSmartPointer<RE::BSScript::IFunction> fPtr,
                       const RE::BSTSmartPointer<RE::BSScript::Stack>& stack,
@@ -529,7 +532,14 @@ struct SkyrimPlatform::Impl
                       RE::BSScript::Internal::VirtualMachine* vm,
                       RE::BSScript::IFunction::CallResult* ret)
   {
+    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+    marks.gameProcessor = GetCurrentProcessorNumber();
+    marks.gameBegan = NativeCallNow();
+    // END TEMPORARY Thornswood #10724
     *ret = fPtr->Call(stack, logger, vm, false);
+    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+    marks.gameEnded = NativeCallNow();
+    // END TEMPORARY Thornswood #10724
     std::lock_guard<std::mutex> lock(syncLock);
     complete = true;
     conditionalVariable.notify_all();
@@ -606,12 +616,26 @@ void SkyrimPlatform::PushToWorkerAndWait(
 {
   std::unique_lock<std::mutex> lock(pImpl->syncLock);
   pImpl->complete = false;
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  pImpl->marks.pluginProcessor = GetCurrentProcessorNumber();
+  pImpl->marks.handedOver = NativeCallNow();
+  // END TEMPORARY Thornswood #10724
   asio::post(
     pImpl->ioContext.get_executor(),
     std::bind(&Impl::RunInIOContext, pImpl, fPtr, stack, logger, vm, ret));
   pImpl->conditionalVariable.wait(
     lock, [] { return SkyrimPlatform::GetSingleton()->pImpl->complete; });
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  pImpl->marks.gotBack = NativeCallNow();
+  // END TEMPORARY Thornswood #10724
 }
+
+// TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+NativeCallTimes::Call& SkyrimPlatform::CallMarks()
+{
+  return pImpl->marks;
+}
+// END TEMPORARY Thornswood #10724
 
 void SkyrimPlatform::PrepareWorker()
 {

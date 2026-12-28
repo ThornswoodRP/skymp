@@ -40,39 +40,6 @@ Equipment Equipment::FromJson(const nlohmann::json& element)
   return res;
 }
 
-std::string Equipment::WornList() const
-{
-  std::string res = "[";
-  bool first = true;
-  for (const auto& entry : inv.entries) {
-    const auto worn = entry.GetWorn();
-    if (worn == Inventory::Worn::None) {
-      continue;
-    }
-    if (!first) {
-      res += ",";
-    }
-    first = false;
-    res += fmt::format("{:x}", entry.baseId);
-    if (worn == Inventory::Worn::Left) {
-      res += "L";
-    }
-  }
-  res += "]";
-  const std::pair<const char*, const std::optional<uint32_t>*> spells[] = {
-    { "left", &leftSpell },
-    { "right", &rightSpell },
-    { "voice", &voiceSpell },
-    { "instant", &instantSpell }
-  };
-  for (const auto& [hand, spell] : spells) {
-    if (spell->value_or(0) != 0) {
-      res += fmt::format(" {}={:x}", hand, spell->value());
-    }
-  }
-  return res;
-}
-
 /*
   THORNSWOOD PATCH (Thornswood #4707). A WORN PIECE IS NAMED AS THE PACK
   NAMES IT.

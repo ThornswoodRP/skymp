@@ -1,6 +1,5 @@
 #include "GameplayMenuUnpaused.h"
 #include "BrowserApi.h"
-#include "FridaHookHandler.h"
 #include "GameplayMenuPatches.h"
 #include "GameplayMenuPolicy.h"
 #include "InventoryShortcut.h"
@@ -36,9 +35,6 @@ GameplayMenuPolicy::World g_world;
 // the character's controls read on the next input pass.
 GameplayMenuPolicy::MenusTakingKeys g_menusTakingKeys;
 std::atomic<std::uint32_t> g_menuTakesKeys{ 0 };
-thread_local bool g_insideOwner = false;
-std::array<std::atomic<std::uint32_t>, 3> g_passes{};
-std::atomic<std::uint32_t> g_outside{ 0 };
 SKSE::Trampoline g_trampoline("Gameplay menus");
 SleepWaitChoice<RE::FxDelegateArgs> g_sleepChoice;
 SleepWaitHandoff g_sleepHandoff;
@@ -99,44 +95,6 @@ bool PrepareSleepChoice(RE::IMenu* menu, bool live)
   ExplainRealTime();
   return false;
 }
-
-struct Observers
-{
-  GumInterceptor* interceptor = nullptr;
-  std::array<GumInvocationListener*, 3> listeners{};
-  void Clear()
-  {
-    if (!interceptor) return;
-    gum_interceptor_begin_transaction(interceptor);
-    for (auto* listener : listeners) if (listener) gum_interceptor_detach(interceptor, listener);
-    gum_interceptor_end_transaction(interceptor);
-    for (auto*& listener : listeners) {
-      if (listener) g_object_unref(listener);
-      listener = nullptr;
-    }
-    g_object_unref(interceptor);
-    interceptor = nullptr;
-  }
-  ~Observers() { Clear(); }
-  bool Install(const std::array<std::uintptr_t, 3>& addresses)
-  {
-    Frida::HookHandler::GetSingleton(); // the existing owner initializes Gum
-    interceptor = gum_interceptor_obtain();
-    for (std::size_t i = 0; i < listeners.size(); ++i) {
-      listeners[i] = gum_make_call_listener([](GumInvocationContext*, gpointer counter) {
-        if (!g_installed.load(std::memory_order_relaxed)) return;
-        static_cast<std::atomic<std::uint32_t>*>(counter)->fetch_add(1, std::memory_order_relaxed);
-        if (!g_insideOwner) g_outside.fetch_add(1, std::memory_order_relaxed);
-      }, nullptr, &g_passes[i], nullptr);
-      if (!listeners[i] || gum_interceptor_attach(interceptor,
-          reinterpret_cast<void*>(addresses[i]), listeners[i], nullptr) != GUM_ATTACH_OK) {
-        Clear();
-        return false;
-      }
-    }
-    return true;
-  }
-} g_observers;
 
 void UpdateEligibility(RE::UI* ui)
 {
@@ -263,7 +221,6 @@ void Owner(void* heap)
   g_originalHeapCall(heap); // original keepPagesRequest increment, exactly once
   auto* ui = RE::UI::GetSingleton();
   UpdateEligibility(ui);
-  g_insideOwner = true;
   g_sleepHandoff.BeforeMessages(g_enabled.load() != 0,
     ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME), [] {
       HideSleepChoice();
@@ -274,9 +231,8 @@ void Owner(void* heap)
     return std::any_of(ui->menuStack.begin(), ui->menuStack.end(),
       [&](const auto& open) { return open.get() == menu; });
   }), std::memory_order_release);
-  const bool handoffBlocked = !g_sleepHandoff.AllowMovies(ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME));
   static std::uint64_t refusedMovies = 0;
-  if (!handoffBlocked) {
+  if (g_sleepHandoff.AllowMovies(ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME))) {
     // Evaluate embedded SkyUI controls on the UI owner thread only. An
     // inventory hidden under its own search/quantity UI is not armed.
     if (g_inventoryReady.load() && !ReadyInventory(ui)) {
@@ -292,28 +248,10 @@ void Owner(void* heap)
     g_inventoryRequest.store(0);
     g_inventoryReady.store(0);
     // Never deliver a live input callback to a picker that refused Hide.
-    // The passive pass counters also report this unsupported transition.
     if (++refusedMovies <= 3 || refusedMovies % 1200 == 0)
       logger::critical("sleep/wait: blocked live handoff; picker did not close, movie/input pass refused ({})", refusedMovies);
   }
   g_commands(g_console());
-  g_insideOwner = false;
-  static std::uint64_t frames = 0, bad = 0;
-  static std::array<std::uint64_t, 3> totals{};
-  bool mismatch = false;
-  for (std::size_t i = 0; i < totals.size(); ++i) {
-    const auto n = g_passes[i].exchange(0, std::memory_order_relaxed);
-    totals[i] += n;
-    mismatch |= n != 1;
-  }
-  ++frames;
-  bad += mismatch;
-  if (frames == 1 || frames % 1200 == 0 || (mismatch && bad <= 5)) {
-    const auto* main = RE::Main::GetSingleton();
-    logger::info("menu UI owner: frames {} messages {} movies {} console {} mismatches {} outside {} live {} handoffBlocked {} refusedMovies {} pauses {} freezeTime {}",
-      frames, totals[0], totals[1], totals[2], bad, g_outside.load(),
-      g_enabled.load(), handoffBlocked, refusedMovies, ui->numPausesGame, main && main->freezeTime);
-  }
 }
 
 struct Patch
@@ -588,7 +526,7 @@ bool GameplayMenuUnpaused::Install()
     { statsInput, { 0x0f, 0x85, 0x64, 1, 0, 0 }, P::Bytes(6, 0x90) }
   };
   if (!Matches(patches)) return false;
-  // Prepare all code and observers before changing any functional instruction.
+  // Prepare all code before changing any functional instruction.
   g_trampoline.create(1024);
   P::Bytes owner;
   P::Jump(owner, reinterpret_cast<std::uintptr_t>(&Owner));
@@ -600,12 +538,7 @@ bool GameplayMenuUnpaused::Install()
   patches[7].after = P::Branch(0xe9, stats, Store(P::Background(enabled, stats + 12, true)), 12);
   patches[8].after = P::Branch(0xe9, statsInput,
     Store(P::StatsInput(enabled, statsInput + 6, statsInput + 6 + 0x164)), 6);
-  if (!g_observers.Install({ reinterpret_cast<std::uintptr_t>(g_messages),
-      reinterpret_cast<std::uintptr_t>(g_movies), reinterpret_cast<std::uintptr_t>(g_commands) })) {
-    logger::error("gameplay menus: cannot observe native UI passes; no patch installed");
-    return false;
-  }
-  if (!Commit(patches)) { g_observers.Clear(); return false; }
+  if (!Commit(patches)) return false;
   g_installed.store(true, std::memory_order_release);
   logger::info("gameplay menus: guarded AE hooks installed; one main-thread UI pass after rendering");
   InstallBedPress(enabled);

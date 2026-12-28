@@ -1,4 +1,7 @@
 #pragma once
+// TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+#include "NativeCallTimes.h"
+// END TEMPORARY Thornswood #10724
 #include "TPOverlayService.h"
 
 class SkyrimPlatform
@@ -17,6 +20,10 @@ public:
     RE::BSScript::ErrorLogger* logger,
     RE::BSScript::Internal::VirtualMachine* vm,
     RE::BSScript::IFunction::CallResult* ret);
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  // The marks of the call that is being made, set by PushToWorkerAndWait.
+  NativeCallTimes::Call& CallMarks();
+  // END TEMPORARY Thornswood #10724
   void PrepareWorker();
   void StartWorker();
   void StopWorker();

@@ -149,12 +149,6 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS door-fade-patch-test)
   add_test(NAME door_fade_patch COMMAND door-fade-patch-test)
 
-  # The draw group trace's bookkeeping (Thornswood #8967).
-  add_executable(draw-group-count-test "${CMAKE_SOURCE_DIR}/misc/tests/draw_group_count_test.cpp")
-  target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
-  apply_default_settings(TARGETS draw-group-count-test)
-  add_test(NAME draw_group_count COMMAND draw-group-count-test)
-
   # The snow and rain pass runs only when snow or rain can fall (Thornswood
   # #8967), checked against the game's own sky test.
   add_executable(precipitation-occlusion-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/precipitation_occlusion_patch_test.cpp")

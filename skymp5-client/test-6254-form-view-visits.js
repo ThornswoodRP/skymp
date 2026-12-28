@@ -179,7 +179,6 @@ function rig() {
       getNodeWorldPositionX: function () { return 0; }, getNodeWorldPositionY: function () { return 0; },
       getNodeWorldPositionZ: function () { return 0; },
     }),
-    // wait() is the outfit check three seconds on (traceEquipmentDrawn), a log line only.
     Utility: game('Utility.', { getINIInt: function () { return 1000; }, wait: function () { return new Promise(function () { }); } }),
     worldPointToScreenPoint: function () { count('worldPointToScreenPoint'); return [[0.5, 0.5, 0.5]]; },
     createText: function () { count('createText'); return 1; },
@@ -236,7 +235,6 @@ function rig() {
     '../sync/movementGet': { getMovement: function () { return { worldOrCell: WORLD }; } },
     '../lib/errors': { RespawnNeededError: function RespawnNeededError() { } },
     './spawnProcess': { SpawnProcess: function (app, pos, id, done) { done(); } },
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
     '../extensions/objectReferenceEx': {
       ObjectReferenceEx: {
         // The real one: getWorldSpace, then getFormID, on the player.

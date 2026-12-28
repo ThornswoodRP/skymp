@@ -25,7 +25,7 @@ import { IdManager } from '../../lib/idManager';
 import { nameof } from '../../lib/nameof';
 import { setActorValuePercentage } from '../../sync/actorvalues';
 import { applyAppearanceToPlayer } from '../../sync/appearance';
-import { isBadMenuShown, syncSpellEquipment, SpellType, wornList } from '../../sync/equipment';
+import { isBadMenuShown, syncSpellEquipment, SpellType } from '../../sync/equipment';
 import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getInventory, inventoryEntriesEqual, resetInventoryBase } from '../../sync/inventory';
 import { Movement, Transform } from '../../sync/movement';
 import { learnSpells, removeAllSpells } from '../../sync/spell';
@@ -43,7 +43,6 @@ import { UpdateAppearanceMessage } from '../messages/updateAppearanceMessage';
 import { TeleportMessage } from '../messages/teleportMessage';
 import { DeathStateContainerMessage } from '../messages/deathStateContainerMessage';
 import { RespawnNeededError } from '../../lib/errors';
-import { traceRespawnNeeded } from '../../view/spawnTrace';
 import { OpenContainerMessage } from '../messages/openContainerMessage';
 import { ActivateMessage } from '../messages/activateMessage';
 import { ClientListener, CombinedController, Sp } from './clientListener';
@@ -1289,10 +1288,6 @@ export class RemoteServer extends ClientListener {
               alreadyInAGame = false;
             }
             if (alreadyInAGame) {
-              try {
-                (globalThis as any).__thornswoodSpawnedByMove =
-                  ((globalThis as any).__thornswoodSpawnedByMove || 0) + 1;
-              } catch (e) { }
               return;
             }
 
@@ -1477,18 +1472,6 @@ export class RemoteServer extends ClientListener {
       return;
     }
 
-    // THORNSWOOD #6746 measurement: a viewer's first half of one outfit
-    // change, for people only (form.appearance). A view puts on an outfit
-    // only when its number differs from the last one it put on, so the line
-    // says when a new outfit came with the number already held.
-    if (form.appearance) {
-      const had = form.equipment;
-      const sameNumber = !!had && had.numChanges === msg.data.numChanges;
-      const sameOutfit = wornList(had) === wornList(msg.data);
-      logTrace(this, `Equipment received for ${(form.refrId ?? 0).toString(16)} change ${msg.data.numChanges} (had ${had ? had.numChanges : 'none'}), worn ${wornList(msg.data)}`
-        + (sameNumber && !sameOutfit ? `; SAME NUMBER, DIFFERENT OUTFIT (had ${wornList(had)})` : ''));
-    }
-
     form.equipment = msg.data;
     this.changed(form);
   }
@@ -1666,7 +1649,6 @@ export class RemoteServer extends ClientListener {
           });
         } catch (e) {
           if (e instanceof RespawnNeededError) {
-            traceRespawnNeeded("alive-again", form.refrId, actor.getFormID());
             actor.disableNoWait(false);
             actor.delete();
           } else {
@@ -1831,8 +1813,8 @@ export class RemoteServer extends ClientListener {
       const summarize = (inv?: Inventory) => (inv?.entries || []).slice(0, 32).map(entry => ({
         baseId: entry.baseId, count: entry.count, worn: !!entry.worn, wornLeft: !!entry.wornLeft,
       }));
-      // The front writes these bounded transitions to its existing disk log.
-      // Console-only readiness messages could not diagnose connected failures.
+      // The one record of where the outfit check stands. Thornswood's own game
+      // runs read it (thornswood-test.js); nothing writes it to a log.
       const actual = pc ? getInventory(pc) : undefined;
       const check = {
         at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
@@ -1851,20 +1833,6 @@ export class RemoteServer extends ClientListener {
         version: 'native-outfit-v2', ...check,
         desired: summarize(this.ownerInventory), actual: summarize(actual),
       });
-      // Native exports (including storage) are recreated for each plugin.
-      // This console reaches the disk log even when the front cannot see it.
-      logTrace(this, 'Owner outfit', storage['ownerOutfitDiagnostic']);
-      // THORNSWOOD PATCH (Thornswood #7628). The check's own records, every
-      // one, for the front to write to a small log of their own: the
-      // launcher sends the long logs by their tail, and a login half an hour
-      // back was gone from both of them (#6723). A queue, not the one note
-      // above, because two records in one frame would leave the front only
-      // the second. A pack arriving is not a step of the check.
-      if (stage !== 'inventory-received') {
-        const line = JSON.stringify(check);
-        const queue = storage['ownerOutfitChecks'];
-        if (Array.isArray(queue)) { queue.push(line); } else { storage['ownerOutfitChecks'] = [line]; }
-      }
     } catch (e) { logError(this, 'Could not capture owner outfit', e); }
   }
 

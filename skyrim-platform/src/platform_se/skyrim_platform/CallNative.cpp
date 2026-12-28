@@ -420,6 +420,9 @@ void ForEachContainerItem(const CallNative::ObjectPtr& obj, F&& f)
 
 CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
 {
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  const auto callBegan = NativeCallNow();
+  // END TEMPORARY Thornswood #10724
   auto& [vm, stackId, className, classFunc, self, args, numArgs, provider,
          gameThrQ, jsThrQ, latentCallback] = args_;
 
@@ -671,7 +674,18 @@ CallNative::AnySafe CallNative::CallNativeSafe(Arguments& args_)
 
   auto& r = stackIterator->second->returnValue;
 
-  return VariableToAnySafe(r, funcInfo->GetReturnType().className);
+  // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+  auto answer = VariableToAnySafe(r, funcInfo->GetReturnType().className);
+  static NativeCallTimes times;
+  auto& marks = SkyrimPlatform::GetSingleton()->CallMarks();
+  marks.begin = callBegan;
+  marks.end = NativeCallNow();
+  times.Add(className, classFunc, marks);
+  if (const auto line = times.Line(marks.end); !line.empty()) {
+    spdlog::info("{}", line);
+  }
+  return answer;
+  // END TEMPORARY Thornswood #10724
 }
 
 namespace {
