@@ -214,6 +214,58 @@ TEST_CASE("A game coming near a locked door is told it is locked",
   Leave(p, 0, 0xff000000);
 }
 
+TEST_CASE("A placed door keeps nearby views in step after a disabled arrival",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.Disable();
+  p.Messages().clear();
+  PersonAt(p, 0, 0xff000000, door, kDragonsreachBasement, 60);
+  const auto initial = FindRefrMessage<CreateActorMessage>(p, kJailDoor);
+  REQUIRE(initial.filteredMessages.size() == 1);
+  CHECK(initial.filteredMessages[0].props.isDisabled.value_or(false));
+
+  PersonAt(p, 1, 0xff000001, door, kDragonsreachBasement, -60);
+  door.ForceSubscriptionsUpdate();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  auto& away = PersonAt(p, 2, 0xff000002, chest, kKorirHouse, 60);
+  const auto& listeners = chest.GetActorListeners();
+  REQUIRE(std::find(listeners.begin(), listeners.end(), &away) !=
+          listeners.end());
+  p.Messages().clear();
+
+  // The Papyrus snippet alone switches the game reference but leaves the
+  // door's view with the old flag. A repeated switch is not another change.
+  PapyrusObjectReference papyrus;
+  papyrus.Enable(door.ToVarValue(), { VarValue(false) });
+  door.Enable();
+  papyrus.Disable(door.ToVarValue(), { VarValue(false) });
+  door.Disable();
+  chest.Disable();
+  chest.Enable();
+
+  std::vector<std::string> updates[2];
+  for (const auto& m : p.Messages()) {
+    if (m.j.value("t", -1) != static_cast<int>(MsgType::UpdateProperty) ||
+        m.j.value("propName", "") != "isDisabled") {
+      continue;
+    }
+    REQUIRE((m.userId == 0 || m.userId == 1));
+    CHECK(m.reliable);
+    CHECK(m.j.at("refrId") == kJailDoor);
+    CHECK(m.j.at("idx") == door.GetIdx());
+    CHECK(m.j.at("baseRecordType") == "DOOR");
+    updates[m.userId].push_back(m.j.at("dataDump").get<std::string>());
+  }
+  for (const auto& seen : updates) {
+    CHECK(seen == std::vector<std::string>{ "false", "true" });
+  }
+  Leave(p, 2, 0xff000002);
+  Leave(p, 1, 0xff000001);
+  Leave(p, 0, 0xff000000);
+}
+
 // The gamemode events a press raised, by name, in order.
 class EventNamesListener : public FakeListener
 {
