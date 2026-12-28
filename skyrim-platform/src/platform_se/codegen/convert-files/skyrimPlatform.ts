@@ -225,6 +225,8 @@ export interface InventoryEntry {
 }
 // The live mount relationship; last-ridden horses are not active mounts.
 export declare function getCurrentMount(actorId: number): number | null
+// The rider's storm percentage for the current horse. Pass (0, 0) to clear.
+export declare function setMountedStorm(horseId: number, penalty: number): void
 export declare let getContainer: (baseId: number) => InventoryEntry[]
 // Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
 export declare function getFavorites(): number[]
