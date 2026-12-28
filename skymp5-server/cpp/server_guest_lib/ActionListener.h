@@ -98,7 +98,27 @@ public:
 
   virtual void OnHit(const RawMessageData& rawMsgData, const HitMessage& msg);
 
-  bool ServerNpcAttack(uint32_t aggressorId, uint32_t targetId);
+  // Thornswood #10552. What a server NPC does in melee: its ordinary swing,
+  // one of its race's power attacks, or one of its bashes. The hit says
+  // which, as a person's does, so the damage, OnHit and the gamemode take it
+  // alike.
+  enum class ServerNpcBlow
+  {
+    Swing,
+    Power,
+    Bash
+  };
+  bool ServerNpcAttack(uint32_t aggressorId, uint32_t targetId,
+                       ServerNpcBlow blow = ServerNpcBlow::Swing);
+  // Which of them its race and what it holds give it, and whether it has a
+  // shield to raise (MpActor::SetServerBlocking).
+  struct ServerNpcMoves
+  {
+    bool power = false;
+    bool bash = false;
+    bool shield = false;
+  };
+  ServerNpcMoves GetServerNpcMoves(const MpActor& actor) const;
   // Thornswood #10192. A server NPC shoots its bow or crossbow at the
   // target. How many milliseconds what it does now takes (getting the bow
   // out, or the shot, also one begun before), during which it stands where

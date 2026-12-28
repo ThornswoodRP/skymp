@@ -289,6 +289,32 @@ TEST_CASE("A frozen enemy neither moves nor strikes, and every game near it "
   REQUIRE(listener.ServerNpcAttack(kHoldWolf, kHoldPerson));
 }
 
+TEST_CASE("An enemy frozen, calmed or frightened lowers its shield",
+          "[SpellHolds][espm]")
+{
+  constexpr uint32_t kShield = 0x12eb6; // iron
+  HoldsWorld w;
+  w.AddNpc(kHoldDraugr, kHoldDraugrBase, { 0, 80, 0 });
+  auto& draugr = w.At(kHoldDraugr);
+  draugr.AddItem(kShield, 1);
+  Equipment worn = draugr.GetEquipment();
+  Inventory::ExtraData extra;
+  extra.SetWorn(Inventory::Worn::Right);
+  worn.inv.entries.emplace_back(kShield, 1, extra);
+  draugr.SetEquipment(worn);
+  draugr.DrawServerWeapon(std::chrono::steady_clock::now() - 10s);
+
+  for (const auto kind : { HoldKind::Frozen, HoldKind::Calm, HoldKind::Fear }) {
+    REQUIRE(draugr.SetServerBlocking(true));
+    draugr.HoldBySpell(kind, kHoldCaster, 3s);
+    REQUIRE_FALSE(draugr.IsBlockActive());
+    if (kind == HoldKind::Frozen) {
+      REQUIRE_FALSE(draugr.SetServerBlocking(true));
+    }
+    w.clock->Advance(3s);
+  }
+}
+
 TEST_CASE("A frozen person strikes nobody and casts nothing",
           "[SpellHolds][espm]")
 {

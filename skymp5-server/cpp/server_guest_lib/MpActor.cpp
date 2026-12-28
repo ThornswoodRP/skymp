@@ -111,6 +111,8 @@ struct MpActor::Impl
   float serverMovementSpeed = 0;
   // Thornswood #7312. See MpActor::UpdateServerMovement.
   bool serverMovementRunning = false;
+  // Degrees from the way it faces (Thornswood #10552).
+  float serverMovementDirection = 0.f;
   // The race the speeds were read for, and the speeds.
   std::optional<std::pair<uint32_t, MpActor::ServerMovementSpeeds>>
     serverMovementSpeeds;
@@ -125,6 +127,7 @@ struct MpActor::Impl
   // Thornswood #8986. See MpActor::BeginServerSwing.
   uint64_t serverSwing = 0;
   std::chrono::system_clock::time_point serverSwingEnd{};
+  std::chrono::system_clock::time_point serverSwingFirstHit{};
   // Thornswood #10192. See MpActor::NoteServerShot: weapon, and until when.
   std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
     serverShots;
@@ -734,6 +737,7 @@ void MpActor::SetServerControlled(bool controlled)
     throw std::invalid_argument("Server authority requires an NPC, not a human character");
   }
   const bool changedOwnership = IsServerControlled() != controlled;
+  if (changedOwnership) LowerServerShield();
   if (controlled) pImpl->hostedAuthorityReleased = false;
   if (changedOwnership) {
     InvalidateRuntimeIdentity();
@@ -871,14 +875,14 @@ MpActor::ServerMovementSpeeds MpActor::GetServerMovementSpeeds() const
 }
 
 void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
-                                  float speed)
+                                  float speed, float direction)
 {
   if (!IsServerControlled() || IsDead() || IsDisabled()) {
     throw std::invalid_argument("Movement requires an active server controlled NPC");
   }
   if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
       !std::isfinite(angle.x) || !std::isfinite(angle.y) || !std::isfinite(angle.z) ||
-      !std::isfinite(speed) || speed < 0 ||
+      !std::isfinite(speed) || speed < 0 || !std::isfinite(direction) ||
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
   }
@@ -897,6 +901,7 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
   }
   pImpl->serverMovementSpeed = speed;
   pImpl->serverMovementRunning = speed > speeds.walk;
+  pImpl->serverMovementDirection = speed > 0 ? direction : 0.f;
   SendServerStateToObservers(GetServerMovementMessage(), false);
 }
 
@@ -924,12 +929,19 @@ UpdateMovementMessage MpActor::GetServerMovementMessage() const
   msg.data.runMode = msg.data.speed <= 0 ? "Standing"
     : pImpl->serverMovementRunning      ? "Running"
                                         : "Walking";
+  msg.data.direction =
+    msg.data.speed > 0 ? pImpl->serverMovementDirection : 0.f;
   msg.data.isDead = IsDead();
   msg.data.isWeapDrawn = IsWeaponDrawn();
   msg.data.isInJumpState = GetAnimationVariableBool("bInJumpState");
   msg.data.isSneaking = GetAnimationVariableBool("IsSneaking");
   msg.data.isBlocking = GetAnimationVariableBool("IsBlocking");
   return msg;
+}
+
+namespace {
+// How long an NPC the server runs remembers who hurt it.
+constexpr auto kServerCombatMemory = std::chrono::seconds(30);
 }
 
 uint32_t MpActor::GetServerCombatTarget() const
@@ -955,7 +967,15 @@ void MpActor::RecordServerCombatTarget(uint32_t targetId)
   if (targetId == GetFormId() || IsDead()) return;
   EndSpellHold(SpellHolds::Kind::Calm);
   pImpl->serverCombatTarget = targetId;
-  pImpl->serverCombatUntil = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  pImpl->serverCombatUntil = std::chrono::steady_clock::now() + kServerCombatMemory;
+}
+
+std::chrono::milliseconds MpActor::GetServerCombatTargetAge() const
+{
+  if (!GetServerCombatTarget()) return std::chrono::milliseconds(0);
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now() -
+    (pImpl->serverCombatUntil - kServerCombatMemory));
 }
 
 // Thornswood #6720. A server NPC's weapon comes out before its first swing,
@@ -991,6 +1011,7 @@ void MpActor::SheatheServerWeapon()
     throw std::invalid_argument("Sheathing a weapon requires a living server NPC");
   }
   if (!IsWeaponDrawn()) return;
+  LowerServerShield();
   SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
   SendServerStateToObservers(GetServerMovementMessage(), true);
 }
@@ -999,6 +1020,40 @@ bool MpActor::IsServerNpcStaggered() const
 {
   return IsServerControlled() && !IsDead() && !IsDisabled() &&
     std::chrono::steady_clock::now() < pImpl->serverStaggerUntil;
+}
+
+void MpActor::LowerServerShield()
+{
+  if (!IsServerControlled() || !IsBlockActive()) return;
+  SetIsBlockActive(false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, false);
+}
+
+// Thornswood #10552. Until 28 Dec 2026 no server NPC ever blocked: an NPC
+// with a shield took every blow as if it had none. A person's block reaches
+// other games in the movement message (isBlocking, which movementApply.ts
+// plays as BlockStart and BlockStop) and the damage in SetIsBlockActive; an
+// NPC's goes the same two ways.
+bool MpActor::SetServerBlocking(bool up)
+{
+  if (!IsServerControlled() || IsDead() || IsDisabled()) {
+    throw std::invalid_argument("Blocking requires a living server NPC");
+  }
+  if (up == IsBlockActive()) return up;
+  if (!up) {
+    LowerServerShield();
+  } else {
+    // Not in the middle of a swing: the shield comes up once it is over.
+    if (!IsWeaponDrawn() || IsServerNpcStaggered() || IsFrozen() ||
+        !GetEquippedShield()[0] ||
+        GetParent()->GetTimerNow() < pImpl->serverSwingEnd) {
+      return false;
+    }
+    SetIsBlockActive(true);
+    SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, true);
+  }
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  return up;
 }
 
 bool MpActor::StaggerServerNpc()
@@ -1010,6 +1065,8 @@ bool MpActor::StaggerServerNpc()
   // swing waits for the stagger, not for the broken one's end.
   ++pImpl->serverSwing;
   pImpl->serverSwingEnd = {};
+  pImpl->serverSwingFirstHit = {};
+  LowerServerShield();
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -1088,6 +1145,8 @@ void MpActor::BreakServerSwing()
   const bool swinging = GetParent()->GetTimerNow() < pImpl->serverSwingEnd;
   ++pImpl->serverSwing;
   pImpl->serverSwingEnd = {};
+  pImpl->serverSwingFirstHit = {};
+  LowerServerShield();
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -1141,9 +1200,12 @@ void MpActor::EndSpellHold(SpellHolds::Kind kind)
   }
 }
 
-uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
+uint64_t MpActor::BeginServerSwing(
+  std::chrono::system_clock::time_point end,
+  std::chrono::system_clock::time_point firstHit)
 {
   pImpl->serverSwingEnd = end;
+  pImpl->serverSwingFirstHit = firstHit;
   return ++pImpl->serverSwing;
 }
 
@@ -1156,6 +1218,11 @@ bool MpActor::IsServerSwingCurrent(uint64_t swing) const
 std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
 {
   return pImpl->serverSwingEnd;
+}
+
+std::chrono::system_clock::time_point MpActor::GetServerSwingFirstHit() const
+{
+  return pImpl->serverSwingFirstHit;
 }
 
 void MpActor::NoteServerShot(uint32_t weaponId,
@@ -3042,7 +3109,10 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   auto position = GetSpawnPoint();
 
   std::optional<int64_t> nextGeneration;
-  if (isDead || IsDead()) pImpl->serverStaggerUntil = {};
+  if (isDead || IsDead()) {
+    pImpl->serverStaggerUntil = {};
+    LowerServerShield();
+  }
   // Thornswood #10534. Told before the death, so a game that let a frozen
   // person go again does it before it lets them fall.
   if (isDead) {
