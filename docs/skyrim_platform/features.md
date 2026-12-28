@@ -44,7 +44,7 @@ getAV.execute = (refrId: number, arg: string) => {
 
 # DumpFunctions
 
-- SkyrimPlatform has built-in functionality that allows you to output information about game functions to the file `Data / Platform / Output / DumpFunctions.txt` (key combination 9 + O + L). The game pauses for a few seconds while DumpFunctions is running.
+- SkyrimPlatform has built-in functionality that allows you to output information about game functions to the file `Data / Platform / Output / FunctionsDump.txt` (key combination 9 + O + L, in a loaded world). The game pauses for a few seconds while DumpFunctions is running. `skyrim-platform.log` then says how many classes and functions were written, or why nothing was.
 
 # Unhandled exceptions
 
