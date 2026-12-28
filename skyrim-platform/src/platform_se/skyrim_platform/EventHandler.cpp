@@ -9,6 +9,7 @@
 #include "InvisibilityLeftToServer.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
+#include "MountApi.h"
 #include "ParalysisLeftToServer.h"
 #include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
@@ -114,6 +115,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("skyrimLoaded");
     } break;
     case SKSE::MessagingInterface::kNewGame:
+      MountApi::ForgetStorm();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
@@ -121,6 +123,7 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
+      MountApi::BeforeLoad();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);

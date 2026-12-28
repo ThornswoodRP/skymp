@@ -182,8 +182,13 @@ const unequipIronHelmet = () => {
 const placedReferenceProps = new Set(['inventory', 'isOpen', 'destruction', 'isLocked',
   'lockLatch', 'lockLevel', 'isHarvested', 'disabled', 'isDisabled']);
 
+type MountApi = {
+  getCurrentMount?(actorId: number): number | null;
+  setMountedStorm?(horseId: number, penalty: number): void;
+};
+
 export class RemoteServer extends ClientListener {
-  constructor(private sp: Sp, private controller: CombinedController) {
+  constructor(private sp: Sp & MountApi, private controller: CombinedController) {
     super();
 
     this.controller.on("update", () => this.reconcileMounts());
@@ -280,7 +285,7 @@ export class RemoteServer extends ClientListener {
   // Each client resolves both references in the current frame and uses the
   // engine's real relation, never a last-ridden-horse guess.
   readonly currentMountForView = (localId: number): number => {
-    const read = (this.sp as any).getCurrentMount;
+    const read = this.sp.getCurrentMount;
     return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
   };
   // THORNSWOOD (Thornswood #10234). The horse the server says this character
@@ -290,17 +295,26 @@ export class RemoteServer extends ClientListener {
     const own = this.worldModel.forms[this.worldModel.playerCharacterFormIdx];
     return own?.thornswoodMount || 0;
   };
-  private lastMountHeartbeat = 0;
+  private lastMountHeartbeat = -Infinity;
   private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
   private mountedLocals = new Map<number, number>();
   private reconcileMounts(): void {
-    const currentMount = (this.sp as any).getCurrentMount;
-    if (typeof currentMount !== 'function') return;
-    const now = Date.now();
-    if (now - this.lastMountHeartbeat < 500) return;
+    // A local clock correction must not hold a dismounted horse in a storm.
+    const clock = (globalThis as { performance?: { now?: () => number } }).performance;
+    const now = clock?.now?.() ?? Date.now();
+    if (now >= this.lastMountHeartbeat && now - this.lastMountHeartbeat < 500) return;
     this.lastMountHeartbeat = now;
+    const currentMount = this.sp.getCurrentMount;
     const own = this.getMyRemoteRefrId();
-    if (!own) { this.mountAttempts.clear(); this.mountedLocals.clear(); return; }
+    if (!own || typeof currentMount !== 'function') {
+      this.mountAttempts.clear();
+      this.mountedLocals.clear();
+      this.sp.setMountedStorm?.(0, 0);
+      return;
+    }
+    // #8843. The native task checks the horse again before applying a delta.
+    // Repeat the desired state so a missed attachment can recover next tick.
+    let stormHorse = 0, stormPenalty = 0;
     const alive = new Set<number>();
     for (const form of this.worldModel.forms) {
       if (!form?.refrId) continue;
@@ -331,7 +345,7 @@ export class RemoteServer extends ClientListener {
         // disappeared, or when an earlier engine request did not complete.
         this.mountedLocals.delete(remoteId);
         const pending = this.mountAttempts.get(remoteId);
-        if (pending && now - pending.at >= 1500) this.mountAttempts.delete(remoteId);
+        if (pending && (now < pending.at || now - pending.at >= 1500)) this.mountAttempts.delete(remoteId);
       }
       if (actual && (!desired || (localHorse && actual !== localHorse))) {
         rider.dismount();
@@ -344,6 +358,14 @@ export class RemoteServer extends ClientListener {
       }
       if (desired && actual && actual === localHorse) {
         this.mountedLocals.set(remoteId, actual);
+        if (mine) {
+          const penalty = form.thornswoodNeeds?.mountStorm;
+          if (typeof penalty === 'number' && Number.isFinite(penalty) && penalty > 0 && penalty < 100 &&
+              this.sp.mpClientPlugin.isConnected()) {
+            stormHorse = actual;
+            stormPenalty = penalty;
+          }
+        }
       }
       if (!desired) {
         this.mountAttempts.delete(remoteId);
@@ -358,6 +380,7 @@ export class RemoteServer extends ClientListener {
         });
       }
     }
+    this.sp.setMountedStorm?.(stormHorse, stormPenalty);
     this.mountAttempts.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountAttempts.delete(remoteId); });
     this.mountedLocals.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountedLocals.delete(remoteId); });
   }
@@ -1744,6 +1767,7 @@ export class RemoteServer extends ClientListener {
   private cancelOwnerSpawn(): void {
     this.mountAttempts.clear();
     this.mountedLocals.clear();
+    this.sp.setMountedStorm?.(0, 0);
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
     this.teleportsOnTheirWay.clear();
