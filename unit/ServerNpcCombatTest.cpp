@@ -2463,6 +2463,35 @@ TEST_CASE("An NPC with a bow wears the best arrows it carries for it",
   }
 }
 
+// Until 28 Dec 2026 the saved form replaced what Init had put in its hands, so
+// every archer saved before NPCs wore their arrows kept a bow with none on it.
+TEST_CASE("An archer saved without its arrows on wears them once it is loaded",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  f.HoldBow(0);
+  REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 0.f);
+  const auto saved = f.Npc().GetChangeForm();
+  f.Npc().ApplyChangeForm(saved);
+  REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 2000.f);
+  REQUIRE(f.Npc().GetEquipment().inv.GetItemCount(kShotBow) == 1);
+  REQUIRE(f.Npc().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 20);
+  REQUIRE(f.Npc().GetInventory().GetItemCount(kShotSteelArrow) ==
+          saved.inv.GetItemCount(kShotSteelArrow));
+
+  // A person comes back in what they had on, a bow with no arrows too.
+  Inventory::ExtraData worn;
+  worn.worn_ = true;
+  Equipment bowOnly;
+  bowOnly.inv.entries.emplace_back(kShotBow, 1, worn);
+  f.Human().AddItem(kShotBow, 1);
+  f.Human().AddItem(kShotSteelArrow, 20);
+  f.Human().SetEquipment(bowOnly);
+  f.Human().ApplyChangeForm(f.Human().GetChangeForm());
+  REQUIRE(f.Human().GetEquipment().inv.GetItemCount(kShotBow) == 1);
+  REQUIRE(f.Human().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 0);
+}
+
 // Thornswood #10552. Until 28 Dec 2026 a server NPC had one blow, its plain
 // swing: it never made a power attack, never bashed and never raised a shield.
 TEST_CASE("A server NPC makes the power attacks and bashes of its own race",
