@@ -278,6 +278,8 @@ jobs:
         run: node misc/thornswood/test-merge-queue-runs.js
       - name: A push takes the build the merge queue made (Thornswood 9948)
         run: node misc/thornswood/test-queue-build.js
+      - name: skyrimPlatform.ts is what its builder writes (Thornswood 10513)
+        run: node misc/thornswood/test-sp-types-built.js
       - name: Install the client's and the server's packages
         run: |
           yarn --cwd skymp5-client install --frozen-lockfile --ignore-scripts
