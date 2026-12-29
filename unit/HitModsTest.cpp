@@ -6,6 +6,7 @@
 #include "TestUtils.hpp"
 #include <catch2/catch_all.hpp>
 
+#include "ActionListener.h"
 #include "ActorCombatValues.h"
 #include "HitData.h"
 #include "HitMessage.h"
