@@ -2802,9 +2802,9 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
       !IsDead() && !IsRespawning() && !IsGhost() && !IsGodMode() &&
       teleportSeq == pImpl->newestTeleportSeq &&
       GetActorValues().healthPercentage == healthAfter) {
-    pImpl->falls.AllowFollowUp(seq, !fall->staleStart);
+    pImpl->falls.AllowFollowUp(seq, *fall);
   }
-  if ((healthAfter > fall->health || fall->correctOwner) && healthAfter > 0 &&
+  if ((healthAfter > fall->health || fall->pendingCorrection) && healthAfter > 0 &&
       HasRuntimeIdentity(runtime)) {
     ResyncFallHealth(teleportSeq);
   }

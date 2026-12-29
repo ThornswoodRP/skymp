@@ -22,7 +22,9 @@ public:
     float health;
     double loss;
     bool staleStart;
-    bool correctOwner = false;
+    // A crossed server loss leaves the owner at this higher fraction until
+    // the correction arrives. A second impact may already be in flight.
+    std::optional<float> pendingCorrection = {};
   };
 
   // The two messages for each fall are adjacent on one reliable ordered
@@ -90,7 +92,7 @@ public:
     // remaining health. Never include the hit in the reported fall.
     if (beforeServerLoss && before <= *beforeServerLoss && before > current) {
       const double taken = std::min(measured, static_cast<double>(current));
-      return Accepted{ static_cast<float>(current - taken), taken, false, true };
+      return Accepted{ static_cast<float>(current - taken), taken, false, after };
     }
     if (after >= current) {
       // The server already charged at least this much. There is no fall
@@ -121,11 +123,15 @@ public:
 
   // The first ordered decrease after a pair is a separate injury. It
   // can spend a recent restore only if the landing already included it.
-  void AllowFollowUp(uint32_t seq, bool sawRestoredHealth) noexcept
+  void AllowFollowUp(uint32_t seq, const Accepted& fall) noexcept
   {
     if (seq != number) return;
     follow = true;
-    sawRestore = sawRestoredHealth;
+    sawRestore = !fall.staleStart;
+    // SetPercentage completed the pair. For a correction in flight, the
+    // owner's next landing can start at most at the prior native endpoint.
+    // An owner confirmation, restore or change of life clears this bound.
+    serverStart = fall.pendingCorrection;
   }
   // Only accepted, server-originated decreases qualify. Once the owner
   // reports health, a later landing cannot reuse that earlier interval.

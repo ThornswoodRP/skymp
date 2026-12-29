@@ -258,6 +258,56 @@ TEST_CASE_METHOD(FallFixture, "An independent server hit crossing a landing",
     RequireCorrection(.35f);
     REQUIRE(std::abs(Health() - .35f) < .000001f);
   }
+  SECTION("Two impacts can precede the first owner correction")
+  {
+    Land(1);
+    ServerHealth(.9f);
+    After(1, 75);
+    REQUIRE(std::abs(Health() - .65f) < .000001f);
+    p.Messages().clear();
+    After(2, 25);
+    Land(2, 75);
+    const std::vector<double> expected{ .25, .5 };
+    REQUIRE(listener->losses == expected);
+    REQUIRE(std::abs(Health() - .15f) < .000001f);
+    RequireCorrection(.15f);
+  }
+  SECTION("The next landing can start at the corrected health")
+  {
+    ServerHealth(.9f);
+    Land(1);
+    After(1, 75);
+    p.Messages().clear();
+    Land(2, 65);
+    After(2, 15);
+    const std::vector<double> expected{ .25, .5 };
+    REQUIRE(listener->losses == expected);
+    REQUIRE(Health() == .15f);
+    REQUIRE(p.Messages().empty());
+  }
+  SECTION("Two quarter falls cannot borrow a crossed hit")
+  {
+    ServerHealth(.9f);
+    Land(1);
+    After(1, 75);
+    Land(2, 75);
+    After(2, 50);
+    const std::vector<double> expected{ .25, .25 };
+    REQUIRE(listener->losses == expected);
+    REQUIRE(std::abs(Health() - .4f) < .000001f);
+  }
+  SECTION("Confirmation clears the limit even after a crossed hit")
+  {
+    ServerHealth(.9f);
+    Land(1);
+    After(1, 75);
+    ChangeHealth(.65f);
+    Land(2, 75);
+    After(2, 25);
+    REQUIRE(listener->losses.size() == 2);
+    REQUIRE(std::abs(listener->losses[1] - .4) < .000001);
+    REQUIRE(Health() == .25f);
+  }
   SECTION("An unseen earlier hit is charged once")
   {
     ServerHealth(.8f);
