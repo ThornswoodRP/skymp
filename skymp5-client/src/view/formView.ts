@@ -949,7 +949,7 @@ export class FormView {
 
     this.drawOverHead(refr, model);
 
-    return (!!model.animation && !loaded3D)
+    return ((!!model.animation || !!model.pendingBed) && !loaded3D)
       || (!!model.equipment && this.isActorView && this.eqState.lastNumChanges !== model.equipment.numChanges)
       || (!!model.movement && !model.placedTransform && !this.movState.everApplied);
   }

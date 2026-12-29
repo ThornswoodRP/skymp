@@ -149,6 +149,17 @@ const animOverridesLowerCase: Record<string, string | undefined> = {
   'idletabledrinkandmugenter': 'IdleTableEnterInstant'
 };
 
+// Thornswood #9498. These poses last only until the person walks away.
+// A chair activity can be stored as its original event or as the instant
+// seat used on first draw. Table seats do not change collision.
+export const endsOnFootstep = (name: string): boolean => {
+  const key = name.toLowerCase();
+  const replacement = animOverridesLowerCase[key];
+  const pose = typeof replacement === 'string' ? replacement.toLowerCase() : key;
+  return pose === 'motiondrivenidle' || pose === 'idledialogueexpressivestart' ||
+    pose === 'idletableenterinstant' || actorSitAnimsLowerCase.includes(pose);
+};
+
 // unclassified:
 
 // IdleChairEnterInstant
