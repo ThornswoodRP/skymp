@@ -407,6 +407,11 @@ public:
 
   void AddToFaction(Faction faction, bool lazyLoad = true);
   bool IsInFaction(FormDesc factionForm, bool lazyLoad = true);
+  // THORNSWOOD (Thornswood #8190). How this actor's factions take the other's,
+  // by their records alone: 0 Neutral, 1 Enemy, 2 Ally, 3 Friend. Where they
+  // disagree an ally counts before a friend and either before an enemy, as
+  // NPC combat has it.
+  int32_t GetFactionReaction(MpActor& other);
   std::vector<Faction> GetFactions(int minFactionID, int maxFactionID,
                                    bool lazyLoad = true);
   void RemoveFromFaction(FormDesc factionForm, bool lazyLoad = true);

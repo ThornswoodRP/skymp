@@ -37,6 +37,7 @@
 #include "PROJ.h"
 #include "RACE.h"
 #include "REFR.h"
+#include "RELA.h"
 #include "SCRL.h"
 #include "SLGM.h"
 #include "SPEL.h"

@@ -19,6 +19,7 @@
 #include "libespm/QUST.h"
 #include "libespm/RACE.h"
 #include "libespm/REFR.h"
+#include "libespm/RELA.h"
 #include "libespm/RecordHeader.h"
 #include "libespm/RefrKey.h"
 #include "libespm/WRLD.h"
@@ -70,6 +71,8 @@ struct Browser::Impl
   // formula reads by editor id (WorldState::GetGameSetting).
   std::vector<const RecordHeader*> gameSettings;
   std::vector<const RecordHeader*> races;
+  // THORNSWOOD (Thornswood #8190)
+  std::vector<const RecordHeader*> relationships;
   std::array<uint32_t, 256> highestLocalId{};
 
   GroupStack grStack;
@@ -184,10 +187,13 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   if (!std::strcmp(type, espm::RACE::kType)) {
     return pImpl->races;
   }
+  if (!std::strcmp(type, espm::RELA::kType)) {
+    return pImpl->relationships;
+  }
   throw std::runtime_error(
     "GetRecordsByType currently supports only REFR, ARMO, "
     "COBJ, IDLE, COLL, KYWD, LCRT, LCTN, FACT, QUST, WRLD, CELL, "
-    "NAVM, LAND, GMST and RACE records");
+    "NAVM, LAND, GMST, RACE and RELA records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -353,6 +359,10 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
 
     if (utils::Is<espm::RACE>(t)) {
       pImpl->races.push_back(recHeader);
+    }
+
+    if (utils::Is<espm::RELA>(t)) {
+      pImpl->relationships.push_back(recHeader);
     }
 
     if (utils::Is<espm::QUST>(t)) {

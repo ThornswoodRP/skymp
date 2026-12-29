@@ -166,6 +166,17 @@ public:
   // to the game).
   float GetGameSetting(std::string_view editorId, float gameDefault) const;
 
+  // THORNSWOOD (Thornswood #8190). How the members of a faction take those of
+  // others, as its record in the load order says: the other faction's id and
+  // 0 Neutral, 1 Enemy, 2 Ally or 3 Friend. NPC combat and the scripts' own
+  // Actor.GetFactionReaction both read it here.
+  std::vector<std::pair<uint32_t, int32_t>> GetFactionReactions(
+    uint32_t factionId);
+  // What the relationship record (RELA) of two NPC base forms says, whichever
+  // of them it names first: from 4 Lover to -4 Archnemesis, and 0 when no
+  // record names the two.
+  int32_t GetRelationshipRank(uint32_t baseId, uint32_t otherBaseId) const;
+
   template <typename T>
   Viet::Promise<Viet::Void> SetTimer(T&& duration,
                                      uint32_t* outTimerId = nullptr)

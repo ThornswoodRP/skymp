@@ -14,9 +14,12 @@
 #include "libespm/ACHR.h"
 #include "libespm/Convert.h"
 #include "libespm/ARMO.h"
+#include "libespm/FACT.h"
 #include "libespm/GMST.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/RACE.h"
+#include "libespm/RELA.h"
+#include "libespm/RecordFlags.h"
 #include "libespm/ScriptData.h"
 #include "SpSnippet.h"
 #include "SpellcastingRobes.h"
@@ -112,6 +115,9 @@ struct WorldState::Impl
   std::unordered_map<uint32_t, std::vector<uint32_t>> ownRobes;
   // Thornswood #9063: the float game settings by lowercase editor id.
   std::optional<std::unordered_map<std::string, float>> floatGameSettings;
+  // THORNSWOOD (Thornswood #8190): ranks by the two base ids, the lower first.
+  std::optional<std::map<std::pair<uint32_t, uint32_t>, int32_t>>
+    relationships;
   // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
   // attached plugins, read once.
   std::optional<std::set<uint32_t>> personTriggerLayers;
@@ -413,6 +419,7 @@ void WorldState::AttachEspm(espm::Loader* espm_,
   pImpl->placedActorsByBase.reset();
   pImpl->spellcastingRobes.reset();
   pImpl->floatGameSettings.reset();
+  pImpl->relationships.reset();
   pImpl->personTriggerLayers.reset();
 }
 
@@ -458,6 +465,57 @@ float WorldState::GetGameSetting(std::string_view editorId,
   }
   const auto it = pImpl->floatGameSettings->find(lower(editorId));
   return it == pImpl->floatGameSettings->end() ? gameDefault : it->second;
+}
+
+std::vector<std::pair<uint32_t, int32_t>> WorldState::GetFactionReactions(
+  uint32_t factionId)
+{
+  std::vector<std::pair<uint32_t, int32_t>> result;
+  if (!HasEspm()) {
+    return result;
+  }
+  const auto lookup = GetEspm().GetBrowser().LookupById(factionId);
+  const auto faction = espm::Convert<espm::FACT>(lookup.rec);
+  if (!faction) {
+    return result;
+  }
+  for (const auto& relation :
+       faction->GetData(GetEspmCache()).interfactionRelations) {
+    result.emplace_back(lookup.ToGlobalId(relation.factionFormId),
+                        static_cast<int32_t>(relation.combat));
+  }
+  return result;
+}
+
+int32_t WorldState::GetRelationshipRank(uint32_t baseId,
+                                        uint32_t otherBaseId) const
+{
+  if (!HasEspm()) {
+    return 0;
+  }
+  if (!pImpl->relationships) {
+    auto& browser = GetEspm().GetBrowser();
+    std::map<std::pair<uint32_t, uint32_t>, int32_t> ranks;
+    // Latest plugin first (GetDistinctRecordsByType), so the first record of
+    // two NPCs is the one the load order ends with.
+    for (const auto& lookup :
+         browser.GetDistinctRecordsByType(espm::RELA::kType)) {
+      if (lookup.rec->GetFlags() & espm::RecordFlags::Deleted) {
+        continue;
+      }
+      const auto data =
+        espm::Convert<espm::RELA>(lookup.rec)->GetData(browser.GetCache());
+      if (data.parentId && data.childId) {
+        ranks.emplace(std::minmax({ lookup.ToGlobalId(data.parentId),
+                                    lookup.ToGlobalId(data.childId) }),
+                      data.rank);
+      }
+    }
+    pImpl->relationships = std::move(ranks);
+  }
+  const auto it =
+    pImpl->relationships->find(std::minmax({ baseId, otherBaseId }));
+  return it == pImpl->relationships->end() ? 0 : it->second;
 }
 
 const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const

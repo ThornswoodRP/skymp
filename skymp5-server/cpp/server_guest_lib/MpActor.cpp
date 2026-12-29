@@ -2258,6 +2258,35 @@ std::vector<Faction> MpActor::GetFactions(int minFactionRank,
   return result;
 }
 
+int32_t MpActor::GetFactionReaction(MpActor& other)
+{
+  constexpr int32_t kNeutral = 0, kEnemy = 1, kAlly = 2, kFriend = 3;
+  const auto worldState = GetParent();
+  if (!worldState) {
+    return kNeutral;
+  }
+  // A rank below 0 is no membership.
+  std::set<uint32_t> others;
+  for (const auto& faction : other.GetFactions(0, 127)) {
+    others.insert(faction.formDesc.ToFormId(worldState->espmFiles));
+  }
+  std::set<int32_t> found;
+  for (const auto& faction : GetFactions(0, 127)) {
+    for (const auto& [target, reaction] : worldState->GetFactionReactions(
+           faction.formDesc.ToFormId(worldState->espmFiles))) {
+      if (others.count(target)) {
+        found.insert(reaction);
+      }
+    }
+  }
+  for (const int32_t reaction : { kAlly, kFriend, kEnemy }) {
+    if (found.count(reaction)) {
+      return reaction;
+    }
+  }
+  return kNeutral;
+}
+
 void MpActor::RemoveFromFaction(FormDesc factionForm, bool lazyLoad)
 {
   if (factionsLoaded == false && lazyLoad)
