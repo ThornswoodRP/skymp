@@ -400,13 +400,15 @@ function enter(ctx) {
 }
 `;
 
-let bedExitHookInstalled = false;
+let animationHooksInstalled = false;
 
 export const setupHooks = (): void => {
-  hooks.sendAnimationEvent.add(gameThreadAnimsScript);
-  if (bedExitHookInstalled) {
+  // Thornswood #9525. Another auth attempt can call setup again. A second
+  // script would blank the very event the first just let through.
+  if (animationHooksInstalled) {
     return;
   }
+  hooks.sendAnimationEvent.add(gameThreadAnimsScript);
 
   // Thornswood #9514. Live beds use the furniture graph, without Skyrim's
   // sleep menu. Finish the wake on the actor whose graph accepted it, not
@@ -436,5 +438,5 @@ export const setupHooks = (): void => {
       actor.setExpressionModifier(1, 0);
     },
   }, undefined, undefined, "IdleBedExitStart");
-  bedExitHookInstalled = true;
+  animationHooksInstalled = true;
 };
