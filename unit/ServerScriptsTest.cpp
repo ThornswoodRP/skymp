@@ -1349,6 +1349,7 @@ std::shared_ptr<MemoryScriptStorage> CountingScripts()
                   { { "akActionRef", "ObjectReference" } },
                   {},
                   count("alias count") })
+      .Function({ "OnUpdate", {}, {}, count("alias count") })
       .Build());
   scripts->Put(
     "CritterSpawn",
@@ -1483,6 +1484,86 @@ TEST_CASE("A script's variables and its single update survive a restart, "
     REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
     REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
   }
+}
+
+// Thornswood #8402. Looking up a quest loads its saved state before its
+// scripts resume. A shutdown in between must keep its aliases' timers.
+TEST_CASE("An alias keeps its update across a second stop before resume",
+          "[Papyrus][espm][save]")
+{
+  using namespace server_scripts_test;
+  using namespace std::chrono_literals;
+  constexpr uint32_t kGateStop = 0xd1984;
+  const bool repeating = GENERATE(false, true);
+  CAPTURE(repeating);
+  WorldFolder folder;
+  std::chrono::system_clock::time_point clock{ 1h };
+  QuestState before;
+  {
+    Server server(CountingScripts());
+    server.World().SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto& quests = server.World().GetQuests();
+    auto quest = quests.Get(kGateStop);
+    REQUIRE(quest->Start(nullptr));
+    auto alias = quest->GetAlias(6);
+    quests.SendEvent(alias, "OnActivate", { VarValue::None() }, nullptr);
+    if (repeating) {
+      quests.RegisterForUpdate(alias, 2.0);
+    } else {
+      quests.RegisterForSingleUpdate(alias, 2.0);
+    }
+    before = quest->GetState();
+    REQUIRE(before.aliasScripts.size() == 1);
+    REQUIRE(before.aliasScripts.front().second.updateDue != 0);
+    StopWorld(*server.partOne);
+  }
+
+  clock += 1s;
+  {
+    Server server(CountingScripts());
+    server.World().SetTimerClock([&] { return clock; });
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto quest = server.World().GetQuests().Get(kGateStop);
+    REQUIRE(quest->IsRunning());
+    CHECK(quest->GetState().aliasScripts == before.aliasScripts);
+    StopWorld(*server.partOne);
+  }
+
+  Server server(CountingScripts());
+  auto& world = server.World();
+  world.SetTimerClock([&] { return clock; });
+  auto storage = folder.Open();
+  server.partOne->AttachSaveStorage(storage);
+  auto quest = world.GetQuests().Get(kGateStop);
+  quest->Resume();
+  auto alias = quest->GetAlias(6);
+  auto isAlias = [&](const VarValue& v) {
+    return static_cast<IGameObject*>(v) == alias.get();
+  };
+  REQUIRE(ReportsBy(server, "alias init", isAlias) == 0);
+  world.Tick();
+  REQUIRE(CountsBy(server, "alias count", isAlias).empty());
+  clock += 1s;
+  world.Tick();
+  std::vector<int32_t> counts{ 2 }; // The activation before both stops was 1.
+  REQUIRE(CountsBy(server, "alias count", isAlias) == counts);
+  clock += 2s;
+  world.Tick();
+  if (repeating) {
+    counts.push_back(3);
+    world.GetQuests().UnregisterForUpdate(alias.get());
+  }
+  REQUIRE(CountsBy(server, "alias count", isAlias) == counts);
+  const auto after = quest->GetState();
+  REQUIRE(after.aliasScripts.size() == 1);
+  REQUIRE(after.aliasScripts.front().second.updateDue == 0);
+  REQUIRE(after.aliasScripts.front().second.updateInterval == 0);
+  clock += 2s;
+  world.Tick();
+  REQUIRE(CountsBy(server, "alias count", isAlias) == counts);
 }
 
 // Thornswood #8994. A lever remembered over a restart that it was pulled and
