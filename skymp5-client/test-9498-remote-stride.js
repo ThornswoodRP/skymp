@@ -52,7 +52,7 @@ function observer(fields = {}) {
   const receiver = Object.create(RemoteServer.prototype);
   const world = new WorldView(sp, { on() {}, once() {} });
   const views = world.getFormViews();
-  let serial = 0, localId = 0xff000100;
+  let serial = 0, localId = 0xff000100, pending;
   function arrive() {
     const old = views.getNthFormView(0);
     cell++;
@@ -73,8 +73,9 @@ function observer(fields = {}) {
     pose(animEventName) {
       receiver.onUpdateAnimationMessage({ message: { idx: 7, data: { animEventName, numChanges: ++serial } } });
     },
+    get pending() { return pending; },
     draw(loaded = true) {
-      views.getNthFormView(0).applyAll({ getFormID: () => localId, is3DLoaded: () => loaded }, model);
+      pending = views.getNthFormView(0).applyAll({ getFormID: () => localId, is3DLoaded: () => loaded }, model);
       return calls.splice(0);
     },
   };
@@ -145,6 +146,19 @@ for (const pose of ['MotionDrivenIdle', 'IdleDialogueExpressiveStart', 'IdleJarl
   peer.pose('IdleBedLeftEnterStart');
   peer.move('Standing');
   assert.deepEqual(peer.draw(), ['Standing', 'IdleBedLeftEnterStart'], 'a bed transition survives');
+}
+// An accepted wake is still waiting for a view when an old chair pose
+// is superseded. The first walk can arrive before the 3D model does.
+{
+  const peer = observer();
+  peer.pose('IdleBedExitStart');
+  peer.pose(chair);
+  peer.move('Running');
+  assert.deepEqual(peer.draw(false), ['Running']);
+  assert.equal(peer.pending, true, 'wake remains scheduled while the 3D model loads');
+  assert.deepEqual(peer.draw(), ['IdleBedExitStart']);
+  assert.equal(peer.pending, false, 'no further work after the wake');
+  assert.deepEqual(peer.draw(), []);
 }
 for (const fields of [{ appearance: undefined }, { isMyClone: true }, { thornswoodMount: 12 }]) {
   const other = observer(fields);
