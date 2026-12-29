@@ -298,21 +298,21 @@ async function handoffs() {
       runMode: 'Standing', speed: 0, direction: 0, isInJumpState: false, isDead: false,
       isBlocking: false, isSneaking: false, isWeapDrawn: false,
     });
-    let seated = false, blocked = false;
+    let seated = false, blocked = false, resets = 0;
     Object.assign(actor, {
       getLinkedRef: keyword => keyword === null ? seat : null,
       getCurrentPackage: () => ({ getFormID: () => 0x72a09 }),
-      getFurnitureReference: () => seated ? seat : null,
+      getFurnitureReference: () => seated ? { ...seat } : null,
       getSitState: () => seated ? 3 : 0,
       is3DLoaded: () => true, getActorValue: () => 0, getAngleZ: () => 0,
       setHeadTracking() {}, blockActivation: value => { blocked = value; },
       isSprinting: () => false, getAnimationVariableBool: () => false,
       isSneaking: () => false, isWeaponDrawn: () => false,
       async setPosition() { if (seated) writes.push('setPosition'); },
-      async enable() {}, async resurrect() { seated = true; },
+      async enable() {}, async resurrect() { ++resets; seated = true; },
       translateTo() { writes.push('translateTo'); },
       keepOffsetFromActor() { writes.push('keepOffset'); },
-      clearKeepOffsetFromActor() {},
+      clearKeepOffsetFromActor() { writes.push('clear'); },
     });
     const view = new w.FormView(WIRE);
     view.update(model);
@@ -320,7 +320,7 @@ async function handoffs() {
     yes('the placed driver is ready without moving him after his package seats him: ' + writes,
       seated && view.ready && !writes.length && !w.spawnedAt.length);
     writes.length = 0;
-    const sync = () => w.applyMovement(actor, m, false, false, true);
+    const sync = () => w.applyMovement(actor, m, false, false, true, view.adoption);
     sync(); sync();
     yes('the first movement and the next two-second sync leave the seated pose alone: ' + writes,
       !writes.length);
@@ -340,6 +340,9 @@ async function handoffs() {
     });
     ordinary('a different package still receives movement', { getCurrentPackage: () => null });
     ordinary('a missing linked seat still receives movement', { getLinkedRef: () => null });
+    ordinary('a linked passenger seat still receives movement', {
+      getLinkedRef: () => ({ ...seat, getBaseObject: () => ({ getFormID: () => 0x250a7b37 }) }),
+    });
     ordinary('a spawned copy has no placed seat authority', { getFormID: () => 0xff000101 });
     writes.length = 0;
     w.applyMovement(actor, m, false, false, false);
@@ -348,6 +351,25 @@ async function handoffs() {
     writes.length = 0;
     sync();
     yes('getting out of the seat resumes normal standing movement', writes.join() === 'keepOffset');
+    seated = true;
+    writes.length = 0;
+    sync(); sync();
+    yes('the driver releases his standing offset only once on taking the seat', writes.join() === 'clear');
+
+    writes.length = 0;
+    w.applyMovement(actor, { ...m, speed: 100, runMode: 'Walking' }, false, false, true, view.adoption);
+    yes('a real move from the server still takes precedence', writes.join() === 'translateTo,keepOffset');
+    sync();
+    writes.length = 0;
+    // Serialize behind a pending operation as during a real view handoff.
+    w.cleaner.runPlaced(KEPT, () => Promise.resolve());
+    view.destroy();
+    const next = new w.FormView(WIRE);
+    next.update(model);
+    w.runOnce();
+    await flush();
+    yes('a new view keeps a live seated driver attached, without another reset or move',
+      next.ready && resets === 1 && !writes.length && w.protection() === 1);
   }
   function driver(hold) {
     const w = rig(true);

@@ -60,6 +60,6 @@ console.log('PASS an actor another game moves keeps the lead along its heading')
 
 // formView passes the server's say: an NPC with serverNpcHealth is routed.
 const view = fs.readFileSync(path.join(__dirname, 'src/view/formView.ts'), 'utf8');
-assert.match(view, /applyMovement\(refr, model\.movement, !!model\.isMyClone,\s*!model\.serverNpcHealth, !!model\.serverNpcHealth\)/,
+assert.match(view, /applyMovement\(refr, model\.movement, !!model\.isMyClone,\s*!model\.serverNpcHealth, !!model\.serverNpcHealth, this\.adoption\)/,
   'formView marks a server NPC as routed');
 console.log('PASS the view marks a server NPC as routed');

@@ -81,6 +81,7 @@ export class SpawnProcess {
     refrId: number,
     private callback: () => void,
     private current?: () => boolean,
+    private inDriverSeat?: (refr: ObjectReference) => boolean,
   ) {
     this.spawnPos = pos;
     this.isPerson = !!appearance;
@@ -90,6 +91,12 @@ export class SpawnProcess {
       return;
     }
 
+    // A view can take over a live, seated driver during a cell handoff.
+    // Moving and resurrecting him here would undo his furniture attachment.
+    if (this.inDriverSeat?.(refr)) {
+      this.callback();
+      return;
+    }
     this.done = refr.setPosition(...pos).then(() => this.enable(appearance, refrId));
   }
 
@@ -122,6 +129,10 @@ export class SpawnProcess {
 
     const ac = Actor.from(refr);
     if (ac) {
+      if (this.inDriverSeat?.(ac)) {
+        this.callback();
+        return;
+      }
       return ac.resurrect().then(() => this.settle(refrId));
     }
 
@@ -149,6 +160,11 @@ export class SpawnProcess {
       Actor.from(refr)?.allowPCDialogue(false);
     }
 
+    // The driver can also have taken his seat during enable/resurrect.
+    if (this.inDriverSeat?.(refr)) {
+      this.callback();
+      return;
+    }
     return refr.setPosition(...this.spawnPos).then(() => {
       if (this.released()) return;
       this.callback();

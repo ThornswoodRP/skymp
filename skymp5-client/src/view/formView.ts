@@ -6,7 +6,7 @@ import { Appearance, applyAppearance } from "../sync/appearance";
 import { isBadMenuShown, applyEquipment, applyHands, Equipment } from "../sync/equipment";
 import { RespawnNeededError } from "../lib/errors";
 import { FormModel } from "./model";
-import { applyMovement } from "../sync/movementApply";
+import { applyMovement, inDriverSeat } from "../sync/movementApply";
 import { setActorValuePercentage } from "../sync/actorvalues";
 import { SpawnProcess } from "./spawnProcess";
 import { ObjectReferenceEx } from "../extensions/objectReferenceEx";
@@ -363,7 +363,7 @@ export class FormView {
         const adopted = FormView.findKeptPlacedRef(model.refrId, base);
         if (adopted) {
           refr = adopted;
-          this.adoption = { id: adopted.getFormID() };
+          this.adoption = { id: adopted.getFormID(), hasOffset: false };
         } else if (model.movement) {
           refr = spawnMethod.spawn(base, model.movement.pos, model.movement.rot);
         } else {
@@ -458,7 +458,8 @@ export class FormView {
             const cleaner = SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService);
             const current = () => this.adoption === adoption;
             cleaner.runPlaced(adoption.id, () => {
-              if (current()) return new SpawnProcess(appearance, spawnPos, adoption.id, onReady, current).done;
+              if (current()) return new SpawnProcess(appearance, spawnPos, adoption.id, onReady, current,
+                ref => !!model.serverNpcHealth && inDriverSeat(Actor.from(ref), model.movement)).done;
             });
           } else {
             spawnMethod.triggerSpawnProcess(refr, spawnPos, appearance, onReady);
@@ -830,7 +831,7 @@ export class FormView {
               .lookupListener(RemoteServer).currentMountForView(refr.getFormID());
             if (!attached && !riddenHere) {
               applyMovement(refr, model.movement, !!model.isMyClone,
-                !model.serverNpcHealth, !!model.serverNpcHealth);
+                !model.serverNpcHealth, !!model.serverNpcHealth, this.adoption);
             }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
@@ -1207,7 +1208,7 @@ export class FormView {
   }
 
   private refrId = 0;
-  private adoption?: { id: number };
+  private adoption?: { id: number; hasOffset: boolean };
   private spawnGeneration = 0;
   private ready = false;
   // Whether the loaded placed reference has been through dealWithRef (#7470).
