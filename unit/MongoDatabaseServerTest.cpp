@@ -73,11 +73,12 @@ struct ScopedMongoDatabase
   }
   std::shared_ptr<MongoDatabase> Open(
     const espm::LoadOrder& order =
-      espm::LoadOrder::FullPlugins({ "Skyrim.esm" })) const
+      espm::LoadOrder::FullPlugins({ "Skyrim.esm" }),
+    std::vector<std::string> forgetPlugins = {}) const
   {
     return std::make_shared<MongoDatabase>(
       MongoUri(), name,
-      std::make_shared<const StableIds>(order, std::vector<std::string>{}));
+      std::make_shared<const StableIds>(order, std::move(forgetPlugins)));
   }
   const std::string name;
 };
@@ -234,6 +235,35 @@ TEST_CASE("MongoDB driver keeps a character's items through a load order "
   REQUIRE(back[0].learnedSpells.GetLearnedSpells() ==
           std::vector<uint32_t>{
             FormDesc::FromString("805:Sword.esp").ToFormId(after) });
+}
+
+// Thornswood #10948: Dev's start of build 1.3.328 stopped on the first form
+// of a forgotten plugin that held an item ("failed to get key 'baseId'",
+// INCORRECT_TYPE), because the driver read the form before it dropped it.
+TEST_CASE("MongoDB driver drops a forgotten plugin's form that holds items "
+          "without reading it",
+          "[MongoDatabaseServer]")
+{
+  SKIP_WITHOUT_MONGO();
+  ScopedMongoDatabase scoped("tw_forgotten_form_");
+  auto before = espm::LoadOrder::FullPlugins(
+    { "Skyrim.esm", "Arena - Markarth Side.esp", "Sword.esp" });
+  auto after = espm::LoadOrder::FullPlugins({ "Skyrim.esm", "Sword.esp" });
+
+  // A chest the gone plugin placed, with a Skyrim.esm item and one of a
+  // plugin still loaded in it, and a character after it in formDesc order.
+  auto chest = Form("10e4c6:Arena - Markarth Side.esp");
+  chest.inv.AddItem(0xf, 25);
+  chest.inv.AddItem(FormDesc::FromString("801:Sword.esp").ToFormId(before), 1);
+  auto person = Form("ff000014", 42);
+  person.inv.AddItem(0xf, 300);
+  REQUIRE(scoped.Open(before)->Upsert({ chest, person }) == 2);
+
+  auto back = All(*scoped.Open(after, { "Arena - Markarth Side.esp" }));
+  REQUIRE(back.size() == 1);
+  REQUIRE(back[0].formDesc.ToString() == "ff000014");
+  REQUIRE(back[0].profileId == 42);
+  REQUIRE(back[0].inv.GetItemCount(0xf) == 300);
 }
 
 #endif

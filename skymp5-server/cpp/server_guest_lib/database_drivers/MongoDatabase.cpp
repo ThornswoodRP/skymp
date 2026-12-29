@@ -23,6 +23,7 @@
 
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sodium.h>
 #include <spdlog/spdlog.h>
@@ -390,11 +391,30 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
       pImpl->Say(notes);
       dropped += notes.size();
 
-      const std::string decodedDump = restoredDocument.dump();
-      auto decoded = restoredParser.parse(decodedDump).value();
-      MpChangeFormREFR changeForm = MpChangeForm::JsonToChangeForm(decoded);
+      // A forgotten plugin's own form, or one that stood in its place
+      // (Thornswood #9569), is never read as a change form: Decode stops at
+      // its place and leaves the rest as it was saved, its items and spells
+      // still descriptors ("f:Skyrim.esm"), which JsonToChangeForm cannot
+      // read as the numbers it takes (Thornswood #10948: Dev's start of
+      // build 1.3.328 stopped on the first one that held an item). Only its
+      // formDesc is read, for the order and the hash; it is said above,
+      // counted, and stays in the database until the world writes over it.
+      std::optional<MpChangeFormREFR> changeForm;
+      std::string desc;
+      if (kept == StableIds::Form::Drop) {
+        const auto saved = restoredDocument.find("formDesc");
+        if (saved == restoredDocument.end() || !saved->is_string()) {
+          throw std::runtime_error(
+            "MongoDB returned a dropped form with no formDesc");
+        }
+        desc = FormDesc::FromString(saved->get<std::string>()).ToString();
+      } else {
+        const std::string decodedDump = restoredDocument.dump();
+        auto decoded = restoredParser.parse(decodedDump).value();
+        changeForm = MpChangeForm::JsonToChangeForm(decoded);
+        desc = changeForm->formDesc.ToString();
+      }
 
-      auto desc = changeForm.formDesc.ToString();
       if (processed > 0 && !(previous < desc)) {
         throw std::runtime_error(fmt::format(
           "MongoDB returned form '{}' after '{}', out of formDesc order or "
@@ -403,16 +423,13 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
       }
       previous = desc;
 
-      // A forgotten plugin's own form, or one that stood in its place
-      // (Thornswood #9569): said above, counted, and never loaded. It stays
-      // in the database until the world writes over it.
-      if (kept == StableIds::Form::Drop) {
+      if (!changeForm) {
         ++processed;
         hash = Sha256(hash + desc);
         continue;
       }
 
-      iterateCallback(changeForm);
+      iterateCallback(*changeForm);
 
       ++processed;
       hash = Sha256(hash + desc);
