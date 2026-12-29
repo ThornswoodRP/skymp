@@ -34,7 +34,9 @@ private:
     SkyrimPlatform::GetSingleton()->PushAndWait([=](Napi::Env env) {
       LoadTrace::StartupStep("the JavaScript environment is ready");
       SkyrimPlatform::GetSingleton()->JsTick(env, false);
+      LoadTrace::StartupStep("the JavaScript tick returned");
     });
+    LoadTrace::StartupStep("the game finished waiting for the worker");
     TESModPlatform::Update();
     LoadTrace::FirstTickDone();
     TickHandler::GetSingleton()->Update();

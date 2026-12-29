@@ -66,6 +66,11 @@ check('the game acquiring the mouse and letting go of it are written down',
 check('startup timings distinguish a delayed read, a lost-device acquire and the retry',
       /StartMouse::Poll\(\s*left > 0,[\s\S]*?IDirectInputDevice8_GetDeviceState[\s\S]*?Lost,[\s\S]*?IDirectInputDevice8_Acquire[\s\S]*?MouseMicros/.test(state) &&
       /poll\.first\), poll\.readUs\);\s*if \(poll\.retried\)[\s\S]*?reacquire 0x%08lX in %lld us, retry %lld us/.test(state));
+const acquire = code(body(hook, 'static void TraceMouseAcquire('));
+check('time device lookup separately from the bounded startup calls',
+      /traceLookup = g_mouseReadsLeft > 0;[\s\S]*?traceLookup \? MouseClock::now\(\)[\s\S]*?GetDeviceInfo[\s\S]*?traceLookup && mouse \? MouseMicros\(lookupStart\) : 0;[\s\S]*?StartMouse::Poll/.test(state) &&
+      /if \(traceLookup\)\s*fprintf\(f, ", device lookup %lld us", lookupUs\)/.test(state) &&
+      /if \(g_mouseAcquiresLeft <= 0\)\s*return;[\s\S]*?lookupStart = MouseClock::now\(\);[\s\S]*?GetDeviceInfo[\s\S]*?lookupUs = MouseMicros\(lookupStart\);[\s\S]*?device lookup %lld us[\s\S]*?elapsed, lookupUs\)/.test(acquire));
 const forgetBody = code(body(hook, 'void DInputHook::ForgetMouseMotion() noexcept'));
 check('  and the data load starts both again', /g_mouseReadsLeft = MouseTraceReads;/.test(forgetBody) &&
       /g_mouseAcquiresLeft = MouseTraceAcquires;/.test(forgetBody));

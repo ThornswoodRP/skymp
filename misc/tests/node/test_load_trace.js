@@ -60,6 +60,10 @@ check('  and both looks, where a thread is and the main thread\'s frames, go thr
       /StoppedContext\(g_mainThread, context\)/.test(code(body(src, 'std::vector<std::string> MainFrames()'))));
 
 const sample = code(body(src, 'void Sample()'));
+check('a full second of no main-thread CPU names a changed wait stack or reports missing frames once per launch',
+      /bool reportedMissingStack = false;\s*OtherThreads\(lastCpuMs, hot\);\s*while \(!g_ended\)/.test(sample) &&
+      /if \(now - lineSince >= kLineEvery\)[\s\S]*?if \(at\.mainCpuMs == lineAt\.mainCpuMs\) \{\s*auto frames = MainFrames\(\);\s*if \(frames\.empty\(\)\) \{\s*if \(!reportedMissingStack\) \{\s*Say\("\[load\]   the main thread waited, stack unavailable"\);\s*reportedMissingStack = true;/.test(sample) &&
+      /else if \(frames != lastFrames\) \{[\s\S]*?Say\("\[load\]   the main thread waits in \{\}", chain\);\s*lastFrames = std::move\(frames\);/.test(sample));
 check('the main thread\'s module is named after it runs again',
       sample.indexOf('ThreadAt(g_mainThread, rip)') >= 0 &&
       sample.indexOf('Place(read, rip') > sample.indexOf('ThreadAt(g_mainThread, rip)'));
@@ -106,6 +110,8 @@ check('measure the data handlers, game task, worker and completed tick separatel
       /LoadTrace::StartupStep\([^)]+\);\s*_taskInterface->AddTask\(onTick\)/.test(tick) &&
       /LoadTrace::StartupStep\([^)]+\);\s*auto engine = pImpl->commonExecutionListener->GetJsEngine/.test(platform) &&
       /PushAndWait\([\s\S]*?LoadTrace::StartupStep\([^)]+\);[\s\S]*?JsTick\(env, false\);[\s\S]*?TESModPlatform::Update\(\);\s*LoadTrace::FirstTickDone\(\);/.test(onTick));
+check('separate returning from JS, waking the game thread and finishing the native update',
+      /JsTick\(env, false\);\s*LoadTrace::StartupStep\("the JavaScript tick returned"\);\s*\}\);\s*LoadTrace::StartupStep\("the game finished waiting for the worker"\);\s*TESModPlatform::Update\(\);\s*LoadTrace::FirstTickDone\(\);/.test(onTick));
 check('the startup log separates native exports from running the first plugin',
       /if \(!exportsThisLoad\) \{\s*if \(tickId == 1\)\s*LoadTrace::StartupStep[\s\S]*?addNativeExports\('skyrimPlatform'[\s\S]*?if \(tickId == 1\)\s*LoadTrace::StartupStep[\s\S]*?engine->RunScript\(env, scriptSrc/.test(platform) &&
       /LoadTrace::StartupStep\("starting the plugin files"\);[\s\S]*?LoadFiles\([\s\S]*?LoadTrace::StartupStep\("the startup plugins returned"\);/.test(platform));

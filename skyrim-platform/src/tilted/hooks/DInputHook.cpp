@@ -158,9 +158,9 @@ constexpr int MouseTraceAcquires = 20;
 static std::atomic<int> g_mouseReadsLeft = 0;
 static std::atomic<int> g_mouseAcquiresLeft = MouseTraceAcquires;
 
-// The clock on a log line is the end of the call. Keep its elapsed time too,
-// so a slow acquire is distinct from a late first call. No timing work after
-// the startup counters run out.
+// The clock on a log line is the time it was written. Time the call and
+// device lookup separately, so a slow lookup is distinct from a late first
+// call. No timing work after the startup counters run out.
 using MouseClock = std::chrono::steady_clock;
 static long long MouseMicros(MouseClock::time_point start)
 {
@@ -581,16 +581,19 @@ static void TraceMouseAcquire(IDirectInputDevice8A* device, const char* what,
     return;
   DIDEVICEINSTANCEA info;
   info.dwSize = sizeof(info);
+  const auto lookupStart = MouseClock::now();
   if (IDirectInputDevice8_GetDeviceInfo(device, &info) != DI_OK ||
       GET_DIDEVICE_TYPE(info.dwDevType) != DI8DEVTYPE_MOUSE)
     return;
+  const auto lookupUs = MouseMicros(lookupStart);
   if (g_mouseAcquiresLeft.fetch_sub(1) <= 0)
     return;
   if (FILE* f = InputLog()) {
     MouseTraceClock(f);
-    fprintf(f, "the game %s the mouse: 0x%08lX, %s in front, %lld us\n",
+    fprintf(f, "the game %s the mouse: 0x%08lX, %s in front, %lld us, "
+               "device lookup %lld us\n",
             what, static_cast<unsigned long>(hr), InFront(g_gameWindow),
-            elapsed);
+            elapsed, lookupUs);
     fflush(f);
   }
 }
@@ -811,9 +814,13 @@ HRESULT _stdcall FakeIDirectInputDevice8A::GetDeviceState(DWORD outDataLen,
 
   DIDEVICEINSTANCEA instanceInfo{};
   instanceInfo.dwSize = sizeof(instanceInfo);
+  const bool traceLookup = g_mouseReadsLeft > 0;
+  const auto lookupStart =
+    traceLookup ? MouseClock::now() : MouseClock::time_point{};
   const bool mouse =
     IDirectInputDevice8_GetDeviceInfo(m_pDevice, &instanceInfo) == DI_OK &&
     GET_DIDEVICE_TYPE(instanceInfo.dwDevType) == DI8DEVTYPE_MOUSE;
+  const auto lookupUs = traceLookup && mouse ? MouseMicros(lookupStart) : 0;
   const int left = mouse && g_mouseReadsLeft > 0
     ? g_mouseReadsLeft.fetch_sub(1)
     : 0;
@@ -840,9 +847,8 @@ HRESULT _stdcall FakeIDirectInputDevice8A::GetDeviceState(DWORD outDataLen,
   bool cancelCapture = false;
   if (mouse) {
     std::lock_guard<std::mutex> lock(g_mouseSource);
-    if (!foreground) {
-      cancelCapture = g_mouse.LoseFocus();
-    } else if (g_mouse.Take(read, foreground)) {
+    cancelCapture = g_mouse.ObserveFocus(foreground);
+    if (g_mouse.Take(read, foreground)) {
       if (FILE* f = InputLog()) {
         MouseTraceClock(f);
         fprintf(f,
@@ -870,6 +876,8 @@ HRESULT _stdcall FakeIDirectInputDevice8A::GetDeviceState(DWORD outDataLen,
         fprintf(f, ", reacquire 0x%08lX in %lld us, retry %lld us",
                 static_cast<unsigned long>(poll.acquired), poll.acquireUs,
                 poll.retryUs);
+      if (traceLookup)
+        fprintf(f, ", device lookup %lld us", lookupUs);
       fprintf(f, ", usable %s\n", read.Usable(foreground) ? "yes" : "no");
       fflush(f);
     }
@@ -900,6 +908,13 @@ HRESULT _stdcall FakeIDirectInputDevice8A::GetDeviceState(DWORD outDataLen,
 
   {
     std::lock_guard<std::mutex> lock(g_mouseSource);
+    // OnUpdate can pump a deactivation. An older sample (particularly a
+    // release) must reach neither the page nor the game. Leave the loss
+    // pending for the next read, which will also reset the button baseline.
+    if (g_mouse.PendingLoss()) {
+      memset(outData, 0, outDataLen);
+      return ret;
+    }
     ProcessMouseData(motion);
   }
 
@@ -1068,6 +1083,10 @@ void DInputHook::OnWindowMessage(unsigned int message,
                                  uintptr_t wParam) noexcept
 {
   switch (message) {
+    case WM_ACTIVATEAPP:
+      if (!wParam)
+        g_mouse.Deactivate();
+      return;
     case WM_MOUSEMOVE:
     case WM_MOUSEWHEEL:
     case WM_LBUTTONDOWN:
@@ -1086,8 +1105,15 @@ void DInputHook::OnWindowMessage(unsigned int message,
 
   if (!g_listener || !PagePointer::Start().Ours())
     return;
-  std::lock_guard<std::mutex> lock(g_mouseSource);
+  std::unique_lock<std::mutex> lock(g_mouseSource);
   if (!g_mouse.Window())
+    return;
+  if (g_mouse.ObserveFocus(true)) {
+    lock.unlock();
+    g_listener->OnMouseCaptureLost();
+    lock.lock();
+  }
+  if (!g_mouse.Window() || g_mouse.PendingLoss() || !ShouldReadInput())
     return;
 
   // Which buttons are down after the message, in the order of mouseBtns.

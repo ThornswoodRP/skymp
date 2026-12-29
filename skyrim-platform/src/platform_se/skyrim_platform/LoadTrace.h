@@ -25,9 +25,10 @@
   skyrim-platform.log when a session ends, so this small file is how every
   Dev session brings its start. When the main thread used no processor over a
   whole second, it also writes the frames that thread waits in, as module and
-  offset (Thornswood #8888: on 13 Dec the main thread sat in a wait before
-  the data load until the game closed). It changes nothing in the game; it is
-  taken out once its cause is fixed.
+  offset, or notes once when that stack was unavailable (Thornswood #8888:
+  on 13 Dec the main thread waited before the data load until the game
+  closed). It changes nothing in the game and will be taken out once its
+  cause is fixed.
 */
 namespace LoadTrace {
 // On the game's main thread, in SKSEPlugin_Load.

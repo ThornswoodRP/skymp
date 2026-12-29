@@ -70,7 +70,7 @@ void Handover()
   auto* data = raw.data();
   Check(source.Window(), "window owns the first press");
   Check(source.Changed(0, true), "window sent left down");
-  Check(!source.LoseFocus(), "lost mouse does not cancel a window press");
+  Check(!source.ObserveFocus(false), "lost mouse does not cancel a window press");
   for (auto bad : { StartMouse::Read(false, true, 16, data, 16),
                     StartMouse::Read(false, true, 0, data, 256),
                     StartMouse::Read(true, false, 16, data, 16),
@@ -101,18 +101,59 @@ void Handover()
         "one left up on the device");
   Check(source.Changed(0, true) && source.Changed(2, true),
         "two buttons held before a failed reacquire");
-  Check(source.LoseFocus() && !source.LoseFocus(),
+  Check(source.ObserveFocus(false) && !source.ObserveFocus(false),
         "one cancellation even when the mouse fails multiple reads");
+  Check(!source.Take(valid, true), "reacquire keeps the same source");
   Check(!source.Changed(0, true) && !source.Changed(2, true),
         "focus return cannot repeat a held press");
   Check(!source.Changed(0, false) && source.Changed(0, true),
         "an up at reacquire is ignored but the next press works");
-  Check(source.Changed(1, true) && !source.Changed(2, true),
-        "only the buttons still down are suppressed");
+  Check(!source.Changed(1, true) && !source.Changed(1, false) &&
+          source.Changed(1, true) && !source.Changed(2, true),
+        "a new hold from outside also needs to come up first");
   Check(!source.Take(valid, false) && !source.Take(valid, true) &&
           !source.Window(),
         "focus loss and return do not switch sources again");
   Check(!source.Changed(3, true), "side buttons are not page clicks");
+}
+
+void AltTab()
+{
+  StartMouse::State up{}, down{};
+  down.buttons[0] = 0x80;
+  const StartMouse::Read released(true, true, 20, &up, 20);
+  const StartMouse::Read pressed(true, true, 20, &down, 20);
+  const StartMouse::Read failed(true, false, 20, &down, 20);
+  for (bool firstRead : { false, true }) {
+    StartMouse::Source source;
+    if (!firstRead)
+      Check(source.Take(pressed, true), "device already owns the press");
+    Check(source.Changed(0, true), "a genuine first press is delivered");
+    source.Deactivate();
+    source.Deactivate();
+    // No poll at all while away. The next poll succeeds in the foreground.
+    Check(source.PendingLoss() && source.ObserveFocus(true) &&
+            !source.PendingLoss() && !source.ObserveFocus(true),
+          "deactivation survives return and cancels once");
+    Check(source.Take(released, true) == firstRead &&
+            !source.Changed(0, false) && source.Changed(0, true),
+          "outside release cannot click, fresh down works");
+  }
+
+  StartMouse::Source early;
+  early.Deactivate();
+  Check(!early.ObserveFocus(true) && !early.Take(failed, true) &&
+          early.Window(), "failed first read keeps resync pending");
+  Check(early.Take(pressed, true) && !early.Changed(0, true) &&
+          !early.Changed(0, false) && early.Changed(0, true),
+        "a press from another app does not become the first click");
+
+  StartMouse::Source window;
+  window.Deactivate();
+  Check(!window.ObserveFocus(true) && window.Changed(0, true) &&
+          window.Take(pressed, true) && !window.Changed(0, true) &&
+          window.Changed(0, false),
+        "a fresh window click after returning survives handover");
 }
 
 void Timing()
@@ -166,6 +207,7 @@ int main()
   Packets(16);
   Packets(20);
   Handover();
+  AltTab();
   Timing();
   return failures ? 1 : 0;
 }

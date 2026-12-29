@@ -600,6 +600,7 @@ void Sample()
   std::vector<HotThread> hot;
   std::map<DWORD, std::map<std::string, uint32_t>> lineThreadModules;
   std::vector<std::string> lastFrames;
+  bool reportedMissingStack = false;
   OtherThreads(lastCpuMs, hot);
 
   while (!g_ended) {
@@ -680,7 +681,14 @@ void Sample()
                    mostly.empty() ? std::string("nothing") : mostly[0].first);
       if (at.mainCpuMs == lineAt.mainCpuMs) {
         auto frames = MainFrames();
-        if (!frames.empty() && frames != lastFrames) {
+        if (frames.empty()) {
+          // Some suspended contexts cannot be unwound. Keep trying on
+          // later samples but only report this once per launch.
+          if (!reportedMissingStack) {
+            Say("[load]   the main thread waited, stack unavailable");
+            reportedMissingStack = true;
+          }
+        } else if (frames != lastFrames) {
           std::string chain;
           for (const std::string& frame : frames) {
             chain += (chain.empty() ? "" : " < ") + frame;

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -108,10 +109,24 @@ private:
 class Source
 {
 public:
+  // WM_ACTIVATEAPP can arrive inside a device or UI call. Only post the
+  // loss here. Returning to the application cannot erase an unseen loss.
+  void Deactivate() { deactivated = true; }
+  bool PendingLoss() const { return deactivated.load(); }
+
   bool Window() const { return !device; }
   bool Take(const Read& read, bool foreground)
   {
-    if (device || !read.Usable(foreground))
+    if (!read.Usable(foreground))
+      return false;
+    if (resync) {
+      // A button first seen down on returning may have been pressed in
+      // another application. Preserve a new down already sent by the window.
+      for (size_t i = 0; i < held.size(); ++i)
+        suppressed[i] = !held[i] && (read.state.buttons[i] & 0x80) != 0;
+      resync = false;
+    }
+    if (device)
       return false;
     device = true;
     return true;
@@ -120,15 +135,18 @@ public:
   // Losing an exclusive device is cancellation, never a click at the
   // last on-page position. A press held through Alt-Tab must first come
   // up before another down can be delivered to the page.
-  bool LoseFocus()
+  bool ObserveFocus(bool foreground)
   {
-    if (!device)
+    // A failed or withheld device read cannot cancel a window press on
+    // its own. Actual application deactivation applies to both sources.
+    if (!deactivated.exchange(false) && (foreground || !device))
       return false;
+    resync = true;
     bool cancelled = false;
     for (size_t i = 0; i < held.size(); ++i) {
       if (held[i]) {
         held[i] = false;
-        suppressed[i] = true;
+        suppressed[i] = device;
         cancelled = true;
       }
     }
@@ -150,6 +168,8 @@ public:
   }
 
 private:
+  std::atomic<bool> deactivated{ false };
+  bool resync = false;
   bool device = false;
   std::array<bool, 3> held{}, suppressed{};
 };
