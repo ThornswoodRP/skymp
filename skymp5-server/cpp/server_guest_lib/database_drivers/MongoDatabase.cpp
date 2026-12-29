@@ -390,11 +390,9 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
       pImpl->Say(notes);
       dropped += notes.size();
 
-      const std::string decodedDump = restoredDocument.dump();
-      auto decoded = restoredParser.parse(decodedDump).value();
-      MpChangeFormREFR changeForm = MpChangeForm::JsonToChangeForm(decoded);
-
-      auto desc = changeForm.formDesc.ToString();
+      // Count every document in the same order, including skipped forms.
+      const auto& key = restoredDocument.at("formDesc");
+      const auto desc = FormDesc::FromString(key.get<std::string>()).ToString();
       if (processed > 0 && !(previous < desc)) {
         throw std::runtime_error(fmt::format(
           "MongoDB returned form '{}' after '{}', out of formDesc order or "
@@ -403,16 +401,14 @@ void MongoDatabase::Iterate(const IterateCallback& iterateCallback,
       }
       previous = desc;
 
-      // A forgotten plugin's own form, or one that stood in its place
-      // (Thornswood #9569): said above, counted, and never loaded. It stays
-      // in the database until the world writes over it.
-      if (kept == StableIds::Form::Drop) {
-        ++processed;
-        hash = Sha256(hash + desc);
-        continue;
+      // Decode stops at the place for a dropped form. Its inventory still
+      // holds plugin descriptors, not the numeric ids JsonToChangeForm needs.
+      if (kept == StableIds::Form::Keep) {
+        const std::string decodedDump = restoredDocument.dump();
+        auto decoded = restoredParser.parse(decodedDump).value();
+        auto changeForm = MpChangeForm::JsonToChangeForm(decoded);
+        iterateCallback(changeForm);
       }
-
-      iterateCallback(changeForm);
 
       ++processed;
       hash = Sha256(hash + desc);
