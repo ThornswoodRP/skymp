@@ -13,6 +13,7 @@ import {
 } from "skyrimPlatform";
 import { Movement } from "./movement";
 import { applyWeapDrawn } from "./movementApply";
+import { getViewFromStorage } from "../view/worldViewMisc";
 
 export enum AnimationEventName {
   Ragdoll = "Ragdoll",
@@ -26,6 +27,12 @@ export interface Animation {
   // form id, on the event that lets the arrow go.
   aimedAt?: number;
 }
+
+// Thornswood #9525. These change a lasting pose. Both lying down and
+// standing up report Standing in movement updates, so a later move cannot
+// replace the graph event. Keep this list paired with OnUpdateAnimation.
+export const isBedTransition = (name: string): boolean =>
+  name === "IdleBedLeftEnterStart" || name === "IdleBedRightEnterStart" || name === "IdleBedExitStart";
 
 export interface AnimationApplyState {
   lastNumChanges: number;
@@ -303,6 +310,10 @@ export class AnimationSource {
     return { numChanges, animEventName };
   }
 
+  // The last transition survives a newer idle in the same input sample.
+  // Its existing numChanges tells the sender whether it has already gone.
+  bedTransition?: Animation;
+
   private onSendAnimationEvent(animEventName: string) {
     if (ignoredAnims.has(animEventName)) {
       return;
@@ -330,6 +341,9 @@ export class AnimationSource {
 
     this.numChanges++;
     this.animEventName = animEventName;
+    if (this.refrId === 0x14 && isBedTransition(animEventName)) {
+      this.bedTransition = this.getAnimation();
+    }
   }
 
   private refrId = 0;
@@ -386,6 +400,43 @@ function enter(ctx) {
 }
 `;
 
+let animationHooksInstalled = false;
+
 export const setupHooks = (): void => {
+  // Thornswood #9525. Another auth attempt can call setup again. A second
+  // script would blank the very event the first just let through.
+  if (animationHooksInstalled) {
+    return;
+  }
   hooks.sendAnimationEvent.add(gameThreadAnimsScript);
+
+  // Thornswood #9514. Live beds use the furniture graph, without Skyrim's
+  // sleep menu. Finish the wake on the actor whose graph accepted it, not
+  // when the network packet arrives or the game-thread call is queued.
+  hooks.sendAnimationEvent.add({
+    enter: () => { },
+    leave: ({ selfId, animationSucceeded }) => {
+      if (!animationSucceeded) {
+        return;
+      }
+      if (selfId !== 0x14 && (selfId < 0xff000000 || !getViewFromStorage()?.isPersonCopy(selfId))) {
+        return;
+      }
+      const actor = selfId === 0x14 ? Game.getPlayer() : Actor.from(Game.getFormEx(selfId));
+      if (!actor || !actor.is3DLoaded() || actor.isDead()) {
+        return;
+      }
+      // Hook notifications run later. Do not touch a new sit or sleep.
+      // GetSleepState: 4 is waking, 0 is awake.
+      const sleep = actor.getSleepState();
+      if ((sleep !== 0 && sleep !== 4) || actor.getSitState() !== 0) {
+        return;
+      }
+      // SKSE Actor.psc: BlinkLeft and BlinkRight. ResetExpressionOverrides
+      // would clear all facial expressions, phonemes and modifiers.
+      actor.setExpressionModifier(0, 0);
+      actor.setExpressionModifier(1, 0);
+    },
+  }, undefined, undefined, "IdleBedExitStart");
+  animationHooksInstalled = true;
 };

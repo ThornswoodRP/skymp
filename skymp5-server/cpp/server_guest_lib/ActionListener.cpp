@@ -381,7 +381,12 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
     return;
   }
 
-  auto targetActor = SendToNeighbours(msg.idx, rawMsgData);
+  // Thornswood #9525. Preserve the player's ordered bed transitions on
+  // the second hop too. A movement sample cannot distinguish these poses.
+  const auto& name = msg.data.animEventName;
+  const bool bed = name == "IdleBedLeftEnterStart" ||
+    name == "IdleBedRightEnterStart" || name == "IdleBedExitStart";
+  auto targetActor = SendToNeighbours(msg.idx, rawMsgData, bed);
 
   if (!targetActor) {
     return;

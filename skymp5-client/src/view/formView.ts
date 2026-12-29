@@ -899,6 +899,16 @@ export class FormView {
       }
     }
     if (loaded3D) {
+      // Thornswood #9525. An idle can follow waking before the next frame,
+      // or while this actor has no 3D. Apply the bed change once, first.
+      if (model.pendingBed) {
+        if (model.pendingBed.numChanges !== model.animation?.numChanges) {
+          // A faster ordinary packet may already have played. Don't
+          // replace that view's last serial and make it play twice.
+          applyAnimation(refr, model.pendingBed, { ...this.animState });
+        }
+        model.pendingBed = undefined;
+      }
       if (model.animation) {
         this.aimShot(model.animation);
         applyAnimation(refr, model.animation, this.animState);
