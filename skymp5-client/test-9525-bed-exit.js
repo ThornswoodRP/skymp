@@ -23,6 +23,7 @@ const exit = 'IdleBedExitStart';
 const wave = 'IdleWave';
 const owner = 0x14;
 const copy = 0xff000101;
+const npc = 0xff000102;
 const actors = new Map();
 const handlers = [];
 const sent = [];
@@ -44,15 +45,20 @@ const sp = {
   on() {}, setTomeReadsAsked: () => true,
   mpClientPlugin: { send(json, reliable) { sent.push({ ...JSON.parse(json), reliable }); } },
 };
-for (const id of [owner, copy]) {
+for (const id of [owner, copy, npc]) {
   actors.set(id, {
     getFormID: () => id, loaded: true, is3DLoaded() { return this.loaded; },
     isDead() { return !!this.dead; },
+    getSleepState() { return this.sleep || 0; }, getSitState() { return this.sit || 0; },
     changes: [], setExpressionModifier(i, value) { this.changes.push([i, value]); },
     resetExpressionOverrides() { assert.fail('must not reset the whole face'); },
   });
 }
-const animation = load('sync/animation', { skyrimPlatform: sp });
+const animation = load('sync/animation', {
+  skyrimPlatform: sp, '../view/worldViewMisc': {
+    getViewFromStorage: () => ({ isPersonCopy: id => id === copy || id === 0xff000305 }),
+  },
+});
 animation.setupHooks();
 const deps = {
   skyrimPlatform: sp, './clientListener': { ClientListener: class {} },
@@ -163,14 +169,24 @@ game('IdleBedLeftEnterStart');
 game(exit, copy, false);
 game('IdleWave', copy);
 game(exit, 0xff000305); // The copy disappeared before the handler ran.
+game(exit, npc);
+assert.deepEqual(actors.get(npc).changes, [], 'a dynamically created NPC is not another person');
 peer.loaded = false;
 game(exit, copy);
 peer.loaded = true;
+peer.sleep = 3;
+game(exit, copy);
+peer.sleep = 0;
+peer.sit = 2;
+game(exit, copy);
+peer.sit = 0;
 me.dead = true;
 game(exit);
 me.dead = false;
 assert.deepEqual(me.changes, []);
 assert.deepEqual(peer.changes, []);
+animation.setupHooks(); // Another auth attempt does not install another wake handler.
+me.sleep = 4;
 game(exit);
 assert.deepEqual(me.changes, open);
 assert.deepEqual(peer.changes, [], 'one person waking never changes anyone else');

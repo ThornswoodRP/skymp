@@ -13,6 +13,7 @@ import {
 } from "skyrimPlatform";
 import { Movement } from "./movement";
 import { applyWeapDrawn } from "./movementApply";
+import { getViewFromStorage } from "../view/worldViewMisc";
 
 export enum AnimationEventName {
   Ragdoll = "Ragdoll",
@@ -399,6 +400,41 @@ function enter(ctx) {
 }
 `;
 
+let bedExitHookInstalled = false;
+
 export const setupHooks = (): void => {
   hooks.sendAnimationEvent.add(gameThreadAnimsScript);
+  if (bedExitHookInstalled) {
+    return;
+  }
+
+  // Thornswood #9514. Live beds use the furniture graph, without Skyrim's
+  // sleep menu. Finish the wake on the actor whose graph accepted it, not
+  // when the network packet arrives or the game-thread call is queued.
+  hooks.sendAnimationEvent.add({
+    enter: () => { },
+    leave: ({ selfId, animationSucceeded }) => {
+      if (!animationSucceeded) {
+        return;
+      }
+      if (selfId !== 0x14 && (selfId < 0xff000000 || !getViewFromStorage()?.isPersonCopy(selfId))) {
+        return;
+      }
+      const actor = selfId === 0x14 ? Game.getPlayer() : Actor.from(Game.getFormEx(selfId));
+      if (!actor || !actor.is3DLoaded() || actor.isDead()) {
+        return;
+      }
+      // Hook notifications run later. Do not touch a new sit or sleep.
+      // GetSleepState: 4 is waking, 0 is awake.
+      const sleep = actor.getSleepState();
+      if ((sleep !== 0 && sleep !== 4) || actor.getSitState() !== 0) {
+        return;
+      }
+      // SKSE Actor.psc: BlinkLeft and BlinkRight. ResetExpressionOverrides
+      // would clear all facial expressions, phonemes and modifiers.
+      actor.setExpressionModifier(0, 0);
+      actor.setExpressionModifier(1, 0);
+    },
+  }, undefined, undefined, "IdleBedExitStart");
+  bedExitHookInstalled = true;
 };
