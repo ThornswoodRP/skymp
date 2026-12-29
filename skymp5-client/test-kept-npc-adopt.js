@@ -136,6 +136,15 @@ function rig(realSpawn = false) {
     '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
   };
   if (realSpawn) {
+    Object.assign(stubs['../extensions/objectReferenceEx'].ObjectReferenceEx, {
+      getPos: ref => [ref.getPositionX(), ref.getPositionY(), ref.getPositionZ()],
+      getDistance: (a, b) => Math.hypot(...a.map((x, i) => x - b[i])),
+      getDistanceNoZ: (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]),
+    });
+    stubs['../sync/movementApply'] = load(path.join(__dirname, 'src', 'sync', 'movementApply.ts'), stubs);
+    w.applyMovement = stubs['../sync/movementApply'].applyMovement;
+    w.events = [];
+    controller.emitter.emit = (event, value) => w.events.push([event, value]);
     stubs['./spawnProcess'] = load(path.join(__dirname, 'src', 'view', 'spawnProcess.ts'), stubs);
   }
   w.FormView = load(FORMVIEW, stubs).FormView;
@@ -275,6 +284,93 @@ run('ids that are not kept NPCs', function () {
 // Exercise the actual spawn and cleanup code with control over that one step.
 async function handoffs() {
   const flush = () => new Promise(resolve => setImmediate(resolve));
+  // #8934. Bjorlam on 22 Dec: the placed actor is in his own linked driver
+  // seat with CartDriverOnCart running. Even a move to exactly his current
+  // position asks Skyrim to translate him independently from that seat.
+  {
+    const w = rig(true);
+    const actor = w.actor(KEPT, w.base);
+    const writes = [];
+    const seat = { getFormID: () => 0x250bbf6a, getBaseObject: () => ({ getFormID: () => 0x103442 }) };
+    const model = w.model();
+    model.serverNpcHealth = model.isHostedByOther = true;
+    const m = Object.assign(model.movement, {
+      runMode: 'Standing', speed: 0, direction: 0, isInJumpState: false, isDead: false,
+      isBlocking: false, isSneaking: false, isWeapDrawn: false,
+    });
+    let seated = false, blocked = false, resets = 0;
+    Object.assign(actor, {
+      getLinkedRef: keyword => keyword === null ? seat : null,
+      getCurrentPackage: () => ({ getFormID: () => 0x72a09 }),
+      getFurnitureReference: () => seated ? { ...seat } : null,
+      getSitState: () => seated ? 3 : 0,
+      is3DLoaded: () => true, getActorValue: () => 0, getAngleZ: () => 0,
+      setHeadTracking() {}, blockActivation: value => { blocked = value; },
+      isSprinting: () => false, getAnimationVariableBool: () => false,
+      isSneaking: () => false, isWeaponDrawn: () => false,
+      async setPosition() { if (seated) writes.push('setPosition'); },
+      async enable() {}, async resurrect() { ++resets; seated = true; },
+      translateTo() { writes.push('translateTo'); },
+      keepOffsetFromActor() { writes.push('keepOffset'); },
+      clearKeepOffsetFromActor() { writes.push('clear'); },
+    });
+    const view = new w.FormView(WIRE);
+    view.update(model);
+    await flush();
+    yes('the placed driver is ready without moving him after his package seats him: ' + writes,
+      seated && view.ready && !writes.length && !w.spawnedAt.length);
+    writes.length = 0;
+    const sync = () => w.applyMovement(actor, m, false, false, true, view.adoption);
+    sync(); sync();
+    yes('the first movement and the next two-second sync leave the seated pose alone: ' + writes,
+      !writes.length);
+    yes('the seated driver still gets activation and death handling',
+      blocked && w.events.filter(([name]) => name === 'applyDeathStateEvent').length === 2);
+
+    function ordinary(label, change) {
+      writes.length = 0;
+      const before = { ...actor };
+      Object.assign(actor, change);
+      sync();
+      yes(label, writes.join() === 'translateTo,keepOffset');
+      Object.assign(actor, before);
+    }
+    ordinary('a different furniture instance still receives movement', {
+      getFurnitureReference: () => ({ getFormID: () => seat.getFormID() + 1 }),
+    });
+    ordinary('a different package still receives movement', { getCurrentPackage: () => null });
+    ordinary('a missing linked seat still receives movement', { getLinkedRef: () => null });
+    ordinary('a linked passenger seat still receives movement', {
+      getLinkedRef: () => ({ ...seat, getBaseObject: () => ({ getFormID: () => 0x250a7b37 }) }),
+    });
+    ordinary('a spawned copy has no placed seat authority', { getFormID: () => 0xff000101 });
+    writes.length = 0;
+    w.applyMovement(actor, m, false, false, false);
+    yes('another person still receives movement', writes.join() === 'translateTo,keepOffset');
+    seated = false;
+    writes.length = 0;
+    sync();
+    yes('getting out of the seat resumes normal standing movement', writes.join() === 'keepOffset');
+    seated = true;
+    writes.length = 0;
+    sync(); sync();
+    yes('the driver releases his standing offset only once on taking the seat', writes.join() === 'clear');
+
+    writes.length = 0;
+    w.applyMovement(actor, { ...m, speed: 100, runMode: 'Walking' }, false, false, true, view.adoption);
+    yes('a real move from the server still takes precedence', writes.join() === 'translateTo,keepOffset');
+    sync();
+    writes.length = 0;
+    // Serialize behind a pending operation as during a real view handoff.
+    w.cleaner.runPlaced(KEPT, () => Promise.resolve());
+    view.destroy();
+    const next = new w.FormView(WIRE);
+    next.update(model);
+    w.runOnce();
+    await flush();
+    yes('a new view keeps a live seated driver attached, without another reset or move',
+      next.ready && resets === 1 && !writes.length && w.protection() === 1);
+  }
   function driver(hold) {
     const w = rig(true);
     const actor = w.actor(KEPT, w.base);

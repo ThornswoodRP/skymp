@@ -20,10 +20,24 @@ const headingDifference = (target: number, current: number): number => {
   return difference;
 };
 
+// Thornswood #8934. CartDriverOnCart targets the driver's unkeyed link.
+// The keyed link goes to a passenger seat. Compare reference IDs, since
+// the furniture read and the linked reference can be different wrappers.
+export const inDriverSeat = (ac: Actor | null, m: Movement | undefined): boolean => {
+  if (!ac || !m || m.runMode !== "Standing" || m.speed !== 0 || m.isInJumpState || m.isDead ||
+      ac.getFormID() >= 0xff000000 || ac.getSitState() !== 3 || ac.isDead() || ac.isDisabled() ||
+      ac.getCurrentPackage()?.getFormID() !== 0x72a09 || ObjectReferenceEx.getWorldOrCell(ac) !== m.worldOrCell) {
+    return false;
+  }
+  const seat = ac.getLinkedRef(null);
+  return !!seat && seat.getBaseObject()?.getFormID() === 0x103442 && // CartFurnitureDriver
+    ac.getFurnitureReference()?.getFormID() === seat.getFormID();
+};
+
 // serverRouted: the server walks this NPC along its navmesh (its
 // serverNpcHealth property), so every place it sends is on that route.
 export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean, applyHealth = true,
-  serverRouted = false): void => {
+  serverRouted = false, adoption?: { hasOffset: boolean }): void => {
   if (teleportIfNeed(refr, m)) {
     return;
   }
@@ -37,9 +51,12 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
     SpApiInteractor.getControllerInstance().emitter.emit("newLocalLagValueCalculated", { lagUnitsNoZ });
   }
 
-  translateTo(refr, m, serverRouted);
-
   const ac = Actor.from(refr);
+  // The server keeps a coach at its marker. Once the package has seated
+  // the driver, even a zero-distance translateTo would move the actor
+  // separately from that furniture. Still process the rest of the update.
+  const seated = serverRouted && inDriverSeat(ac, m);
+  if (!seated) translateTo(refr, m, serverRouted);
   if (!ac) {
     return;
   }
@@ -69,7 +86,14 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
   // never starts Skyrim's combat at all (PersonCombat in skyrim-platform).
   ac.blockActivation(true);
 
-  keepOffsetFromActor(ac, m);
+  if (!seated) {
+    keepOffsetFromActor(ac, m);
+    if (adoption) adoption.hasOffset = true;
+  } else if (adoption?.hasOffset) {
+    // Release only the self-follow we installed while he was standing.
+    ac.clearKeepOffsetFromActor();
+    adoption.hasOffset = false;
+  }
 
   applySprinting(ac, m.runMode === "Sprinting");
   applyBlocking(ac, m);
