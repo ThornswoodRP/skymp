@@ -898,6 +898,12 @@ QuestState QuestGameObject::GetState() const
       auto saved = savedAliasScripts.find(alias->GetId());
       std::optional<SavedScripts> earlier;
       if (saved != savedAliasScripts.end()) {
+        // Resume arms the alias's timer. Until then the live timer table
+        // is empty even when the alias has an update waiting.
+        if (resumePending) {
+          state.aliasScripts.emplace_back(alias->GetId(), saved->second);
+          continue;
+        }
         earlier = saved->second;
       }
       const auto update = quests.GetUpdate(alias.get());
