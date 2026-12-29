@@ -88,6 +88,7 @@ Clock::time_point g_started;
 std::atomic<bool> g_dataLoaded = false;
 // Set at the plugins' first tick, which ends the trace (#7763).
 std::atomic<bool> g_ended = false;
+std::atomic<bool> g_firstTickDone = false;
 // When the data load came, written before g_dataLoaded is set.
 Clock::time_point g_dataLoadedAt;
 std::mutex g_mutex;
@@ -800,5 +801,22 @@ void LoadTrace::FirstTick()
   Say("[load] the plugins' first tick at +{} ms, {} ms after the data load",
       Since(g_started, now), Since(g_dataLoadedAt, now));
   g_ended = true;
+}
+
+void LoadTrace::StartupStep(const char* step)
+{
+  if (!g_dataLoaded || g_firstTickDone)
+    return;
+  Say("[load] {} at {} ms after the data load", step,
+      Since(g_dataLoadedAt, Clock::now()));
+}
+
+void LoadTrace::FirstTickDone()
+{
+  if (!g_ended || g_firstTickDone)
+    return;
+  g_firstTickDone = true;
+  Say("[load] the first tick returned {} ms after the data load",
+      Since(g_dataLoadedAt, Clock::now()));
 }
 // END TEMPORARY Thornswood #7763, #8888

@@ -42,7 +42,12 @@ void MarkFurnitureProtection(bool endInteraction, bool clearSets);
 void Mark(uint32_t skseMessageType);
 
 // The plugins' first tick, on the game's main thread, from the task the
-// data load queues (TickHandler). It ends the trace.
+// data load queues (TickHandler). It stops the thread sampler.
 void FirstTick();
+
+// The first task holds the input thread until its JavaScript work returns.
+// Only fixed labels and elapsed time go in the small startup log.
+void StartupStep(const char* step);
+void FirstTickDone();
 }
 // END TEMPORARY Thornswood #7763, #8888

@@ -219,6 +219,12 @@ void MyChromiumApp::InjectMouseButton(const uint16_t aX, const uint16_t aY,
   }
 }
 
+void MyChromiumApp::CancelMouseCapture() const noexcept
+{
+  if (m_pGameClient && m_pGameClient->IsReady())
+    m_pGameClient->GetBrowser()->GetHost()->SendCaptureLostEvent();
+}
+
 void MyChromiumApp::InjectMouseMove(const float aX, const float aY,
                                     const uint32_t aModifier,
                                     bool isBrowserFocused) const noexcept

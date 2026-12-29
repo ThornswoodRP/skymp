@@ -36,15 +36,20 @@ check('  as handing the game the cursor does (#10410)',
 
 const state = code(body(hook, 'FakeIDirectInputDevice8A::GetDeviceState('));
 const drop = state.search(/g_forgetMouseMotion\.exchange\(nullptr\)/);
-const handOff = state.indexOf('ProcessMouseData(mouseState)');
+const handOff = state.indexOf('ProcessMouseData(motion)');
 check('GetDeviceState drops the motion of one read once it is marked', drop >= 0 &&
-      /motion->lX = motion->lY = motion->lZ = 0;/.test(state));
+      /motion\.x = motion\.y = motion\.wheel = 0;/.test(state));
 check('  before the page or the game is handed it', drop >= 0 && handOff > drop);
-check('  only for a mouse, and only a read that succeeded and is long enough',
+check('  only for a mouse, after a successful usable read of the configured format',
       /GET_DIDEVICE_TYPE\(instanceInfo\.dwDevType\) == DI8DEVTYPE_MOUSE/.test(state) &&
-      /outDataLen >= sizeof\(DIMOUSESTATE\)/.test(state) &&
-      state.indexOf('if (ret != DI_OK)') >= 0 && state.indexOf('if (ret != DI_OK)') < drop);
-check('  keeping its buttons', !/rgbButtons[^;]*= 0/.test(state.slice(drop, handOff)));
+      /StartMouse::Read read\(mouse, ret == DI_OK, m_mouseLayout\.load\(\), outData,\s*outDataLen\)/.test(state) &&
+      /if \(!foreground && ret == DI_OK && outData && outDataLen\) \{[\s\S]*?memset\(outData, 0, outDataLen\);[\s\S]*?if \(!read\.Usable\(foreground\)\)\s*return ret;/.test(state.slice(0, drop)));
+check('  keeping the buttons until they reach the page and masking only a checked packet',
+      !/HideButtons|WriteBack/.test(state.slice(0, handOff)) &&
+      /if \(DInputHook::ChromeFocus\(\)\)\s*motion\.HideButtons\(\);\s*read\.WriteBack\(\);/.test(state));
+check('a failed SetDataFormat leaves the old layout, a custom one must match the offsets and object types',
+      /if \(SUCCEEDED\(result\)\)\s*m_mouseLayout = MouseLayout\(a\);/.test(hook) &&
+      /StartMouse::Layout\([\s\S]*?obj\.dwOfs != at[\s\S]*?GUID_XAxis[\s\S]*?DIDFT_BUTTON/.test(hook));
 check('  and says how much it left out in the input log',
       /\[mouse\] the first read after %s held/.test(state));
 
@@ -53,11 +58,14 @@ check('the reads after the data load are written down', trace >= 0 &&
       /read %d after the data load: 0x%08lX, motion %ld,%ld/.test(hook));
 check('  as the device gave them, before anything is zeroed or left out',
       trace >= 0 && trace < drop && trace < state.indexOf('minimisedAte++'));
-check('  only for a mouse', /DI8DEVTYPE_MOUSE &&\s*g_mouseReadsLeft > 0/.test(state));
+check('  only for a mouse', /mouse && g_mouseReadsLeft > 0\s*\? g_mouseReadsLeft\.fetch_sub\(1\)/.test(state));
 check('the game acquiring the mouse and letting go of it are written down',
-      /TraceMouseAcquire\(m_pDevice, "acquired", hr\)/.test(hook) &&
-      /TraceMouseAcquire\(m_pDevice, "let go of", hr\)/.test(hook) &&
+      /TraceMouseAcquire\(m_pDevice, "acquired", hr, MouseMicros\(start\)\)/.test(hook) &&
+      /TraceMouseAcquire\(m_pDevice, "let go of", hr, MouseMicros\(start\)\)/.test(hook) &&
       /DI8DEVTYPE_MOUSE/.test(body(hook, 'static void TraceMouseAcquire(')));
+check('startup timings distinguish a delayed read, a lost-device acquire and the retry',
+      /StartMouse::Poll\(\s*left > 0,[\s\S]*?IDirectInputDevice8_GetDeviceState[\s\S]*?Lost,[\s\S]*?IDirectInputDevice8_Acquire[\s\S]*?MouseMicros/.test(state) &&
+      /poll\.first\), poll\.readUs\);\s*if \(poll\.retried\)[\s\S]*?reacquire 0x%08lX in %lld us, retry %lld us/.test(state));
 const forgetBody = code(body(hook, 'void DInputHook::ForgetMouseMotion() noexcept'));
 check('  and the data load starts both again', /g_mouseReadsLeft = MouseTraceReads;/.test(forgetBody) &&
       /g_mouseAcquiresLeft = MouseTraceAcquires;/.test(forgetBody));

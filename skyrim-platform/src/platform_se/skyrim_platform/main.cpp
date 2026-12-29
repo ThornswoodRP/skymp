@@ -215,6 +215,8 @@ DLLEXPORT bool SKSEAPI SKSEPlugin_Load_Impl(const SKSE::LoadInterface* skse)
       LoadTrace::Mark(a_msg->type);
       EventHandler::HandleSKSEMessage(a_msg);
       BrowserApiNirnLab::GetInstance().HandleSkseMessage(a_msg);
+      if (a_msg->type == SKSE::MessagingInterface::kDataLoaded)
+        LoadTrace::StartupStep("data load handlers returned");
     });
 
   Hooks::Install();
@@ -503,14 +505,24 @@ public:
       }
   }
 
-  void OnUpdate() noexcept override
+  void OnMouseCaptureLost() noexcept override
+  {
+    click.held = false;
+    presses = {};
+    if (auto app = service->GetMyChromiumApp())
+      app->CancelMouseCapture();
+  }
+
+  void OnUpdate(bool usableMouse) noexcept override
   {
     auto ui = RE::UI::GetSingleton();
     if (!ui)
       return;
 
     const bool cursorMenu = ui->IsMenuOpen(RE::CursorMenu::MENU_NAME);
-    if (cursorMenu)
+    // A keyboard poll or a mouse read discarded out of focus must not
+    // retire the window cursor before the device can take a click (#7763).
+    if (cursorMenu && usableMouse)
       HandOverStartCursor();
 
     if (CEFUtils::PagePointer::Start().Ours()) {

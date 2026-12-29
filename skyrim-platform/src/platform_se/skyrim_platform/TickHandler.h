@@ -15,7 +15,10 @@ public:
 
   void Update()
   {
-    _threadPool->Push([=] { _taskInterface->AddTask(onTick); });
+    _threadPool->Push([this] {
+      LoadTrace::StartupStep("submitting the first game tick");
+      _taskInterface->AddTask(onTick);
+    });
   }
 
 private:
@@ -26,12 +29,14 @@ private:
   }
 
   const std::function<void()> onTick = [] {
-    // Thornswood #7763: the first of these ends the start trace.
+    // Thornswood #7763: the first of these stops the thread sampler.
     LoadTrace::FirstTick();
     SkyrimPlatform::GetSingleton()->PushAndWait([=](Napi::Env env) {
+      LoadTrace::StartupStep("the JavaScript environment is ready");
       SkyrimPlatform::GetSingleton()->JsTick(env, false);
     });
     TESModPlatform::Update();
+    LoadTrace::FirstTickDone();
     TickHandler::GetSingleton()->Update();
   };
 

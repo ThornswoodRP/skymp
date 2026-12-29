@@ -48,6 +48,7 @@ struct MyChromiumApp : CefApp
   void InjectMouseButton(uint16_t aX, uint16_t aY,
                          cef_mouse_button_type_t aButton, bool aUp,
                          uint32_t aModifier) const noexcept;
+  void CancelMouseCapture() const noexcept;
   void InjectMouseMove(float aX, float aY, uint32_t aModifier,
                        bool isBrowserFocused) const noexcept;
   // Thornswood #7481: where the page's cursor is drawn, with nothing sent
