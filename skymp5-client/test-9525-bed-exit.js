@@ -45,7 +45,12 @@ const sp = {
   mpClientPlugin: { send(json, reliable) { sent.push({ ...JSON.parse(json), reliable }); } },
 };
 for (const id of [owner, copy]) {
-  actors.set(id, { getFormID: () => id, loaded: true, is3DLoaded() { return this.loaded; } });
+  actors.set(id, {
+    getFormID: () => id, loaded: true, is3DLoaded() { return this.loaded; },
+    isDead() { return !!this.dead; },
+    changes: [], setExpressionModifier(i, value) { this.changes.push([i, value]); },
+    resetExpressionOverrides() { assert.fail('must not reset the whole face'); },
+  });
 }
 const animation = load('sync/animation', { skyrimPlatform: sp });
 animation.setupHooks();
@@ -144,3 +149,29 @@ draw();
 draw();
 assert.deepEqual(played.splice(0), [wave, exit], 'a late wake cannot replay an idle');
 console.log('PASS bed transitions survive sampling, delivery and deferred rendering');
+
+// #9514. Handler notifications arrive after the graph accepted or refused
+// an event. A packet or a queued Debug call alone cannot release a blink.
+const me = actors.get(owner);
+const peer = actors.get(copy);
+const open = [[0, 0], [1, 0]];
+assert.deepEqual(me.changes.splice(0), open, 'the owner’s one wake releases both eyelids');
+assert.deepEqual(peer.changes.splice(0), open, 'only the copy whose exit played is changed');
+game(exit, owner, false);
+game('IdleChairLeftExit');
+game('IdleBedLeftEnterStart');
+game(exit, copy, false);
+game('IdleWave', copy);
+game(exit, 0xff000305); // The copy disappeared before the handler ran.
+peer.loaded = false;
+game(exit, copy);
+peer.loaded = true;
+me.dead = true;
+game(exit);
+me.dead = false;
+assert.deepEqual(me.changes, []);
+assert.deepEqual(peer.changes, []);
+game(exit);
+assert.deepEqual(me.changes, open);
+assert.deepEqual(peer.changes, [], 'one person waking never changes anyone else');
+console.log('PASS only the waking actor releases the two blink channels');
