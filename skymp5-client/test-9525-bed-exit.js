@@ -26,6 +26,7 @@ const copy = 0xff000101;
 const npc = 0xff000102;
 const actors = new Map();
 const handlers = [];
+const scripts = [];
 const sent = [];
 const played = [];
 const counters = new Map();
@@ -36,10 +37,19 @@ const sp = {
   Actor: { from: ref => ref || null }, FormType: { NPC: 43 },
   Debug: { sendAnimationEvent(ref, name) { played.push(name); } },
   hooks: { sendAnimationEvent: { add(handler, min, max, pattern) {
-    if (typeof handler !== 'string') handlers.push({ handler, min, max, pattern });
+    if (typeof handler === 'string') {
+      scripts.push(new Function('hooksStorage', handler + '\nreturn enter;')(sp.hooksStorage));
+    } else handlers.push({ handler, min, max, pattern });
   } } },
   hooksStorage: {
     add(key, n) { counters.set(key, (counters.get(key) || 0) + n); },
+    take(key) {
+      const count = counters.get(key);
+      if (!count) return false;
+      if (count === 1) counters.delete(key);
+      else counters.set(key, count - 1);
+      return true;
+    },
     get: key => counters.get(key), set: (key, value) => counters.set(key, value),
   },
   on() {}, setTomeReadsAsked: () => true,
@@ -191,3 +201,17 @@ game(exit);
 assert.deepEqual(me.changes, open);
 assert.deepEqual(peer.changes, [], 'one person waking never changes anyone else');
 console.log('PASS only the waking actor releases the two blink channels');
+
+// On a repeated auth attempt the same module has run setupHooks twice.
+// As in HookCore::Enter, each registered script sees the previous result.
+counters.clear();
+deliver(exit, 10);
+draw();
+function graphEvent(name) {
+  const ctx = { selfId: copy, animEventName: name };
+  for (const script of scripts) script(ctx);
+  return ctx.animEventName;
+}
+assert.equal(graphEvent(played.shift()), exit, 'another auth attempt cannot consume a single wake twice');
+assert.equal(graphEvent(exit), '', 'a local unsent wake is still blocked');
+console.log('PASS repeated authentication preserves exactly one graph allowance');
