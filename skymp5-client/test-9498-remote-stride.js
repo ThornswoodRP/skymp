@@ -25,7 +25,7 @@ const sp = {
   Actor: { from: ref => ref }, FormType: { NPC: 43 }, Menu: {},
   Debug: { sendAnimationEvent: (_, name) => calls.push(name) },
   setCollision: (_, enabled) => calls.push('collision ' + enabled),
-  hooksStorage: { get() {}, set() {}, add() {} }, once() {},
+  hooksStorage: { get() {}, set() {}, add() {} }, on() {}, once() {},
 };
 const listener = { ClientListener: class {} };
 const anim = load('sync/animation', { skyrimPlatform: sp });
