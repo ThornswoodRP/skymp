@@ -78,6 +78,14 @@ enum class EntryPoint : uint8_t
   kModArmorRating = 85,
 };
 
+// Thornswood #10588. What of one cast has landed on an actor so far: each
+// effect, and the keywords of them all.
+struct Landed
+{
+  std::vector<uint32_t> effects;
+  std::vector<uint32_t> keywords;
+};
+
 // What one condition tab runs on: an actor, a weapon (its global id, the
 // unarmed record 0x1f4 for a blow with no weapon), or a magic effect (its
 // global id).
@@ -128,10 +136,11 @@ struct Subject
   const MpObjectReference* reference = nullptr;
 
   // Thornswood #9889: for a spell's effect landing on actor. Who cast it,
-  // the "Target" its conditions can run on, and the keywords of this cast's
-  // effects that already landed on actor, which HasMagicEffectKeyword reads.
+  // the "Target" its conditions can run on, and those of this cast's effects
+  // that already landed on actor, which HasMagicEffect and
+  // HasMagicEffectKeyword read beside those that are on the actor.
   const MpActor* caster = nullptr;
-  const std::vector<uint32_t>* landedKeywords = nullptr;
+  const Landed* landed = nullptr;
   std::optional<uint32_t> attackType;
 };
 
@@ -170,16 +179,14 @@ bool SelfEffectConditionsHold(
 // Thornswood #9889. Whether the conditions of a spell's effect hold as the
 // spell caster cast lands on target. conditionsOf is the record that lists
 // them: the spell, or the magic effect, which has conditions of its own.
-// landedKeywords are the keywords of this cast's effects that landed on
-// target before this one: Odin's Simulacrum first lands an effect that
-// tries the target's level, and copies the target only when that one holds.
-// A condition the server cannot answer keeps the effect from landing, and
-// the log says which effect and why, once.
+// landed is what of this cast landed on target before this one: Odin's
+// Simulacrum first lands an effect that tries the target's level, and copies
+// the target only when that one holds. A condition the server cannot answer
+// keeps the effect from landing, and the log says which effect and why, once.
 bool LandingConditionsHold(
   const MpActor& caster, const MpActor& target,
   const espm::LookupResult& conditionsOf, uint32_t effectId,
-  const std::vector<espm::ConditionRecord>& conditions,
-  const std::vector<uint32_t>& landedKeywords);
+  const std::vector<espm::ConditionRecord>& conditions, const Landed& landed);
 
 // The actor's level: a person's is 1, an NPC's its record's, and one whose
 // record multiplies the person's level is that, inside the record's range.
@@ -190,6 +197,10 @@ std::optional<uint32_t> LevelOf(const MpActor& actor);
 // for the functions of scripts: HasKeyword as the actor's race and record
 // say, and IsCommandedActor, a creature somebody summoned.
 bool HasKeyword(const MpActor& actor, uint32_t keywordId);
+// Thornswood #10532. Whether the two are fighting: one struck the other in the
+// last half minute. The game's IsHostileToActor in a spell's conditions, which
+// keeps a heal over an area (Call to Arms) from whoever its caster fights.
+bool IsFighting(const MpActor& a, const MpActor& b);
 bool IsCommanded(const MpActor& actor);
 
 }

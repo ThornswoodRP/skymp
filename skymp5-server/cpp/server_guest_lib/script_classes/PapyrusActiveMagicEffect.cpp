@@ -128,6 +128,45 @@ VarValue PapyrusActiveMagicEffect::UnregisterForUpdate(
   return VarValue::None();
 }
 
+VarValue PapyrusActiveMagicEffect::RegisterForAnimationEvent(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("ActiveMagicEffect.RegisterForAnimationEvent "
+                             "requires two arguments");
+  }
+  auto worldState =
+    compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+  const auto effect = EffectOf(self);
+  const auto sender = GetFormPtr<MpObjectReference>(arguments[0]);
+  // The server hears an effect's own target, which is all a spell asks for.
+  if (!effect || !worldState || !sender ||
+      sender->GetFormId() != effect->GetTargetId()) {
+    return VarValue(false);
+  }
+  worldState->GetMagicEffectScripts().RegisterForAnimationEvent(
+    effect, sender->GetFormId(), static_cast<const char*>(arguments[1]));
+  return VarValue(true);
+}
+
+VarValue PapyrusActiveMagicEffect::UnregisterForAnimationEvent(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("ActiveMagicEffect.UnregisterForAnimationEvent "
+                             "requires two arguments");
+  }
+  auto worldState =
+    compatibilityPolicy ? compatibilityPolicy->GetWorldState() : nullptr;
+  const auto effect = EffectOf(self);
+  const auto sender = GetFormPtr<MpObjectReference>(arguments[0]);
+  if (effect && worldState && sender) {
+    worldState->GetMagicEffectScripts().UnregisterForAnimationEvent(
+      effect, sender->GetFormId(), static_cast<const char*>(arguments[1]));
+  }
+  return VarValue::None();
+}
+
 void PapyrusActiveMagicEffect::Register(
   VirtualMachine& vm, std::shared_ptr<IPapyrusCompatibilityPolicy> policy)
 {
@@ -141,6 +180,10 @@ void PapyrusActiveMagicEffect::Register(
   AddMethod(vm, "RegisterForSingleUpdate",
             &PapyrusActiveMagicEffect::RegisterForSingleUpdate);
   AddMethod(vm, "RegisterForUpdate", &PapyrusActiveMagicEffect::RegisterForUpdate);
+  AddMethod(vm, "RegisterForAnimationEvent",
+            &PapyrusActiveMagicEffect::RegisterForAnimationEvent);
+  AddMethod(vm, "UnregisterForAnimationEvent",
+            &PapyrusActiveMagicEffect::UnregisterForAnimationEvent);
   AddMethod(vm, "UnregisterForUpdate",
             &PapyrusActiveMagicEffect::UnregisterForUpdate);
 }

@@ -108,6 +108,14 @@ uint32_t MadeId(const std::string& canonical)
 }
 }
 
+float Inventory::Entry::ChargeApart(const Inventory::Entry& other) const
+{
+  // Above any weapon's charge: full is the furthest from empty.
+  constexpr float kFull = 1000000.f;
+  return std::abs(chargePercent.value_or(kFull) -
+                  other.chargePercent.value_or(kFull));
+}
+
 bool Inventory::Entry::EqualExceptCount(const Inventory::Entry& other) const
 {
   // GetWorn() instead of direct comparison because of possible false vs
@@ -116,14 +124,14 @@ bool Inventory::Entry::EqualExceptCount(const Inventory::Entry& other) const
                          removeEnchantmentOnUnequip, chargePercent, name, soul,
                          poisonId, poisonCount, GetWorn(), made,
                          madeEnchantment, npcEquipment.value_or(false),
-                         reference, owner) ==
+                         reference, owner, madePoison) ==
     std::make_tuple(other.baseId, other.health, other.enchantmentId,
                     other.maxCharge, other.removeEnchantmentOnUnequip,
                     other.chargePercent, other.name, other.soul,
                     other.poisonId, other.poisonCount, other.GetWorn(),
                     other.made, other.madeEnchantment,
                     other.npcEquipment.value_or(false), other.reference,
-                    other.owner);
+                    other.owner, other.madePoison);
 }
 
 void Inventory::Round(Made& made)
@@ -341,36 +349,84 @@ std::vector<Inventory::Entry> Inventory::ResolveRemoval(
   return taken;
 }
 
-Inventory::Entry Inventory::MatchClientOwner(const Entry& asked) const
+Inventory::Entry Inventory::MatchClientStack(const Entry& asked) const
 {
   for (const auto& entry : entries) {
     if (entry.EqualExceptCount(asked)) {
       return asked;
     }
   }
-  // Marked as asked and holding enough first, then holding enough, then
-  // marked as asked, then any.
-  for (int pass = 0; pass < 4; ++pass) {
-    const bool sameMark = pass == 0 || pass == 2;
-    const bool enough = pass < 2;
-    for (const auto& entry : entries) {
-      Entry asWanted = entry;
-      asWanted.owner = asked.owner;
-      if (!asWanted.EqualExceptCount(asked)) {
-        continue;
-      }
-      if (sameMark && entry.owner.has_value() != asked.owner.has_value()) {
-        continue;
-      }
-      if (enough && entry.count < asked.count) {
-        continue;
-      }
-      Entry res = asked;
-      res.owner = entry.owner;
-      return res;
+  // Holding enough first, then marked as asked, then the nearest charge.
+  const Entry* meant = nullptr;
+  const auto rank = [&](const Entry& entry) {
+    return std::make_tuple(entry.count < asked.count,
+                           entry.owner.has_value() != asked.owner.has_value(),
+                           entry.ChargeApart(asked));
+  };
+  for (const auto& entry : entries) {
+    Entry asWanted = entry;
+    asWanted.owner = asked.owner;
+    asWanted.chargePercent = asked.chargePercent;
+    if (asWanted.EqualExceptCount(asked) &&
+        (!meant || rank(entry) < rank(*meant))) {
+      meant = &entry;
     }
   }
-  return asked;
+  Entry res = asked;
+  if (meant) {
+    res.owner = meant->owner;
+    res.chargePercent = meant->chargePercent;
+  }
+  return res;
+}
+
+std::optional<Inventory::Entry> Inventory::ResolveDrop(
+  uint32_t baseId, uint32_t count,
+  const std::optional<std::string>& name) const
+{
+  if (!count || (name && name->empty())) {
+    return std::nullopt;
+  }
+
+  // The name selects a stack. All extras, including ownership, come from
+  // the pack. Two entries differing only in a server reference are one
+  // visible stack. A different book number on the same title is not.
+  const Entry plain(baseId, count);
+  std::optional<Entry> selected;
+  uint64_t available = 0, plainCount = 0;
+  bool ambiguous = false;
+  for (const auto& held : entries) {
+    if (held.baseId != baseId || !held.count || (name && held.name != name)) {
+      continue;
+    }
+    auto piece = held;
+    piece.reference.reset();
+    if (!name && piece.EqualExceptCount(plain)) {
+      // Preserve plain-first for the old base-and-count message (#1719).
+      plainCount += piece.count;
+      if (plainCount >= count) {
+        return plain;
+      }
+    }
+    if (!selected) {
+      selected = piece;
+    } else if (!piece.EqualExceptCount(*selected)) {
+      ambiguous = true;
+    }
+    available += piece.count;
+  }
+  if (!name && available < count) {
+    // Preserve the engine's normal overdraw error for the old message.
+    throw std::runtime_error(
+      fmt::format("Source inventory doesn't have enough {:#x} ({} is "
+                  "required while {} present)",
+                  baseId, count, available));
+  }
+  if (ambiguous || !selected || available < count) {
+    return std::nullopt;
+  }
+  selected->count = count;
+  return selected;
 }
 
 std::vector<Inventory::Entry> Inventory::ResolveReferences(
@@ -595,6 +651,14 @@ nlohmann::json Inventory::ToJson() const
   JsonOutputArchive ar;
   const_cast<Inventory*>(this)->Serialize(ar);
   return std::move(ar.j);
+}
+
+nlohmann::json Inventory::EntryToGamemodeJson(const Entry& entry)
+{
+  Inventory one;
+  one.entries.push_back(entry);
+  one.entries.front().reference.reset();
+  return std::move(one.ToJson()["entries"][0]);
 }
 
 Inventory Inventory::FromJson(const simdjson::dom::element& element)

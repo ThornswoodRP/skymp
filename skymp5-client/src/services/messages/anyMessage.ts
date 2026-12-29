@@ -1,6 +1,7 @@
 
 import { ActivateMessage } from "./activateMessage";
 import { ChangeValuesMessage } from "./changeValuesMessage";
+import { FallLandingMessage, FallHealthMessage, AfterFallValuesMessage } from "./fallDamageMessage";
 import { ConsoleCommandMessage } from "./consoleCommandMessage";
 import { CraftItemMessage } from "./craftItemMessage";
 import { CreateActorMessage } from "./createActorMessage";
@@ -8,7 +9,7 @@ import { CustomEventMessage } from "./customEventMessage";
 import { CustomPacketMessage } from "./customPacketMessage";
 import { DeathStateContainerMessage } from "./deathStateContainerMessage";
 import { DestroyActorMessage } from "./destroyActorMessage";
-import { DropItemMessage } from "./dropItemMessage";
+import { DropItemMessage, DropNamedItemMessage } from "./dropItemMessage";
 import { FinishSpSnippetMessage } from "./finishSpSnippetMessage";
 import { HitMessage } from "./hitMessage";
 import { SpellCastMessage } from "./spellCastMessage";
@@ -22,6 +23,9 @@ import { PlayerBowShotMessage } from "./playerBowShotMessage";
 import { ArrowLandedMessage } from "./arrowLandedMessage";
 import { OpenLockMessage } from "./openLockMessage";
 import { BreakLockpickMessage } from "./breakLockpickMessage";
+import { PoisonWeaponMessage } from "./poisonWeaponMessage";
+import { RefillWeaponMessage } from "./refillWeaponMessage";
+import { WeaponChargeMessage } from "./weaponChargeMessage";
 import { TrapHitMessage } from "./trapHitMessage";
 import { PutItemMessage } from "./putItemMessage";
 import { SetInventoryMessage } from "./setInventoryMessage";
@@ -45,6 +49,7 @@ export type AnyMessage = ActivateMessage
     | TakeItemMessage
     | CraftItemMessage
     | DropItemMessage
+    | DropNamedItemMessage
     | HitMessage
     | SpellCastMessage
     | UpdateAnimVariablesMessage
@@ -53,6 +58,9 @@ export type AnyMessage = ActivateMessage
     | UpdateAnimationMessage
     | UpdateEquipmentMessage
     | ChangeValuesMessage
+    | FallLandingMessage
+    | FallHealthMessage
+    | AfterFallValuesMessage
     | UpdateAppearanceMessage
     | HostMessage
     | CustomEventMessage
@@ -68,6 +76,7 @@ export type AnyMessage = ActivateMessage
     | SetRaceMenuOpenMessage
     | KillMoveMessage
     | GameClockMessage
+    | WeaponChargeMessage
     | SpSnippetMessage
     | UpdateGamemodeDataMessage
     | UpdatePropertyMessage
@@ -77,4 +86,6 @@ export type AnyMessage = ActivateMessage
     | ArrowLandedMessage
     | OpenLockMessage
     | BreakLockpickMessage
+    | PoisonWeaponMessage
+    | RefillWeaponMessage
     | TrapHitMessage

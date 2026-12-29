@@ -75,6 +75,17 @@ export class WorldView extends ClientListener {
   private onUpdate() {
     const observation = (globalThis as any).__thornswoodObservationStage;
     if (observation && observation !== 'restoring') return;
+    // THORNSWOOD (Thornswood #10755). The main menu is out of the world, and the
+    // model still holds who stood around you there until the next connection.
+    // The game has nowhere to put them: placeAtMe hands nothing back, and the
+    // update stopped at that on every frame (258 times in one change of
+    // character). So their views end with the world they were in.
+    if (this.worldCoveredBy.has(Menu.Main)) {
+      this.state.formViews.resize(0);
+      this.state.cloneFormViews.resize(0);
+      this.state.pcWorldOrCell = 0;
+      return;
+    }
     this.resetAllFormViewsIfPlayerChangedWorld();
 
     const singlePlayerService = this.controller.lookupListener(SinglePlayerService);

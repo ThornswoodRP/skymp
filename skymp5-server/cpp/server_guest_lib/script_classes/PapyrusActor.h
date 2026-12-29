@@ -100,6 +100,31 @@ public:
                             const std::vector<VarValue>& arguments);
   VarValue AttachAshPile(VarValue self,
                          const std::vector<VarValue>& arguments);
+  // Thornswood #10588
+  VarValue GetBaseActorValue(VarValue self,
+                             const std::vector<VarValue>& arguments);
+  VarValue GetLevel(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetFactionRank(VarValue self,
+                          const std::vector<VarValue>& arguments);
+  VarValue GetEquippedSpell(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue GetEquippedWeapon(VarValue self,
+                             const std::vector<VarValue>& arguments);
+  VarValue GetEquippedShield(VarValue self,
+                             const std::vector<VarValue>& arguments);
+  VarValue DoCombatSpellApply(VarValue self,
+                              const std::vector<VarValue>& arguments);
+  VarValue DispelSpell(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue DispelAllSpells(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue StopCombat(VarValue self, const std::vector<VarValue>& arguments);
+  VarValue SetHeadTracking(VarValue self,
+                           const std::vector<VarValue>& arguments);
+  VarValue KeepOffsetFromActor(VarValue self,
+                               const std::vector<VarValue>& arguments);
+  VarValue ClearKeepOffsetFromActor(VarValue self,
+                                    const std::vector<VarValue>& arguments);
+
   VarValue TrapSoul(VarValue self, const std::vector<VarValue>& arguments);
 
   void Register(VirtualMachine& vm,

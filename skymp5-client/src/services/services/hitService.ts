@@ -1,7 +1,7 @@
 // TODO: refactor this out
 import { getViewFromStorage, localIdToRemoteId } from "../../view/worldViewMisc";
 
-import { FormType, HitEvent, storage, WeaponType } from "skyrimPlatform";
+import { FormType, HitEvent, storage, WardHitEvent, WeaponType } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { MsgType } from "../../messages";
 import { Hit } from "../messages/hitMessage";
@@ -10,6 +10,7 @@ export class HitService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         controller.on('hit', (e) => this.onHit(e));
+        controller.on('wardHit', (e) => this.onWardHit(e));
 
         // THORNSWOOD PATCH (Thornswood #9063). The attack each actor last
         // started, by the event its game played: the race's attack data
@@ -86,18 +87,44 @@ export class HitService extends ClientListener {
         });
     }
 
-    // THORNSWOOD (Thornswood #10192). An arrow a server NPC shot hit this
-    // game's own character. The server has the NPC shoot and every game plays
-    // that; whether the arrow gets past the walls and the people between, and
-    // whether its target stepped aside, only the target's own game knows, so
-    // it tells the server. Arrows at anybody else are theirs to tell of.
+    // THORNSWOOD (Thornswood #10535). A spell reached a ward. In this game the
+    // ward may swallow it whole, and then nobody is hit. The server holds
+    // every ward and says what comes through, so it is told all the same.
+    // Where the game reports the hit too, it is the same landing.
+    private onWardHit(e: WardHitEvent) {
+        if (!e.caster || !e.target || !e.spell) {
+            return;
+        }
+        this.onHit({
+            aggressor: e.caster,
+            target: e.target,
+            source: e.spell,
+            projectile: null as unknown as HitEvent["projectile"],
+            isPowerAttack: false,
+            isSneakAttack: false,
+            isBashAttack: false,
+            isHitBlocked: false,
+        });
+    }
+
+    // THORNSWOOD (Thornswood #10192). An arrow a server NPC shot, or a spell
+    // it cast (Thornswood #10536), hit this game's own character. The server
+    // has the NPC do it and every game plays that; whether the shot gets past
+    // the walls and the people between, and whether its target stepped aside,
+    // only the target's own game knows, so it tells the server. One at anybody else is theirs to tell of.
     private isServerNpcShotAtMe(e: HitEvent): boolean {
-        if (e.target.getFormID() !== 0x14 || e.isBashAttack || !e.projectile) {
+        if (e.target.getFormID() !== 0x14 || e.isBashAttack ||
+            !getViewFromStorage()?.isServerNpcCopy(e.aggressor.getFormID())) {
             return false;
         }
-        const type = this.sp.Weapon.from(e.source)?.getWeaponType();
-        return (type === WeaponType.Bow || type === WeaponType.Crossbow) &&
-            !!getViewFromStorage()?.isServerNpcCopy(e.aggressor.getFormID());
+        const weapon = this.sp.Weapon.from(e.source);
+        if (!weapon) {
+            // A spell, or the enchantment a staff casts (Thornswood #10536).
+            // The game reports a stream and an explosion without a projectile.
+            return !!this.sp.Spell.from(e.source) || this.isHeldStaffEnchantment(e);
+        }
+        const type = weapon.getWeaponType();
+        return !!e.projectile && (type === WeaponType.Bow || type === WeaponType.Crossbow);
     }
 
     // THORNSWOOD PATCH (Thornswood #9591). A staff casts its enchantment, and

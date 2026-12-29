@@ -29,6 +29,9 @@ struct CTDA
     kGetDistance = 1,
     kGetLocked = 5,
     kGetActorValue = 14,
+    // Thornswood #10588: this one and the others it names, read there too.
+    kGetLineOfSight = 27,
+    kGetDisease = 39,
     kGetDisabled = 35,
     kGetDead = 46,
     kGetItemCount = 47,
@@ -36,22 +39,31 @@ struct CTDA
     kGetStage = 58,
     kGetStageDone = 59,
     kGetLockLevel = 65,
+    kGetShouldAttack = 66,
     kGetInCell = 67,
+    kGetIsRace = 69,
     kGetInFaction = 71,
     kGetIsID = 72,
     kGetGlobalValue = 74,
+    kGetRandomPercent = 77, // Thornswood #10588
     kGetLevel = 80,
     kGetDeadCount = 84,
     kGetIsReference = 136,
     kHasSameEditorLocAsRef = 180,
     kHasSameEditorLocAsRefAlias = 181,
     // Thornswood #9889: read out of the game's own command table.
+    kHasMagicEffect = 214, // Thornswood #10588
+    kGetIsGhost = 237,     // Thornswood #10588
+    kGetRestrained = 244,
+    kIsInCombat = 289,     // Thornswood #10588
+    kGetCombatState = 323, // Thornswood #10588
     kIsActor = 353,
     kIsEssential = 354,
     kGetInCurrentLoc = 359,
     kIsChild = 365,
     kHasPerk = 448,
     kGetPlayerTeammate = 453,
+    kGetVATSFrontAreaFree = 518, // Thornswood #10588
     kGetLockIsBroken = 519,
     kGetQuestCompleted = 543,
     kHasKeyword = 560,
@@ -63,6 +75,9 @@ struct CTDA
     kGetIsEditorLocAlias = 567,
     kIsSprinting = 568,
     kIsBlocking = 569,
+    kGetCurrentCastingType = 571,  // Thornswood #10588
+    kGetCurrentDeliveryType = 572, // Thornswood #10588
+    kGetIsFlying = 594,            // Thornswood #10588
     kGetEquippedItemType = 597,
     kLocAliasIsLocation = 605,
     kLocAliasHasKeyword = 610,
@@ -75,7 +90,8 @@ struct CTDA
     kIsAttackType = 697,
     kHasMagicEffectKeyword = 699,
     kIsCommandedActor = 700,
-    kIsUndead = 715
+    kIsUndead = 715,
+    kIsHostileToActor = 719
   };
 
   // Whether a value stands to the comparison value the way the operator asks.

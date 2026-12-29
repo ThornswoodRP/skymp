@@ -1,4 +1,5 @@
 #pragma once
+#include "ServerNpcSpells.h"
 #include "AnimationData.h"
 #include "ConsoleCommands.h"
 #include "CraftService.h"
@@ -51,6 +52,8 @@ public:
                           const TakeItemMessage& msg);
   virtual void OnDropItem(const RawMessageData& rawMsgData,
                           const DropItemMessage& msg);
+  virtual void OnDropNamedItem(const RawMessageData& rawMsgData,
+                               const DropNamedItemMessage& msg);
 
   virtual void OnPlayerBowShot(const RawMessageData& rawMsgData,
                                const PlayerBowShotMessage& msg);
@@ -69,6 +72,16 @@ public:
   // lockpicking game; the server takes them from its copy of the pack.
   virtual void OnBreakLockpick(const RawMessageData& rawMsgData,
                                const BreakLockpickMessage& msg);
+
+  // THORNSWOOD (Thornswood #10529). The person put a poison on the weapon in
+  // their hand; the server takes the bottle and keeps the poison on it.
+  virtual void OnPoisonWeapon(const RawMessageData& rawMsgData,
+                              const PoisonWeaponMessage& msg);
+
+  // THORNSWOOD (Thornswood #10528). The person used a filled soul gem on an
+  // enchanted weapon; the server spends the gem and fills the weapon.
+  virtual void OnRefillWeapon(const RawMessageData& rawMsgData,
+                              const RefillWeaponMessage& msg);
 
   // THORNSWOOD (Thornswood #8991). A trap's moving part touched the person;
   // the trap's scripts hear OnTrapHitStart, OnTrapHit or OnTrapHitStop.
@@ -93,12 +106,39 @@ public:
   virtual void OnCustomEvent(const RawMessageData& rawMsgData,
                              const CustomEventMessage& msg);
 
+  void OnFallLanding(const RawMessageData& rawMsgData,
+                     const FallLandingMessage& msg);
+  void OnFallHealth(const RawMessageData& rawMsgData,
+                    const FallHealthMessage& msg);
+
+  void OnAfterFallValues(const RawMessageData& rawMsgData,
+                         const AfterFallValuesMessage& msg);
   virtual void OnChangeValues(const RawMessageData& rawMsgData,
                               const ChangeValuesMessage& msg);
 
   virtual void OnHit(const RawMessageData& rawMsgData, const HitMessage& msg);
 
-  bool ServerNpcAttack(uint32_t aggressorId, uint32_t targetId);
+  // Thornswood #10552. What a server NPC does in melee: its ordinary swing,
+  // one of its race's power attacks, or one of its bashes. The hit says
+  // which, as a person's does, so the damage, OnHit and the gamemode take it
+  // alike.
+  enum class ServerNpcBlow
+  {
+    Swing,
+    Power,
+    Bash
+  };
+  bool ServerNpcAttack(uint32_t aggressorId, uint32_t targetId,
+                       ServerNpcBlow blow = ServerNpcBlow::Swing);
+  // Which of them its race and what it holds give it, and whether it has a
+  // shield to raise (MpActor::SetServerBlocking).
+  struct ServerNpcMoves
+  {
+    bool power = false;
+    bool bash = false;
+    bool shield = false;
+  };
+  ServerNpcMoves GetServerNpcMoves(const MpActor& actor) const;
   // Thornswood #10192. A server NPC shoots its bow or crossbow at the
   // target. How many milliseconds what it does now takes (getting the bow
   // out, or the shot, also one begun before), during which it stands where
@@ -106,6 +146,14 @@ public:
   uint32_t ServerNpcShoot(uint32_t aggressorId, uint32_t targetId);
   // How far off the actor can shoot what it holds, 0 when it can't.
   static float GetServerNpcShotRange(const MpActor& actor);
+  // Thornswood #10536. A server NPC casts one of its own spells
+  // (ServerNpcSpells::Of): at the target, or on itself when the target is
+  // the NPC. One that is held (a stream, a ward, Healing) is held for that
+  // many seconds. How many milliseconds what it does now takes (getting its
+  // hands or the spell ready, or the cast, also one begun before), during
+  // which it stands where it is; 0 when it has no such cast to make.
+  uint32_t ServerNpcCast(uint32_t casterId, uint32_t targetId,
+                         uint32_t spellId, float seconds);
 
   virtual void OnUpdateAnimVariables(const RawMessageData& rawMsgData,
                                      const UpdateAnimVariablesMessage& msg);
@@ -122,6 +170,8 @@ public:
   }
 
 private:
+  void ApplyValues(MpActor* actor, const ChangeValuesMessage::Data& data,
+                   bool freshLoss);
   void OnSpellHit(MpActor* aggressor, MpObjectReference* targetRef,
                   const HitData& hitData);
   // pacedByServer: a server NPC's blow, landed at its attack's hit frame
@@ -129,6 +179,8 @@ private:
   // does not apply to.
   void OnWeaponHit(MpActor* aggressor, MpObjectReference* targetRef,
                    HitData hitData, bool isUnarmed, bool pacedByServer = false);
+  // Thornswood #9823. Cleave: the others a two-handed power attack lands on.
+  void SweepBlow(MpActor& aggressor, uint32_t struckId, const HitData& struck);
   // Thornswood #8986. A server NPC's blow at its swing's hit frame.
   void LandServerNpcBlow(uint32_t aggressorId, uint64_t aggressorRuntime,
                          uint64_t swing, uint32_t targetId,
@@ -143,6 +195,30 @@ private:
                          uint32_t weaponId);
   bool TakeServerNpcShotHit(MpActor& aggressor, MpActor& reporter,
                             const HitData& reported);
+
+  // Thornswood #10536. A server NPC's cast: what it is and whose, for the
+  // timers it runs on.
+  struct ServerNpcCasting
+  {
+    uint32_t casterId = 0;
+    uint64_t casterRuntime = 0;
+    uint64_t swing = 0;
+    uint32_t targetId = 0;
+    uint64_t targetLife = 0;
+    ServerNpcSpells::Spell spell;
+    float seconds = 0.f;
+  };
+  // The caster and target when the cast is still theirs to make.
+  std::pair<MpActor*, MpActor*> FindServerNpcCast(
+    const ServerNpcCasting& casting) const;
+  void PlayServerNpcEvent(MpActor& actor, const char* eventName);
+  void ReadyServerNpcSpell(const ServerNpcCasting& casting);
+  void ReleaseServerNpcSpell(const ServerNpcCasting& casting);
+  void HoldServerNpcStream(const ServerNpcCasting& casting);
+  // It reaches another NPC. A person's own game says when it reaches them.
+  void LandServerNpcSpell(const ServerNpcCasting& casting);
+  bool TakeServerNpcSpellHit(MpActor& aggressor, MpActor& reporter,
+                             const HitData& reported);
 
   void SendPapyrusOnHitEvent(MpActor* aggressor, MpObjectReference* target,
                              const HitData& hitData);

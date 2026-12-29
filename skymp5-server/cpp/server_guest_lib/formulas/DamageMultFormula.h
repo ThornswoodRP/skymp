@@ -14,6 +14,10 @@ public:
                                       const MpActor& target,
                                       const HitData& hitData) const override;
 
+  [[nodiscard]] BlowDamage CalculateBlow(
+    const MpActor& aggressor, const MpActor& target,
+    const HitData& hitData) const override;
+
   [[nodiscard]] float CalculateDamage(
     const MpActor& aggressor, const MpActor& target,
     const SpellCastData& spellCastData) const override;

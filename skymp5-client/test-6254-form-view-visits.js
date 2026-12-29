@@ -140,7 +140,12 @@ function rig() {
       enable: function () { state.disabled = false; return Promise.resolve(); },
       disable: function () { state.disabled = true; return Promise.resolve(); },
       disableNoWait: function () { state.disabled = true; },
+      enableNoWait: function () { state.disabled = false; },
       delete: function () { w.deleted.push(id); delete w.forms[id]; },
+      isLocked: function () { return !!state.locked; },
+      lock: function (value) { state.locked = value; },
+      getLockLevel: function () { return state.level; },
+      setLockLevel: function (value) { state.level = value; },
       getOpenState: function () { return state.open; },
       setOpen: function (v) { w.opens[id] = (w.opens[id] || 0) + 1; state.open = v ? 1 : 3; },
       setAngle: function () { }, setDisplayName: function () { }, setActorValue: function () { },
@@ -179,7 +184,6 @@ function rig() {
       getNodeWorldPositionX: function () { return 0; }, getNodeWorldPositionY: function () { return 0; },
       getNodeWorldPositionZ: function () { return 0; },
     }),
-    // wait() is the outfit check three seconds on (traceEquipmentDrawn), a log line only.
     Utility: game('Utility.', { getINIInt: function () { return 1000; }, wait: function () { return new Promise(function () { }); } }),
     worldPointToScreenPoint: function () { count('worldPointToScreenPoint'); return [[0.5, 0.5, 0.5]]; },
     createText: function () { count('createText'); return 1; },
@@ -209,6 +213,14 @@ function rig() {
   };
   w.localToRemote = {};
   const common = {
+    '../extensions/objectReferenceEx': {
+      ObjectReferenceEx: {
+        // The real one: getWorldSpace, then getFormID, on the player.
+        getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },
+        getPos: function () { return [0, 0, 0]; },
+        dealWithRef: function (refr) { refr.getFormID(); },
+      },
+    },
     skyrimPlatform: sp,
     '../logging': { logTrace: function () { }, logError: function () { } },
     '../sync/inventory': { applyInventory: function () { }, getInventory: function () { return { entries: [] }; } },
@@ -235,16 +247,10 @@ function rig() {
     },
     '../sync/movementGet': { getMovement: function () { return { worldOrCell: WORLD }; } },
     '../lib/errors': { RespawnNeededError: function RespawnNeededError() { } },
-    './spawnProcess': { SpawnProcess: function (app, pos, id, done) { done(); } },
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
-    '../extensions/objectReferenceEx': {
-      ObjectReferenceEx: {
-        // The real one: getWorldSpace, then getFormID, on the player.
-        getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },
-        getPos: function () { return [0, 0, 0]; },
-        dealWithRef: function (refr) { refr.getFormID(); },
-      },
-    },
+    './spawnProcess': { SpawnProcess: function (app, pos, id, done) {
+      if (w.pendingSpawns) w.pendingSpawns.push(done);
+      else done();
+    } },
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: holder },
     './hostAttempts': { lastTryHost: {}, tryHost: function () { } },
     './modelApplyUtils': { ModelApplyUtils: ModelApplyUtils },
@@ -256,6 +262,7 @@ function rig() {
   // The real name over a head (Thornswood #9832), over the same game.
   stubs['./screenResolution'] = load(path.join(ROOT, 'src', 'view', 'screenResolution.ts'), stubs);
   stubs['./nameTag'] = load(path.join(ROOT, 'src', 'view', 'nameTag.ts'), stubs);
+  stubs['../extensions/formTypeEx'] = load(path.join(ROOT, 'src', 'extensions', 'formTypeEx.ts'), stubs);
   const FormView = load(FORMVIEW, stubs).FormView;
   // Count every update of every view.
   const realUpdate = FormView.prototype.update;
@@ -308,7 +315,8 @@ function scene(w) {
     s.doors.push(add({ refrId: id, baseId: DOOR_BASE, isOpen: false }));
   }
   for (let i = 0; i < 20; i++) {
-    s.items.push(add({ refrId: remote++, baseId: ITEM_BASE, movement: moving(), numMovementChanges: 1 }));
+    // RemoteServer starts an item with its spawn position and no moves yet.
+    s.items.push(add({ refrId: remote++, baseId: ITEM_BASE, movement: moving(), numMovementChanges: 0 }));
   }
   for (let i = 0; i < 10; i++) {
     s.people.push(add({
@@ -335,6 +343,8 @@ run('a busy scene with nothing changing', function () {
   w.frames(2);
   const spawned = s.npcs.concat(s.items, s.people).every(function (i) { return w.localOf(i) >= 0xff100000; });
   yes('every NPC, item and person in the scene is spawned and drawn', spawned);
+  yes('a dropped item takes its initial position even with no movement packets',
+    s.items.every(i => w.moves[w.localOf(i)] === 1));
 
   w.calls = 0; w.byName = {}; w.visits = {};
   w.frames(10);
@@ -349,10 +359,8 @@ run('a busy scene with nothing changing', function () {
   console.log('      updates a second for each view: NPC ' + npcVisits.toFixed(1) + ', item ' + itemVisits.toFixed(1) +
     ', door ' + doorVisits.toFixed(1) + ', person ' + peopleVisits.toFixed(1));
   yes('an unchanged NPC is updated at most twice a second (was 30, every frame): ' + npcVisits.toFixed(1), npcVisits <= 2);
-  yes('an unchanged dropped item is updated at most twice a second (it has no open state): ' + itemVisits.toFixed(1),
-    itemVisits <= 2);
-  yes('an unchanged door is updated at most 8 times a second, for its open state clock: ' + doorVisits.toFixed(1),
-    doorVisits <= 8);
+  yes('checking an unchanged dropped item needs no full updates', itemVisits === 0);
+  yes('checking an unchanged door needs no full updates', doorVisits === 0);
   yes('an unchanged person is updated at most twice a second: ' + peopleVisits.toFixed(1), peopleVisits <= 2);
   const heads = Math.round((w.byName['NetImmerse.getNodeWorldPositionX'] || 0) / 10);
   yes('and their face and name over the head still follow the camera every frame (head read ' + heads +
@@ -360,12 +368,10 @@ run('a busy scene with nothing changing', function () {
   // The code before this change makes 107,466 here (FORMVIEW and
   // FORMVIEWARRAY set to it). What is left is mostly the people's faces and
   // names over the head, which follow the camera every frame, and the NPCs'
-  // and doors' own clocks. #6254 left 14,382; the notes of #8486 read the
-  // game's state on each clock (about 840 a second here: an NPC's position
-  // every 2 s, every view's switched-on state every 666 ms, a door's open
-  // state every 133 ms) and go with the clocks.
-  yes('the scene makes under 15,500 calls into the game a second (was 107,466 here): ' + perSecond,
-    perSecond < 15500);
+  // and doors' own checks. Checking a settled item or door through a full
+  // update, including reading its state twice, cost 15,220 calls a second.
+  yes('the scene makes under 13,000 calls into the game a second (was 107,466 here): ' + perSecond,
+    perSecond < 13000);
   yes('no open state is set on an actor or an item (SetOpen does nothing on one)',
     s.npcs.concat(s.people, s.items).every(function (i) { return !w.opens[w.localOf(i)]; }));
   yes('the player\'s world or cell is not read once for every view (getWorldSpace ' +
@@ -440,9 +446,155 @@ run('a change reaches its view on the next frame', function () {
   const opensBefore = w.opens[door.refrId] || 0;
   door.isOpen = true;
   w.changed(door);
-  w.frames(0.2);
-  yes('a door the server opened is opened within 133 ms (its open state clock, as before)',
+  w.frame();
+  yes('a door the server opened is opened on the next frame',
     (w.opens[door.refrId] || 0) > opensBefore && w.forms[door.refrId].state.open === 1);
+});
+
+run('server changes on consecutive frames', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const door = w.world.forms[s.doors[0]];
+  const item = w.world.forms[s.items[0]];
+  const d = w.forms[door.refrId].state;
+  const r = w.forms[w.localOf(s.items[0])].state;
+  for (const flag of [true, false]) {
+    door.isOpen = flag;
+    item.isHarvested = flag;
+    w.changed(door);
+    w.changed(item);
+    w.frame();
+    yes('open ' + flag + ' on the first frame', d.open === (flag ? 1 : 3));
+    yes('harvested ' + flag + ' on the first frame', r.disabled === flag);
+  }
+  yes('server changes leave no correction notes', !w.storage.viewStateCorrectionCount);
+  yes('a rapid change cannot leave a latent disable or deletion behind',
+    !w.byName['Ref.disable'] && !w.byName['Ref.enable'] && !w.deleted.length);
+});
+
+run('an item accepts changes while waiting for its spawn', function () {
+  const w = rig();
+  w.pendingSpawns = [];
+  const item = { refrId: 0xff000100, baseId: ITEM_BASE, numMovementChanges: 0,
+    movement: { worldOrCell: WORLD, pos: [1, 2, 3], rot: [0, 0, 0] } };
+  w.world.forms.push(item);
+  w.frames(0.2);
+  const id = w.localOf(0);
+  item.isHarvested = true;
+  w.changed(item);
+  w.frame();
+  yes('no state is applied to the pending spawn', w.pendingSpawns.length === 1 &&
+    !w.forms[id].state.disabled && !w.moves[id]);
+  w.pendingSpawns.shift()();
+  w.frame();
+  yes('the first ready frame uses the new flag and the initial position',
+    w.forms[id].state.disabled && w.moves[id] === 1 && !w.storage.viewStateCorrectionCount);
+});
+
+run('an item is replaced while its first spawn is pending', function () {
+  const w = rig();
+  w.pendingSpawns = [];
+  const item = { refrId: 0xff000100, baseId: ITEM_BASE, numMovementChanges: 0, isDisabled: true,
+    movement: { worldOrCell: WORLD, pos: [3, 4, 5], rot: [0, 0, 0] } };
+  w.world.forms.push(item);
+  w.frame(); // Allocate the view.
+  w.frame(); // Start the spawn.
+  const gone = w.localOf(0);
+  yes('the first local item is waiting for completion', gone >= 0xff000000 && w.pendingSpawns.length === 1);
+  delete w.forms[gone];
+  w.frame();
+  const id = w.localOf(0);
+  yes('both spawns are waiting for their last native call', gone !== id && w.pendingSpawns.length === 2);
+  w.pendingSpawns.shift()();
+  w.frame();
+  yes('the old completion cannot move or hide its replacement', !w.forms[id].state.disabled && !w.moves[id]);
+  w.pendingSpawns.shift()();
+  w.frame();
+  yes('the new completion applies both changes once', w.forms[id].state.disabled && w.moves[id] === 1 &&
+    w.forms[id].state.pos[0] === 3);
+});
+
+run('a placed door arrives after its server state', function () {
+  const w = rig();
+  const id = 0x20001;
+  const door = { refrId: id, baseId: DOOR_BASE, isDisabled: true, isOpen: true, isLocked: false, lockLevel: 25 };
+  w.world.forms.push(door);
+  w.frames(0.2);
+  const pending = w.reference(id, null);
+  w.frame();
+  yes('an unresolved door base is left alone', !pending.state.disabled && !w.opens[id]);
+  const r = w.reference(id, w.forms[DOOR_BASE]);
+  w.frame();
+  yes('a newly loaded door takes the pending disabled and open flags', r.state.disabled && r.state.open === 1);
+  w.frames(1);
+  yes('the harvest check leaves the server-disabled door alone', r.state.disabled && !w.storage.viewStateCorrectionCount);
+  door.isHarvested = true;
+  door.isDisabled = false;
+  w.changed(door);
+  w.frame();
+  yes('harvested alone still hides it', r.state.disabled);
+  door.isHarvested = false;
+  w.changed(door);
+  w.frame();
+  yes('the last flag clearing enables the door immediately', !r.state.disabled);
+  delete door.isDisabled;
+  door.disabled = true;
+  w.changed(door);
+  w.frame();
+  yes('older servers can still disable the door', r.state.disabled);
+  delete door.disabled;
+  delete door.isOpen;
+  w.changed(door);
+  w.frame();
+  yes('absent flags mean enabled and shut, with no local correction', !r.state.disabled && r.state.open === 3 &&
+    !w.storage.viewStateCorrectionCount);
+  delete w.forms[id];
+  w.crosshair = id;
+  w.frame();
+  w.crosshair = 0;
+  const loaded = w.reference(id, w.forms[DOOR_BASE]);
+  loaded.state.open = 1;
+  loaded.state.disabled = true;
+  loaded.state.locked = true;
+  loaded.state.level = 80;
+  w.frame();
+  yes('a reloaded door takes the unchanged server lock and level on the first ready frame',
+    loaded.state.locked === false && loaded.state.level === 25);
+  yes('another load of the same ID takes both flags immediately without reporting drift',
+    loaded.state.open === 3 && !loaded.state.disabled && !w.storage.viewStateCorrectionCount);
+});
+
+run('only a local change needs a correction', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const i = s.items[0];
+  const itemId = w.localOf(i);
+  const d = w.world.forms[s.doors[0]];
+  const door = w.forms[d.refrId];
+  w.world.forms[i].movement.pos = [44, 52, 60];
+  w.world.forms[i].numMovementChanges++;
+  w.world.forms[i].isHostedByOther = true;
+  w.changed(w.world.forms[i]);
+  w.frame();
+  yes('the server can take over an item and move it on the next frame',
+    w.forms[itemId].state.pos[0] === 44);
+  w.world.forms[i].isHostedByOther = false;
+  w.changed(w.world.forms[i]);
+  w.frame();
+  const sets = w.opens[d.refrId];
+  door.state.open = 4;
+  w.forms[itemId].state.disabled = true;
+  w.frames(0.8);
+  yes('an animation already closing is not restarted', w.opens[d.refrId] === sets);
+  const notes = (w.storage.viewStateCorrections || []).map(line => JSON.parse(line));
+  yes('a locally disabled item is recorded and shown again', !w.forms[itemId].state.disabled &&
+    notes.length === 1 && notes[0].what === 'enabled' && notes[0].id === itemId.toString(16));
+  delete w.forms[itemId];
+  w.frames(0.8);
+  yes('a missing item is spawned again at the server position',
+    w.localOf(i) !== itemId && w.forms[w.localOf(i)].state.pos[0] === 44);
 });
 
 run('what moves with this game and not the server', function () {

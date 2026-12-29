@@ -114,6 +114,7 @@ public:
       // leaving the bench closes its stock all the same.
       actor.CloseBenchStock(refId);
     }
+    untrustedRefPtr->ForgetOpener(actor);
   }
 
 private:
@@ -151,6 +152,7 @@ public:
       // leaving the bench closes its stock all the same.
       actor.CloseBenchStock(refId);
     }
+    untrustedRefPtr->ForgetOpener(actor);
   }
 
 private:
@@ -206,6 +208,20 @@ public:
   // THORNSWOOD PATCH (Thornswood #3159). The actors whose open bench stock
   // names this container. See SetBenchStockReader.
   std::set<uint32_t> benchStockReaders;
+  // THORNSWOOD (Thornswood #10249). Who has this container open, and what is
+  // shown to one of them besides what it holds. See SetGoodsShownTo.
+  struct Opener
+  {
+    MpActor* actor = nullptr;
+    std::shared_ptr<OccupantDestroyEventSink> destroySink;
+    std::shared_ptr<OccupantDisableEventSink> disableSink;
+  };
+  struct OpenContainer
+  {
+    std::vector<Opener> openers;
+    std::map<uint32_t, Inventory> goodsShown;
+  };
+  std::unique_ptr<OpenContainer> openContainer;
   // THORNSWOOD PATCH (Thornswood #8157). See SetSessionPropertyValueDump.
   DynamicFields sessionFields;
   // THORNSWOOD (Thornswood #8582). See SetActorCause and
@@ -613,6 +629,10 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
     });
 }
 
+namespace {
+uint32_t ReadTeleportDestination(const MpObjectReference& refr);
+}
+
 /*
   THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container shut
   for a person, unless they carry its key, which opens it as the game's own
@@ -623,6 +643,12 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
   The one press a game sends on a shut lock is on a latched half of a load
   door (HasLockLatch), which goes through and leaves the lock shut.
 
+  An NPC's press opens no lock either (Thornswood #10717). It used to toggle
+  a locked door open here and leave the lock on it: every game near it then
+  swung a door it had just locked, for as long as anybody was there, and a
+  game whose person could pick the lock reported each swing as the lock
+  opening. An NPC still goes through a locked load door, which stays shut.
+
   This is asked before anything hears of the press (onActivate, the Papyrus
   OnActivate), so a press the lock refuses is no press at all: nothing keeps
   a claim alive, writes the door somebody came in by or asks about a dungeon
@@ -631,8 +657,7 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
 bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
 {
   auto actorActivator = activationSource.AsActor();
-  if (!actorActivator ||
-      actorActivator->GetUserId() == Networking::InvalidUserId) {
+  if (!actorActivator) {
     return true;
   }
   auto worldState = GetParent();
@@ -650,6 +675,9 @@ bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
   const auto lock = ReadLock();
   if (!lock.has || !lock.locked) {
     return true;
+  }
+  if (actorActivator->GetUserId() == Networking::InvalidUserId) {
+    return ReadTeleportDestination(*this) != 0;
   }
   if (lock.key && actorActivator->GetInventory().GetItemCount(lock.key) > 0) {
     spdlog::info("MpObjectReference::Activate {:x} - {:x} opens the lock "
@@ -733,6 +761,12 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
     }
   }
 
+  // THORNSWOOD (Thornswood #10249). What a press shows somebody is set as the
+  // gamemode answers that press. See SetGoodsShownTo.
+  if (!isSecondActivation) {
+    SetGoodsShownTo(activationSource.GetFormId(), Inventory());
+  }
+
   if (!isSecondActivation && !LockLetsPress(activationSource)) {
     return;
   }
@@ -777,6 +811,22 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
   }
 }
 
+void MpObjectReference::NotifyReferenceSwitched()
+{
+  if (auto world = GetParent()) {
+    // Thornswood #6254, #8486. Placed doors keep their FormView while
+    // disabled. A script's Enable/Disable snippet changes the game reference
+    // alone, so the next view check would put the old creation flag back.
+    if (IsEspmForm() && !AsActor() && GetBaseType() == "DOOR" &&
+        !GetActorListeners().empty() && world->HasEspm()) {
+      const auto message = CreatePropertyMessage_(
+        this, "isDisabled", IsDisabled() ? "true" : "false");
+      SendMessageToActorListeners(message, true);
+    }
+    world->OnReferenceSwitched(*this);
+  }
+}
+
 void MpObjectReference::Disable()
 {
   if (ChangeForm().isDisabled) {
@@ -799,9 +849,7 @@ void MpObjectReference::Disable()
     }
   }
 
-  if (auto worldState = GetParent()) {
-    worldState->OnReferenceSwitched(*this);
-  }
+  NotifyReferenceSwitched();
 }
 
 void MpObjectReference::Enable()
@@ -817,9 +865,7 @@ void MpObjectReference::Enable()
     ForceSubscriptionsUpdate();
   }
 
-  if (auto worldState = GetParent()) {
-    worldState->OnReferenceSwitched(*this);
-  }
+  NotifyReferenceSwitched();
   SendOnLoadIfShown();
 }
 
@@ -986,7 +1032,7 @@ void MpObjectReference::SetOpen(bool open)
 bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
-  if (this->occupant != &ac) {
+  if (!HasOpen(ac)) {
     std::stringstream err;
     err << std::hex << "Actor 0x" << ac.GetFormId() << " doesn't occupy ref 0x"
         << GetFormId();
@@ -1019,7 +1065,7 @@ bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
 bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 {
   CheckInteractionAbility(ac);
-  if (this->occupant != &ac) {
+  if (!HasOpen(ac)) {
     std::stringstream err;
     err << std::hex << "Actor 0x" << ac.GetFormId() << " doesn't occupy ref 0x"
         << GetFormId();
@@ -1028,14 +1074,16 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
 
   // THORNSWOOD (#6622). A pickpocket takes only what the mark carries and
   // does not wear, and only while still able to pickpocket them, or while
-  // the mark is still down (Thornswood #9546).
+  // the mark is still down (Thornswood #9546). A thief with Light Fingers
+  // also takes a ring or a necklace off the mark (Thornswood #9823).
   if (auto mark = AsActor()) {
     if (!MpActor::MayOpenPack(ac, *mark)) {
       throw std::runtime_error(
         fmt::format("Actor {:#x} can no longer open the pack of {:#x}",
                     ac.GetFormId(), GetFormId()));
     }
-    if (mark->GetUnwornCount(e.baseId) < e.count) {
+    if (mark->GetUnwornCount(e.baseId) < e.count &&
+        !MpActor::MayTakeWorn(ac, *mark, e.baseId, e.count)) {
       throw std::runtime_error(fmt::format(
         "Actor {:#x} can't take {} of {:#x} from {:#x}: it wears them or "
         "carries fewer",
@@ -1043,11 +1091,161 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
     }
   }
 
-  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
-  CheckCanGive({ e }, &ac);
+  // THORNSWOOD (Thornswood #10249). What is shown to this actor alone comes
+  // off that first, and the rest of the stack out of the container. Nobody
+  // owns shown goods, so taking them is no theft.
+  Inventory::Entry shown = e;
+  shown.owner.reset();
+  shown.count = std::min(e.count, CountShownTo(ac, shown));
+  Inventory::Entry held = e;
+  held.count = e.count - shown.count;
 
-  TakeItemEvent takeItemEvent(&ac, this, e);
+  // THORNSWOOD (Thornswood #8405). Before the gamemode is asked.
+  if (held.count || !shown.count) {
+    CheckCanGive({ held }, &ac);
+  }
+  if (shown.count) {
+    ac.CheckItemsAdmission(ac.GetInventory(), { shown });
+    if (!ac.GetInventory().CanAddItems({ shown })) {
+      throw std::runtime_error(fmt::format(
+        "MpObjectReference::TakeItem - {:#x} can't take the entry shown in "
+        "{:#x}: a stack would pass its limit",
+        ac.GetFormId(), GetFormId()));
+    }
+    TakeItemEvent takeShownEvent(&ac, this, shown, true);
+    if (!takeShownEvent.Fire(GetParent())) {
+      return false;
+    }
+    if (!held.count) {
+      return true;
+    }
+  }
+
+  TakeItemEvent takeItemEvent(&ac, this, held, false);
   return takeItemEvent.Fire(GetParent());
+}
+
+bool MpObjectReference::HasOpen(const MpActor& actor) const
+{
+  if (this->occupant == &actor) {
+    return true;
+  }
+  const auto& open = pImpl->openContainer;
+  return open &&
+    std::any_of(open->openers.begin(), open->openers.end(),
+                [&](const Impl::Opener& o) { return o.actor == &actor; });
+}
+
+void MpObjectReference::AddOpener(MpActor& actor)
+{
+  if (HasOpen(actor)) {
+    return;
+  }
+  if (!pImpl->openContainer) {
+    pImpl->openContainer = std::make_unique<Impl::OpenContainer>();
+  }
+  Impl::Opener opener;
+  opener.actor = &actor;
+  opener.destroySink =
+    std::make_shared<OccupantDestroyEventSink>(*GetParent(), this);
+  opener.disableSink =
+    std::make_shared<OccupantDisableEventSink>(*GetParent(), this);
+  actor.AddEventSink(opener.destroySink);
+  actor.AddEventSink(opener.disableSink);
+  pImpl->openContainer->openers.push_back(std::move(opener));
+}
+
+bool MpObjectReference::RemoveOpener(MpActor& actor)
+{
+  const auto& open = pImpl->openContainer;
+  if (!open) {
+    return false;
+  }
+  for (const auto& opener : open->openers) {
+    if (opener.actor == &actor) {
+      actor.RemoveEventSink(opener.destroySink);
+      actor.RemoveEventSink(opener.disableSink);
+      break;
+    }
+  }
+  return ForgetOpener(actor);
+}
+
+bool MpObjectReference::ForgetOpener(MpActor& actor)
+{
+  SetGoodsShownTo(actor.GetFormId(), Inventory());
+  const auto& open = pImpl->openContainer;
+  if (!open) {
+    return false;
+  }
+  const auto it =
+    std::find_if(open->openers.begin(), open->openers.end(),
+                 [&](const Impl::Opener& o) { return o.actor == &actor; });
+  if (it == open->openers.end()) {
+    return false;
+  }
+  open->openers.erase(it);
+  if (open->openers.empty()) {
+    SetOpen(false);
+  }
+  return true;
+}
+
+void MpObjectReference::SetGoodsShownTo(uint32_t actorId,
+                                        const Inventory& goods)
+{
+  auto& open = pImpl->openContainer;
+  if (goods.IsEmpty()) {
+    if (open) {
+      open->goodsShown.erase(actorId);
+    }
+    return;
+  }
+  if (!open) {
+    open = std::make_unique<Impl::OpenContainer>();
+  }
+  Inventory unowned = goods;
+  for (auto& entry : unowned.entries) {
+    entry.owner.reset();
+  }
+  open->goodsShown[actorId] = std::move(unowned);
+}
+
+Inventory MpObjectReference::GetGoodsShownTo(uint32_t actorId) const
+{
+  const auto& open = pImpl->openContainer;
+  if (!open) {
+    return Inventory();
+  }
+  const auto it = open->goodsShown.find(actorId);
+  return it == open->goodsShown.end() ? Inventory() : it->second;
+}
+
+std::map<uint32_t, Inventory> MpObjectReference::GetGoodsShown() const
+{
+  const auto& open = pImpl->openContainer;
+  return open ? open->goodsShown : std::map<uint32_t, Inventory>();
+}
+
+uint32_t MpObjectReference::CountShownTo(const MpActor& actor,
+                                         const Inventory::Entry& entry) const
+{
+  uint32_t count = 0;
+  for (const auto& shown : GetGoodsShownTo(actor.GetFormId()).entries) {
+    if (shown.EqualExceptCount(entry)) {
+      count += shown.count;
+    }
+  }
+  return count;
+}
+
+void MpObjectReference::GiveShownGoods(MpActor& taker,
+                                       const Inventory::Entry& entry)
+{
+  auto left = GetGoodsShownTo(taker.GetFormId());
+  left.RemoveItems({ entry });
+  taker.AddItems({ entry });
+  SetGoodsShownTo(taker.GetFormId(), left);
 }
 
 void MpObjectReference::NoteGainedItems(const std::vector<uint32_t>& before)
@@ -2694,6 +2892,16 @@ void MpObjectReference::SetLocked(bool locked)
   if (!MayHaveLock(*this)) {
     return;
   }
+  // THORNSWOOD (Thornswood #10362). A lock shuts what it is put on, both
+  // halves of a load door with it, before any game hears of the lock. The
+  // server used to keep a door it locked as open: each game shut it with the
+  // lock, was told it was open and swung it again, several times a second.
+  if (locked) {
+    SetOpen(false);
+    if (auto* partner = LoadedLockPartner()) {
+      partner->SetOpen(false);
+    }
+  }
   const auto lock = ReadLock();
   // Already so, or no lock to open. A plugin's lock that is asked to lock
   // is kept as turned all the same: a lock the server locks is the pair's,
@@ -3929,7 +4137,9 @@ void MpObjectReference::ProcessActivateNormal(
     auto refrRecord = espm::Convert<espm::REFR>(lookupRes.rec);
     auto teleport = refrRecord->GetData(compressedFieldsCache).teleport;
     if (teleport) {
-      if (!IsOpen()) {
+      // A latch or an NPC goes through a locked one, and it stays shut
+      // (LockLetsPress).
+      if (!IsOpen() && !IsLocked()) {
         SetOpen(true);
         RequestReloot();
       }
@@ -4011,31 +4221,23 @@ void MpObjectReference::ProcessActivateNormal(
   } else if (t == espm::CONT::kType && actorActivator) {
     EnsureBaseContainerAdded(loader);
 
-    constexpr float kOccupationReach = 512.f;
+    // THORNSWOOD (Thornswood #10249). A container opens for everybody who
+    // presses it, however many have it open. It used to open for one person
+    // until they closed it or left, and the server hears that a game crashed
+    // or lost its line only when the connection times out, 60 s later, so
+    // everybody else was shut out until then. Two people never get the same
+    // item: every take is held to what is left here (CheckCanGive), and a
+    // take of what has gone is answered with the taker's own pack
+    // (ActionListener, AnswerMove).
+    auto contents = GetInventory().WithoutReferences();
+    contents.AddItems(GetGoodsShownTo(actorActivator->GetFormId()).entries);
 
-    if (CheckIfObjectCanStartOccupyThis(activationSource, kOccupationReach)) {
-      if (this->occupant) {
-        this->occupant->RemoveEventSink(this->occupantDestroySink);
-        this->occupant->RemoveEventSink(this->occupantDisableSink);
-      }
-      SetOpen(true);
-      actorActivator->GetActorToSendTo().SendToUser(
-        CreatePropertyMessage_(
-          this, "inventory",
-          GetInventory().WithoutReferences().ToJson().dump()),
-        true);
-      activationSource.SendOpenContainer(GetFormId());
-
-      this->occupant = actorActivator;
-
-      this->occupantDestroySink.reset(
-        new OccupantDestroyEventSink(*GetParent(), this));
-      this->occupant->AddEventSink(this->occupantDestroySink);
-
-      this->occupantDisableSink.reset(
-        new OccupantDisableEventSink(*GetParent(), this));
-      this->occupant->AddEventSink(this->occupantDisableSink);
-    }
+    SetOpen(true);
+    actorActivator->GetActorToSendTo().SendToUser(
+      CreatePropertyMessage_(this, "inventory", contents.ToJson().dump()),
+      true);
+    activationSource.SendOpenContainer(GetFormId());
+    AddOpener(*actorActivator);
   } else if (t == espm::ACTI::kType && actorActivator) {
     // SendOpenContainer being used to activate the object
     // TODO: rename SendOpenContainer to SendActivate
@@ -4096,12 +4298,7 @@ bool MpObjectReference::ProcessActivateSecond(
   auto t = base.rec->GetType();
 
   if (t == espm::CONT::kType && actorActivator) {
-    if (this->occupant == &activationSource) {
-      SetOpen(false);
-      this->occupant->RemoveEventSink(this->occupantDestroySink);
-      this->occupant = nullptr;
-      return true;
-    }
+    return RemoveOpener(*actorActivator);
   } else if (t == espm::NPC_::kType && actorActivator && AsActor()) {
     // THORNSWOOD (#6622). The steal window closed.
     if (this->occupant == &activationSource) {
@@ -4664,6 +4861,13 @@ void MpObjectReference::BeforeDestroy()
   if (this->occupant && this->occupantDestroySink) {
     this->occupant->RemoveEventSink(this->occupantDestroySink);
   }
+  if (const auto& open = pImpl->openContainer) {
+    for (const auto& opener : open->openers) {
+      opener.actor->RemoveEventSink(opener.destroySink);
+      opener.actor->RemoveEventSink(opener.disableSink);
+    }
+    open->openers.clear();
+  }
 
   // THORNSWOOD (Thornswood #9567). A destroyed character leaves the profile
   // index with the world (ForgetProfileIndex).
@@ -4777,7 +4981,7 @@ void MpObjectReference::ConfigureDungeonReward(const std::string& commandJson)
     if (currentRun == run) {
       return; // Sent again: never clears a grant already put in.
     }
-    if (occupant) {
+    if (pImpl->openContainer && !pImpl->openContainer->openers.empty()) {
       throw std::runtime_error("Dungeon chest is still occupied");
     }
     EditChangeForm([&](MpChangeFormREFR& change) {

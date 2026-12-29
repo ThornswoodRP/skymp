@@ -17,7 +17,8 @@ function player() {
   const actor = { getFormID: () => 0x14, getEquippedSpell: () => true };
   let leave;
   const sp = {
-    Game: { getPlayer: () => actor },
+    Game: { getPlayer: () => actor, getFormEx: id => id },
+    Keyword: { from: id => id },
     SpellType: { Left: 0, Right: 1 },
     getActiveConcentrationSpell: (actorId, source) => {
       assert.equal(actorId, 0x14);
@@ -53,9 +54,19 @@ function player() {
     sent, castOrder,
     isCastingHealing: () => service.isCastingHealing(),
     connect() { events.connectionAccepted(); },
-    cast(source, id, concentration = true) {
+    // effects: what each of the spell's effects does, as the game's records say.
+    cast(source, id, concentration = true, effects = []) {
       if (concentration) active.set(source, id);
-      events.spellCast({ caster: actor, castingSource: source, spell: { getFormID: () => id }, isConcentration: concentration });
+      const spell = {
+        getFormID: () => id,
+        getNumEffects: () => effects.length,
+        getNthEffectArea: i => effects[i].area || 0,
+        getNthEffectMagicEffect: i => ({
+          getDeliveryType: () => effects[i].delivery || 0,
+          hasKeyword: keyword => keyword === 0x1ceb0 && effects[i].heals === true
+        })
+      };
+      events.spellCast({ caster: actor, castingSource: source, spell, isConcentration: concentration });
     },
     end(source) { active.delete(source); },
     animate(name) { if (leave) leave({ animEventName: name, animationSucceeded: true }); },
@@ -97,7 +108,20 @@ function player() {
 
 {
   const p = player();
-  p.cast(0, 0x12fcc);
+  const heals = { heals: true };
+  p.cast(1, 200, true, [{}]);
+  assert.equal(p.isCastingHealing(), false, 'a stream that heals nobody is not healing');
+  p.cast(1, 201, true, [{ heals: true, delivery: 3 }]);
+  assert.equal(p.isCastingHealing(), false, 'nor is one that heals whoever it is aimed at (Healing Hands)');
+  p.cast(1, 202, true, [{ heals: true, area: 15 }]);
+  assert.equal(p.isCastingHealing(), false, 'nor one that heals only those around');
+  p.cast(1, 203, true, [heals, { heals: true, area: 15 }]);
+  assert.equal(p.isCastingHealing(), true, 'Grand Healing heals its caster as well as those around');
+  p.end(1);
+  p.update();
+  assert.equal(p.isCastingHealing(), false, 'no more once the hand lets it go');
+  p.sent.length = 0;
+  p.cast(0, 0x12fcc, true, [heals]);
   assert.equal(p.isCastingHealing(), true);
   p.connect();
   assert.equal(p.isCastingHealing(), false, 'the previous connection cannot keep healing active');

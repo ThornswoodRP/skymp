@@ -5,6 +5,7 @@ import {
   ObjectReference,
   Spell,
   Ui,
+  Weapon,
   setInventory,
 } from 'skyrimPlatform';
 
@@ -67,7 +68,11 @@ const removeUnnecessaryExtra = (inv: Inventory, ignoreAmmo: boolean): Inventory 
   return {
     entries: inv.entries.map((x) => {
       const r: Entry = JSON.parse(JSON.stringify(x));
-      r.chargePercent = r.maxCharge;
+      // Thornswood #10528: how much somebody else's weapon has left is not this
+      // game's to know. Their copy is full.
+      if (!ignoreAmmo) {
+        delete r.chargePercent;
+      }
       if (ignoreAmmo) {
         r.count = Ammo.from(Game.getFormEx(x.baseId)) ? r.count : 1;
       } else {
@@ -77,6 +82,13 @@ const removeUnnecessaryExtra = (inv: Inventory, ignoreAmmo: boolean): Inventory 
       // Thornswood #9080: what is worn says nothing of whose it was. The
       // stolen mark is the pack's, and the server keeps it there.
       delete r.owner;
+      // Thornswood #10529: the server lands the poison on somebody else's
+      // blade. Their copy here would poison this person a second time.
+      if (!ignoreAmmo) {
+        delete r.poisonId;
+        delete r.poisonCount;
+        delete r.madePoison;
+      }
       return r;
     }),
   };
@@ -153,29 +165,50 @@ export const applyEquipment = (ac: Actor, eq: Equipment): boolean => {
   return true;
 };
 
-// THORNSWOOD #6746 measurement. What an outfit wears, for one log line: the
-// base ids in hex, an L after a left-hand one, then the spells by hand. The
-// owner's send, the server's store and each viewer's apply print it the same
-// way, so the three lines of one change can be laid side by side.
-export const wornList = (eq: Equipment | undefined): string => {
-  if (!eq) {
-    return '[none]';
+/*
+  THORNSWOOD (Thornswood #10536). What changes in a server NPC's hands as it
+  goes from its dagger to a spell, and nothing else. applyEquipment takes
+  everything off and puts it on again, so a mage stood there undressed for a
+  moment each time it changed spells. False when more than the hands changed,
+  or a weapon comes back that is more than its record (tempered, enchanted):
+  that takes applyEquipment.
+*/
+export const applyHands = (ac: Actor, was: Equipment | undefined, now: Equipment): boolean => {
+  if (!was) {
+    return false;
   }
-  const ids = (eq.inv?.entries ?? [])
-    .filter((e) => e.worn || e.wornLeft)
-    .map((e) => e.baseId.toString(16) + (e.wornLeft ? 'L' : ''));
-  let res = '[' + ids.join(',') + ']';
-  const spells: [string, number | undefined][] = [
-    ['left', eq.leftSpell], ['right', eq.rightSpell],
-    ['voice', eq.voiceSpell], ['instant', eq.instantSpell],
-  ];
-  for (const [hand, spell] of spells) {
-    if (spell) {
-      res += ` ${hand}=${spell.toString(16)}`;
-    }
+  const worn = (eq: Equipment) => filterWorn(eq.inv).entries;
+  const key = (e: Entry) => JSON.stringify(removeUnnecessaryExtra({ entries: [e] }, false).entries[0]);
+  const wasKeys = worn(was).map(key);
+  const nowKeys = worn(now).map(key);
+  const off = worn(was).filter((e) => nowKeys.indexOf(key(e)) === -1);
+  const on = worn(now).filter((e) => wasKeys.indexOf(key(e)) === -1);
+  const spells = [
+    [was.leftSpell, now.leftSpell, SpellType.Left],
+    [was.rightSpell, now.rightSpell, SpellType.Right],
+  ].filter(([before, after]) => (before || 0) !== (after || 0));
+  if ((!off.length && !on.length && !spells.length) ||
+      (was.voiceSpell || 0) !== (now.voiceSpell || 0) || (was.instantSpell || 0) !== (now.instantSpell || 0)) {
+    return false;
   }
-  return res;
+  const plain = ['baseId', 'count', 'worn', 'wornLeft'];
+  if (![...off, ...on].every((e) => Weapon.from(Game.getFormEx(e.baseId))) ||
+      !on.every((e) => Object.keys(e).every((name) =>
+        plain.indexOf(name) !== -1 || (e as unknown as Record<string, unknown>)[name] === undefined))) {
+    return false;
+  }
+
+  off.forEach((e) => ac.removeItem(Game.getFormEx(e.baseId), 1, true, null));
+  spells.filter(([, after]) => !after).forEach(([, , hand]) => syncSpellEquipment(ac, 0, hand as SpellType));
+  on.forEach((e) => {
+    const weapon = Game.getFormEx(e.baseId);
+    ac.addItem(weapon, 1, true);
+    ac.equipItemEx(weapon, e.wornLeft ? 2 : 1, false, false);
+  });
+  spells.filter(([, after]) => after).forEach(([, after, hand]) => syncSpellEquipment(ac, after, hand as SpellType));
+  return true;
 };
+
 
 export const isBadMenuShown = (): boolean => {
   return (

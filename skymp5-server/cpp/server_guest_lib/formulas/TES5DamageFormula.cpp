@@ -63,6 +63,49 @@ struct SpellDamageEffect
   espm::ActorValue resistValue = espm::ActorValue::None;
 };
 
+// None for an effect that takes no health.
+std::optional<SpellDamageEffect> DamageEffectOf(WorldState& world,
+                                                uint32_t effectId,
+                                                float magnitude,
+                                                uint32_t duration,
+                                                bool concentration)
+{
+  const auto magicEffect = espm::GetData<espm::MGEF>(effectId, &world);
+  const bool harmful =
+    magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
+    magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+  if (!harmful ||
+      magicEffect.data.effectType == espm::MGEF::EffectType::Paralysis ||
+      magicEffect.data.primaryAV != espm::ActorValue::Health) {
+    return std::nullopt;
+  }
+  float base = magnitude;
+  if (!concentration) {
+    base *= static_cast<float>(std::max(duration, 1u));
+  }
+  if (!std::isfinite(base) || base <= 0.f) {
+    return std::nullopt;
+  }
+  return SpellDamageEffect{ effectId, base, magicEffect.data.resistValue };
+}
+
+/*
+  THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on the
+  effect (its power in the effect's school), then the target's magic
+  resistance and the resistance the effect names. See the note above SkillOf.
+*/
+float DamageOfEffect(const MpActor& aggressor, const MpActor& target,
+                     const SpellDamageEffect& effect, float scale)
+{
+  return PerkEntryPoints::Apply(
+           PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
+           { PerkEntryPoints::Subject::Actor(aggressor),
+             PerkEntryPoints::Subject::Effect(effect.effectId),
+             PerkEntryPoints::Subject::Actor(target) },
+           effect.base * scale) *
+    TES5DamageFormula::ResistanceMult(target, effect.resistValue);
+}
+
 std::vector<SpellDamageEffect> SpellDamageEffectsOf(
   WorldState& world, const espm::LookupResult& spell)
 {
@@ -79,6 +122,11 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
     concentration = staffData.enchantmentItem &&
       staffData.enchantmentItem->castType ==
         espm::SPEL::CastType::Concentration;
+  } else if (const auto* scrollRecord = espm::Convert<espm::SCRL>(spell.rec)) {
+    // Thornswood #10537.
+    const auto* settings = scrollRecord->GetData(cache).spellItem;
+    concentration = settings &&
+      settings->castType == espm::SPEL::CastType::Concentration;
   } else {
     return res;
   }
@@ -86,23 +134,11 @@ std::vector<SpellDamageEffect> SpellDamageEffectsOf(
     if (effect.effectId == 0) {
       continue;
     }
-    const auto magicEffect = espm::GetData<espm::MGEF>(effect.effectId, &world);
-    const bool harmful =
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||
-      magicEffect.data.IsFlagSet(espm::MGEF::Flags::Detrimental);
-    if (!harmful ||
-        magicEffect.data.effectType == espm::MGEF::EffectType::Paralysis ||
-        magicEffect.data.primaryAV != espm::ActorValue::Health) {
-      continue;
+    if (const auto damage =
+          DamageEffectOf(world, effect.effectId, effect.magnitude,
+                         effect.duration, concentration)) {
+      res.push_back(*damage);
     }
-    float base = effect.magnitude;
-    if (!concentration) {
-      base *= static_cast<float>(std::max(effect.duration, 1u));
-    }
-    if (!std::isfinite(base) || base <= 0.f) {
-      continue;
-    }
-    res.push_back({ effect.effectId, base, magicEffect.data.resistValue });
   }
   return res;
 }
@@ -390,7 +426,9 @@ float ResistMult(const MpActor& target, espm::ActorValue av)
     fArmorRatingMax 2.5. What lands is cut by the rating with DamageResist
     times fArmorScalingFactor 0.12 percent, and fArmorBaseFactor 3 percent
     for each piece; the attacker's perks on Mod Target Damage Resistance
-    change that cut, which stops at fMaxArmorRating 80 percent.
+    change that cut, which stops at fMaxArmorRating 80 percent. The rating
+    of what a person wears counts kPersonArmourWorth times, and an armour
+    spell on a person who wears none kUnarmouredSpellWorth times.
   - A block (HitData::GetPercentageBlocked): with a shield, (k + ShieldPerks)
     times the shield's rating times fShieldScalingFactor 0.2 percent, plus
     fShieldBaseFactor 0.45; with a weapon or the hands, k times the blow's
@@ -404,7 +442,11 @@ float ResistMult(const MpActor& target, espm::ActorValue av)
     difficulty Thornswood's game is pinned to (skymp5-client
     DisableDifficultySelectionService): 1.5 and 0.75 in the game, the load
     order's when a plugin sets them. A spell's damage to health is
-    multiplied by the same (TES5SpellDamageFormulaImpl).
+    multiplied by the same (TES5SpellDamageFormulaImpl). The game has one
+    person, so it never asks what a person's blow does to another: that is
+    fDiffMultHPByPC too, so a person hurts another as they hurt an enemy
+    (decided by Patrick, 27 Dec 2026). Until then it was fDiffMultHPToPC,
+    twice as much.
 
   THORNSWOOD PATCH (Thornswood #9089). The rest of the game's blow:
 
@@ -439,15 +481,37 @@ constexpr const char* kThornswoodDifficultyToPerson = "fDiffMultHPToPCH";
 constexpr const char* kThornswoodDifficultyByPerson = "fDiffMultHPByPCH";
 
 // Thornswood #9063 (upstream skymp #461). What lands on the target at
-// the game's difficulty: on a person fDiffMultHPToPCH, on anybody else
-// fDiffMultHPByPCH, as the load order sets them. The game multiplies a
-// spell's damage to health by the same.
-float ThornswoodDifficultyMultOn(const MpActor& target, WorldState& worldState)
+// the game's difficulty: on a person from anybody who is not one
+// fDiffMultHPToPCH, on an NPC and between two people fDiffMultHPByPCH, as the
+// load order sets them. The game multiplies a spell's damage to health by the
+// same.
+float ThornswoodDifficultyMult(const MpActor& aggressor, const MpActor& target,
+                               WorldState& worldState)
 {
-  return target.IsCreatedAsPlayer()
+  return target.IsCreatedAsPlayer() && !aggressor.IsCreatedAsPlayer()
     ? worldState.GetGameSetting(kThornswoodDifficultyToPerson, 1.5f)
     : worldState.GetGameSetting(kThornswoodDifficultyByPerson, 0.75f);
 }
+
+// How many times its own rating a piece protects the person who wears it.
+// Skyrim's rule counts on smithing and perks that raise a rating several
+// times over, and Thornswood has neither, so a full set stopped about the
+// same whatever it was: hide 17 percent, ebony 24. With this a full set of
+// hide stops 29, iron 38, steel 43, ebony 53 and Daedric 59 (decided by
+// Patrick, 27 Dec 2026: about three times as much, for people only). The
+// value DamageResist, a spell's or an enchantment's, counts once, as in the
+// game.
+constexpr float kPersonArmourWorth = 3.6f;
+
+// An armour spell (Oakflesh, Dragonhide: its effect has Skyrim.esm's keyword
+// MagicArmorSpell) is this many times as strong on a person who wears no
+// armour, as Skyrim's three Mage Armor perks make it, for every rank of mage
+// alike. With any piece of armour on, a shield too, it gives its plain number
+// (decided by Patrick, 28 Dec 2026). Nobody has those perks here, so the
+// spells' own extra effects that ask for them never land on a person. An NPC
+// has them or not by its own record.
+constexpr float kUnarmouredSpellWorth = 3.f;
+constexpr uint32_t kMagicArmorSpell = 0x1ea72;
 
 // The worn shield's entry: an armour piece with an equip slot.
 std::optional<Inventory::Entry> WornShieldOf(const MpActor& actor)
@@ -465,6 +529,12 @@ std::optional<Inventory::Entry> WornShieldOf(const MpActor& actor)
   return std::nullopt;
 }
 
+// Skyrim.esm's keywords for the kinds of weapon.
+constexpr uint32_t kWeapTypeSword = 0x1e711;
+constexpr uint32_t kWeapTypeMace = 0x1e714;
+constexpr uint32_t kWeapTypeGreatsword = 0x6d931;
+constexpr uint32_t kWeapTypeWarhammer = 0x6d930;
+
 class TES5DamageFormulaImpl
 {
   using Effects = std::vector<espm::Effects::Effect>;
@@ -474,7 +544,7 @@ public:
                         const HitData& hitData_,
                         const TES5DamageFormula::CriticalRoll& criticalRoll_);
 
-  [[nodiscard]] float CalculateDamage() const;
+  [[nodiscard]] BlowDamage CalculateBlow() const;
 
 private:
   const MpActor& aggressor;
@@ -497,6 +567,7 @@ private:
   [[nodiscard]] std::vector<PerkEntryPoints::Subject> BlowTabs() const;
   [[nodiscard]] float CalcUnarmedDamage() const;
   [[nodiscard]] float CalcSneakMult() const;
+  [[nodiscard]] bool HasWeaponKeyword(uint32_t keyword) const;
   [[nodiscard]] float CalcCriticalChance() const;
   [[nodiscard]] float CalcCriticalDamage(float blow) const;
   [[nodiscard]] float CalcWeaponResistMult() const;
@@ -505,6 +576,7 @@ private:
   [[nodiscard]] float CalcDifficultyMult() const;
   // THORNSWOOD PATCH (Thornswood #9823). See HitMods.h.
   [[nodiscard]] float CalcAfterBlockMult() const;
+  [[nodiscard]] float CalcDrawMult() const;
   [[nodiscard]] float CalcHeavySetIncomingMult() const;
 };
 
@@ -730,6 +802,23 @@ float TES5DamageFormulaImpl::CalcSneakMult() const
     mult) * (espmProvider->GetCombatRuleOverrides().sneakAttack / 100.f);
 }
 
+// Whether the blow is struck with a weapon of this kind (Skyrim.esm's
+// WeapType keywords; a battleaxe and a warhammer have one animation type). A
+// bash and a bare hand are struck with none.
+bool TES5DamageFormulaImpl::HasWeaponKeyword(uint32_t keyword) const
+{
+  if (hitData.isBashAttack || IsUnarmedAttack(hitData.source)) {
+    return false;
+  }
+  const auto weapon =
+    espmProvider->GetEspm().GetBrowser().LookupById(hitData.source);
+  if (!weapon.rec) {
+    return false;
+  }
+  const auto ids = weapon.GetGlobalKeywordIds(espmProvider->GetEspmCache());
+  return std::find(ids.begin(), ids.end(), keyword) != ids.end();
+}
+
 // Thornswood #9089. The blow's chance of a critical hit, in percent. See the
 // note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcCriticalChance() const
@@ -744,6 +833,11 @@ float TES5DamageFormulaImpl::CalcCriticalChance() const
   }
   if (weapon.criticalChanceMult >= 0.f) {
     chance *= weapon.criticalChanceMult;
+  }
+  // THORNSWOOD PATCH: a sword's own chance. See HitMods.h.
+  if (HasWeaponKeyword(kWeapTypeSword) ||
+      HasWeaponKeyword(kWeapTypeGreatsword)) {
+    chance += HitMods::Of(aggressor, HitMods::kSwordCriticalChance, 0.f);
   }
   chance = PerkEntryPoints::Apply(EntryPoint::kCalculateMyCriticalHitChance,
                                   aggressor, BlowTabs(), chance);
@@ -840,10 +934,11 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
       ThornswoodPieceMultOf(entry);
     const float piece = std::ceil(own * (perks + skillMult));
     rating += PerkEntryPoints::Apply(
-      PerkEntryPoints::EntryPoint::kModArmorRating, target,
-      { PerkEntryPoints::Subject::Actor(target),
-        PerkEntryPoints::Subject::Item(entry.baseId) },
-      piece);
+                PerkEntryPoints::EntryPoint::kModArmorRating, target,
+                { PerkEntryPoints::Subject::Actor(target),
+                  PerkEntryPoints::Subject::Item(entry.baseId) },
+                piece) *
+      (person ? kPersonArmourWorth : 1.f);
     ++pieces;
   }
 
@@ -851,6 +946,11 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
   // armour rating, as in the game. A rating under 0 protects no less than
   // none.
   rating += ActorCombatValues::Get(target, espm::ActorValue::DamageResist);
+  if (person && pieces == 0) {
+    rating += (kUnarmouredSpellWorth - 1.f) *
+      target.GetHeldValueDeltaOf(espm::ActorValue::DamageResist,
+                                 kMagicArmorSpell);
+  }
   rating = std::max(rating, 0.f);
 
   float cut = rating * Setting("fArmorScalingFactor", 0.12f) * 0.01f +
@@ -860,6 +960,14 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
   cut = PerkEntryPoints::Apply(
     PerkEntryPoints::EntryPoint::kModTargetDamageResistance, aggressor,
     BlowTabs(), cut);
+  // THORNSWOOD PATCH: a mace's or hammer's quarter less, and Lethal Aim. See
+  // HitMods.h.
+  if (ActorCombatValues::IsBowOrCrossbowShot(*espmProvider, hitData)) {
+    cut *= HitMods::Of(aggressor, HitMods::kBowArmourMult, 1.f);
+  } else if (HasWeaponKeyword(kWeapTypeMace) ||
+             HasWeaponKeyword(kWeapTypeWarhammer)) {
+    cut *= HitMods::Of(aggressor, HitMods::kBluntArmourMult, 1.f);
+  }
   cut = std::min(cut, Setting("fMaxArmorRating", 80.f) * 0.01f);
   return 1.f - cut;
 }
@@ -868,6 +976,11 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
 // the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcPercentBlocked() const
 {
+  // THORNSWOOD: a person who raised the block just in time stops all of it.
+  // See MpActor::IsBlockJustRaised.
+  if (hitData.isPerfectBlock) {
+    return 1.f;
+  }
   // THORNSWOOD PATCH (Thornswood #9823): Shield Wall. A blocked arrow or bolt
   // lands nothing, with a shield or without. See HitMods.h.
   if (HitMods::Of(target, HitMods::kBlockStopsShots, 0.f) > 0.f &&
@@ -966,13 +1079,36 @@ float TES5DamageFormulaImpl::CalcHeavySetIncomingMult() const
   return cuirass ? mult : 1.f;
 }
 
+// THORNSWOOD PATCH (Thornswood #10560, #9823). A shot does as much of its
+// damage as its bow was drawn, as in the game: 0.35 of it let go at once (the
+// game's fArrowMinPower), all of it from a full draw or a crossbow. Deadeye
+// adds to the full one. See HitMods.h.
+float TES5DamageFormulaImpl::CalcDrawMult() const
+{
+  // A full draw comes as 1; a frame short of it is as good.
+  constexpr float kFullDraw = 0.99f;
+  if (hitData.isBashAttack || IsUnarmedAttack(hitData.source)) {
+    return 1.f;
+  }
+  const auto weapon =
+    espm::GetData<espm::WEAP>(hitData.source, espmProvider).weapDNAM;
+  if (!weapon ||
+      (weapon->animType != espm::WEAP::AnimType::Bow &&
+       weapon->animType != espm::WEAP::AnimType::Crossbow)) {
+    return 1.f;
+  }
+  return hitData.shotPower >= kFullDraw
+    ? HitMods::Of(aggressor, HitMods::kFullDrawMult, 1.f)
+    : hitData.shotPower;
+}
+
 // Thornswood #9063 (upstream skymp #461). See the note above WornShieldOf.
 float TES5DamageFormulaImpl::CalcDifficultyMult() const
 {
-  return ThornswoodDifficultyMultOn(target, *espmProvider);
+  return ThornswoodDifficultyMult(aggressor, target, *espmProvider);
 }
 
-float TES5DamageFormulaImpl::CalculateDamage() const
+BlowDamage TES5DamageFormulaImpl::CalculateBlow() const
 {
   using PerkEntryPoints::EntryPoint;
   // The blow (HitData::Populate).
@@ -980,6 +1116,7 @@ float TES5DamageFormulaImpl::CalculateDamage() const
     ? CalcBashDamage()
     : DetermineDamageFromSource(hitData.source);
   damage *= attack ? attack->damageMult : 1.f;
+  damage *= CalcDrawMult();
   damage *= ActorCombatValues::ReferenceScale(aggressor);
   if (hitData.isPowerAttack) {
     damage = PerkEntryPoints::Apply(EntryPoint::kModPowerAttackDamage,
@@ -1007,11 +1144,10 @@ float TES5DamageFormulaImpl::CalculateDamage() const
   // What lands: through the armour and the block, at the difficulty.
   damage *= CalcArmorDamagePenalty();
   damage *= CalcWeaponResistMult();
-  if (hitData.isHitBlocked) {
-    damage *= 1.f - CalcPercentBlocked();
-  }
-  damage *= CalcDifficultyMult();
-  return damage;
+  const float blocked = hitData.isHitBlocked ? CalcPercentBlocked() : 0.f;
+  BlowDamage blow{ damage * (1.f - blocked), damage * blocked };
+  blow.Scale(CalcDifficultyMult());
+  return blow;
 }
 
 class TES5SpellDamageFormulaImpl
@@ -1053,9 +1189,10 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     espmProvider->GetEspm().GetBrowser().LookupById(spellCastData.spell);
   if (!spell.rec ||
       (spell.rec->GetType() != espm::SPEL::kType &&
-       spell.rec->GetType() != espm::ENCH::kType)) {
+       spell.rec->GetType() != espm::ENCH::kType &&
+       spell.rec->GetType() != espm::SCRL::kType)) {
     throw std::runtime_error(fmt::format(
-      "Expected record {:#x} to be SPEL or ENCH", spellCastData.spell));
+      "Expected record {:#x} to be SPEL, ENCH or SCRL", spellCastData.spell));
   }
 
   // THORNSWOOD (the package's spell damage panel): the effects and their
@@ -1071,19 +1208,7 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
 
   float damage = 0.f;
   for (const auto& effect : effects) {
-    // THORNSWOOD PATCH (Thornswood #8416, #8432). The caster's perks on
-    // the effect (its power in the effect's school), then the target's
-    // magic resistance and the resistance the effect names. See the note
-    // above SkillOf.
-    float magnitude = PerkEntryPoints::Apply(
-      PerkEntryPoints::EntryPoint::kModSpellMagnitude, aggressor,
-      { PerkEntryPoints::Subject::Actor(aggressor),
-        PerkEntryPoints::Subject::Effect(effect.effectId),
-        PerkEntryPoints::Subject::Actor(target) },
-      effect.base * scale);
-    magnitude *=
-      TES5DamageFormula::ResistanceMult(target, effect.resistValue);
-    damage += magnitude;
+    damage += DamageOfEffect(aggressor, target, effect, scale);
   }
   return damage;
 }
@@ -1092,7 +1217,7 @@ float TES5SpellDamageFormulaImpl::CalculateDamage() const
 {
   // Thornswood #9063: at the difficulty, as a blow.
   return GetBaseSpellDamage() *
-    ThornswoodDifficultyMultOn(target, *espmProvider);
+    ThornswoodDifficultyMult(aggressor, target, *espmProvider);
 }
 
 }
@@ -1122,9 +1247,16 @@ float TES5DamageFormula::CalculateDamage(const MpActor& aggressor,
                                          const MpActor& target,
                                          const HitData& hitData) const
 {
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage TES5DamageFormula::CalculateBlow(const MpActor& aggressor,
+                                            const MpActor& target,
+                                            const HitData& hitData) const
+{
   return internal::TES5DamageFormulaImpl(aggressor, target, hitData,
                                          criticalRoll)
-    .CalculateDamage();
+    .CalculateBlow();
 }
 
 float TES5DamageFormula::CalculateDamage(
@@ -1143,4 +1275,23 @@ float TES5DamageFormula::ResistanceMult(const MpActor& target,
     mult *= internal::ResistMult(target, resistValue);
   }
   return mult;
+}
+
+float TES5DamageFormula::ValueResistanceMult(const MpActor& target,
+                                             espm::ActorValue resistValue)
+{
+  return internal::ResistMult(target, resistValue);
+}
+
+float TES5DamageFormula::EffectDamage(const MpActor& aggressor,
+                                      const MpActor& target, uint32_t effectId,
+                                      float magnitude, uint32_t duration)
+{
+  auto& world = *aggressor.GetParent();
+  constexpr bool kConcentration = false;
+  const auto effect = internal::DamageEffectOf(world, effectId, magnitude,
+                                               duration, kConcentration);
+  return effect ? internal::DamageOfEffect(aggressor, target, *effect, 1.f) *
+      internal::ThornswoodDifficultyMult(aggressor, target, world)
+                : 0.f;
 }

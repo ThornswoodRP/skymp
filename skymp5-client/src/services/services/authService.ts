@@ -13,7 +13,7 @@ import { logTrace, logError } from "../../logging";
 import { ConnectionMessage } from "../events/connectionMessage";
 import { CreateActorMessage } from "../messages/createActorMessage";
 import { CustomPacketMessage } from "../messages/customPacketMessage";
-import { NetworkingService } from "./networkingService";
+import { NetworkingService, connectionDeniedStorageKey } from "./networkingService";
 import { MsgType } from "../../messages";
 import { ConnectionDenied } from "../events/connectionDenied";
 import { SettingsService } from "./settingsService";
@@ -52,6 +52,7 @@ const translations = {
     loginFirst: 'сначала войдите',
     linkedSuccessfully: 'привязан успешно',
     connecting: 'подключение',
+    joinPassRefused: 'пропуск от лаунчера для этого персонажа не принят, выберите персонажа снова',
     technicalIssues: 'технические шоколадки\nпопробуйте еще раз\nпожалуйста\nили напишите нам в discord',
     authorization: 'Авторизация',
     notAuthorized: 'не авторизирован',
@@ -78,6 +79,7 @@ const translations = {
     loginFirst: 'log in first',
     linkedSuccessfully: 'linked successfully',
     connecting: 'connecting',
+    joinPassRefused: 'the pass the launcher got for this character was not accepted, so pick your character again',
     technicalIssues: 'technical difficulties\nplease try again\nor contact us on Discord',
     authorization: 'Authorization',
     notAuthorized: 'not authorized',
@@ -201,6 +203,7 @@ export class AuthService extends ClientListener {
     }
 
     this.loggingStartMoment = 0;
+    this.thornswoodClockHeld = false;
     this.authAttemptProgressIndicator = false;
   }
 
@@ -232,6 +235,20 @@ export class AuthService extends ClientListener {
         } else {
           logError(this, 'thornswoodLoginChallenge without a nonce');
         }
+        break;
+      // THORNSWOOD PATCH (Thornswood #10495): the gamemode refused this
+      // login over its join pass. The reason is left where an engine-level
+      // refusal is (networkingService.ts, connectionDeniedStorageKey), so
+      // thornswood-front.js takes the game back to the character choice with
+      // it, and the connection is closed on the next tick, as there.
+      case 'thornswoodLoginRefused':
+        logTrace(this, 'thornswoodLoginRefused received');
+        this.thornswoodChallenge = null;
+        this.thornswoodClockHeld = false;
+        this.loggingStartMoment = 0;
+        this.authAttemptProgressIndicator = false;
+        this.sp.storage[connectionDeniedStorageKey] = { error: strings.joinPassRefused, at: Date.now() };
+        this.controller.once("tick", () => this.controller.lookupListener(NetworkingService).close());
         break;
       // case 'loginRequired':
       //   logTrace(this, 'loginRequired received');
@@ -337,19 +354,18 @@ export class AuthService extends ClientListener {
       return;
     }
     if (!this.isListenBrowserMessage) {
-      logTrace(this, `onBrowserMessage: isListenBrowserMessage was false, ignoring message`, JSON.stringify(e.arguments[0]));
       return;
     }
 
     const settingsService = this.controller.lookupListener(SettingsService);
 
-    // THORNSWOOD PATCH (Thornswood #3941): the message's kind, its first
-    // argument, and never the rest. Every printConsole goes into
-    // skyrim-platform.log, which goes up with the session's logs, and the
-    // rest can be the words somebody else said near you (the chat page hands
-    // the Thornswood front plugin every line that goes over a head). A
-    // branch below that needs more logs what it reads itself.
-    logTrace(this, `onBrowserMessage:`, JSON.stringify(e.arguments[0]));
+    // THORNSWOOD PATCH (Thornswood #3941, #10741): a message is not logged
+    // here, not even its kind. Every printConsole goes into
+    // skyrim-platform.log, which goes up with the session's logs; the
+    // message can be the words somebody else said near you (the chat page
+    // hands the Thornswood front plugin every line that goes over a head),
+    // and its kind alone was a line for every press on a page. A branch
+    // below that needs a line logs what it reads itself.
 
     // THORNSWOOD PATCH: the menu's choice. Matched before the switch below so
     // the online widgets' default case never swallows it.
@@ -707,6 +723,7 @@ export class AuthService extends ClientListener {
     this.setListenBrowserMessage(false, 'connectionAccepted event received');
     // THORNSWOOD PATCH (Thornswood #1320): a challenge was for the last connection.
     this.thornswoodChallenge = null;
+    this.thornswoodClockHeld = false;
     this.loggingStartMoment = Date.now();
 
     const authData = this.sp.storage[authGameDataStorageKey] as AuthGameData | undefined;
@@ -830,9 +847,21 @@ export class AuthService extends ClientListener {
         this.thornswoodChallengeWaitSaid = true;
         logTrace(this, 'thornswoodLoginChallenge: no join pass in storage yet, answering when there is one');
       }
+      // Thornswood #10495: onTick's clock is for the server's answer, and
+      // until the pass is here the server is waiting on this game, not the
+      // other way round. It is held, and starts again when the proof goes.
+      // A clock already stopped (the character came) stays stopped.
+      if (this.loggingStartMoment) {
+        this.loggingStartMoment = 0;
+        this.thornswoodClockHeld = true;
+      }
       return;
     }
     this.thornswoodChallenge = null;
+    if (this.thornswoodClockHeld) {
+      this.thornswoodClockHeld = false;
+      this.loggingStartMoment = Date.now();
+    }
     const message: CustomPacketMessage = {
       t: MsgType.CustomPacket,
       contentJsonDump: JSON.stringify({
@@ -849,6 +878,9 @@ export class AuthService extends ClientListener {
   }
 
   private thornswoodChallenge: string | null = null;
+  // Thornswood #10495: true while the login clock waits on this game's own
+  // join pass (see answerThornswoodChallenge).
+  private thornswoodClockHeld = false;
   private thornswoodChallengeWaitSaid = false;
 
   // THORNSWOOD PATCH: see onAuthNeeded. True while the menu's choice is

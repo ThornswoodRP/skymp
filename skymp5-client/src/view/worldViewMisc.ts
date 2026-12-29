@@ -48,6 +48,16 @@ export const remoteIdToLocalId = (remoteFormId: number): number => {
   return remoteFormId;
 };
 
+// THORNSWOOD (Thornswood #10192, #10536). Whoever the server names by its own
+// form id, in this game: this person (mine is their id there), or the copy of
+// somebody. A placed NPC is known here by its id and 2^32 (remoteServer.ts).
+export const serverIdToLocalId = (serverId: number, mine: number): number => {
+  if (serverId === mine) {
+    return 0x14;
+  }
+  return remoteIdToLocalId(serverId && serverId < 0xff000000 ? serverId + 0x100000000 : serverId);
+};
+
 export const getObjectReference = (i: number): ObjectReference | null => {
   const view = getViewFromStorage();
   if (view) {

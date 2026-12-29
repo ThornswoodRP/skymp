@@ -2,8 +2,11 @@
 #include "AnimationData.h"
 #include "Appearance.h"
 #include "Equipment.h"
+#include "FallReports.h"
 #include "GetBaseActorValues.h"
 #include "MpObjectReference.h"
+#include "SpellHolds.h"
+#include "SpellWards.h"
 #include "libespm/espm.h"
 #include <chrono>
 #include <map>
@@ -18,6 +21,7 @@ class WorldState;
 struct ActorValues;
 class RespawnEvent;
 class ActiveMagicEffectsMap;
+struct SpellCastMessage;
 struct UpdateMovementMessage;
 
 class MpActor : public MpObjectReference
@@ -95,6 +99,18 @@ public:
   void SetNpcCombatStats(const nlohmann::json& stats);
   std::optional<float> GetNpcOwnHealth() const;
   std::pair<float, float> GetNpcCombatStats() const;
+  // Thornswood #10494. A person who died and rose again: until it is taken
+  // off, the actor counts as undead wherever the server asks for the game's
+  // ActorTypeUndead keyword (PerkEntryPoints.cpp, ActorKeywords), and nothing
+  // it does harms an actor that is undead (CanHarm): not a blow, a spell, a
+  // poison, nor an explosion it set off. What restores health takes that much
+  // from it (RestoreActorValue), and its own healing spells give nothing
+  // (ActionListener.cpp). The game has no undead race a person
+  // could be turned into and back without losing how they look. Kept with
+  // the actor, so a restart leaves it on.
+  void SetRisen(bool risen);
+  bool IsRisen() const;
+  bool CanHarm(const MpActor& target) const;
   // Thornswood #7312. How fast this NPC walks and runs: the forward walk and
   // forward run of its race's movement types (RACE WKMV and RNMV), or of the
   // Default Object Manager's (DOBJ DMWL and DMRN) where the race names none,
@@ -107,8 +123,10 @@ public:
   ServerMovementSpeeds GetServerMovementSpeeds() const;
   // A speed above the NPC's walk is a run, and every game plays it as one.
   // No faster than its run.
+  // direction is the way it moves, in degrees from the way it faces
+  // (Thornswood #10552): 180 steps back from the one it watches.
   void UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
-                            float speed);
+                            float speed, float direction = 0.f);
   void StopServerMovement();
   UpdateMovementMessage GetServerMovementMessage() const;
   // Thornswood #9920. Who this actor is in a fight with: the one it last
@@ -116,7 +134,12 @@ public:
   // only an NPC the server runs acts on it (GetServerCombatTarget).
   uint32_t GetFightTarget() const;
   uint32_t GetServerCombatTarget() const;
+  // Thornswood #10552. How long ago that blow was, 0 when none is remembered.
+  std::chrono::milliseconds GetServerCombatTargetAge() const;
   void RecordServerCombatTarget(uint32_t targetId);
+  // Thornswood #10588. Actor.StopCombat: it fights nobody, until somebody
+  // strikes it or it finds a reason again.
+  void ForgetServerCombatTarget();
   // Thornswood #6720. Draws a server NPC's weapon in every game, ahead of
   // its first swing, and keeps when that was sent.
   void DrawServerWeapon(std::chrono::steady_clock::time_point at =
@@ -126,15 +149,42 @@ public:
   // its fight is over. Nothing when it is already away.
   void SheatheServerWeapon();
   void PublishServerAttackAnimation(const AnimationData& animation);
+  // Thornswood #10552. Raises or lowers a server NPC's shield in every game.
+  // While it is up a blow from the front is blocked, as a person's block is
+  // (SetIsBlockActive). Whether the shield is up afterwards: none goes up
+  // without a shield worn and the weapon drawn, nor in a stagger. A swing or
+  // a power attack, a stagger, death and putting the weapon away lower it.
+  bool SetServerBlocking(bool up);
   bool StaggerServerNpc();
   bool IsServerNpcStaggered() const;
+  // THORNSWOOD (Thornswood #10534). What a spell holds this actor in. Called
+  // by SpellHolds::Land, which asks the gamemode first. One of a kind takes
+  // the last one's place, and so does a mood another mood's. A freeze or a
+  // mood breaks the swing the actor has begun.
+  // sourceId and effectId: SpellHolds::Hold's.
+  void HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
+                   std::chrono::milliseconds time, uint32_t sourceId = 0,
+                   uint32_t effectId = 0);
+  std::optional<SpellHolds::Hold> GetSpellHold(SpellHolds::Kind kind) const;
+  // The one SpellHolds::IsMood names that holds it.
+  std::optional<SpellHolds::Hold> GetMood() const;
+  bool IsFrozen() const;
+  // Thornswood #10588. Can't take a step, and may still strike and cast.
+  bool IsRooted() const;
+  // Thornswood #10550. Nobody further off than a few steps sees them.
+  bool IsInvisible() const;
+  void EndSpellHold(SpellHolds::Kind kind);
   // Thornswood #8986. A server NPC's swing: begun now and over at end, on
   // the world's timer clock, its blows landing at their hit frames on
-  // timers. A later swing or a stagger ends it, and so does death or being
+  // timers. A later swing, a stagger or a spell that holds it (HoldBySpell)
+  // ends it, and so does death or being
   // disabled, so a blow still waiting for its hit frame does not land.
-  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end);
+  // firstHit is when its first blow lands (Thornswood #10552).
+  uint64_t BeginServerSwing(std::chrono::system_clock::time_point end,
+                            std::chrono::system_clock::time_point firstHit);
   bool IsServerSwingCurrent(uint64_t swing) const;
   std::chrono::system_clock::time_point GetServerSwingEnd() const;
+  std::chrono::system_clock::time_point GetServerSwingFirstHit() const;
   // Thornswood #10192. The arrows a server NPC has in the air: noted as each
   // leaves the bow, with the weapon it left and when it is gone for good.
   // TakeServerShot uses one up, when a hit with that weapon is reported, and
@@ -143,6 +193,24 @@ public:
   void NoteServerShot(uint32_t weaponId,
                       std::chrono::system_clock::time_point until);
   bool TakeServerShot(uint32_t weaponId);
+  // THORNSWOOD (Thornswood #10536). The spell a server NPC is casting: begun
+  // with its swing (BeginServerSwing), and done as it lets a spell fly, or
+  // ended by EndServerCast, which stops it in every game. What breaks a
+  // swing ends the cast too, and so do death and putting the weapon away.
+  struct ServerCast
+  {
+    uint64_t swing = 0;
+    size_t hand = 0;
+    uint32_t spellId = 0;
+    // What the NPC's graph plays when it lets go.
+    const char* stopEvent = "";
+    bool isStreaming = false;
+  };
+  void SetServerCast(const std::optional<ServerCast>& cast);
+  // The cast of that swing, or any when it is 0. Whether there was one.
+  bool EndServerCast(uint64_t swing = 0);
+  // Every game near plays the cast on its copy of this NPC.
+  void PublishServerCast(const SpellCastMessage& cast);
   // Thornswood #9034. Plays an animation event on a server NPC in every
   // game: an idle, or a furniture's enter and exit (IdleChairFrontEnter,
   // IdleChairFrontExit). A later observer gets it with the NPC. Only for a
@@ -180,6 +248,16 @@ public:
   // `mark`'s pack at all.
   static bool MayOpenPack(const MpActor& taker, const MpActor& mark);
   bool HasSkillUnlock(const char* name) const;
+  // THORNSWOOD (Thornswood #9823). Light Fingers, "take a worn ring or
+  // necklace": whether `thief`, who may pickpocket `mark` and holds the perk
+  // (HitMods::kPickpocketWornJewellery), may take one `baseId` although the
+  // mark wears it. A ring or a necklace is told by its keywords, and by the
+  // same two the perk in Thornswood-Content.esp shows it by in the steal
+  // window: VendorItemJewelry and not ClothingCirclet. Most amulets of the
+  // Divines have no ClothingNecklace, so that one would leave them out, and
+  // this leaves out the Daedric rings, which carry neither.
+  static bool MayTakeWorn(const MpActor& thief, const MpActor& mark,
+                          uint32_t baseId, uint32_t count);
   // How many of `baseId` this actor carries and does not wear: what a
   // pickpocket can take. A worn piece stays on its wearer. In 64 bits, as
   // Inventory::GetItemCount is (Thornswood #8355).
@@ -194,6 +272,11 @@ public:
   const Equipment& GetEquipment() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedWeapon() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedScroll() const;
+  // THORNSWOOD (Thornswood #10537). Whether a hand holds this scroll, or held
+  // it last and has taken up nothing since. The game uses a scroll up as it
+  // casts it, so the last one of a kind is out of the hand by the time the
+  // cast is told of, and whether it is still owed is the pack's to say.
+  [[nodiscard]] bool HoldsScroll(uint32_t scrollId) const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedLight() const;
   std::array<std::optional<Inventory::Entry>, 2> GetEquippedShield() const;
   uint32_t GetRaceId() const;
@@ -223,8 +306,10 @@ public:
   float GetMagickaRespawnPercentage() const;
   float GetStaminaRespawnPercentage() const;
 
-  bool ShouldSkipRestoration() const noexcept;
-  void UpdateNextRestorationTime(std::chrono::seconds duration) noexcept;
+  bool ShouldSkipRestoration(
+    espm::ActorValue av = espm::ActorValue::Health) const noexcept;
+  void UpdateNextRestorationTime(espm::ActorValue av,
+                                 std::chrono::seconds duration) noexcept;
   void BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
                         float magickaPerSecond,
                         std::chrono::system_clock::time_point now);
@@ -269,10 +354,31 @@ public:
   // THORNSWOOD (Thornswood #9919). A stream (a concentration spell) lands on
   // whoever it hits for as long as the hand that casts it holds it, and for
   // as long again as its projectile flies.
-  void BeginSpellStream(size_t hand, uint32_t spellId, float durationMult,
-                        std::chrono::milliseconds flight);
+  // Thornswood #10532: its answer is the new stream's own id, or nothing when
+  // that hand is streaming the spell already (the game repeats the event).
+  std::optional<uint64_t> BeginSpellStream(size_t hand, uint32_t spellId,
+                                           float durationMult,
+                                           std::chrono::milliseconds flight);
   void EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now);
+  // Thornswood #10579. The stream that hand holds comes from this staff, whose
+  // charge pays for it from now on. GetSpellStreamStaff is that staff while
+  // the stream is held, 0 for any other stream, and TakeSpellStreamSeconds how
+  // long it has been held since it was last asked. Only WeaponCharge uses
+  // them.
+  void CountSpellStream(size_t hand, uint32_t staffId,
+                        std::chrono::system_clock::time_point now);
+  [[nodiscard]] uint32_t GetSpellStreamStaff(size_t hand) const;
+  float TakeSpellStreamSeconds(size_t hand,
+                               std::chrono::system_clock::time_point now);
+  [[nodiscard]] bool IsStreamingSpell(size_t hand, uint32_t spellId) const;
+  [[nodiscard]] bool IsSpellStreaming(size_t hand, uint64_t streamId) const;
+  // Thornswood #10535. Only SpellWards reads or writes it.
+  SpellWards::State& EditSpellWards();
+  // Thornswood #10537. Whether TakeSpellLanding would find a cast.
+  [[nodiscard]] bool HasSpellLanding(
+    uint32_t spellId, uint32_t targetId,
+    std::chrono::system_clock::time_point now) const;
   [[nodiscard]] std::optional<float> TakeSpellLanding(
     uint32_t spellId, uint32_t targetId,
     std::chrono::system_clock::time_point now);
@@ -286,6 +392,14 @@ public:
   void SetRaceMenuOpen(bool isOpen);
   void SetAppearance(const Appearance* newAppearance);
   void SetEquipment(const Equipment& newEquipment);
+  // Thornswood #10547. Its own game is told again what it may cast in.
+  void SendSpellcastingRobes();
+  // THORNSWOOD (Thornswood #10528, #10529). Changes the weapon in that hand
+  // (0 left, 1 right), in the pack and in what the person wears. The rest of
+  // its stack is left as it is, and nobody is told. False when the pack has no
+  // such weapon.
+  bool EditHeldWeapon(size_t hand,
+                      const std::function<void(Inventory::Entry&)>& change);
 
   void SetHealthRespawnPercentage(float percentage);
   void SetMagickaRespawnPercentage(float percentage);
@@ -354,6 +468,12 @@ public:
   void SetPercentages(const ActorValues& actorValues,
                       MpActor* aggressor = nullptr);
   void SetPercentage(espm::ActorValue av, float percentage);
+
+  // The two sides of one fall, in either order (Thornswood #8899).
+  void ReportFall(uint32_t seq, uint32_t teleportSeq,
+                  std::optional<FallReports::Landing> landing,
+                  std::optional<float> health);
+  FallReports::FollowUp TakeFallFollowUp(uint32_t seq) noexcept;
   // Runtime-only server authority. A new actor lifetime revokes protection;
   // enabling it on a dead actor is an error, never a resurrection.
   bool IsGodMode() const noexcept;
@@ -397,6 +517,17 @@ public:
   void Teleport(const LocationalData& position);
   // A bounded translation on the same exterior world does not reload the player.
   void CarryWithFerry(const NiPoint3& position);
+  // THORNSWOOD (Thornswood #9823). Stops a character whose owner has left in
+  // the middle of a fight: every game near them draws the last move it heard,
+  // so a character left running would run on the spot, and one left blocking
+  // would block for as long as it stood there.
+  void StandStill();
+  // THORNSWOOD (Thornswood #9823). The stamina points this actor had when its
+  // latest swing began, which is what a swing is judged by: the points a
+  // power attack takes are gone by the time it lands. What it has now when no
+  // swing of its own was heard of.
+  void RememberSwing();
+  float GetStaminaAtSwing() const;
 
   // THORNSWOOD #1932. Each teleport the server tells this actor's own client
   // to carry out gets a number, and the client echoes the newest number it
@@ -462,10 +593,10 @@ public:
 
   // What this actor's records and race give it, before what staff set for it.
   BaseActorValues GetRecordValues() const;
-  BaseActorValues GetBaseValues();
+  BaseActorValues GetBaseValues() const;
   void RefreshPlayerBase();
   void RefreshPlayerBase(const BaseActorValues& base);
-  BaseActorValues GetMaximumValues();
+  BaseActorValues GetMaximumValues() const;
 
   // THORNSWOOD (Thornswood #8348). Says whether the item left the pack:
   // false when it was refused, a throw when the engine refused it with an
@@ -476,6 +607,16 @@ public:
   // in the air. Bow shots and landings are counted per ammo, so a landing is
   // placed only for an arrow that was really shot.
   void NoteArrowShot(uint32_t ammoId);
+
+  // THORNSWOOD (Thornswood #9823). How far the bow was drawn for each shot
+  // that has not hit anybody yet: power as the shooter's game says it, 1 all
+  // the way. TakeShotPower gives the one whose time in the air fits an arrow
+  // that flew `distance` units at `speed` units a second times its power,
+  // and forgets it. 1 when no such shot was told of.
+  void NoteShotPower(uint32_t ammoId, float power,
+                     std::chrono::steady_clock::time_point at);
+  float TakeShotPower(uint32_t ammoId, float distance, float speed,
+                      std::chrono::steady_clock::time_point now);
   // Puts the arrow down where the shooter's game says it came to rest, in
   // the shooter's own cell or world, as an item anybody can pick up; false
   // (with the reason in the log) when no arrow of that ammo is in the air.
@@ -485,19 +626,41 @@ public:
   uint32_t ArrowsInFlight(uint32_t ammoId) const;
   void SetIsBlockActive(bool isBlockActive);
   bool IsBlockActive() const;
+  // THORNSWOOD (decided by Patrick, 27 Dec 2026: a perfect block). Whether
+  // the block is up and was raised within the last third of a second. A block
+  // raised again within a second of the last one is an ordinary block, so
+  // tapping the key does not make every block a perfect one.
+  bool IsBlockJustRaised() const;
+  static constexpr std::chrono::milliseconds kPerfectBlockWindow{ 333 };
+  static constexpr std::chrono::milliseconds kPerfectBlockRest{ 1000 };
   NiPoint3 GetViewDirection() const;
   void IncreaseBlockCount() noexcept;
   void ResetBlockCount() noexcept;
   uint32_t GetBlockCount() const noexcept;
   void ApplyMagicEffect(espm::Effects::Effect& effect,
                         bool hasSweetpie = false,
-                        bool durationOverriden = false, uint32_t causeId = 0);
+                        bool durationOverriden = false, uint32_t causeId = 0,
+                        uint32_t spellId = 0);
   void ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
                          bool hasSweetpie = false,
                          bool durationOverriden = false);
   void RemoveMagicEffect(const espm::ActorValue actorValue);
   void RemoveAllMagicEffects();
   void ReapplyMagicEffects();
+
+  // THORNSWOOD (Thornswood #10588). What is on this actor for a time: each
+  // effect the server holds on its values, or holds it by (SpellHolds), and
+  // the spell, scroll or enchantment that put it there, 0 for something
+  // eaten, drunk or that a script did.
+  struct ActiveEffect
+  {
+    uint32_t spellId = 0;
+    uint32_t effectId = 0;
+  };
+  std::vector<ActiveEffect> GetActiveEffects() const;
+  // Ends those of that spell before their time, or with 0 those of every
+  // spell, giving back what they hold. What came from no spell stays.
+  void EndEffectsOfSpell(uint32_t spellId);
 
   /*
     THORNSWOOD PATCH (Thornswood #8416). What the gamemode puts on the
@@ -528,6 +691,16 @@ public:
   // drunk items hold on a value other than health, stamina and magicka
   // (StartHeldValueChange): a Resist Fire potion's 40 on FireResist.
   float GetHeldValueDelta(espm::ActorValue av) const;
+  // The part of it held by magic effects with this keyword.
+  float GetHeldValueDeltaOf(espm::ActorValue av, uint32_t keywordId) const;
+
+  // THORNSWOOD (Thornswood #10533). Ends what an effect of this kind holds on
+  // the value, giving it back: one of the same magic effect, or one that
+  // shares a keyword with it and moves the value the same way. A spell's
+  // later effect takes the earlier one's place (SpellValues::Land).
+  void EndHeldValueChangesLike(espm::ActorValue av, bool lowers,
+                               uint32_t effectId,
+                               const std::vector<uint32_t>& keywordIds);
 
   /*
     THORNSWOOD (Thornswood #9919). Actor.ModActorValue: a script adds to a
@@ -659,11 +832,15 @@ public:
   Inventory GetInventoryWithBenchStock();
 
 private:
+  void BreakServerSwing();
+
   struct Impl;
   std::shared_ptr<Impl> pImpl;
   bool factionsLoaded = false;
 
   bool SendAndSetDeathState(bool isDead, bool shouldTeleport);
+  // Takes a server NPC's block down without telling anybody yet.
+  void LowerServerShield();
 
   // THORNSWOOD PATCH (Thornswood #8391). A Value Modifier effect on health,
   // stamina or magicka with a duration changes the value by its magnitude
@@ -673,7 +850,8 @@ private:
   // causeId: whose doing it is, who a death by it is put down to, or 0.
   void StartValueOverTime(espm::ActorValue av, float perSecond,
                           bool detrimental, uint32_t seconds,
-                          bool noDeathDispel, uint32_t causeId = 0);
+                          bool noDeathDispel, uint32_t causeId,
+                          ActiveEffect source);
   void QueueValueOverTimeTick(uint64_t id);
   void TickValueOverTime(uint64_t id);
   void EndValuesOverTime(bool death);
@@ -691,7 +869,8 @@ private:
   // of the same kind does in the game.
   void StartHeldValueChange(espm::ActorValue av, float maxDelta,
                             float currentDelta, uint32_t seconds,
-                            bool noDeathDispel, uint32_t effectId = 0);
+                            bool noDeathDispel, uint32_t effectId = 0,
+                            uint32_t spellId = 0);
   void EndHeldValueChange(uint64_t id);
 
   // Thornswood #1626. Fires onDying for a death a health write is about to

@@ -155,13 +155,13 @@ export class CraftService extends ClientListener {
             }
             this.ownChanges.push({ baseId, count, out: false });
             this.sp.TESModPlatform.addItemEx(pc, form, count, 1, enchantment,
-                typeof maxCharge === "number" ? maxCharge : 0, false, 0, name || form.getName(), 0, null, 0);
+                typeof maxCharge === "number" ? maxCharge : 0, false, -1, name || form.getName(), 0, null, 0);
             this.readPack();
             return;
         }
         this.ownChanges.push({ baseId, count, out: false });
         if (name) {
-            this.sp.TESModPlatform.addItemEx(pc, form, count, 1, null, 0, false, 0, name, 0, null, 0);
+            this.sp.TESModPlatform.addItemEx(pc, form, count, 1, null, 0, false, -1, name, 0, null, 0);
         } else {
             pc.addItem(form, count, true);
         }

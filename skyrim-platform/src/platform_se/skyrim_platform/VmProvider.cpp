@@ -11,9 +11,17 @@ const RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo>& FindType(
   if (!vm)
     throw NullPointerException("vm");
 
+  // Thornswood #7763. The first tick resolves every bound function.
+  // Intern the class name once and use the VM's own index on both sides
+  // of a reload. Match the text if the pool has no matching key, including
+  // a default empty string and a separately interned empty name.
+  const FixedString key(className.c_str());
   for (int i = 0; i < 2; ++i) {
+    auto found = vm->objectTypeMap.find(key);
+    if (found != vm->objectTypeMap.end())
+      return found->second;
     for (auto& [thisClassName, classInfo] : vm->objectTypeMap) {
-      if (!stricmp(thisClassName.data(), className.data()) != 0)
+      if (!stricmp(thisClassName.data(), className.data()))
         return classInfo;
     }
     if (!vm->ReloadType(className.data()))

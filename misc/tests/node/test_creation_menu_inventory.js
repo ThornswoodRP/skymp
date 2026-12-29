@@ -27,14 +27,22 @@ function fixture(save = false, options = {}) {
   const spellWrites = []; let basePrepared = !!options.basePrepared;
   if (options.initialWorn) for (const id of options.initialWorn) worn.add(id);
   const world = {forms: [], playerCharacterFormIdx: -1, playerCharacterRefrId: 0};
-  const forms = id => ({id, getFormID: () => id, getName: () => 'base' + id});
+  const forms = id => ({id, getFormID: () => id, getName: () => 'base' + id, getSlotMask: () => options.slots?.[id] || 0});
   const actor = {
     is3DLoaded: () => frame >= loadedAt, getFormID: () => 0x14,
     getPositionX: () => positionX, getPositionY: () => options.pos?.[1] ?? 2, getPositionZ: () => 3,
     getParentCell: () => forms(cellId), getWorldSpace: () => options.exterior ? forms(9) : null,
     getRace: () => forms(123),
     getItemCount: f => items.get(f.id) || 0, isEquipped: f => worn.has(f.id),
-    equipItem: f => {if (equipFailures-- > 0) throw Error('native equip temporarily unavailable');jobs.push({at: frame + 2, run: () => { if (items.has(f.id)) {worn.add(f.id); if (f.id === 200) hands.set(1, f.id);} }});},
+    equipItem: f => {
+      if (equipFailures-- > 0) throw Error('native equip temporarily unavailable');
+      jobs.push({at: frame + 2, run: () => {
+        if (!items.has(f.id)) return;
+        for (const id of worn) if (forms(id).getSlotMask() & f.getSlotMask()) worn.delete(id);
+        worn.add(f.id);
+        if (f.id === 200) hands.set(1, f.id);
+      }});
+    },
     equipItemEx: (f, slot) => jobs.push({at: frame + 2, run: () => {if(items.has(f.id)){hands.set(slot, f.id);worn.add(f.id);}}}),
     getEquippedWeapon: left => hands.has(left ? 2 : 1) ? forms(hands.get(left ? 2 : 1)) : null,
     queueNiNodeUpdate() {}, unequipItem(f) {jobs.push({at: frame + 2, run: () => {worn.delete(f.id);for(const [slot,id] of hands) if(id === f.id) hands.delete(slot);}});},
@@ -102,6 +110,12 @@ function fixture(save = false, options = {}) {
       return new Proxy({}, {get: () => class {}});
     }};
   vm.runInNewContext(js, sandbox);
+  // Every step of the outfit check, as the record held it when it was taken.
+  const checks = [], proto = sandbox.exports.RemoteServer.prototype, record = proto.recordOwnerOutfit;
+  proto.recordOwnerOutfit = function (stage) {
+    record.call(this, stage);
+    if (stage !== 'inventory-received') checks.push(JSON.parse(sp.storage.ownerOutfitDiagnostic));
+  };
   const remote = new sandbox.exports.RemoteServer(sp, controller);
   const emit = (name, message) => listeners.get(name)({message});
   // Thornswood #1560: the server writes a new character's equipment record
@@ -124,7 +138,7 @@ function fixture(save = false, options = {}) {
       for (let k = 0; k < 8; k++) await Promise.resolve();
     }
   };
-  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, get checks() {return Array.isArray(sp.storage.ownerOutfitChecks) ? sp.storage.ownerOutfitChecks.map(line => JSON.parse(line)) : [];}, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
+  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, checks, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
 }
 
 (async () => {
@@ -273,6 +287,82 @@ function fixture(save = false, options = {}) {
   const saved = fixture(false, {returning: true, entries: [{baseId: 200, count: 1}], equipment: [{baseId: 200, count: 1, wornLeft: true}]});
   saved.spawn(); saved.emit('setRaceMenuOpenMessage', {open: true}); await saved.advance(100);
   assert.equal(saved.opens, 1); assert.equal(saved.hands.get(2), 200, 'saved equipment overlays ownership inventory');
+  // Thornswood #6619. SetInventory updates ownership while the equipment
+  // snapshot still decides what the character was wearing at login.
+  const tunic = {baseId: 0x1be1a, count: 1, worn: true};
+  const boots = {baseId: 0x1be1b, count: 1};
+  const dressed = [tunic, {...boots, worn: true}];
+  for (const creation of [false, true]) {
+    for (const at of [0, 10, 50]) {
+      const login = fixture(false, {returning: !creation, entries: [tunic, boots], equipment: dressed, nativeDelay: 20});
+      login.spawn(creation);
+      await login.advance(at);
+      const pack = {entries: [tunic, boots, {baseId: 15, count: 5}]};
+      login.emit('setInventoryMessage', {inventory: pack});
+      await login.advance(400);
+      assert(login.checks.some(check => check.stage === 'outfit-ready'), 'login settles after a pack refresh');
+      assert.equal(login.opens, creation ? 1 : 0);
+      assert.equal(login.items.get(15), 5, 'the updated pack wins for ownership');
+      assert.equal(login.items.get(boots.baseId), 1);
+      assert(login.worn.has(tunic.baseId) && login.worn.has(boots.baseId),
+        'both saved pieces stay on after an ownership-only update at frame ' + at);
+      assert.equal(boots.worn, undefined, 'restore leaves the received pack untouched');
+    }
+  }
+  const beforeMenu = fixture(false, {entries: [tunic, boots], equipment: dressed});
+  beforeMenu.spawn(true);
+  for (let i = 0; i < 100 && beforeMenu.diagnostic?.stage !== 'outfit-ready'; ++i) await beforeMenu.advance(1);
+  assert.equal(beforeMenu.opens, 0);
+  beforeMenu.emit('setInventoryMessage', {inventory: {entries: [tunic, boots]}});
+  await beforeMenu.advance(150);
+  assert(beforeMenu.opens === 1 && beforeMenu.worn.has(boots.baseId),
+    'an ownership update between settling and opening creation keeps the saved boots');
+  const swappedBoots = fixture(false, {returning: true, entries: dressed, equipment: dressed});
+  swappedBoots.spawn();
+  swappedBoots.emit('setInventoryMessage', {inventory: {entries: [tunic, {baseId: 102, count: 1, worn: true}]}});
+  await swappedBoots.advance(300);
+  assert(!swappedBoots.items.has(boots.baseId) && swappedBoots.worn.has(102),
+    'a newly issued replacement can still arrive equipped');
+  const unchanged = fixture(false, {returning: true, entries: [tunic, boots], equipment: dressed});
+  unchanged.spawn();
+  await unchanged.advance(200);
+  unchanged.emit('setRaceMenuOpenMessage', {open: true});
+  await unchanged.advance(150);
+  assert(unchanged.opens === 1 && unchanged.worn.has(boots.baseId), 'a later menu keeps a settled outfit without a fresh pack');
+  const later = fixture(false, {returning: true, entries: dressed, equipment: dressed});
+  later.spawn();
+  await later.advance(200);
+  later.worn.delete(boots.baseId);
+  later.emit('setRaceMenuOpenMessage', {open: true});
+  later.emit('setInventoryMessage', {inventory: {entries: [tunic, boots]}});
+  await later.advance(150);
+  assert(later.opens === 1 && !later.worn.has(boots.baseId), 'a later face menu must not restore the login outfit again');
+  const newPair = fixture(false, {returning: true, entries: dressed, equipment: dressed,
+    slots: {[tunic.baseId]: 4, [boots.baseId]: 128, 102: 128}});
+  newPair.spawn();
+  newPair.emit('setInventoryMessage', {inventory: {entries: [{...tunic, worn: false}, boots, {baseId: 102, count: 1, worn: true}]}});
+  await newPair.advance(300);
+  assert(!newPair.settling && newPair.worn.has(102) && !newPair.worn.has(boots.baseId) && newPair.worn.has(tunic.baseId),
+    'newly worn boots replace the old ones even if still owned, without taking the tunic off');
+  const barefoot = fixture(false, {returning: true, entries: dressed, equipment: [tunic]});
+  barefoot.spawn();
+  barefoot.emit('setInventoryMessage', {inventory: {entries: dressed}});
+  await barefoot.advance(300);
+  assert(barefoot.worn.has(tunic.baseId) && !barefoot.worn.has(boots.baseId), 'an unworn pair stays off despite stale worn flags');
+  assert.equal(barefoot.items.get(boots.baseId), 1);
+  const removed = fixture(false, {returning: true, entries: dressed, equipment: dressed});
+  removed.spawn();
+  removed.emit('setInventoryMessage', {inventory: {entries: [{...tunic, worn: false}]}});
+  await removed.advance(300);
+  assert(!removed.settling && removed.worn.has(tunic.baseId) && !removed.items.has(boots.baseId),
+    'removing a worn piece during login neither recreates it nor strands the remaining outfit');
+  const delayedBoots = fixture(false, {returning: true, entries: [tunic], equipment: dressed});
+  delayedBoots.spawn();
+  await delayedBoots.advance(60);
+  assert(delayedBoots.settling, 'a piece missing from the original snapshot is still awaited');
+  delayedBoots.emit('setInventoryMessage', {inventory: {entries: [tunic, boots]}});
+  await delayedBoots.advance(300);
+  assert(!delayedBoots.settling && delayedBoots.worn.has(boots.baseId), 'the late pair goes on as saved');
   const loadingEcho = fixture(false, {returning: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 100, count: 1, worn: true}]});
   loadingEcho.spawn(); await loadingEcho.advance(10);
   loadingEcho.emit('updateEquipmentMessage', {idx: 0, data: {inv: {entries: [{baseId: 100, count: 1}]}, numChanges: 1}});
@@ -293,19 +383,16 @@ function fixture(save = false, options = {}) {
   const recordDecides = fixture(false, {equipment: []}); recordDecides.spawn(true); await recordDecides.advance(300);
   assert.equal(recordDecides.opens, 1); assert.equal(recordDecides.worn.size, 0, 'the equipment record, not the pack, says what is worn');
   assert.equal(recordDecides.items.get(100), 1, 'and the pack still holds the clothes');
-  // Thornswood #7628: every step of the outfit check is queued for the
-  // front's own small log, none lost to a later one in the same frame, and
-  // each says what the check was still waiting for.
+  // Each step of the outfit check says what it was still waiting for.
   const settled = fixture(false, {nativeDelay: 20}); settled.spawn(true); await settled.advance(300);
   const steps = settled.checks.map(check => check.stage);
   assert.equal(steps[0], 'spawn-snapshot', 'the check starts with the snapshot');
-  assert(steps.includes('outfit-wait-1') && steps.includes('outfit-ready'), 'every step is queued: ' + steps.join(', '));
+  assert(steps.includes('outfit-wait-1') && steps.includes('outfit-ready'), 'every step is taken: ' + steps.join(', '));
   assert(steps.indexOf('outfit-wait-1') < steps.indexOf('outfit-ready'), 'in the order they were taken');
   assert.equal(settled.checks.find(check => check.stage === 'outfit-ready').waiting, undefined, 'a check that is done waits for nothing');
   assert.equal(settled.diagnostic.version, 'native-outfit-v2');
   settled.emit('setInventoryMessage', {inventory: {entries: [{baseId: 102, count: 1}]}}); await settled.advance(10);
   assert.equal(settled.diagnostic.stage, 'inventory-received', 'a pack arriving is still noted');
-  assert(!settled.checks.some(check => check.stage === 'inventory-received'), 'but it is not a step of the check');
   const strayWorn = fixture(false, {returning: true, basePrepared: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 300, count: 1, worn: true}]});
   strayWorn.spawn(); await strayWorn.advance(1400);
   const strayEnd = strayWorn.checks.at(-1);
@@ -332,7 +419,7 @@ function fixture(save = false, options = {}) {
   assert.equal(strayWorn.items.has(100), false, 'and what it took away leaves the game');
   const neverArrives = fixture(false, {exterior: true, sourceCell: 10, returning: true});
   neverArrives.spawn(); await neverArrives.advance(1400);
-  assert.equal(neverArrives.checks.at(-1).stage, 'arrival-failed', 'a spawn that never arrives says so in the outfit log');
+  assert.equal(neverArrives.checks.at(-1).stage, 'arrival-failed', 'a spawn that never arrives says so');
   assert.equal(neverArrives.settling, false, 'and does not hold the pack back either');
   assert.equal(neverArrives.items.get(100), 1); assert.equal(neverArrives.items.get(101), 1);
   const lateFail = fixture(false, {returning: true, basePrepared: true, entries: [{baseId: 100, count: 1}], equipment: [{baseId: 300, count: 1, worn: true}]});

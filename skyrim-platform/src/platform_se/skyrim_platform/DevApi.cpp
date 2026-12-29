@@ -5,6 +5,7 @@
 #include "NullPointerException.h"
 #include "CastDurations.h"
 #include "OverEncumberedIgnores.h"
+#include "QuietCasters.h"
 #include "PapyrusTESModPlatform.h"
 #include "Settings.h"
 #include "Validators.h"
@@ -247,6 +248,22 @@ Napi::Value DevApi::IsOverEncumberedIgnored(const Napi::CallbackInfo& info)
 }
 
 /*
+  THORNSWOOD PATCH (Thornswood #9823).
+
+    setCastsQuietly(formId, quiet)
+
+  While quiet, no spell of that form's makes its own sounds on this machine
+  (QuietCastingHook.cpp).
+*/
+Napi::Value DevApi::SetCastsQuietly(const Napi::CallbackInfo& info)
+{
+  auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+  bool quiet = NapiHelper::ExtractBoolean(info[1], "quiet");
+  QuietCasters::GetSingleton().Set(formId, quiet);
+  return info.Env().Undefined();
+}
+
+/*
   THORNSWOOD PATCH (Thornswood #2848).
 
     setCastDurationEvery(formId, every, mult)
@@ -262,6 +279,26 @@ Napi::Value DevApi::SetCastDurationEvery(const Napi::CallbackInfo& info)
   auto every = NapiHelper::ExtractUInt32(info[1], "every");
   auto mult = NapiHelper::ExtractFloat(info[2], "mult");
   CastDurations::GetSingleton().SetEvery(formId, every, mult);
+  return info.Env().Undefined();
+}
+
+/*
+  THORNSWOOD PATCH (Thornswood #9823).
+
+    setCastDurationSchool(formId, school, mult)
+
+  Every cast this machine makes for that form, of a spell that holds, whose
+  school is `school` (the actor value of its skill, 18 for Alteration;
+  CastDurationsGame::School says how a spell's school is read), holds `mult`
+  times its usual time, on top of setCastDurationEvery's. mult=1 takes it
+  off.
+*/
+Napi::Value DevApi::SetCastDurationSchool(const Napi::CallbackInfo& info)
+{
+  auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
+  auto school = NapiHelper::ExtractUInt32(info[1], "school");
+  auto mult = NapiHelper::ExtractFloat(info[2], "mult");
+  CastDurations::GetSingleton().SetSchool(formId, school, mult);
   return info.Env().Undefined();
 }
 

@@ -26,6 +26,15 @@ public:
   VarValue GetItemCount(VarValue self, const std::vector<VarValue>& arguments);
   VarValue GetAnimationVariableBool(VarValue self,
                                     const std::vector<VarValue>& arguments);
+  // THORNSWOOD (Thornswood #9823). Throws somebody's character down: the
+  // person's own game does it, and everybody else's hears of the fall and of
+  // the getting up as the animations they are.
+  VarValue PushActorAway(VarValue self,
+                         const std::vector<VarValue>& arguments);
+  // Thornswood #10588
+  VarValue HasEffectKeyword(VarValue self,
+                            const std::vector<VarValue>& arguments);
+  VarValue DropObject(VarValue self, const std::vector<VarValue>& arguments);
   VarValue PlaceAtMe(VarValue self, const std::vector<VarValue>& arguments);
   // THORNSWOOD PATCH (Thornswood #6718). PlaceAtMe for the server's own
   // callers: beforeShown runs on the new reference after it is in the world

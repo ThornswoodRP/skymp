@@ -15,11 +15,9 @@
 //
 // On 25 Nov 2026 (Thornswood #6885) a Quit to Main Menu from the Esc menu
 // threw a call away, the next frame sent another, and that one was neither
-// run nor let go of for the 6 minutes 40 seconds the game stayed open: one
-// "has not run yet" line, and no 'update' event, so no plugin ran again. The
-// wait is now written at five seconds and then every thirty while the same
-// call waits, a few times at most, so the log shows whether it ever moves and
-// what the VM was doing meanwhile (TESModPlatform::Update writes that).
+// run nor let go of for the 6 minutes 40 seconds the game stayed open: no
+// 'update' event, so no plugin ran again. The lines put in then to find out
+// why went once that issue was closed (Thornswood #10723).
 //
 // This holds no game types, so a test builds it over a stand-in VM.
 #include <atomic>
@@ -28,41 +26,13 @@
 class PapyrusUpdateWay
 {
 public:
-  // How long a call waits before the log hears about it.
-  static constexpr int64_t kWaitWrittenMs = 5000;
-  // Then how often while the same call still waits, and how many times in
-  // all for one call (5, 35, 65, 95, 125 and 155 seconds).
-  static constexpr int64_t kWaitWrittenAgainMs = 30000;
-  static constexpr int kWaitWrittenTimes = 6;
-
-  // Whether a new call may be sent at now (milliseconds). While a call is on
-  // its way, when it has waited kWaitWrittenMs, and each kWaitWrittenAgainMs
-  // after, up to kWaitWrittenTimes in all, writeWait is set to how long it
-  // has waited, for the caller to write to the log.
-  bool Open(int64_t now, int64_t* writeWait = nullptr)
-  {
-    if (onItsWay == nullptr) {
-      return true;
-    }
-    const int64_t waited = now - sentAt;
-    const int times = waitTimes;
-    if (times < kWaitWrittenTimes &&
-        waited >= kWaitWrittenMs + times * kWaitWrittenAgainMs) {
-      waitTimes = times + 1;
-      waitWritten = true;
-      if (writeWait) {
-        *writeWait = waited;
-      }
-    }
-    return false;
-  }
+  // Whether a new call may be sent.
+  bool Open() const { return onItsWay == nullptr; }
 
   // call is on its way from now. Only called while the way is open.
   void Send(const void* call, int64_t now)
   {
     sentAt = now;
-    waitWritten = false;
-    waitTimes = 0;
     onItsWay = call;
   }
 
@@ -70,7 +40,6 @@ public:
   {
     bool wasOnItsWay = false; // false: another call is on its way, or none
     int64_t waited = 0;       // milliseconds from Send to this end
-    bool waitWasWritten = false;
   };
 
   // call has ended, by running or by being thrown away. Opens the way when
@@ -80,7 +49,6 @@ public:
   {
     Ended res;
     res.waited = now - sentAt;
-    res.waitWasWritten = waitWritten;
     const void* expected = call;
     res.wasOnItsWay = onItsWay.compare_exchange_strong(expected, nullptr);
     return res;
@@ -89,6 +57,4 @@ public:
 private:
   std::atomic<const void*> onItsWay = nullptr;
   std::atomic<int64_t> sentAt = 0;
-  std::atomic<bool> waitWritten = false;
-  std::atomic<int> waitTimes = 0;
 };

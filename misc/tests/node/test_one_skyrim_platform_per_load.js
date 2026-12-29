@@ -46,4 +46,28 @@ check('every load, at startup and on a reload, builds them again',
       reset >= 0 && reset > tick.indexOf('if (loadNeeded)') && reset < tick.indexOf('LoadFiles('));
 check('the listener keeps them', /std::unique_ptr<Napi::Reference<Napi::Object>> exportsThisLoad;/.test(src));
 
+// #7763. This whole first load holds the game thread. The C++ tests
+// exercise the index with later binds, aliases and duplicate functions.
+// These checks keep the startup path using it in the real VM.
+const readPlatform = name => code(fs.readFileSync(path.join(__dirname,
+  '../../../skyrim-platform/src/platform_se/skyrim_platform', name), 'utf8'));
+const api = readPlatform('Sp3Api.cpp');
+const classes = body(api, 'Napi::Value Sp3Api::SP3ListClasses(');
+const hooks = readPlatform('Hooks.cpp');
+const query = body(hooks, 'Hooks::GetBoundNativeNames(');
+check('class discovery takes one full snapshot and per-class requests take none',
+      (api.match(/Hooks::GetBoundNatives\(\)/g) || []).length === 1 &&
+      classes.includes('Hooks::GetBoundNatives()') &&
+      classes.includes('Hooks::GetBoundNativeNames(cl)') &&
+      body(api, 'ListFunctions(').includes('Hooks::GetBoundNativeNames(className)'));
+check('native registration and per-class snapshots use the same binding lock',
+      /lock\(hook::internal::g_mutex\);\s*hook::internal::g_boundNatives\.push_back\([^;]+;\s*hook::internal::g_boundNativeNames\.Add\(className, funcName\)/.test(hooks) &&
+      query.includes('lock(hook::internal::g_mutex)') &&
+      query.includes('g_boundNativeNames.Get(className)'));
+const findType = body(readPlatform('VmProvider.cpp'), 'FindType(');
+const indexed = findType.indexOf('objectTypeMap.find(');
+check('the VM probes its class index before looking for a text alias or reloading',
+      indexed >= 0 && indexed < findType.indexOf('stricmp(') &&
+      findType.indexOf('stricmp(') < findType.indexOf('ReloadType('));
+
 if (failed) { console.log(failed + ' check(s) failed'); process.exitCode = 1; }

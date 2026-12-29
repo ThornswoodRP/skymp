@@ -14,6 +14,7 @@
 #include "libespm/espm.h"
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -477,6 +478,8 @@ TEST_CASE("Server NPC attacks enter the normal directional block pipeline",
   f.Npc().SetPos(f.Human().GetPos() +
     direction * (facingAttacker ? 40.f : -40.f));
   f.Human().SetIsBlockActive(true);
+  // Up for a while, so an ordinary block (MpActor::IsBlockJustRaised).
+  f.Clock().Advance(std::chrono::seconds(1));
   // The OnHit event carries the server's block, decided before it is sent
   // (Thornswood #1386: the gamemode charges a block's stamina from it).
   struct OnHitListener : FakeListener
@@ -2458,4 +2461,241 @@ TEST_CASE("An NPC with a bow wears the best arrows it carries for it",
     f.Npc().EquipBestWeapon();
     REQUIRE(worn(f.Npc()) == std::set<uint32_t>{ kDagger });
   }
+}
+
+// Until 28 Dec 2026 the saved form replaced what Init had put in its hands, so
+// every archer saved before NPCs wore their arrows kept a bow with none on it.
+TEST_CASE("An archer saved without its arrows on wears them once it is loaded",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  f.HoldBow(0);
+  REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 0.f);
+  const auto saved = f.Npc().GetChangeForm();
+  f.Npc().ApplyChangeForm(saved);
+  REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 2000.f);
+  REQUIRE(f.Npc().GetEquipment().inv.GetItemCount(kShotBow) == 1);
+  REQUIRE(f.Npc().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 20);
+  REQUIRE(f.Npc().GetInventory().GetItemCount(kShotSteelArrow) ==
+          saved.inv.GetItemCount(kShotSteelArrow));
+
+  // A person comes back in what they had on, a bow with no arrows too.
+  Inventory::ExtraData worn;
+  worn.worn_ = true;
+  Equipment bowOnly;
+  bowOnly.inv.entries.emplace_back(kShotBow, 1, worn);
+  f.Human().AddItem(kShotBow, 1);
+  f.Human().AddItem(kShotSteelArrow, 20);
+  f.Human().SetEquipment(bowOnly);
+  f.Human().ApplyChangeForm(f.Human().GetChangeForm());
+  REQUIRE(f.Human().GetEquipment().inv.GetItemCount(kShotBow) == 1);
+  REQUIRE(f.Human().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 0);
+}
+
+// Thornswood #10552. Until 28 Dec 2026 a server NPC had one blow, its plain
+// swing: it never made a power attack, never bashed and never raised a shield.
+TEST_CASE("A server NPC makes the power attacks and bashes of its own race",
+          "[ServerNpcCombat][ServerNpcMoves][PartOne][espm]")
+{
+  using Blow = ActionListener::ServerNpcBlow;
+  CombatFixture f;
+  auto& listener = f.p.GetActionListener();
+  const auto strike = [&](Blow blow) {
+    f.p.Messages().clear();
+    const bool struck =
+      listener.ServerNpcAttack(kCombatNpc, kCombatHuman, blow);
+    if (struck) f.Clock().Advance(std::chrono::milliseconds(600));
+    return struck;
+  };
+  SECTION("A Nord strikes a standing power attack, told as one to the damage")
+  {
+    GiveRace(f.Npc(), 0x13746);
+    TimeAttacksOf(f.Npc());
+    REQUIRE(listener.GetServerNpcMoves(f.Npc()).power);
+    REQUIRE(listener.GetServerNpcMoves(f.Npc()).bash);
+    REQUIRE(strike(Blow::Power));
+    REQUIRE(SentSwing(f) == "attackPowerStartInPlace");
+    REQUIRE(f.damage->calls == 1);
+    REQUIRE(f.damage->last.isPowerAttack);
+    REQUIRE_FALSE(f.damage->last.isBashAttack);
+  }
+  SECTION("and bashes")
+  {
+    GiveRace(f.Npc(), 0x13746);
+    TimeAttacksOf(f.Npc());
+    REQUIRE(strike(Blow::Bash));
+    REQUIRE(SentSwing(f) == "bashStart");
+    REQUIRE(f.damage->calls == 1);
+    REQUIRE(f.damage->last.isBashAttack);
+    REQUIRE_FALSE(f.damage->last.isPowerAttack);
+  }
+  SECTION("A draugr's power attack is one of the draugr's")
+  {
+    GiveRace(f.Npc(), 0xd53);
+    TimeAttacksOf(f.Npc());
+    std::set<std::string> powers;
+    for (const auto& attack :
+         ActorCombatValues::RaceAttacks(f.p.worldState, 0xd53)) {
+      if (attack.flags & espm::RACE::Data::kAttackPower) {
+        powers.insert(attack.event);
+      }
+    }
+    REQUIRE(listener.GetServerNpcMoves(f.Npc()).power);
+    REQUIRE(strike(Blow::Power));
+    REQUIRE(powers.count(SentSwing(f)));
+  }
+  SECTION("A troll never strikes the power attack it makes going backwards")
+  {
+    f.Human().SetPos({ 0, 10, 0 });
+    GiveRace(f.Npc(), 0x13205); // TrollRace
+    f.Npc().SetEquipment(Equipment());
+    TimeAttacksOf(f.Npc());
+    std::set<std::string> struck;
+    for (int i = 0; i < 6; ++i) {
+      REQUIRE(strike(Blow::Power));
+      f.Clock().Advance(std::chrono::seconds(5));
+      f.Human().SetPercentages({ 1, 1, 1 });
+      struck.insert(SentSwing(f));
+      f.SwingOver();
+    }
+    REQUIRE(struck.size() > 1);
+    REQUIRE_FALSE(struck.count("attackStartBackwardPower"));
+  }
+  SECTION("A race with none has none, and does not swing instead")
+  {
+    f.Human().SetPos({ 0, 10, 0 });
+    GiveRace(f.Npc(), 0x13201); // SkeeverRace
+    f.Npc().SetEquipment(Equipment());
+    TimeAttacksOf(f.Npc());
+    REQUIRE_FALSE(listener.GetServerNpcMoves(f.Npc()).bash);
+    REQUIRE_FALSE(strike(Blow::Bash));
+    REQUIRE(f.damage->calls == 0);
+    REQUIRE(SentSwing(f).empty());
+  }
+}
+
+TEST_CASE("A server NPC raises its shield, and lowers it to strike",
+          "[ServerNpcCombat][ServerNpcMoves][PartOne][espm]")
+{
+  constexpr uint32_t kIronShield = 0x12eb6;
+  CombatFixture f;
+  const auto holdShield = [&] {
+    f.Npc().AddItem(kIronShield, 1);
+    auto worn = DaggerEquipment();
+    Inventory::ExtraData extra;
+    extra.worn_ = true;
+    worn.inv.entries.emplace_back(kIronShield, 1, extra);
+    f.Npc().SetEquipment(worn);
+  };
+  SECTION("without one it raises nothing")
+  {
+    REQUIRE_FALSE(f.p.GetActionListener().GetServerNpcMoves(f.Npc()).shield);
+    REQUIRE_FALSE(f.Npc().SetServerBlocking(true));
+    REQUIRE_FALSE(f.Npc().IsBlockActive());
+    return;
+  }
+  holdShield();
+  REQUIRE(f.p.GetActionListener().GetServerNpcMoves(f.Npc()).shield);
+  f.p.Messages().clear();
+  REQUIRE(f.Npc().SetServerBlocking(true));
+  REQUIRE(f.Npc().IsBlockActive());
+  REQUIRE(f.Npc().GetServerMovementMessage().data.isBlocking);
+  if (f.p.IsConnected(0)) {
+    bool shown = false;
+    for (const auto& sent : f.p.Messages()) {
+      auto move = dynamic_cast<UpdateMovementMessage*>(sent.message.get());
+      shown |= sent.userId == 0 && sent.reliable && move &&
+        move->idx == f.Npc().GetIdx() && move->data.isBlocking;
+    }
+    REQUIRE(shown);
+  }
+  SECTION("a swing lowers it, and it stays down until the swing is over")
+  {
+    REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+    REQUIRE_FALSE(f.Npc().IsBlockActive());
+    REQUIRE_FALSE(f.Npc().GetServerMovementMessage().data.isBlocking);
+    f.Clock().Advance(std::chrono::milliseconds(600));
+    REQUIRE_FALSE(f.Npc().SetServerBlocking(true));
+    f.SwingOver();
+    REQUIRE(f.Npc().SetServerBlocking(true));
+  }
+  SECTION("a bash comes from behind it")
+  {
+    REQUIRE(f.p.GetActionListener().ServerNpcAttack(
+      kCombatNpc, kCombatHuman, ActionListener::ServerNpcBlow::Bash));
+    REQUIRE(f.Npc().IsBlockActive());
+  }
+  SECTION("a stagger lowers it")
+  {
+    REQUIRE(f.Npc().StaggerServerNpc());
+    REQUIRE_FALSE(f.Npc().IsBlockActive());
+    REQUIRE_FALSE(f.Npc().SetServerBlocking(true));
+  }
+  SECTION("so does death")
+  {
+    f.Npc().SetIsDead(true);
+    REQUIRE_FALSE(f.Npc().IsBlockActive());
+    REQUIRE_THROWS_AS(f.Npc().SetServerBlocking(true), std::invalid_argument);
+  }
+  SECTION("so does putting the weapon away")
+  {
+    f.Npc().SheatheServerWeapon();
+    REQUIRE_FALSE(f.Npc().IsBlockActive());
+    REQUIRE_FALSE(f.Npc().GetServerMovementMessage().data.isBlocking);
+  }
+  SECTION("and a person is nobody's to block with")
+  {
+    REQUIRE_THROWS_AS(f.Human().SetServerBlocking(true),
+                      std::invalid_argument);
+  }
+}
+
+TEST_CASE("A server NPC steps back facing the one it fights",
+          "[ServerNpcCombat][ServerNpcMoves][NpcMovement][PartOne][espm]")
+{
+  CombatFixture f;
+  const auto walk = f.Npc().GetServerMovementSpeeds().walk;
+  f.Npc().UpdateServerMovement({ 0, -5, 0 }, { 0, 0, 0 }, walk, 180.f);
+  auto message = f.Npc().GetServerMovementMessage();
+  REQUIRE(message.data.direction == 180.f);
+  REQUIRE(message.data.rot[2] == 0.f);
+  f.Npc().UpdateServerMovement({ 0, 0, 0 }, { 0, 0, 0 }, walk);
+  REQUIRE(f.Npc().GetServerMovementMessage().data.direction == 0.f);
+  f.Npc().UpdateServerMovement({ 0, 0, 0 }, { 0, 0, 0 }, 0, 180.f);
+  REQUIRE(f.Npc().GetServerMovementMessage().data.direction == 0.f);
+  REQUIRE_THROWS_AS(
+    f.Npc().UpdateServerMovement({ 0, 0, 0 }, {}, walk,
+                                 std::numeric_limits<float>::quiet_NaN()),
+    std::invalid_argument);
+}
+
+TEST_CASE("A server NPC's swing says when its first blow lands and when it is over",
+          "[ServerNpcCombat][ServerNpcMoves][PartOne][espm]")
+{
+  using std::chrono::milliseconds;
+  CombatFixture f;
+  const auto left = [&](std::chrono::system_clock::time_point at) {
+    return std::chrono::duration_cast<milliseconds>(
+             at - f.p.worldState.GetTimerNow())
+      .count();
+  };
+  f.Clock();
+  REQUIRE(f.p.GetActionListener().ServerNpcAttack(kCombatNpc, kCombatHuman));
+  REQUIRE(left(f.Npc().GetServerSwingFirstHit()) == 500);
+  REQUIRE(left(f.Npc().GetServerSwingEnd()) == 1000);
+  // A stagger ends it.
+  REQUIRE(f.Npc().StaggerServerNpc());
+  REQUIRE(f.Npc().GetServerSwingEnd() < f.p.worldState.GetTimerNow());
+  REQUIRE(f.Npc().GetServerSwingFirstHit() < f.p.worldState.GetTimerNow());
+}
+
+TEST_CASE("A server NPC remembers how long ago it was hurt",
+          "[ServerNpcCombat][ServerNpcMoves][PartOne][espm]")
+{
+  CombatFixture f;
+  REQUIRE(f.Npc().GetServerCombatTargetAge().count() == 0);
+  f.Npc().RecordServerCombatTarget(kCombatHuman);
+  const auto age = f.Npc().GetServerCombatTargetAge().count();
+  REQUIRE(age >= 0);
+  REQUIRE(age < 5000);
 }

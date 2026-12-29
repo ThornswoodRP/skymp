@@ -1,5 +1,6 @@
 #include "PapyrusObjectReference.h"
 
+#include "ActiveEffects.h"
 #include "Explosions.h"
 #include "FormCallbacks.h"
 #include "LeveledListUtils.h"
@@ -445,6 +446,23 @@ VarValue PapyrusObjectReference::GetAnimationVariableBool(
   return VarValue(false);
 }
 
+VarValue PapyrusObjectReference::PushActorAway(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.size() < 2) {
+    throw std::runtime_error("PushActorAway requires at least 2 arguments");
+  }
+  const auto from = GetFormPtr<MpObjectReference>(self);
+  const auto pushed = GetFormPtr<MpActor>(arguments[0]);
+  if (from && pushed && !pushed->IsDead()) {
+    const auto args = SpSnippetFunctionGen::SerializeArguments(
+      arguments, pushed->GetParent(), pushed);
+    (void)SpSnippet(GetName(), "PushActorAway", args, from->GetFormId())
+      .Execute(pushed, SpSnippetMode::kNoReturnResult);
+  }
+  return VarValue::None();
+}
+
 VarValue PapyrusObjectReference::PlaceAtMe(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -567,6 +585,28 @@ VarValue PapyrusObjectReference::PlaceAtMeBeforeShown(
     refr.Disable();
   }
   return VarValue(std::make_shared<MpFormGameObject>(&refr));
+}
+
+VarValue PapyrusObjectReference::HasEffectKeyword(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  if (arguments.empty()) {
+    throw std::runtime_error("HasEffectKeyword requires one argument");
+  }
+  const auto refr = GetFormPtr<MpObjectReference>(self);
+  const auto actor = refr ? refr->AsActor() : nullptr;
+  const auto keyword = GetRecordPtr(arguments[0]);
+  return VarValue(actor && keyword.rec &&
+                  ActiveEffects::HasKeyword(
+                    *actor, keyword.ToGlobalId(keyword.rec->GetId())));
+}
+
+VarValue PapyrusObjectReference::DropObject(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  // Somebody's spell takes nothing out of another's pack: Enfeeble has the
+  // weapon out of the hands, and whoever's it is still has it.
+  return VarValue::None();
 }
 
 VarValue PapyrusObjectReference::PlaceActorAtMe(
@@ -1356,7 +1396,10 @@ void PapyrusObjectReference::Register(
   AddMethod(vm, "GetItemCount", &PapyrusObjectReference::GetItemCount);
   AddMethod(vm, "GetAnimationVariableBool",
             &PapyrusObjectReference::GetAnimationVariableBool);
+  AddMethod(vm, "PushActorAway", &PapyrusObjectReference::PushActorAway);
   AddMethod(vm, "PlaceAtMe", &PapyrusObjectReference::PlaceAtMe);
+  AddMethod(vm, "HasEffectKeyword", &PapyrusObjectReference::HasEffectKeyword);
+  AddMethod(vm, "DropObject", &PapyrusObjectReference::DropObject);
   AddMethod(vm, "PlaceActorAtMe", &PapyrusObjectReference::PlaceActorAtMe);
   AddMethod(vm, "GetAngleX", &PapyrusObjectReference::GetAngleX);
   AddMethod(vm, "GetAngleY", &PapyrusObjectReference::GetAngleY);

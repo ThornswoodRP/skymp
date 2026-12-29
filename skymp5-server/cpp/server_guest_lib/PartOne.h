@@ -120,6 +120,10 @@ public:
   uint32_t GetActorCellOrWorld(uint32_t actorFormId);
   const std::set<uint32_t>& GetActorsByProfileId(ProfileId profileId);
   void SetEnabled(uint32_t actorFormId, bool enabled);
+  // THORNSWOOD (Thornswood #10547). WorldState::SetMemberRobes and
+  // SetOwnRobes, told at once to every game the change reaches.
+  void SetMemberRobes(const std::vector<uint32_t>& formIds);
+  void SetOwnRobes(uint32_t actorFormId, const std::vector<uint32_t>& formIds);
 
   using OnActorStreamIn = std::function<void(const MpActor& emitter,
                                              const MpObjectReference& listener,
@@ -151,6 +155,10 @@ public:
 
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const HitData& hitData) const;
+
+  // THORNSWOOD (Thornswood #10527). See BlowDamage in IDamageFormula.h.
+  BlowDamage CalculateBlow(const MpActor& aggressor, const MpActor& target,
+                           const HitData& hitData) const;
 
   float CalculateDamage(const MpActor& aggressor, const MpActor& target,
                         const SpellCastData& spellCastData) const;

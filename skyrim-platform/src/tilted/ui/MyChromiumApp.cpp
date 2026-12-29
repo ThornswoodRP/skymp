@@ -314,8 +314,7 @@ void MyChromiumApp::RunTasks()
     bool isBrowserFocused = CEFUtils::DInputHook::ChromeFocus();
 
     int isFocusedInt = isBrowserFocused ? 1 : 0;
-    if (isFocusedInt != m_wasFocused) {
-      m_wasFocused = isFocusedInt;
+    if (m_wasFocused.exchange(isFocusedInt) != isFocusedInt) {
       m_pGameClient->GetBrowser()->GetHost()->SetFocus(isBrowserFocused);
     }
   }

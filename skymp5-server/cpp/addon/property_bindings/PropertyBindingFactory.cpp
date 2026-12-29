@@ -4,6 +4,7 @@
 #include "AngleBinding.h"
 #include "AppearanceBinding.h"
 #include "BaseDescBinding.h"
+#include "BlowDamageBinding.h"
 #include "ConsoleCommandsAllowedBinding.h"
 #include "CraftOutputBinding.h"
 #include "CraftStockBinding.h"
@@ -12,6 +13,7 @@
 #include "DyingHealthBinding.h"
 #include "EatItemScaleBinding.h"
 #include "EquipmentBinding.h"
+#include "GoodsShownBinding.h"
 #include "HitModsBinding.h"
 #include "IdxBinding.h"
 #include "InventoryBinding.h"
@@ -21,11 +23,11 @@
 #include "IsGodModeBinding.h"
 #include "IsHarvestedBinding.h"
 #include "IsLockedBinding.h"
-#include "LockLatchBinding.h"
 #include "IsOnlineBinding.h"
 #include "IsOpenBinding.h"
 #include "LastAnimEventBinding.h"
 #include "LocationalDataBinding.h"
+#include "LockLatchBinding.h"
 #include "NeighborsBinding.h"
 #include "OnlinePlayersBinding.h"
 #include "OwnerBinding.h"
@@ -33,11 +35,12 @@
 #include "PickupNameBinding.h"
 #include "PosBinding.h"
 #include "ProfileIdBinding.h"
-#include "RespawnPercentagesBinding.h"
 #include "RelootTimeBinding.h"
+#include "RespawnPercentagesBinding.h"
 #include "SpawnDelayBinding.h"
 #include "SpawnPointBinding.h"
 #include "SpellCastDurationMultBinding.h"
+#include "SpellHoldSecondsBinding.h"
 #include "TemplateChainBinding.h"
 #include "TypeBinding.h"
 #include "ValueAddsBinding.h"
@@ -51,6 +54,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["angle"] = std::make_shared<AngleBinding>();
   result["appearance"] = std::make_shared<AppearanceBinding>();
   result["baseDesc"] = std::make_shared<BaseDescBinding>();
+  // Thornswood #10530. See BlowEvent.h.
+  result["blowDamage"] = std::make_shared<BlowDamageBinding>();
   result["craftOutput"] = std::make_shared<CraftOutputBinding>();
   // Thornswood #3159. See CraftStockBinding.h.
   result["craftStock"] = std::make_shared<CraftStockBinding>();
@@ -58,6 +63,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["dyingHealth"] = std::make_shared<DyingHealthBinding>();
   result["eatItemScale"] = std::make_shared<EatItemScaleBinding>();
   result["equipment"] = std::make_shared<EquipmentBinding>();
+  // Thornswood #10249. See MpObjectReference::SetGoodsShownTo.
+  result["goodsShown"] = std::make_shared<GoodsShownBinding>();
   result["inventory"] = std::make_shared<InventoryBinding>();
   result["isDead"] = std::make_shared<IsDeadBinding>();
   result["isGodMode"] = std::make_shared<IsGodModeBinding>();
@@ -81,6 +88,8 @@ PropertyBindingFactory::CreateStandardPropertyBindings()
   result["spawnPoint"] = std::make_shared<SpawnPointBinding>();
   result["spellCastDurationMult"] =
     std::make_shared<SpellCastDurationMultBinding>();
+  // Thornswood #10534. See SpellHoldEvent.h.
+  result["spellHoldSeconds"] = std::make_shared<SpellHoldSecondsBinding>();
   result["type"] = std::make_shared<TypeBinding>();
   result["worldOrCellDesc"] = std::make_shared<WorldOrCellDescBinding>();
   result["idx"] = std::make_shared<IdxBinding>();

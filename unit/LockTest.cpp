@@ -214,6 +214,58 @@ TEST_CASE("A game coming near a locked door is told it is locked",
   Leave(p, 0, 0xff000000);
 }
 
+TEST_CASE("A placed door keeps nearby views in step after a disabled arrival",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.Disable();
+  p.Messages().clear();
+  PersonAt(p, 0, 0xff000000, door, kDragonsreachBasement, 60);
+  const auto initial = FindRefrMessage<CreateActorMessage>(p, kJailDoor);
+  REQUIRE(initial.filteredMessages.size() == 1);
+  CHECK(initial.filteredMessages[0].props.isDisabled.value_or(false));
+
+  PersonAt(p, 1, 0xff000001, door, kDragonsreachBasement, -60);
+  door.ForceSubscriptionsUpdate();
+  auto& chest = p.worldState.GetFormAt<MpObjectReference>(kKorirChest);
+  auto& away = PersonAt(p, 2, 0xff000002, chest, kKorirHouse, 60);
+  const auto& listeners = chest.GetActorListeners();
+  REQUIRE(std::find(listeners.begin(), listeners.end(), &away) !=
+          listeners.end());
+  p.Messages().clear();
+
+  // The Papyrus snippet alone switches the game reference but leaves the
+  // door's view with the old flag. A repeated switch is not another change.
+  PapyrusObjectReference papyrus;
+  papyrus.Enable(door.ToVarValue(), { VarValue(false) });
+  door.Enable();
+  papyrus.Disable(door.ToVarValue(), { VarValue(false) });
+  door.Disable();
+  chest.Disable();
+  chest.Enable();
+
+  std::vector<std::string> updates[2];
+  for (const auto& m : p.Messages()) {
+    if (m.j.value("t", -1) != static_cast<int>(MsgType::UpdateProperty) ||
+        m.j.value("propName", "") != "isDisabled") {
+      continue;
+    }
+    REQUIRE((m.userId == 0 || m.userId == 1));
+    CHECK(m.reliable);
+    CHECK(m.j.at("refrId") == kJailDoor);
+    CHECK(m.j.at("idx") == door.GetIdx());
+    CHECK(m.j.at("baseRecordType") == "DOOR");
+    updates[m.userId].push_back(m.j.at("dataDump").get<std::string>());
+  }
+  for (const auto& seen : updates) {
+    CHECK(seen == std::vector<std::string>{ "false", "true" });
+  }
+  Leave(p, 2, 0xff000002);
+  Leave(p, 1, 0xff000001);
+  Leave(p, 0, 0xff000000);
+}
+
 // The gamemode events a press raised, by name, in order.
 class EventNamesListener : public FakeListener
 {
@@ -589,6 +641,7 @@ TEST_CASE("A latched way out lets people out and leaves the lock shut",
     CHECK_FALSE(person.GetCellOrWorld() == cellDesc);
     CHECK(basement.IsLocked());
     CHECK(house.IsLocked());
+    CHECK_FALSE(basement.IsOpen());
     CHECK(LockNews(p, 0, kNiranyeBasementDoor).empty());
     // The latch is this half's, saved with it; the outside half has none.
     CHECK_FALSE(house.HasLockLatch());
@@ -598,6 +651,105 @@ TEST_CASE("A latched way out lets people out and leaves the lock shut",
   }
 
   Leave(p, 0, 0xff000000);
+}
+
+// Thornswood #10362. A guard locked a cell whose door stood open. The server
+// kept the door as open and locked: each game shut it with the lock, was told
+// it was open, and swung it again for as long as anybody was near it.
+TEST_CASE("Locking an open door shuts it, before any game hears of the lock",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.SetLocked(false);
+  PersonAt(p, 0, 0xff000000, door, kDragonsreachBasement, 60);
+  Press(p, 0, kJailDoor);
+  REQUIRE(door.IsOpen());
+
+  p.Messages().clear();
+  door.SetLocked(true);
+  CHECK(door.IsLocked());
+  CHECK_FALSE(door.IsOpen());
+  std::vector<std::string> told;
+  for (auto& m : p.Messages()) {
+    if (m.userId == 0 && m.j.value("refrId", 0u) == kJailDoor &&
+        m.j.value("t", -1) == static_cast<int>(MsgType::UpdateProperty)) {
+      told.push_back(m.j.at("propName").get<std::string>() + " " +
+                     m.j.at("dataDump").get<std::string>());
+    }
+  }
+  CHECK(told == std::vector<std::string>{ "isOpen false", "isLocked true" });
+
+  // Unlocking it does not open it.
+  door.SetLocked(false);
+  CHECK_FALSE(door.IsOpen());
+
+  Leave(p, 0, 0xff000000);
+  door.SetLocked(true);
+}
+
+// Thornswood #10717. An NPC's press left a locked cell open and locked.
+TEST_CASE("An NPC's press opens no locked door or container", "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  for (const uint32_t refrId : { kJailDoor, kBanditChest }) {
+    auto& refr = p.worldState.GetFormAt<MpObjectReference>(refrId);
+    const uint32_t cell =
+      refr.GetCellOrWorld().ToFormId(p.worldState.espmFiles);
+    refr.SetLocked(true);
+    REQUIRE_FALSE(refr.IsOpen());
+    p.CreateActor(0xff000001, refr.GetPos() + NiPoint3{ 60, 0, 0 }, 0, cell);
+
+    refr.Activate(p.worldState.GetFormAt<MpActor>(0xff000001));
+    CHECK(refr.IsLocked());
+    CHECK_FALSE(refr.IsOpen());
+    p.DestroyActor(0xff000001);
+  }
+
+  // Unlocked, the cell opens for one as before.
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kJailDoor);
+  door.SetLocked(false);
+  p.CreateActor(0xff000001, door.GetPos() + NiPoint3{ 60, 0, 0 }, 0,
+                kDragonsreachBasement);
+  door.Activate(p.worldState.GetFormAt<MpActor>(0xff000001));
+  CHECK(door.IsOpen());
+  p.DestroyActor(0xff000001);
+  door.SetLocked(true);
+}
+
+TEST_CASE("An NPC goes through a locked load door, which stays shut",
+          "[Lock][espm]")
+{
+  auto& p = GetPartOne();
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  door.SetLocked(true);
+  const FormDesc cellDesc = door.GetCellOrWorld();
+  p.CreateActor(0xff000001, door.GetPos() + NiPoint3{ 60, 0, 0 }, 0,
+                cellDesc.ToFormId(p.worldState.espmFiles));
+  auto& npc = p.worldState.GetFormAt<MpActor>(0xff000001);
+
+  door.Activate(npc);
+  CHECK_FALSE(npc.GetCellOrWorld() == cellDesc);
+  CHECK(door.IsLocked());
+  CHECK_FALSE(door.IsOpen());
+  p.DestroyActor(0xff000001);
+}
+
+TEST_CASE("Locking one half of a load door shuts both", "[Lock][espm]")
+{
+  WorldState world;
+  world.AttachEspm(&GetEspmLoader(),
+                   [] { return FormCallbacks::DoNothing(); });
+  auto& house = world.GetFormAt<MpObjectReference>(kNiranyeHouseDoor);
+  auto& basement = world.GetFormAt<MpObjectReference>(kNiranyeBasementDoor);
+  house.SetLocked(false);
+  house.SetOpen(true);
+  basement.SetOpen(true);
+
+  basement.SetLocked(true);
+  CHECK(house.IsLocked());
+  CHECK_FALSE(house.IsOpen());
+  CHECK_FALSE(basement.IsOpen());
 }
 
 TEST_CASE("A door that does not teleport takes no latch", "[Lock][espm]")

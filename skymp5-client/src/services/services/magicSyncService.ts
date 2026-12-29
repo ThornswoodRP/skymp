@@ -14,10 +14,32 @@ const isBow = (type: number) =>
     type === EquippedItemType.Bow || type === EquippedItemType.Crossbow;
 
 export class MagicSyncService extends ClientListener {
-    // Healing, Skyrim.esm. Its owner reports health during the stream.
+    // THORNSWOOD (Thornswood #10532). A stream that heals its caster (Healing,
+    // Grand Healing). Its owner reports health during the stream.
     isCastingHealing(): boolean {
-        return this.activeConcentrationCasts.get(SpellType.Left)?.spell === 0x12fcc ||
-            this.activeConcentrationCasts.get(SpellType.Right)?.spell === 0x12fcc;
+        return this.isHealingStream(SpellType.Left) || this.isHealingStream(SpellType.Right);
+    }
+
+    private isHealingStream(source: number): boolean {
+        const cast = this.activeConcentrationCasts.get(source);
+        return cast !== undefined && this.healingSpells.has(cast.spell);
+    }
+
+    // Whether one of the spell's effects restores the health of whoever casts
+    // it, and not of those around: MagicRestoreHealth, Skyrim.esm.
+    private healsCaster(event: SpellCastEvent): boolean {
+        const spell = event.spell;
+        const restoresHealth = this.sp.Keyword.from(Game.getFormEx(0x1ceb0));
+        if (!spell || !restoresHealth) return false;
+        const onSelf = 0;
+        for (let i = 0; i < spell.getNumEffects(); ++i) {
+            const effect = spell.getNthEffectMagicEffect(i);
+            if (effect && effect.getDeliveryType() === onSelf &&
+                spell.getNthEffectArea(i) === 0 && effect.hasKeyword(restoresHealth)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     constructor(private sp: Sp, private controller: CombinedController) {
@@ -94,6 +116,9 @@ export class MagicSyncService extends ClientListener {
         // Keep each running stream until Skyrim has actually stopped that caster.
         if ((event as SpellCastEvent & { isConcentration?: boolean }).isConcentration &&
             event.caster.getFormID() === this.playerId && this.getActiveConcentrationSpell) {
+            if (this.healsCaster(event)) {
+                this.healingSpells.add(msg.spell);
+            }
             this.activeConcentrationCasts.set(msg.castingSource, msg);
         } else {
             this.lastSpellCastEventMsg = msg;
@@ -159,7 +184,8 @@ export class MagicSyncService extends ClientListener {
             aimHeading: e.aimHeading,
             actorAnimationVariables: this.getAnimationVariablesFromActorConverted(e.caster.getFormID()),
             // THORNSWOOD PATCH (Thornswood #2848): what this machine gave the
-            // cast's own effects (setCastDurationEvery). The server decides
+            // cast's own effects (setCastDurationEvery, setCastDurationSchool
+            // for Thornswood #9823). The server decides
             // what everybody else's gives them. Not in the npm typings this
             // client builds against, hence the cast.
             durationMult: typeof (e as any).durationMult === 'number' ? (e as any).durationMult : 1,
@@ -240,6 +266,7 @@ export class MagicSyncService extends ClientListener {
     private sendUpdateAnimationVariablesRateMs = 500;
     private lastSpellCastEventMsg: SpellCastMsgData | null = null;
     private activeConcentrationCasts = new Map<number, SpellCastMsgData>();
+    private healingSpells = new Set<number>();
     private getActiveConcentrationSpell?: (actorId: number, source: number) => number;
     private lastSendUpdateAnimationVariables: number = 0;
 }

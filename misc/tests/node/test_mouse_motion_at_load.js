@@ -30,10 +30,12 @@ const hook = read('tilted/hooks/DInputHook.cpp');
 const header = read('tilted/hooks/DInputHook.hpp');
 check('DInputHook says it can forget the mouse\'s motion', /static void ForgetMouseMotion\(\) noexcept;/.test(header));
 check('  and doing so only marks the next read',
-      /g_forgetMouseMotion = true;/.test(code(body(hook, 'void DInputHook::ForgetMouseMotion() noexcept'))));
+      /g_forgetMouseMotion = "the game's data loaded";/.test(code(body(hook, 'void DInputHook::ForgetMouseMotion() noexcept'))));
+check('  as handing the game the cursor does (#10410)',
+      /g_forgetMouseMotion = "the game was handed the cursor";/.test(code(body(hook, 'void DInputHook::SkipMouseMotion() noexcept'))));
 
 const state = code(body(hook, 'FakeIDirectInputDevice8A::GetDeviceState('));
-const drop = state.search(/g_forgetMouseMotion\.exchange\(false\)/);
+const drop = state.search(/g_forgetMouseMotion\.exchange\(nullptr\)/);
 const handOff = state.indexOf('ProcessMouseData(mouseState)');
 check('GetDeviceState drops the motion of one read once it is marked', drop >= 0 &&
       /motion->lX = motion->lY = motion->lZ = 0;/.test(state));
@@ -44,7 +46,7 @@ check('  only for a mouse, and only a read that succeeded and is long enough',
       state.indexOf('if (ret != DI_OK)') >= 0 && state.indexOf('if (ret != DI_OK)') < drop);
 check('  keeping its buttons', !/rgbButtons[^;]*= 0/.test(state.slice(drop, handOff)));
 check('  and says how much it left out in the input log',
-      /\[mouse\] the first read after the game's data loaded held/.test(state));
+      /\[mouse\] the first read after %s held/.test(state));
 
 const trace = state.search(/g_mouseReadsLeft\.fetch_sub\(1\)/);
 check('the reads after the data load are written down', trace >= 0 &&
@@ -64,7 +66,6 @@ const tilted = code(read('platform_se/skyrim_platform/BrowserApiTilted.cpp'));
 const watch = body(tilted, 'void BrowserApiTilted::WatchMenus()');
 const forget = watch.indexOf('CEFUtils::DInputHook::ForgetMouseMotion();');
 check('WatchMenus, at the data load, has the next mouse read move nothing', forget >= 0);
-check('  before the start page takes the focus', forget >= 0 && forget < watch.indexOf('SetFocusedImpl(true)'));
 check('  and nothing else forgets it', (code(hook + tilted).match(/ForgetMouseMotion\(\)/g) || []).length === 2);
 
 if (failed) { console.log(failed + ' check(s) failed'); process.exitCode = 1; }

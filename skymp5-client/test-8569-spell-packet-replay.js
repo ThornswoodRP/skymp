@@ -8,9 +8,10 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, 'src/services/services/remoteServer.ts'), 'utf8');
 const method = source.match(/  private onSpellCastMessage\(event: ConnectionMessage<SpellCastMessage>\): void \{([\s\S]*?)\r?\n  \}/);
 assert(method, 'find the spell receiver method');
-const createReceiver = new Function('once', 'Game', 'Actor', 'remoteIdToLocalId', 'SpellType',
+const createReceiver = new Function('once', 'Game', 'Actor', 'remoteIdToLocalId', 'serverIdToLocalId', 'SpellType',
   'castSpellImmediate', 'interruptCast', 'return function (event) {' + method[1]
     .replace('const actorAnimationVariables: ActorAnimationVariables', 'const actorAnimationVariables')
+    .replace('(id: number)', '(id)')
     .replace('(castSpellImmediate as any)', 'castSpellImmediate') + '}');
 
 const cast = [];
@@ -36,10 +37,11 @@ const receiver = createReceiver(
   { getFormEx: id => { lookedUp.push(id); return forms.get(id) ?? null; } },
   { from: form => form?.type === 'actor' ? form : null },
   id => ({ 1: 101, 2: 102, 3: 103 }[id] ?? 0),
+  (id, mine) => id === mine ? 0x14 : ({ 11: 101, 12: 102 }[id] ?? 0),
   { Left: 0, Right: 1, Voice: 2, Instant: 3 },
   (...args) => cast.push(args),
   (...args) => interrupted.push(args)
-).bind({ sp: {
+).bind({ getMyRemoteRefrId: () => 10, sp: {
   Spell: { from: form => form?.type === 'spell' ? form : null },
   Scroll: { from: form => form?.type === 'scroll' ? form : null },
   Enchantment: { from: form => form?.type === 'enchantment' ? form : null }
@@ -83,6 +85,17 @@ for (const castingSource of [-1, 1.5, 4, NaN]) play({ castingSource });
 play({ caster: 3 });
 assert.deepEqual(cast, [], 'invalid or runtime forms, invalid slots, and missing actors never cast');
 assert(!lookedUp.includes(0xff000001), 'dynamic reference IDs are not looked up as spells');
+
+// Thornswood #10536. The server's own cast, by an NPC it runs.
+const none = { booleans: [], floats: [], integers: [] };
+const noneNative = { booleans: new Uint8Array(), floats: new Uint8Array(), integers: new Uint8Array() };
+play({ caster: 11, target: 10, actorAnimationVariables: none });
+assert.deepEqual(cast.shift(), [101, 1, spellId, 0x14, 1.25, 2.5, noneNative, 1],
+  'a server NPC casts at my own character by its server id');
+play({ caster: 11, target: 12, actorAnimationVariables: none });
+assert.deepEqual(cast.shift(), [101, 1, spellId, 102, 1.25, 2.5, noneNative, 1], 'or at the copy of somebody else');
+play({ caster: 11, interruptCast: true, actorAnimationVariables: none });
+assert.deepEqual(interrupted.splice(0), [[101, 1, noneNative]], 'and its stop finds the same copy');
 
 lookedUp.length = 0;
 play({ interruptCast: true, spell: 0 });

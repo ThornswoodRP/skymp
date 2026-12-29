@@ -119,6 +119,53 @@ Inventory::Entry Named(uint32_t baseId, uint32_t count, const char* name)
 }
 }
 
+TEST_CASE("A drop selects exactly the named stack (Thornswood #4566)",
+          "[Inventory][NamedDrop]")
+{
+  constexpr uint32_t base = 0x1234;
+  auto first = Named(base, 3, "Notes (book 123456789001)");
+  auto other = Named(base, 2, "Notes (book 123456789002)");
+  other.owner = 0xff000101;
+  Inventory inv;
+  inv.entries = { first, other };
+  REQUIRE_FALSE(inv.ResolveDrop(base, 1));
+  REQUIRE_FALSE(inv.ResolveDrop(base, 3));
+  REQUIRE_FALSE(inv.ResolveDrop(base, 1, ""));
+  REQUIRE_FALSE(inv.ResolveDrop(base, 1, "Notes"));
+  REQUIRE_FALSE(inv.ResolveDrop(base + 1, 1, other.name));
+  REQUIRE_FALSE(inv.ResolveDrop(base, 0, other.name));
+  REQUIRE_FALSE(inv.ResolveDrop(base, 3, other.name));
+
+  auto expected = other;
+  expected.count = 1;
+  REQUIRE(inv.ResolveDrop(base, 1, other.name) == expected);
+  inv.entries.push_back(Inventory::Entry(base, 1));
+  REQUIRE(inv.ResolveDrop(base, 1) == Inventory::Entry(base, 1));
+  REQUIRE(inv.ResolveDrop(base, 1, other.name) == expected);
+  auto sameName = other;
+  sameName.owner.reset();
+  inv.entries.push_back(sameName);
+  REQUIRE_FALSE(inv.ResolveDrop(base, 1, other.name));
+}
+
+TEST_CASE("The one visible drop stack can include a referenced copy",
+          "[Inventory][NamedDrop]")
+{
+  auto piece = Named(0x1234, 1, "Notes (book 123456789001)");
+  auto ref = piece;
+  ref.reference = 0xff000101;
+  Inventory inv;
+  inv.entries = { ref, piece };
+  auto both = inv.ResolveDrop(piece.baseId, 2, piece.name);
+  REQUIRE(both.has_value());
+  REQUIRE_FALSE(both->reference);
+  REQUIRE(inv.ResolveDrop(piece.baseId, 2) == both);
+  const auto picked = inv.ResolveReferences({ *both });
+  REQUIRE(picked.size() == 2);
+  REQUIRE(picked[0] == piece);
+  REQUIRE(picked[1] == ref);
+}
+
 TEST_CASE("ResolveRemoval takes the plain stack first, then stacks that "
           "differ only in their name, in order (Thornswood #3163)",
           "[Inventory]")

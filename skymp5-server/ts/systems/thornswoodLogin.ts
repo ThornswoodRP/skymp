@@ -24,6 +24,13 @@
 
     thornswoodLoginChallenge  server to client, at the login: { n }, a fresh
                               random nonce for this connection's login.
+    thornswoodLoginRefused    server to client, when the gamemode refuses the
+                              login (Thornswood #10495): to the refused
+                              connection only, once. The gamemode's own line
+                              goes to whoever holds the profile's chat, which
+                              for a false login is the real person, so the
+                              refused game hears it here and goes back to the
+                              character choice with the reason.
     thornswoodLoginProof      client to server: { pass, mac }, the join pass
                               and HMAC-SHA256 of "jlp1." + n under the pass's
                               own key, which the site gave the launcher over
@@ -36,8 +43,8 @@
   A connection is challenged once per login and answered once. A proof with no
   challenge, from another connection than the one challenged, or a second
   answer, is not passed on. A character is handed over at most once per
-  connection. Refusing is the gamemode's to say and do (it knows the person and
-  the words); this only does not hand the character over.
+  connection. Refusing is the gamemode's to decide (it knows the person); this
+  does not hand the character over, and tells the refused connection.
 
   With no hook (an older gamemode) the login is exactly as before, and an
   older client that does not know the challenge never answers it, which the
@@ -70,6 +77,7 @@ interface Challenge {
   guid: string;
   profileId: number;
   answered: boolean;
+  refused: boolean;
 }
 
 // Long enough for any pass the site signs, short enough that nobody can hand
@@ -102,7 +110,8 @@ export class ThornswoodLogin {
       nonce,
       guid: this.svr.getUserGuid(userId),
       profileId,
-      answered: false
+      answered: false,
+      refused: false
     });
     this.svr.sendCustomPacket(userId, JSON.stringify({ customPacketType: "thornswoodLoginChallenge", n: nonce }));
     this.ask(hook, userId, profileId, nonce, null);
@@ -161,6 +170,7 @@ export class ThornswoodLogin {
     const profileId = typeof answer === "number" ? answer : -1;
     if (profileId === 0) {
       this.log("Thornswood login: the gamemode refused user " + userId);
+      this.refuse(userId);
       return;
     }
     if (!(profileId > 0) || Math.floor(profileId) !== profileId) {
@@ -174,6 +184,18 @@ export class ThornswoodLogin {
     }
     this.spawned.add(userId);
     this.spawn(userId, profileId);
+  }
+
+  // Told to the refused connection only, and once: a second refusal of the
+  // same login (the gamemode refusing at the login and again at the proof)
+  // says nothing new.
+  private refuse(userId: number): void {
+    const c = this.challenges.get(userId);
+    if (!c || c.refused || this.svr.getUserGuid(userId) !== c.guid || !this.svr.isConnected(userId)) {
+      return;
+    }
+    c.refused = true;
+    this.svr.sendCustomPacket(userId, JSON.stringify({ customPacketType: "thornswoodLoginRefused" }));
   }
 
   private challenges = new Map<number, Challenge>();

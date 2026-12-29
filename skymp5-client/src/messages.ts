@@ -56,5 +56,20 @@ export enum MsgType {
   // Thornswood #9117: several messages in one send. The client plugin
   // (MpClientPlugin::Tick) hands each one over on its own, so none arrives
   // here with this type.
-  PacketBatch = 40
+  PacketBatch = 40,
+
+  // Thornswood #10529
+  PoisonWeapon = 41,
+
+  // Thornswood #10528
+  WeaponCharge = 42,
+  RefillWeapon = 43,
+
+  // Thornswood #4566. The name distinguishes copies of the same base.
+  DropNamedItem = 44,
+
+  // Thornswood #8899. The two measurements of one native fall.
+  FallLanding = 45,
+  FallHealth = 46,
+  AfterFallValues = 47
 }

@@ -359,8 +359,8 @@ TEST_CASE("A made bottle whose craft named it is drunk off its own stack "
   DoDisconnect(p, 0);
 }
 
-TEST_CASE("A made poison is spent without being drunk, and a made id the "
-          "pack does not hold does nothing (Thornswood #1649)",
+TEST_CASE("A made poison is not drunk, since it goes on a blade, and a made "
+          "id the pack does not hold does nothing (Thornswood #1649, #10529)",
           "[MadePotion]")
 {
   PartOne& p = GetPartOne();
@@ -381,13 +381,12 @@ TEST_CASE("A made poison is spent without being drunk, and a made id the "
   ac.AddItems({ Inventory::Entry(id, 1, extra) });
 
   watch->armed = true;
-  CHECK(ac.OnEquip(id));
   CHECK(!ac.OnEquip(id));
   CHECK(!ac.OnEquip(Inventory::MadeBaseId(Healing())));
   watch->armed = false;
 
   CHECK(watch->eats == 0);
-  CHECK(ac.GetInventory().GetItemCount(id) == 0);
+  CHECK(ac.GetInventory().GetItemCount(id) == 1);
 
   p.DestroyActor(0xff000000);
   DoDisconnect(p, 0);

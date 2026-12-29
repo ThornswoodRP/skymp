@@ -20,6 +20,7 @@ import { CreateActorMessage } from "../messages/createActorMessage";
 import { DestroyActorMessage } from "../messages/destroyActorMessage";
 import { KillMoveMessage } from "../messages/killMoveMessage";
 import { GameClockMessage } from "../messages/gameClockMessage";
+import { WeaponChargeMessage } from "../messages/weaponChargeMessage";
 import { SetRaceMenuOpenMessage } from "../messages/setRaceMenuOpenMessage";
 import { SpSnippetMessage } from "../messages/spSnippetMessage";
 import { TeleportMessage } from "../messages/teleportMessage";
@@ -83,7 +84,8 @@ type EventTypes = {
     'teleportMessage2': [ConnectionMessage<TeleportMessage2>],
     'customPacketMessage': [ConnectionMessage<CustomPacketMessage>],
     'killMoveMessage': [ConnectionMessage<KillMoveMessage>],
-    'gameClockMessage': [ConnectionMessage<GameClockMessage>]
+    'gameClockMessage': [ConnectionMessage<GameClockMessage>],
+    'weaponChargeMessage': [ConnectionMessage<WeaponChargeMessage>]
 
     'browserWindowLoaded': [BrowserWindowLoadedEvent],
     'authAttempt': [AuthAttemptEvent],

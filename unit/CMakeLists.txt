@@ -72,6 +72,19 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS gameplay-menu-test)
   add_test(NAME gameplay_menu COMMAND gameplay-menu-test)
 
+  # Thornswood #8752. Only the multi-runtime build needs the player accessor.
+  foreach(runtime IN ITEMS se ae)
+    set(position_test "player-position-source-${runtime}-test")
+    add_executable(${position_test} "${CMAKE_SOURCE_DIR}/misc/tests/player_position_source_test.cpp")
+    target_include_directories(${position_test} PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_se/skyrim_platform")
+    target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_SE=1)
+    if(runtime STREQUAL "ae")
+      target_compile_definitions(${position_test} PRIVATE ENABLE_SKYRIM_AE=1)
+    endif()
+    apply_default_settings(TARGETS ${position_test})
+    add_test(NAME player_position_source_${runtime} COMMAND ${position_test})
+  endforeach()
+
   # The angles sp.setCameraFOV takes (Thornswood #7200).
   add_executable(camera-fov-test "${CMAKE_SOURCE_DIR}/misc/tests/camera_fov_test.cpp")
   target_include_directories(camera-fov-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
@@ -84,6 +97,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(portrait-frame-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS portrait-frame-test)
   add_test(NAME portrait_frame COMMAND portrait-frame-test)
+
+  # Where something carried in the hands would stand (Thornswood #10727).
+  add_executable(placement-aim-test "${CMAKE_SOURCE_DIR}/misc/tests/placement_aim_test.cpp")
+  target_include_directories(placement-aim-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS placement-aim-test)
+  add_test(NAME placement_aim COMMAND placement-aim-test)
 
   add_executable(portrait-picture-test "${CMAKE_SOURCE_DIR}/misc/tests/portrait_picture_test.cpp")
   target_include_directories(portrait-picture-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/tilted/ui")
@@ -130,12 +149,6 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS door-fade-patch-test)
   add_test(NAME door_fade_patch COMMAND door-fade-patch-test)
 
-  # The draw group trace's bookkeeping (Thornswood #8967).
-  add_executable(draw-group-count-test "${CMAKE_SOURCE_DIR}/misc/tests/draw_group_count_test.cpp")
-  target_include_directories(draw-group-count-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
-  apply_default_settings(TARGETS draw-group-count-test)
-  add_test(NAME draw_group_count COMMAND draw-group-count-test)
-
   # The snow and rain pass runs only when snow or rain can fall (Thornswood
   # #8967), checked against the game's own sky test.
   add_executable(precipitation-occlusion-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/precipitation_occlusion_patch_test.cpp")
@@ -157,12 +170,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS person-combat-patch-test)
   add_test(NAME person_combat_patch COMMAND person-combat-patch-test)
 
-  # An NPC says each hello once while somebody stands near them (Thornswood
-  # #9537).
-  add_executable(greeting-lines-test "${CMAKE_SOURCE_DIR}/misc/tests/greeting_lines_test.cpp")
-  target_include_directories(greeting-lines-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
-  apply_default_settings(TARGETS greeting-lines-test)
-  add_test(NAME greeting_lines COMMAND greeting-lines-test)
+  # Skyrim gives nobody a bounty (Thornswood #10415), run on the game's own
+  # bytes.
+  add_executable(no-bounty-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/no_bounty_patch_test.cpp")
+  target_include_directories(no-bounty-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS no-bounty-patch-test)
+  add_test(NAME no_bounty_patch COMMAND no-bounty-patch-test)
 
   # An arrow a server NPC shoots flies at whoever the server says (Thornswood
   # #10192).
@@ -184,6 +197,13 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   target_include_directories(speed-mult-handler-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
   apply_default_settings(TARGETS speed-mult-handler-patch-test)
   add_test(NAME speed_mult_handler_patch COMMAND speed-mult-handler-patch-test)
+
+  # Clairvoyance points at the person's own map mark (Thornswood #10549), run
+  # on the game's own bytes.
+  add_executable(guide-mark-patch-test "${CMAKE_SOURCE_DIR}/misc/tests/guide_mark_patch_test.cpp")
+  target_include_directories(guide-mark-patch-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS guide-mark-patch-test)
+  add_test(NAME guide_mark_patch COMMAND guide-mark-patch-test)
 
   # A body out of sight makes no footstep (Thornswood #9533).
   add_executable(footfalls-test "${CMAKE_SOURCE_DIR}/misc/tests/footfalls_test.cpp")
@@ -260,15 +280,7 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   endif()
   apply_default_settings(TARGETS crash-reporting-test)
   add_test(NAME crash_reporting COMMAND crash-reporting-test "${CMAKE_BINARY_DIR}/crash-reporting-tests")
-  # The test looks for up to this many seconds after its crash for the
-  # report Windows Error Reporting keeps of it (Thornswood #8428), so its time
-  # limit is that window and a minute for the rest, which runs in under a
-  # second.
-  set(CRASH_REPORT_WINDOW_SECONDS 10)
-  target_compile_definitions(crash-reporting-test PRIVATE
-    CRASH_REPORT_WINDOW_SECONDS=${CRASH_REPORT_WINDOW_SECONDS})
-  math(EXPR CRASH_REPORTING_TIMEOUT "${CRASH_REPORT_WINDOW_SECONDS} + 60")
-  set_tests_properties(crash_reporting PROPERTIES TIMEOUT ${CRASH_REPORTING_TIMEOUT})
+  set_tests_properties(crash_reporting PROPERTIES TIMEOUT 60)
 
   # Hook scripts on the game thread (Thornswood #9057): the same files the
   # game's SkyrimPlatform is built from, with QuickJS, many threads at once.

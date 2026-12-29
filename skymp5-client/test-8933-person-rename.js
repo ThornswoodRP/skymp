@@ -189,7 +189,6 @@ function rig() {
     '../sync/actorvalues': { setActorValuePercentage: function () { } },
     '../lib/errors': { RespawnNeededError: function RespawnNeededError() { } },
     './spawnProcess': { SpawnProcess: function (app, pos, id, done) { done(); } },
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
     '../extensions/objectReferenceEx': {
       ObjectReferenceEx: {
         getWorldOrCell: function (self) { const ws = self.getWorldSpace(); return ws ? ws.getFormID() : 0; },

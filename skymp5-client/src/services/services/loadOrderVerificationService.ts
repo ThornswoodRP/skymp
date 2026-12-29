@@ -32,8 +32,6 @@ export class LoadOrderVerificationService extends ClientListener {
     try {
       const settingsService = this.controller.lookupListener(SettingsService);
       const clientMods = this.getClientMods();
-      this.printModOrder('Client load order:', clientMods.mods);
-      this.printModOrder('Client light plugins:', clientMods.light);
       const serverMods = await settingsService.getServerMods();
       const result = evaluateLoadOrder(clientMods, serverMods);
 
@@ -44,13 +42,14 @@ export class LoadOrderVerificationService extends ClientListener {
         return;
       }
 
-      this.printModOrder('Server load order:', serverMods.mods);
-      if (serverMods.light !== undefined) {
-        this.printModOrder('Server light plugins:', serverMods.light);
-      }
-
-      if (result.kind === 'tooFewClientMods') {
-        printConsole(`Missing some server mods. Server has ${result.serverCount} ${result.list} plugins, we have ${result.clientCount}`);
+      // THORNSWOOD PATCH (Thornswood #10741): only what does not match. Both
+      // whole lists were written at every entry, some 220 lines each time.
+      if (result.kind === 'tooFewClientMods' || result.kind === 'tooManyClientMods') {
+        const server = result.list === 'light' ? serverMods.light! : serverMods.mods;
+        const client = result.list === 'light' ? clientMods.light : clientMods.mods;
+        printConsole(`Server has ${server.length} ${result.list} plugins, we have ${client.length}`);
+        this.printOnlyIn('Only the server has', server, client);
+        this.printOnlyIn('Only we have', client, server);
       }
       if (result.kind === 'mismatch' || result.kind === 'unmeasured') {
         const server = result.list === 'light' ? serverMods.light! : serverMods.mods;
@@ -124,11 +123,13 @@ export class LoadOrderVerificationService extends ClientListener {
     };
   };
 
-  private printModOrder(header: string, order: Mod[]) {
-    printConsole(header);
-    for (const [i, mod] of Object.entries(order)) {
-      printConsole(`#${i} ${JSON.stringify(mod)}`);
-    }
+  private printOnlyIn(header: string, these: Mod[], others: Mod[]) {
+    const known = new Set(others.map(mod => mod.filename.toLowerCase()));
+    these.forEach((mod, i) => {
+      if (!known.has(mod.filename.toLowerCase())) {
+        printConsole(`${header}: #${i} ${JSON.stringify(mod)}`);
+      }
+    });
   };
 
   private getFileInfoSafe(filename: string) {

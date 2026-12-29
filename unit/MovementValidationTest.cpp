@@ -250,6 +250,46 @@ TEST_CASE("Rejected client movements never reach observing peers", "[MovementVal
   CHECK(relayed->reliable);
 }
 
+TEST_CASE("A character left behind stands still, without its block",
+          "[MovementValidation][LeftBehind]")
+{
+  PartOne server;
+  for (unsigned user : { 0u, 1u }) {
+    DoConnect(server, user);
+    server.CreateActor(0xff000020 + user, { 100, 200, 30 }, 0, 0x3c);
+    auto& person = server.worldState.GetFormAt<MpActor>(0xff000020 + user);
+    GiveStoredAppearance(person);
+    server.SetUserActor(user, person.GetFormId());
+  }
+  auto& left = server.worldState.GetFormAt<MpActor>(0xff000020);
+  UpdateMovementMessage packet;
+  packet.idx = left.GetIdx();
+  packet.data.worldOrCell = 0x3c;
+  packet.data.pos = { 100, 200, 30 };
+  packet.data.rot = { 0, 0, 0 };
+  packet.data.runMode = "Running";
+  packet.data.isBlocking = true;
+  RawMessageData raw;
+  raw.userId = 0;
+  server.GetActionListener().OnUpdateMovement(raw, packet);
+  REQUIRE(left.GetAnimationVariableBool("IsBlocking"));
+
+  server.Messages().clear();
+  left.StandStill();
+  CHECK(!left.GetAnimationVariableBool("IsBlocking"));
+  CHECK(!left.IsBlockActive());
+  REQUIRE(CountSent(server, MsgType::UpdateMovement, 1) == 1);
+  const auto move = std::find_if(
+    server.Messages().begin(), server.Messages().end(),
+    [](const PartOne::Message& m) {
+      return m.j["t"] == MsgType::UpdateMovement;
+    });
+  REQUIRE(move != server.Messages().end());
+  CHECK(move->reliable);
+  CHECK(move->j["data"]["runMode"] == "Standing");
+  CHECK(move->j["data"]["isBlocking"] == false);
+}
+
 TEST_CASE("Ferry carrying fences stale owner moves and reaches nearby peers", "[FerryDeck]")
 {
   PartOne server;
@@ -387,21 +427,34 @@ TEST_CASE("The game's set-down of a character that fell out of Jorrvaskr",
   partOne.SetUserActor(0, 0xff000000);
   auto& actor = partOne.worldState.GetFormAt<MpActor>(0xff000000);
 
+  const auto sequence = actor.NumberTeleportForOwnClient();
+  REQUIRE(sequence);
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, 64.f }, 0);
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, 64.f }, *sequence);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 0);
+  const auto receipt = std::find_if(partOne.Messages().begin(), partOne.Messages().end(),
+    [](const PartOne::Message& m) {
+      return m.userId == 0 && m.j.value("propName", std::string{}) == "recoveredTeleport";
+    });
+  REQUIRE(receipt != partOne.Messages().end());
+  REQUIRE(receipt->reliable);
+  REQUIRE(receipt->j.at("refrId") == actor.GetFormId());
+  REQUIRE(receipt->j.at("dataDump") == std::to_string(*sequence));
   REQUIRE(actor.GetPos() == NiPoint3{ -256.f, -776.f, 64.f });
 
   // From the hall's floor a move that long is still refused.
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { 4800.f, -776.f, 64.f }, 0);
+  SendMovement(partOne, actor, 0x165b5, { 4800.f, -776.f, 64.f }, *sequence);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
   REQUIRE(actor.GetPos() == NiPoint3{ -256.f, -776.f, 64.f });
 
   // And so is one from under the world to another place under it.
+  const auto correction = FindSent(partOne, MsgType::Teleport2);
+  REQUIRE(correction);
+  const auto next = correction->at("teleportSeq").get<uint32_t>();
   actor.SetPos({ 545.49f, -48.19f, -5000.f });
   partOne.Messages().clear();
-  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, -9500.f }, 1);
+  SendMovement(partOne, actor, 0x165b5, { -256.f, -776.f, -9500.f }, next);
   REQUIRE(CountSent(partOne, MsgType::Teleport2) == 1);
   REQUIRE(actor.GetPos() == NiPoint3{ 545.49f, -48.19f, -5000.f });
 

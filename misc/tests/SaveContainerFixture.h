@@ -111,8 +111,9 @@ inline std::vector<uint8_t> Inflate(const uint8_t* src, size_t n, size_t outSize
 {
   std::vector<uint8_t> out(outSize);
   uLongf len = static_cast<uLongf>(outSize);
-  if (uncompress(out.data(), &len, src, static_cast<uLong>(n)) != Z_OK || len != outSize)
-    throw std::runtime_error("zlib body did not inflate to its stated length");
+  uLong consumed = static_cast<uLong>(n);
+  if (uncompress2(out.data(), &len, src, &consumed) != Z_OK || len != outSize || consumed != n)
+    throw std::runtime_error("zlib body did not match its declared lengths");
   return out;
 }
 
@@ -290,6 +291,30 @@ inline std::string CheckOffsets(const Container& c)
   return "";
 }
 
+// Build the stored body from the uncompressed bytes using the game's
+// level 1 for zlib, independently of savefile's writer.
+inline void AppendBody(std::vector<uint8_t>& out, const std::vector<uint8_t>& body,
+                       uint16_t compression)
+{
+  if (compression == 0) {
+    out.insert(out.end(), body.begin(), body.end());
+  } else {
+    std::vector<uint8_t> packed;
+    if (compression == 1) {
+      uLongf len = compressBound(static_cast<uLong>(body.size()));
+      packed.resize(len);
+      if (compress2(packed.data(), &len, body.data(), static_cast<uLong>(body.size()), 1) != Z_OK)
+        throw std::runtime_error("zlib failed");
+      packed.resize(len);
+    } else {
+      packed = Lz4Literals(body);
+    }
+    PutU32(out, static_cast<uint32_t>(body.size()));
+    PutU32(out, static_cast<uint32_t>(packed.size()));
+    out.insert(out.end(), packed.begin(), packed.end());
+  }
+}
+
 // Builds a Special Edition container around a Legendary Edition save, for
 // tests only. The body is the Legendary Edition body relabelled: its Papyrus
 // block keeps 16-bit string indices, which a Special Edition reader takes as
@@ -326,23 +351,7 @@ inline std::vector<uint8_t> SpecialEditionFixture(const std::vector<uint8_t>& le
     int64_t(lists.size()) - int64_t(c.pluginInfoSize);
   for (int i = 0; i < 10; ++i) PutU32(body, i < 6 ? uint32_t(c.flt[i] + shift) : c.flt[i]);
   body.insert(body.end(), c.flat.begin() + c.fltAt + 40, c.flat.end());
-  if (compression == 0) {
-    out.insert(out.end(), body.begin(), body.end());
-  } else {
-    std::vector<uint8_t> packed;
-    if (compression == 1) {
-      uLongf len = compressBound(static_cast<uLong>(body.size()));
-      packed.resize(len);
-      if (compress2(packed.data(), &len, body.data(), static_cast<uLong>(body.size()), 1) != Z_OK)
-        throw std::runtime_error("zlib failed");
-      packed.resize(len);
-    } else {
-      packed = Lz4Literals(body);
-    }
-    PutU32(out, static_cast<uint32_t>(body.size()));
-    PutU32(out, static_cast<uint32_t>(packed.size()));
-    out.insert(out.end(), packed.begin(), packed.end());
-  }
+  AppendBody(out, body, compression);
   return out;
 }
 

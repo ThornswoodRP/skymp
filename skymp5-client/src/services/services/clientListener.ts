@@ -9,6 +9,19 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    // Thornswood #8899. Health points on the local actor immediately
+    // before and after Skyrim applied this fall, delivered before update.
+    interface FallDamageEvent {
+        before: number;
+        after: number;
+        maximum: number;
+    }
+    function on(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle;
+    function once(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle;
+    interface ContainerChangedEvent {
+        // The set name on the precise item leaving the pack (#4566).
+        droppedName?: string;
+    }
     // Thornswood #9522. The character was placed in the world by a move, with
     // no save loaded: begins the live world for the game's menus, as a
     // finished load does.
@@ -23,6 +36,10 @@ declare module "skyrimPlatform" {
     // reference's inventory to `to`, where they lie. False when no set of
     // its extra lists holds exactly those units; nothing is changed then.
     function renameInventoryItems(refrId: number, baseId: number, from: string, to: string, count: number): boolean;
+    // Thornswood #10528. The charge left, in points, on the weapon of baseId
+    // this person has in that hand, where it lies. Nothing when it is not
+    // there.
+    function setWornCharge(baseId: number, isLeft: boolean, charge: number): void;
     // Thornswood #2146. Takes counts[i] units away from the reference's extra
     // list at indexes[i] of baseId (as getExtraContainerChanges lists them,
     // listCount of them), then `plain` units that have no list. False, and
@@ -78,6 +95,15 @@ declare module "skyrimPlatform" {
     }
     function on(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
     function once(eventName: 'trapHit', callback: (event: TrapHitEvent) => void): EventHandle;
+    // Thornswood #4618. While asked, the game does nothing for a spell tome
+    // this character reads, and tomeRead names it. False when the game's
+    // reads could not be hooked.
+    function setTomeReadsAsked(asked: boolean): boolean;
+    interface TomeReadEvent {
+        bookId: number;
+    }
+    function on(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle;
+    function once(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle;
     // Thornswood #9057. A hook script: JavaScript source defining enter(ctx)
     // and/or leave(ctx), run on the game thread that sends the event, so the
     // game never waits for this thread. It sees its ctx, hooksStorage and its

@@ -33,4 +33,10 @@ public:
 
 private:
   WorldState* GetWorldState() const;
+  // Thornswood #10588. What the scripts of the magic effect that is calling
+  // put in this list for the actor it is on (MagicEffectScripts::ListOf), or
+  // nullptr when no effect's script calls.
+  std::vector<uint32_t>* OwnFormsOf(const VarValue& self) const;
+  // GetForms, with the calling effect's own first.
+  std::vector<uint32_t> FormsFor(const VarValue& self) const;
 };

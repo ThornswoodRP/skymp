@@ -1,4 +1,5 @@
 #include "PartOne.h"
+#include "HitMods.h"
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -648,6 +649,31 @@ void PartOne::SetEnabled(uint32_t actorFormId, bool enabled)
   enabled ? ac.Enable() : ac.Disable();
 }
 
+void PartOne::SetMemberRobes(const std::vector<uint32_t>& formIds)
+{
+  if (!worldState.SetMemberRobes(formIds)) {
+    return;
+  }
+  for (Networking::UserId id = 0; id <= serverState.maxConnectedId; ++id) {
+    if (auto* actor = serverState.ActorByUser(id)) {
+      actor->SendSpellcastingRobes();
+    }
+  }
+}
+
+void PartOne::SetOwnRobes(uint32_t actorFormId,
+                          const std::vector<uint32_t>& formIds)
+{
+  if (!worldState.SetOwnRobes(actorFormId, formIds)) {
+    return;
+  }
+  // Somebody not here is told as they come in, with their character.
+  const auto form = worldState.LookupFormByIdNoLoad(actorFormId);
+  if (auto* actor = form ? form->AsActor() : nullptr) {
+    actor->SendSpellcastingRobes();
+  }
+}
+
 void PartOne::SetOnActorStreamIn(OnActorStreamIn callback)
 {
   pImpl->onActorStreamIn = callback;
@@ -704,11 +730,8 @@ void PartOne::AttachSaveStorage(
     if (changeForm.profileId >= 0) {
       ++numPlayerCharacters;
     }
-
-    if (n % 25 == 0) {
-      pImpl->logger->info("Loaded {} ChangeForms", n);
-    }
   });
+  pImpl->logger->info("Loaded {} ChangeForms", n);
 
   // THORNSWOOD (Thornswood #10116). A thing somebody dropped is gone after a
   // restart, and its id is free. One that is its own reference (Thornswood
@@ -860,12 +883,31 @@ PartOneSendTargetWrapper& PartOne::GetSendTarget() const
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
                                const HitData& hitData) const
 {
+  return CalculateBlow(aggressor, target, hitData).landed;
+}
+
+BlowDamage PartOne::CalculateBlow(const MpActor& aggressor,
+                                  const MpActor& target,
+                                  const HitData& hitData) const
+{
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData) *
-    aggressor.GetNpcDamageMultiplier();
-  return damage > 0.f ? damage * worldState.CombatDirectionMultiplier(aggressor, target) : damage;
+  if (!aggressor.CanHarm(target)) {
+    return {}; // Thornswood #10494
+  }
+  BlowDamage blow =
+    pImpl->damageFormula->CalculateBlow(aggressor, target, hitData);
+  blow.Scale(aggressor.GetNpcDamageMultiplier());
+  // THORNSWOOD PATCH (Thornswood #9823): Mounted, a blow from the saddle.
+  // See HitMods.h.
+  if (mounts.IsMounted(aggressor.GetFormId())) {
+    blow.Scale(HitMods::Of(aggressor, HitMods::kMountedMult, 1.f));
+  }
+  if (blow.landed > 0.f || blow.stopped > 0.f) {
+    blow.Scale(worldState.CombatDirectionMultiplier(aggressor, target));
+  }
+  return blow;
 }
 
 float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
@@ -873,6 +915,9 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
 {
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
+  }
+  if (!aggressor.CanHarm(target)) {
+    return 0.f; // Thornswood #10494
   }
   const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target,
                                                spellCastData) * aggressor.GetNpcDamageMultiplier();
@@ -931,9 +976,10 @@ void PartOne::NotifyGamemodeApiStateChanged(
     }
   } else {
     // Intentionally skipped to avoid client instability. See
-    // 'enableGamemodeDataUpdatesBroadcast' in server docs.
-    spdlog::info("PartOne::NotifyGamemodeApiStateChanged - skipping gamemode "
-                 "data update send, clientside hot-reload is disabled");
+    // 'enableGamemodeDataUpdatesBroadcast' in server docs. Not worth a line:
+    // it is the setting, and this runs for every property the gamemode makes.
+    spdlog::trace("PartOne::NotifyGamemodeApiStateChanged - skipping gamemode "
+                  "data update send, clientside hot-reload is disabled");
   }
 
   pImpl->gamemodeApiState = newState;
@@ -1293,14 +1339,10 @@ void PartOne::Init()
       message.customPropsJsonDumps.push_back({ "serverNpcHealth", "true" });
     }
     if (isMe) {
-      if (const auto* robes = worldState.GetSpellcastingRobes()) {
-        auto forms = nlohmann::json::array();
-        for (const auto id : *robes) {
-          const auto desc = FormDesc::FromFormId(id, worldState.espmFiles);
-          forms.push_back({ desc.shortFormId, desc.file });
-        }
+      if (auto robes =
+            worldState.GetSpellcastingRobesDump(emitter->GetFormId())) {
         message.customPropsJsonDumps.push_back(
-          { "spellcastingRobes", forms.dump() });
+          { "spellcastingRobes", std::move(*robes) });
       }
     }
 

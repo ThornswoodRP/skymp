@@ -115,6 +115,11 @@ espm::LookupResult ShotAmmo(const MpActor& aggressor, const HitData& hit);
 // person, a spawned NPC). The game multiplies a blow by it.
 float ReferenceScale(const MpActor& actor);
 
+// What an actor pays of a spell's cost, a stream's cost for a second, or the
+// charge a staff's cast takes: less by its skill in the effect's school and by
+// what it wears that makes that school cheaper. 1 for an effect of no school.
+float CastCostMult(const MpActor& caster, espm::ActorValue school);
+
 // The game's GetScale: the reference's scale times its race's height for its
 // sex times its base record's height. The game multiplies reach by it.
 float Scale(const MpActor& actor);

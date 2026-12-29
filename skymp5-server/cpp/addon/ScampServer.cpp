@@ -15,6 +15,8 @@
 #include "PapyrusUtils.h"
 #include "Quests.h"
 #include "ScampServerListener.h"
+#include "ServerNpcSpells.h"
+#include "SpellHolds.h"
 #include "condition_functions/ConditionFunctionFactory.h"
 #include "formulas/DamageMultConditionalFormula.h"
 #include "formulas/DamageMultFormula.h"
@@ -180,6 +182,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setCraftingEditorOverrides", &ScampServer::SetCraftingEditorOverrides),
       InstanceMethod("configureDungeonReward", &ScampServer::ConfigureDungeonReward),
       InstanceMethod("setNpcCombatStats", &ScampServer::SetNpcCombatStats),
+      InstanceMethod("setRisen", &ScampServer::SetRisen),
       InstanceMethod("getPersistenceCapabilities", &ScampServer::GetPersistenceCapabilities),
       InstanceMethod("beginPersistenceFence", &ScampServer::BeginPersistenceFence),
       InstanceMethod("pollPersistenceFence", &ScampServer::PollPersistenceFence),
@@ -200,7 +203,16 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
+      InstanceMethod("serverNpcCast", &ScampServer::ServerNpcCast),
+      InstanceMethod("getServerNpcSpells", &ScampServer::GetServerNpcSpells),
+      InstanceMethod("freezeActor", &ScampServer::FreezeActor),
+      InstanceMethod("isActorInvisible", &ScampServer::IsActorInvisible),
+      InstanceMethod("endSpellHold", &ScampServer::EndSpellHold),
+      InstanceMethod("getServerNpcMoves", &ScampServer::GetServerNpcMoves),
+      InstanceMethod("setNpcBlocking", &ScampServer::SetNpcBlocking),
       InstanceMethod("staggerNpc", &ScampServer::StaggerNpc),
+      InstanceMethod("damageActor", &ScampServer::DamageActor),
+      InstanceMethod("standStill", &ScampServer::StandStill),
       InstanceMethod("setAttackTimings", &ScampServer::SetAttackTimings),
       InstanceMethod("sheatheNpcWeapon", &ScampServer::SheatheNpcWeapon),
       InstanceMethod("playNpcIdle", &ScampServer::PlayNpcIdle),
@@ -210,6 +222,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("setNamesKnownOnly", &ScampServer::SetNamesKnownOnly),
       InstanceMethod("putRoomsBack", &ScampServer::PutRoomsBack),
       InstanceMethod("setKnownNames", &ScampServer::SetKnownNames),
+      InstanceMethod("setMemberRobes", &ScampServer::SetMemberRobes),
+      InstanceMethod("setOwnRobes", &ScampServer::SetOwnRobes),
       InstanceMethod("getLoadedNpcIds", &ScampServer::GetLoadedNpcIds),
       InstanceMethod("hasForm", &ScampServer::HasForm),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
@@ -1152,11 +1166,28 @@ Napi::Value ScampServer::CompareAndSetInventoryImpl(
             throw std::runtime_error(
               "Invalid inventory transaction made enchantment");
           }
+          // Thornswood #10529: nor has a poison somebody mixed, which stays on
+          // the blade it was put on by its contents.
+          const bool madePoisonOk = entry.madePoison &&
+            entry.madePoison->poison && !entry.madePoison->effects.empty() &&
+            entry.poisonId == Inventory::MadeBaseId(*entry.madePoison) &&
+            std::all_of(entry.madePoison->effects.begin(),
+                        entry.madePoison->effects.end(),
+                        [&](const auto& effect) {
+                          const auto mgef =
+                            browser.LookupById(effect.effectId).rec;
+                          return mgef && mgef->GetType() == "MGEF";
+                        });
+          if (entry.madePoison && !madePoisonOk) {
+            throw std::runtime_error(
+              "Invalid inventory transaction made poison");
+          }
           for (const auto& field : { std::make_pair(entry.enchantmentId, "ENCH"),
                                     std::make_pair(entry.poisonId, "ALCH") }) {
-            if (field.first && !(madeEnchantmentOk &&
-                                 field.first == entry.enchantmentId &&
-                                 std::string(field.second) == "ENCH")) {
+            const bool isMade = std::string(field.second) == "ENCH"
+              ? madeEnchantmentOk
+              : madePoisonOk;
+            if (field.first && !isMade) {
               const auto record = browser.LookupById(*field.first).rec;
               if (!record || record->GetType() != field.second) {
                 throw std::runtime_error("Invalid inventory transaction metadata form");
@@ -2449,13 +2480,16 @@ Napi::Value ScampServer::UpdateNpcMovement(const Napi::CallbackInfo& info)
     auto pos = NapiHelper::ExtractNiPoint3(info[1], "pos");
     auto angle = NapiHelper::ExtractNiPoint3(info[2], "angle");
     auto speed = NapiHelper::ExtractDouble(info[3], "speed");
+    // Thornswood #10552. The way it moves, from the way it faces.
+    const auto direction =
+      info[4].IsNumber() ? NapiHelper::ExtractDouble(info[4], "direction") : 0.;
     // No faster than the NPC's run: MpActor::UpdateServerMovement (#7312).
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("speed must be finite and not negative");
     }
     if (partOne->mounts.HoldsHorse(id)) return info.Env().Undefined();
     partOne->worldState.GetFormAt<MpActor>(id).UpdateServerMovement(
-      pos, angle, static_cast<float>(speed));
+      pos, angle, static_cast<float>(speed), static_cast<float>(direction));
     return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -2823,6 +2857,19 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     result.Set("isConnected", actor.GetUserId() != Networking::InvalidUserId);
     result.Set("isServerControlled", actor.IsServerControlled());
     result.Set("isStaggered", actor.IsServerNpcStaggered());
+    // Thornswood #10534. What a spell holds it in, "" for nothing, and who
+    // cast it. A freeze is said before a mood, and a mood before being held
+    // where it stands (Thornswood #10588), which stops no blow of its own.
+    // isRallied: it does not run.
+    const auto frozen = actor.GetSpellHold(SpellHolds::Kind::Frozen);
+    const auto mood = actor.GetMood();
+    const auto hold = frozen ? frozen
+      : mood                 ? mood
+                             : actor.GetSpellHold(SpellHolds::Kind::Rooted);
+    result.Set("spellHold", hold ? SpellHolds::NameOf(hold->kind) : "");
+    result.Set("spellHoldFrom", hold ? hold->causerId : 0);
+    result.Set("isRallied",
+               actor.GetSpellHold(SpellHolds::Kind::Rally).has_value());
     const auto npcLookup =
       partOne->GetEspm().GetBrowser().LookupById(actor.GetBaseId());
     const auto npc = espm::Convert<espm::NPC_>(npcLookup.rec);
@@ -2894,6 +2941,21 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
       result.Set("runSpeed", speeds.run);
     }
     result.Set("combatTarget", actor.GetServerCombatTarget());
+    // Thornswood #10552. How long ago that blow was, whether a shield is up,
+    // and how long the swing it is in still runs and still has to its first
+    // blow (0 once that has landed), in milliseconds.
+    result.Set("combatTargetAge",
+               static_cast<double>(actor.GetServerCombatTargetAge().count()));
+    result.Set("isBlocking", actor.IsBlockActive());
+    const auto msUntil = [&](std::chrono::system_clock::time_point at) {
+      return static_cast<double>(std::max<int64_t>(
+        0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+          at - world.GetTimerNow())
+          .count()));
+    };
+    result.Set("swingEndsIn", msUntil(actor.GetServerSwingEnd()));
+    result.Set("swingHitsIn", msUntil(actor.GetServerSwingFirstHit()));
     auto factions = Napi::Array::New(info.Env());
     size_t i = 0;
     for (const auto& faction : actor.GetFactions(0, 127)) {
@@ -2942,8 +3004,57 @@ Napi::Value ScampServer::ServerNpcAttack(const Napi::CallbackInfo& info)
   try {
     const auto aggressor = NapiHelper::ExtractUInt32(info[0], "aggressorId");
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
+    // Thornswood #10552. "swing" when it is left out, "power" or "bash".
+    using Blow = ActionListener::ServerNpcBlow;
+    auto blow = Blow::Swing;
+    if (!info[2].IsUndefined()) {
+      const auto name = NapiHelper::ExtractString(info[2], "blow");
+      if (name == "power") {
+        blow = Blow::Power;
+      } else if (name == "bash") {
+        blow = Blow::Bash;
+      } else if (name != "swing") {
+        throw std::invalid_argument("blow must be swing, power or bash");
+      }
+    }
     return Napi::Boolean::New(info.Env(),
-      partOne->GetActionListener().ServerNpcAttack(aggressor, target));
+      partOne->GetActionListener().ServerNpcAttack(aggressor, target, blow));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10552. Which blows an NPC has besides its swing, and whether
+// it has a shield to raise: ActionListener::GetServerNpcMoves.
+Napi::Value ScampServer::GetServerNpcMoves(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto moves = partOne->GetActionListener().GetServerNpcMoves(
+      partOne->worldState.GetFormAt<MpActor>(id));
+    auto result = Napi::Object::New(info.Env());
+    result.Set("power", moves.power);
+    result.Set("bash", moves.bash);
+    result.Set("shield", moves.shield);
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10552. Raises or lowers a server NPC's shield:
+// MpActor::SetServerBlocking.
+Napi::Value ScampServer::SetNpcBlocking(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (!info[1].IsBoolean()) {
+      throw std::invalid_argument("up must be true or false");
+    }
+    return Napi::Boolean::New(
+      info.Env(),
+      partOne->worldState.GetFormAt<MpActor>(id).SetServerBlocking(
+        info[1].As<Napi::Boolean>().Value()));
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
@@ -2956,6 +3067,136 @@ Napi::Value ScampServer::ServerNpcShoot(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Number::New(info.Env(),
       partOne->GetActionListener().ServerNpcShoot(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. A server NPC casts: ActionListener::ServerNpcCast.
+Napi::Value ScampServer::ServerNpcCast(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto caster = NapiHelper::ExtractUInt32(info[0], "casterId");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
+    const auto spell = NapiHelper::ExtractUInt32(info[2], "spellId");
+    const auto seconds = info[3].IsUndefined()
+      ? 0.f
+      : NapiHelper::ExtractFloat(info[3], "seconds");
+    return Napi::Number::New(info.Env(),
+                             partOne->GetActionListener().ServerNpcCast(
+                               caster, target, spell, seconds));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. What a server NPC can cast as it stands:
+// ServerNpcSpells::Of.
+Napi::Value ScampServer::GetServerNpcSpells(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto spells =
+      ServerNpcSpells::Of(partOne->worldState.GetFormAt<MpActor>(id));
+    auto result = Napi::Array::New(info.Env(), spells.size());
+    for (uint32_t i = 0; i < spells.size(); ++i) {
+      auto spell = Napi::Object::New(info.Env());
+      spell.Set("id", spells[i].spellId);
+      spell.Set("kind", ServerNpcSpells::NameOf(spells[i].kind));
+      spell.Set("range", spells[i].range);
+      spell.Set("isHeld", spells[i].isHeld);
+      result.Set(i, spell);
+    }
+    return result;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10536. A server NPC's frost holds whoever it hit still, when
+// the gamemode says it may: SpellHolds::Land, which asks onSpellHold first.
+Napi::Value ScampServer::FreezeActor(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto causerId = NapiHelper::ExtractUInt32(info[1], "causerId");
+    const auto seconds = NapiHelper::ExtractFloat(info[2], "seconds");
+    const auto sourceId = NapiHelper::ExtractUInt32(info[3], "sourceId");
+    if (!std::isfinite(seconds) || seconds <= 0.f) {
+      throw std::runtime_error("seconds must be a number above 0");
+    }
+    return Napi::Boolean::New(
+      info.Env(),
+      SpellHolds::Land(partOne->worldState.GetFormAt<MpActor>(causerId),
+                       partOne->worldState.GetFormAt<MpActor>(id),
+                       SpellHolds::Kind::Frozen, seconds, sourceId) > 0.f);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Whether a spell or a potion hides an actor now.
+Napi::Value ScampServer::IsActorInvisible(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    return Napi::Boolean::New(
+      info.Env(), partOne->worldState.GetFormAt<MpActor>(id).IsInvisible());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10550. Ends what a spell holds somebody in before its time,
+// by the name getNpcAIState and onSpellHold give it.
+Napi::Value ScampServer::EndSpellHold(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto name = NapiHelper::ExtractString(info[1], "kind");
+    const auto kind = SpellHolds::KindNamed(name);
+    if (!kind) {
+      throw std::runtime_error("No spell holds anybody as '" + name + "'");
+    }
+    partOne->worldState.GetFormAt<MpActor>(id).EndSpellHold(*kind);
+    return info.Env().Undefined();
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::DamageActor(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto points = NapiHelper::ExtractFloat(info[1], "points");
+    const auto aggressorId = NapiHelper::ExtractUInt32(info[2], "aggressorId");
+    if (!std::isfinite(points) || points <= 0.f) {
+      throw std::runtime_error("points must be a number above 0");
+    }
+    const auto find = [&](uint32_t formId) {
+      auto form = partOne->worldState.LookupFormByIdNoLoad(formId);
+      return form ? form->AsActor() : nullptr;
+    };
+    const auto actor = find(id);
+    if (!actor || actor->IsDead() || actor->IsDisabled()) {
+      return Napi::Boolean::New(info.Env(), false);
+    }
+    // Somebody who has left since gets no credit, and the wound goes on.
+    actor->DamageActorValue(espm::ActorValue::Health, points,
+                            find(aggressorId));
+    return Napi::Boolean::New(info.Env(), true);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::StandStill(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    partOne->worldState.GetFormAt<MpActor>(id).StandStill();
+    return info.Env().Undefined();
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
@@ -3092,6 +3333,44 @@ Napi::Value ScampServer::SetKnownNames(const Napi::CallbackInfo& info)
       ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
     }
     partOne->knownNames.SetKnown(partOne->worldState, listener, ids);
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+// THORNSWOOD (Thornswood #10547). See WorldState::SetMemberRobes.
+namespace {
+std::vector<uint32_t> ExtractRobes(const Napi::Value& value)
+{
+  if (!value.IsArray()) {
+    throw std::invalid_argument("Robes must be an array of form ids");
+  }
+  const auto input = value.As<Napi::Array>();
+  std::vector<uint32_t> ids;
+  ids.reserve(input.Length());
+  for (uint32_t i = 0; i < input.Length(); ++i) {
+    ids.push_back(NapiHelper::ExtractUInt32(input.Get(i), "formId"));
+  }
+  return ids;
+}
+}
+
+Napi::Value ScampServer::SetMemberRobes(const Napi::CallbackInfo& info)
+{
+  try {
+    partOne->SetMemberRobes(ExtractRobes(info[0]));
+    return info.Env().Undefined();
+  } catch (const std::exception& error) {
+    throw Napi::Error::New(info.Env(), error.what());
+  }
+}
+
+Napi::Value ScampServer::SetOwnRobes(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto actor = NapiHelper::ExtractUInt32(info[0], "actorFormId");
+    partOne->SetOwnRobes(actor, ExtractRobes(info[1]));
     return info.Env().Undefined();
   } catch (const std::exception& error) {
     throw Napi::Error::New(info.Env(), error.what());

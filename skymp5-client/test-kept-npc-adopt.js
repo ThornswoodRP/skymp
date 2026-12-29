@@ -70,7 +70,7 @@ const KEPT = 0x0001a67c;          // a trader placed by a plugin
 const WIRE = KEPT + 0x100000000;  // how the server sends it
 const BASE = 0x00013bbd;
 
-function rig() {
+function rig(realSpawn = false) {
   const w = { once: [], wc: [], deleted: [], disabled: [], spawnedAt: [], spawnProcess: [], forms: {}, nextId: 0xff000100 };
   const baseForm = { getFormID: function () { return BASE; }, getType: function () { return NPC; } };
   w.base = baseForm;
@@ -78,12 +78,15 @@ function rig() {
     const a = {
       actor: true, id: id, disabledFlag: false, deletedFlag: false,
       getFormID: function () { return id; },
+      getPositionX: () => 1, getPositionY: () => 2, getPositionZ: () => 3,
       getBaseObject: function () { return base; },
       isDeleted: function () { return a.deletedFlag; },
       isDisabled: function () { return a.disabledFlag; },
       disableNoWait: function () { a.disabledFlag = true; w.disabled.push(id); },
       delete: function () { a.deletedFlag = true; w.deleted.push(id); },
       getRace: function () { return null; },
+      isInDialogueWithPlayer: () => false, getDialogueTarget: () => null, isDead: () => false,
+      disable: function () { a.disableNoWait(); return { then(fn) { fn(); } }; },
       setActorValue: function () { }, setDisplayName: function () { }, setAngle: function () { },
       startDeferredKill: function () { },
     };
@@ -106,18 +109,35 @@ function rig() {
     storage: {},
     Utility: {},
   };
-  const cleaner = { modWcProtection: function (id, mod) { w.wc.push([id, mod]); } };
-  const controller = { lookupListener: function () { return cleaner; }, emitter: { emit: function () { } } };
+  const controller = {
+    on: (ev, fn) => { if (ev === 'update') w.clean = fn; },
+    emitter: { on() {}, emit() {} },
+    lookupListener: () => cleaner,
+  };
+  const { WorldCleanerService } = load(path.join(__dirname, 'src', 'services', 'services', 'worldCleanerService.ts'), {
+    './clientListener': { ClientListener: class {} },
+    '../../logging': { logError() {} },
+    '../../extensions/objectReferenceEx': { ObjectReferenceEx: { getWorldOrCell: () => 0x3c, getPos: () => [0, 0, 0] } },
+  });
+  const cleaner = new WorldCleanerService(sp, controller);
+  const change = cleaner.modWcProtection.bind(cleaner);
+  cleaner.modWcProtection = (id, mod) => { w.wc.push([id, mod]); change(id, mod); };
+  w.protection = () => cleaner.getWcProtection(KEPT);
+  w.cleaner = cleaner;
+  w.notes = () => sp.storage.worldCleanerRemoved;
+  sp.Game.findRandomActor = () => w.forms[KEPT] || null;
   const stubs = {
     skyrimPlatform: sp,
     './spawnProcess': { SpawnProcess: function (app, pos, id) { w.spawnProcess.push(id); } },
     // The spawn log (Thornswood #1287) only reads; stood in so it writes nothing here.
-    './spawnTrace': { traceSpawnChosen: function () { }, traceRespawnNeeded: function () { } },
     '../extensions/objectReferenceEx': { ObjectReferenceEx: { getWorldOrCell: function () { return 0x3c; }, getPos: function () { return [0, 0, 0]; }, dealWithRef: function () { } } },
     // The player's world or cell, read once a frame for every view (#6254).
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getWorldOrCell: function () { return 0x3c; } } },
     '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
   };
+  if (realSpawn) {
+    stubs['./spawnProcess'] = load(path.join(__dirname, 'src', 'view', 'spawnProcess.ts'), stubs);
+  }
   w.FormView = load(FORMVIEW, stubs).FormView;
   w.model = function () { return { refrId: WIRE, baseId: BASE, movement: { worldOrCell: 0x3c, pos: [1, 2, 3], rot: [0, 0, 0] }, numAppearanceChanges: 0 }; };
   w.runOnce = function () { w.once.splice(0).forEach(function (fn) { fn(); }); };
@@ -141,9 +161,9 @@ run('kept NPC whose placed copy is loaded', function () {
   yes('a second update keeps it, no respawn', w.spawnedAt.length === 0 && view.getLocalRefrId() === KEPT);
 
   view.destroy();
-  yes('destroy gives back its protection at once', w.wc.some(function (x) { return x[0] === KEPT && x[1] === -1; }));
+  yes('keeps protection until the deferred switch off', w.protection() === 1);
   w.runOnce();
-  yes('and switches it off next frame', placed.disabledFlag === true);
+  yes('and switches it off next frame before releasing it', placed.disabledFlag && w.protection() === 0);
   yes('and never deletes the plugin\'s reference', w.deleted.indexOf(KEPT) === -1);
 });
 
@@ -160,6 +180,48 @@ run('destroyed and taken again in the same frame', function () {
   const plus = w.wc.filter(function (x) { return x[0] === KEPT && x[1] === 1; }).length;
   const minus = w.wc.filter(function (x) { return x[0] === KEPT && x[1] === -1; }).length;
   yes('its protection balances to one (+' + plus + ' -' + minus + ')', plus - minus === 1);
+});
+
+// #10617. The loading screen destroys the old view. The first client
+// update runs the cleaner before deferred callbacks from the previous one.
+run('a driver in the interval between two different views', function () {
+  const w = rig();
+  const placed = w.actor(KEPT, w.base);
+  const leaving = new w.FormView(WIRE);
+  leaving.update(w.model());
+  leaving.destroy();
+  w.clean();
+  const returning = new w.FormView(WIRE);
+  returning.update(w.model());
+  w.runOnce();
+  yes('the cleaner never took the driver during the handoff', !w.notes() && !w.deleted.length);
+  yes('the old view cannot hide a driver taken by its replacement',
+      !placed.disabledFlag && w.disabled.length === 0 && w.protection() === 1 && returning.getLocalRefrId() === KEPT);
+  returning.destroy();
+  w.runOnce();
+  yes('only the final view hides the driver and releases protection once',
+      placed.disabledFlag && w.disabled.length === 1 && w.protection() === 0);
+});
+
+run('a missing actor during a loading screen', function () {
+  const w = rig();
+  w.actor(KEPT, w.base);
+  const view = new w.FormView(WIRE);
+  view.update(w.model());
+  view.destroy();
+  delete w.forms[KEPT];
+  w.runOnce();
+  yes('a missing driver leaves no protection or deletes', w.protection() === 0 && !w.deleted.length);
+});
+
+run('two departing views, no replacement', function () {
+  const w = rig();
+  w.actor(KEPT, w.base);
+  const one = new w.FormView(WIRE), two = new w.FormView(WIRE);
+  one.update(w.model()); two.update(w.model());
+  one.destroy(); two.destroy();
+  w.runOnce();
+  yes('two departing views switch the placed driver off once', w.disabled.length === 1 && w.protection() === 0);
 });
 
 run('placed copy not usable', function () {
@@ -209,6 +271,166 @@ run('ids that are not kept NPCs', function () {
   yes('the kept NPC id adopts its placed copy', F.findKeptPlacedRef(WIRE, w.base) === w.forms[KEPT]);
 });
 
-console.log('');
-console.log(pass + ' passed, ' + fail + ' failed');
-process.exit(fail ? 1 : 0);
+// The game can finish a native operation after the view has gone away.
+// Exercise the actual spawn and cleanup code with control over that one step.
+async function handoffs() {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  function driver(hold) {
+    const w = rig(true);
+    const actor = w.actor(KEPT, w.base);
+    const events = [];
+    let finish;
+    function dispatch(name, apply) {
+      events.push(name);
+      if (name !== hold) { apply(); return Promise.resolve(); }
+      hold = '';
+      return new Promise((resolve, reject) => {
+        finish = fail => { if (fail) reject(new Error('lost actor')); else { apply(); resolve(); } };
+      });
+    }
+    let moves = 0;
+    actor.setPosition = x => dispatch(++moves === 1 ? 'move' : 'settle', () => { actor.x = x; });
+    actor.enable = () => dispatch('enable', () => { actor.disabledFlag = false; });
+    actor.resurrect = () => dispatch('reset', () => { actor.x = 0; });
+    actor.disable = () => dispatch('hide', actor.disableNoWait);
+    const show = (x, view = new w.FormView(WIRE)) => {
+      const model = w.model();
+      model.movement.pos[0] = x;
+      view.update(model);
+      return view;
+    };
+    return { w, actor, show, events, release: fail => finish(fail) };
+  }
+
+  {
+    const { w, show, release } = driver('move');
+    const first = show(10);
+    const other = KEPT + 1;
+    let secondMoved = false;
+    w.cleaner.runPlaced(other, () => { secondMoved = true; });
+    yes('another placed ID moves while the first waits', secondMoved && !first.ready);
+    release();
+    await flush();
+    yes('the pending move clears on completion', first.ready && !w.cleaner.pending.has(KEPT));
+  }
+
+  {
+    const { w, actor, show, release, events } = driver('move');
+    const first = show(11);
+    first.destroy();
+    const second = show(12);
+    second.destroy();
+    const third = show(13);
+    w.runOnce();
+    release();
+    await flush();
+    yes('a queued view that went away never spawns',
+      !first.ready && !second.ready && third.ready && actor.x === 13 &&
+      events.filter(step => step === 'enable').length === 1 && w.protection() === 1);
+  }
+
+  {
+    const { w, show, release } = driver('enable');
+    const first = show(14);
+    await flush();
+    first.destroy();
+    w.runOnce();
+    delete w.forms[KEPT];
+    release();
+    await flush();
+    yes('the actor unloaded while an enable was pending',
+      !first.ready && w.protection() === 0 && !w.cleaner.pending.has(KEPT));
+  }
+
+  {
+    const { w, show, release } = driver('hide');
+    const first = show(15);
+    await flush();
+    first.destroy();
+    w.runOnce();
+    release(true);
+    await flush();
+    yes('a failed final disable does not leak an owner',
+      w.protection() === 0 && !w.cleaner.pending.has(KEPT));
+  }
+
+  for (const stage of ['move', 'enable', 'reset', 'settle']) {
+    const { w, actor, show, events, release } = driver(stage);
+    const view = show(1);
+    await flush();
+    view.destroy();
+    w.runOnce();
+    w.clean();
+    yes(stage + ' still in progress keeps the driver protected',
+      w.protection() === 1 && !w.notes() && w.disabled.length === 0);
+    release();
+    await flush();
+    w.clean();
+    yes(stage + ' finishing after departure cannot bring the driver back',
+      !view.ready && actor.disabledFlag && w.protection() === 0 && !w.deleted.length && !w.notes());
+    yes(stage + ' no further spawn steps ran for a released view',
+      events.slice(events.indexOf(stage) + 1).join() === 'hide');
+  }
+
+  for (const reuse of [false, true]) {
+    const { w, actor, show, release } = driver('move');
+    const one = show(1);
+    one.destroy();
+    if (reuse) one.refrId = 0; // A cell transition clears it straight after destroy().
+    const two = show(2, reuse ? one : undefined);
+    w.runOnce();
+    await flush();
+    yes('the returning view waits for the first move (reuse ' + reuse + ')', !two.ready);
+    release();
+    await flush();
+    yes('only the returning view sets the final position (reuse ' + reuse + ')',
+      two.ready && (reuse || !one.ready) && actor.x === 2 && !actor.disabledFlag &&
+      w.protection() === 1 && !w.disabled.length);
+  }
+
+  {
+    const { w, actor, show, release, events } = driver('hide');
+    w.clean();
+    w.clean();
+    const view = show(5);
+    await flush();
+    yes('no second cleaner pass or spawn during the pending hide',
+      events.join() === 'hide' && w.protection() === 1 && !view.ready);
+    release();
+    await flush();
+    yes('the driver is visible after a cleaner disable that started first',
+      view.ready && !actor.disabledFlag && !w.deleted.length && actor.x === 5);
+  }
+
+  {
+    const { w, actor, show, release } = driver('hide');
+    show(6).destroy();
+    w.runOnce();
+    await flush();
+    const view = show(7);
+    await flush();
+    yes('a returning driver waits for the last view to finish hiding it', !view.ready);
+    release();
+    await flush();
+    yes('a delayed final hide cannot hide the new view',
+      view.ready && !actor.disabledFlag && w.protection() === 1 && actor.x === 7);
+  }
+
+  {
+    const { w, show, release } = driver('move');
+    show(3).destroy();
+    w.runOnce();
+    release(true);
+    await flush();
+    yes('a rejected native move releases the retiring view', w.protection() === 0);
+    const view = show(4);
+    await flush();
+    yes('a failed operation does not block the next owner', view.ready && w.protection() === 1);
+  }
+}
+
+handoffs().catch(e => { fail++; console.log('FAIL  handoffs: ' + (e.stack || e)); }).then(() => {
+  console.log('');
+  console.log(pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+});

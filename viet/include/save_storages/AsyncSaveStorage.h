@@ -575,12 +575,18 @@ private:
         stats.waiting = (std::max)(stats.waiting, tasks.size());
         auto now = std::chrono::steady_clock::now();
         if (now - stats.since >= std::chrono::seconds(60)) {
+          // THORNSWOOD PATCH (Thornswood #10742): a line only for a minute
+          // that kept somebody waiting. Over two days of Main and Dev the
+          // slowest batch took 180 ms and no batch waited behind another.
+          // Every minute is a debug line, which the load test switches on.
+          const bool slow = stats.slowestMs >= 250.0 || stats.waiting > 1;
           if (pImpl->logger) {
             auto seconds =
               std::chrono::duration_cast<std::chrono::seconds>(now -
                                                                stats.since)
                 .count();
-            pImpl->logger->info(
+            pImpl->logger->log(
+              slow ? spdlog::level::warn : spdlog::level::debug,
               "Saves in the last {} s: {} batch(es), {} form(s), {:.1f} ms "
               "writing, slowest batch {:.1f} ms, most batches waiting {}",
               seconds, stats.batches, stats.forms, stats.totalMs,

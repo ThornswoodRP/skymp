@@ -116,6 +116,7 @@ public:
   Napi::Value SetCraftingEditorOverrides(const Napi::CallbackInfo& info);
   Napi::Value ConfigureDungeonReward(const Napi::CallbackInfo& info);
   Napi::Value SetNpcCombatStats(const Napi::CallbackInfo& info);
+  Napi::Value SetRisen(const Napi::CallbackInfo& info);
   Napi::Value GetPersistenceCapabilities(const Napi::CallbackInfo& info);
   Napi::Value BeginPersistenceFence(const Napi::CallbackInfo& info);
   Napi::Value PollPersistenceFence(const Napi::CallbackInfo& info);
@@ -136,7 +137,16 @@ public:
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcShoot(const Napi::CallbackInfo& info);
+  Napi::Value ServerNpcCast(const Napi::CallbackInfo& info);
+  Napi::Value GetServerNpcSpells(const Napi::CallbackInfo& info);
+  Napi::Value FreezeActor(const Napi::CallbackInfo& info);
+  Napi::Value IsActorInvisible(const Napi::CallbackInfo& info);
+  Napi::Value EndSpellHold(const Napi::CallbackInfo& info);
+  Napi::Value GetServerNpcMoves(const Napi::CallbackInfo& info);
+  Napi::Value SetNpcBlocking(const Napi::CallbackInfo& info);
   Napi::Value StaggerNpc(const Napi::CallbackInfo& info);
+  Napi::Value DamageActor(const Napi::CallbackInfo& info);
+  Napi::Value StandStill(const Napi::CallbackInfo& info);
   Napi::Value SetAttackTimings(const Napi::CallbackInfo& info);
   Napi::Value SheatheNpcWeapon(const Napi::CallbackInfo& info);
   Napi::Value PlayNpcIdle(const Napi::CallbackInfo& info);
@@ -146,6 +156,8 @@ public:
   Napi::Value SetNamesKnownOnly(const Napi::CallbackInfo& info);
   Napi::Value PutRoomsBack(const Napi::CallbackInfo& info);
   Napi::Value SetKnownNames(const Napi::CallbackInfo& info);
+  Napi::Value SetMemberRobes(const Napi::CallbackInfo& info);
+  Napi::Value SetOwnRobes(const Napi::CallbackInfo& info);
   Napi::Value GetLoadedNpcIds(const Napi::CallbackInfo& info);
   Napi::Value HasForm(const Napi::CallbackInfo& info);
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);

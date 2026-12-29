@@ -87,6 +87,12 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         actionListener.OnDropItem(rawMsgData, *message);
         return;
       }
+      case MsgType::DropNamedItem: {
+        auto message =
+          reinterpret_cast<DropNamedItemMessage*>(result->message.get());
+        actionListener.OnDropNamedItem(rawMsgData, *message);
+        return;
+      }
       case MsgType::OnHit: {
         auto message = reinterpret_cast<HitMessage*>(result->message.get());
         actionListener.OnHit(rawMsgData, *message);
@@ -113,6 +119,24 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         auto message =
           reinterpret_cast<UpdateEquipmentMessage*>(result->message.get());
         actionListener.OnUpdateEquipment(rawMsgData, *message);
+        return;
+      }
+      case MsgType::FallLanding: {
+        auto message =
+          reinterpret_cast<FallLandingMessage*>(result->message.get());
+        actionListener.OnFallLanding(rawMsgData, *message);
+        return;
+      }
+      case MsgType::FallHealth: {
+        auto message =
+          reinterpret_cast<FallHealthMessage*>(result->message.get());
+        actionListener.OnFallHealth(rawMsgData, *message);
+        return;
+      }
+      case MsgType::AfterFallValues: {
+        auto message =
+          reinterpret_cast<AfterFallValuesMessage*>(result->message.get());
+        actionListener.OnAfterFallValues(rawMsgData, *message);
         return;
       }
       case MsgType::ChangeValues: {
@@ -194,6 +218,18 @@ void PacketParser::TransformPacketIntoAction(Networking::UserId userId,
         auto message =
           reinterpret_cast<BreakLockpickMessage*>(result->message.get());
         actionListener.OnBreakLockpick(rawMsgData, *message);
+        return;
+      }
+      case MsgType::PoisonWeapon: {
+        auto message =
+          reinterpret_cast<PoisonWeaponMessage*>(result->message.get());
+        actionListener.OnPoisonWeapon(rawMsgData, *message);
+        return;
+      }
+      case MsgType::RefillWeapon: {
+        auto message =
+          reinterpret_cast<RefillWeaponMessage*>(result->message.get());
+        actionListener.OnRefillWeapon(rawMsgData, *message);
         return;
       }
       case MsgType::TrapHit: {

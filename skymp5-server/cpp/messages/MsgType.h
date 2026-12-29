@@ -63,5 +63,20 @@ enum class MsgType : uint8_t
   // before anything reads a message.
   PacketBatch = 40,
 
+  // Thornswood #10529
+  PoisonWeapon = 41,
+
+  // Thornswood #10528
+  WeaponCharge = 42,
+  RefillWeapon = 43,
+
+  // Thornswood #4566
+  DropNamedItem = 44,
+
+  // Thornswood #8899
+  FallLanding = 45,
+  FallHealth = 46,
+  AfterFallValues = 47,
+
   Max
 };

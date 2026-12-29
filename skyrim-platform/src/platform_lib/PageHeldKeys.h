@@ -9,8 +9,8 @@
 
   MyInputListener (platform_se/skyrim_platform/main.cpp) hands the page each
   key going down and coming up, with the key's character, while the page has
-  the keyboard, and once a key has been held for half a second it hands the
-  page that character again on every read of the keyboard. It used to drop
+  the keyboard, and once a key has been held for a while it hands the
+  page that character again and again. It used to drop
   every key change the moment the page lost the keyboard, key ups included,
   and the repeat never asked who had the keyboard.
 
@@ -41,8 +41,12 @@ public:
   bool Change(uint32_t code, bool down, bool focused, int64_t now);
 
   // Whether the page has the keyboard and has held code for longer than
-  // delay, so its character is repeated into the page now.
-  bool Repeats(uint32_t code, bool focused, int64_t now, int64_t delay) const;
+  // delay, and every has passed since its character was last repeated, so it
+  // is repeated into the page now. It used to be repeated on every read of
+  // the keyboard, which is once a frame, so a held Backspace took out 130
+  // letters a second in a menu drawn that often.
+  bool Repeats(uint32_t code, bool focused, int64_t now, int64_t delay,
+               int64_t every);
 
   // Whether the page has been told this key is down and not yet told it is up.
   bool PageHolds(uint32_t code) const;
@@ -52,4 +56,6 @@ public:
 private:
   std::array<bool, 256> held{};
   std::array<int64_t, 256> downAt{};
+  // When the held key last repeated, or 0 before the first time.
+  std::array<int64_t, 256> repeatedAt{};
 };

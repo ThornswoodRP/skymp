@@ -57,6 +57,29 @@ bool CastDurationsGame::Holds(const RE::MagicItem* spell)
   return lasts;
 }
 
+uint32_t CastDurationsGame::School(const RE::MagicItem* spell)
+{
+  if (!spell) {
+    return 0;
+  }
+  uint32_t school = 0;
+  for (auto* effect : spell->effects) {
+    auto* base = effect ? effect->baseEffect : nullptr;
+    if (!base) {
+      continue;
+    }
+    const auto skill = static_cast<int32_t>(base->data.associatedSkill);
+    if (skill <= 0) {
+      return 0;
+    }
+    if (school && school != static_cast<uint32_t>(skill)) {
+      return 0;
+    }
+    school = static_cast<uint32_t>(skill);
+  }
+  return school;
+}
+
 float CastDurationsGame::OnOwnCast(RE::Actor* caster, RE::MagicItem* spell)
 {
   if (!caster || !spell) {
@@ -68,7 +91,8 @@ float CastDurationsGame::OnOwnCast(RE::Actor* caster, RE::MagicItem* spell)
   }
   std::vector<CastDurations::Started> started;
   const float mult = durations.OnOwnCast(caster->GetFormID(), spell->GetFormID(),
-                                         Holds(spell), &started);
+                                         Holds(spell), &started,
+                                         School(spell));
 
   // The ones the game started just before it raised this cast. One that has
   // already run belongs to an earlier cast and keeps what it was given.

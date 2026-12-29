@@ -117,17 +117,22 @@ export class ModelApplyUtils {
     applyInventory(refr, inventory, false, true);
   }
 
+  // This door has a parent activator. It must still go through applyModelIsOpen.
+  static readonly parentDoorBaseId = 0x6f703;
+
+  static doorStateMatches(state: number, isOpen: boolean): boolean {
+    // 1 open, 2 opening, 3 shut, 4 closing. Unknown states need SetOpen.
+    return isOpen ? state === 1 || state === 2 : state === 3 || state === 4;
+  }
+
   static applyModelIsOpen(refr: ObjectReference, isOpen: boolean) {
     // See also objectReferenceEx.ts
-    const caveGSecretDoor01 = 0x6f703;
     const base = refr.getBaseObject();
-    const needsParent = base?.getFormID() === caveGSecretDoor01;
+    const needsParent = base?.getFormID() === ModelApplyUtils.parentDoorBaseId;
     if (base?.getType() === FormType.Door && !needsParent) {
       // FormView reapplies the server state while the door is visible.
       // Let an animation already heading to that state finish on its own.
-      const state = refr.getOpenState();
-      const alreadyMovingOrThere = isOpen ? state === 1 || state === 2 : state === 3 || state === 4;
-      if (alreadyMovingOrThere) {
+      if (ModelApplyUtils.doorStateMatches(refr.getOpenState(), isOpen)) {
         return;
       }
     }

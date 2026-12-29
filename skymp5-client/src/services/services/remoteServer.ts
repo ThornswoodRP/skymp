@@ -6,6 +6,7 @@ import {
   Cell,
   Game,
   ObjectReference,
+  PlayerPositionEventType,
   TESModPlatform,
   Ui,
   Utility,
@@ -24,7 +25,7 @@ import { IdManager } from '../../lib/idManager';
 import { nameof } from '../../lib/nameof';
 import { setActorValuePercentage } from '../../sync/actorvalues';
 import { applyAppearanceToPlayer } from '../../sync/appearance';
-import { isBadMenuShown, syncSpellEquipment, SpellType, wornList } from '../../sync/equipment';
+import { isBadMenuShown, syncSpellEquipment, SpellType } from '../../sync/equipment';
 import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getInventory, inventoryEntriesEqual, resetInventoryBase } from '../../sync/inventory';
 import { Movement, Transform } from '../../sync/movement';
 import { learnSpells, removeAllSpells } from '../../sync/spell';
@@ -42,7 +43,6 @@ import { UpdateAppearanceMessage } from '../messages/updateAppearanceMessage';
 import { TeleportMessage } from '../messages/teleportMessage';
 import { DeathStateContainerMessage } from '../messages/deathStateContainerMessage';
 import { RespawnNeededError } from '../../lib/errors';
-import { traceRespawnNeeded } from '../../view/spawnTrace';
 import { OpenContainerMessage } from '../messages/openContainerMessage';
 import { ActivateMessage } from '../messages/activateMessage';
 import { ClientListener, CombinedController, Sp } from './clientListener';
@@ -61,6 +61,7 @@ import {
   getObjectReference,
   getViewFromStorage,
   remoteIdToLocalId,
+  serverIdToLocalId,
 } from '../../view/worldViewMisc';
 import { TimeService } from './timeService';
 import { logTrace, logError } from '../../logging';
@@ -70,6 +71,13 @@ import { UpdateAnimVariablesMessage } from '../messages/updateAnimVariablesMessa
 import { MsgType } from '../../messages';
 
 const carriedOutTeleportSeqKey = 'thornswoodCarriedOutTeleportSeq';
+
+interface TeleportArrival {
+  worldOrCell: number;
+  pos: number[];
+  since: number;
+  changing: boolean;
+}
 
 export const getPcInventory = (): Inventory | undefined => {
   const res = storage['pcInv'];
@@ -140,7 +148,7 @@ on('update', () => {
 
   // ignoreWorn true, to match the apply below: what is equipped is the
   // equipment sync's business and not this one's.
-  const diff = getDiff(pcInv, getInventory(pl), true).entries;
+  const diff = getDiff(pcInv, getInventory(pl), true, true).entries;
   if (diff.length === 0) {
     pcInvAppliedSig = '';
     pcInvReportedSig = '';
@@ -173,11 +181,17 @@ const unequipIronHelmet = () => {
 const placedReferenceProps = new Set(['inventory', 'isOpen', 'destruction', 'isLocked',
   'lockLatch', 'lockLevel', 'isHarvested', 'disabled', 'isDisabled']);
 
+type MountApi = {
+  getCurrentMount?(actorId: number): number | null;
+  setMountedStorm?(horseId: number, penalty: number): void;
+};
+
 export class RemoteServer extends ClientListener {
-  constructor(private sp: Sp, private controller: CombinedController) {
+  constructor(private sp: Sp & MountApi, private controller: CombinedController) {
     super();
 
     this.controller.on("update", () => this.reconcileMounts());
+    this.controller.on("positionPlayer", e => this.onPlayerPosition(e.eventType));
     this.controller.emitter.on("hostStartMessage", (e) => this.onHostStartMessage(e));
     this.controller.emitter.on("hostStopMessage", (e) => this.onHostStopMessage(e));
     this.controller.emitter.on("setInventoryMessage", (e) => this.onSetInventoryMessage(e));
@@ -248,7 +262,6 @@ export class RemoteServer extends ClientListener {
 
     const msg = event.message;
     this.ownerInventory = msg.inventory;
-    this.ownerInventoryIsSnapshot = false;
     const epoch = this.ownerSpawnEpoch;
     once('update', () => {
       if (epoch !== this.ownerSpawnEpoch) { return; }
@@ -271,7 +284,7 @@ export class RemoteServer extends ClientListener {
   // Each client resolves both references in the current frame and uses the
   // engine's real relation, never a last-ridden-horse guess.
   readonly currentMountForView = (localId: number): number => {
-    const read = (this.sp as any).getCurrentMount;
+    const read = this.sp.getCurrentMount;
     return typeof read === 'function' ? Number(read(localId)) || 0 : 0;
   };
   // THORNSWOOD (Thornswood #10234). The horse the server says this character
@@ -281,17 +294,26 @@ export class RemoteServer extends ClientListener {
     const own = this.worldModel.forms[this.worldModel.playerCharacterFormIdx];
     return own?.thornswoodMount || 0;
   };
-  private lastMountHeartbeat = 0;
+  private lastMountHeartbeat = -Infinity;
   private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
   private mountedLocals = new Map<number, number>();
   private reconcileMounts(): void {
-    const currentMount = (this.sp as any).getCurrentMount;
-    if (typeof currentMount !== 'function') return;
-    const now = Date.now();
-    if (now - this.lastMountHeartbeat < 500) return;
+    // A local clock correction must not hold a dismounted horse in a storm.
+    const clock = (globalThis as { performance?: { now?: () => number } }).performance;
+    const now = clock?.now?.() ?? Date.now();
+    if (now >= this.lastMountHeartbeat && now - this.lastMountHeartbeat < 500) return;
     this.lastMountHeartbeat = now;
+    const currentMount = this.sp.getCurrentMount;
     const own = this.getMyRemoteRefrId();
-    if (!own) { this.mountAttempts.clear(); this.mountedLocals.clear(); return; }
+    if (!own || typeof currentMount !== 'function') {
+      this.mountAttempts.clear();
+      this.mountedLocals.clear();
+      this.sp.setMountedStorm?.(0, 0);
+      return;
+    }
+    // #8843. The native task checks the horse again before applying a delta.
+    // Repeat the desired state so a missed attachment can recover next tick.
+    let stormHorse = 0, stormPenalty = 0;
     const alive = new Set<number>();
     for (const form of this.worldModel.forms) {
       if (!form?.refrId) continue;
@@ -322,7 +344,7 @@ export class RemoteServer extends ClientListener {
         // disappeared, or when an earlier engine request did not complete.
         this.mountedLocals.delete(remoteId);
         const pending = this.mountAttempts.get(remoteId);
-        if (pending && now - pending.at >= 1500) this.mountAttempts.delete(remoteId);
+        if (pending && (now < pending.at || now - pending.at >= 1500)) this.mountAttempts.delete(remoteId);
       }
       if (actual && (!desired || (localHorse && actual !== localHorse))) {
         rider.dismount();
@@ -335,6 +357,14 @@ export class RemoteServer extends ClientListener {
       }
       if (desired && actual && actual === localHorse) {
         this.mountedLocals.set(remoteId, actual);
+        if (mine) {
+          const penalty = form.thornswoodNeeds?.mountStorm;
+          if (typeof penalty === 'number' && Number.isFinite(penalty) && penalty > 0 && penalty < 100 &&
+              this.sp.mpClientPlugin.isConnected()) {
+            stormHorse = actual;
+            stormPenalty = penalty;
+          }
+        }
       }
       if (!desired) {
         this.mountAttempts.delete(remoteId);
@@ -349,6 +379,7 @@ export class RemoteServer extends ClientListener {
         });
       }
     }
+    this.sp.setMountedStorm?.(stormHorse, stormPenalty);
     this.mountAttempts.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountAttempts.delete(remoteId); });
     this.mountedLocals.forEach((_, remoteId) => { if (!alive.has(remoteId)) this.mountedLocals.delete(remoteId); });
   }
@@ -508,7 +539,7 @@ export class RemoteServer extends ClientListener {
     const pc = Game.getPlayer();
     const inv = getPcInventory();
     if (!pc || !inv) { return; }
-    if (getDiff(inv, getInventory(pc), true).entries.length === 0) {
+    if (getDiff(inv, getInventory(pc), true, true).entries.length === 0) {
       return;
     }
     // The periodic apply waits its five seconds from this one.
@@ -547,6 +578,11 @@ export class RemoteServer extends ClientListener {
     this.recordOwnerOutfit(stage);
     await this.inventoryQueueRan();
     if (!isCurrent() || this.raceMenuRequested) { return; }
+    this.releaseOwnerInventory();
+  }
+
+  private releaseOwnerInventory(): void {
+    this.ownerUseSpawnEquipment = false;
     delete storage['ownerInventorySettling'];
   }
 
@@ -559,8 +595,12 @@ export class RemoteServer extends ClientListener {
 
   private onTeleportMessage(event: ConnectionMessage<TeleportMessage> | ConnectionMessage<TeleportMessage2>): void {
     const msg = event.message;
+    const epoch = this.ownerSpawnEpoch;
     once('update', () => {
+      if (epoch !== this.ownerSpawnEpoch) return;
       const id = ("idx" in msg && typeof msg.idx === "number") ? this.getIdManager().getId(msg.idx) : this.getMyActorIndex();
+      // A missing actor and an unattached player both have index -1.
+      if (id < 0) return;
       const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
       logTrace(this,
         `Teleporting id`, id, `refrId`, refr?.getFormID().toString(16), `...`,
@@ -583,19 +623,26 @@ export class RemoteServer extends ClientListener {
       // one, so a message that arrives while a move of the same reference is
       // on its way only replaces where that move goes.
       const key = refrId || 0;
-      const onItsWay = this.teleportsOnTheirWay.has(key);
-      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter: id === this.getMyActorIndex() });
+      const onItsWay = this.teleportsOnTheirWay.get(key);
+      const isMyCharacter = id === this.getMyActorIndex();
+      if (isMyCharacter && typeof msg.teleportSeq === 'number' &&
+          msg.teleportSeq <= Math.max(onItsWay?.msg.teleportSeq ?? 0, this.getCarriedOutTeleportSeq())) return;
+      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter });
       if (onItsWay) {
         return;
       }
 
       const removeRagdollCallback = () => {
+        // The next connection uses the same local player id (0x14).
+        if (epoch !== this.ownerSpawnEpoch) return;
         const newest = this.teleportsOnTheirWay.get(key);
         this.teleportsOnTheirWay.delete(key);
         if (!newest) {
           return; // the connection changed meanwhile, see handleConnectionAccepted
         }
         const m = newest.msg;
+        if (newest.isMyCharacter && typeof m.teleportSeq === "number" &&
+            m.teleportSeq <= this.getCarriedOutTeleportSeq()) return;
         TESModPlatform.moveRefrToPosition(
           ObjectReference.from(Game.getFormEx(refrId || 0)),
           Cell.from(Game.getFormEx(m.worldOrCell)),
@@ -607,10 +654,14 @@ export class RemoteServer extends ClientListener {
           m.rot[1],
           m.rot[2],
         );
-        // The server ignores movement until it sees this number echoed
-        // (SendInputsService.sendMovement, ActionListener::OnUpdateMovement).
+        // #8752. MoveTo returns before Skyrim even begins changing cells.
+        // Keep the newest order across script reloads, but do not tell the
+        // server we arrived using a sample from the world we just left.
         if (newest.isMyCharacter && typeof m.teleportSeq === "number") {
           storage[carriedOutTeleportSeqKey] = m.teleportSeq;
+          storage['thornswoodTeleportArrival'] = {
+            worldOrCell: m.worldOrCell, pos: m.pos, since: Date.now(), changing: false,
+          };
         }
       };
       const actor = Actor.from(refr);
@@ -796,7 +847,7 @@ export class RemoteServer extends ClientListener {
       this.raceMenuRequested = earlyMenuRequest;
       this.ownerSpawnTarget = msg.transform;
       this.ownerInventory = msg.props?.inventory ?? msg.equipment?.inv;
-      this.ownerInventoryIsSnapshot = true;
+      this.ownerUseSpawnEquipment = true;
       // Old owner work may still target the same local reference after a
       // reconnect. Drain it before this snapshot is compared or applied.
       this.ownerInventoryPending = this.sp.getInventoryQueueFence();
@@ -872,14 +923,35 @@ export class RemoteServer extends ClientListener {
       if (!inv) { return waitFor('no-pack'); }
       if (isBadMenuShown()) { return waitFor('menu-open'); }
       if (Ui.isMenuOpen('RaceSex Menu')) { return waitFor('race-menu-open'); }
-      if (this.ownerInventoryIsSnapshot && msg.equipment) {
+      // SetInventory changes ownership. Until login and any initial face
+      // menu are ready, saved equipment decides what is worn (#6619).
+      if (this.ownerUseSpawnEquipment && msg.equipment) {
+        const original = msg.props?.inventory ?? msg.equipment.inv;
+        const refreshed = inv !== original;
+        const inOriginal = (piece: Inventory['entries'][0]) => original.entries.some(entry =>
+          entry.count > 0 && inventoryEntriesEqual(entry, piece, true, true));
+        const slots = (id: number) => Armor.from(Game.getFormEx(id))?.getSlotMask() ?? 0;
+        let replacedSlots = 0;
         inv = JSON.parse(JSON.stringify(inv)) as Inventory;
-        for (const entry of inv.entries) { delete entry.worn; delete entry.wornLeft; }
+        for (const entry of inv.entries) {
+          if (!entry.worn && !entry.wornLeft) { continue; }
+          // A new item can carry its own equip instruction in a later pack.
+          if (refreshed && entry.count > 0 && !inOriginal(entry) && !msg.equipment.inv.entries.some(
+            piece => inventoryEntriesEqual(piece, entry, true, true))) {
+            replacedSlots |= slots(entry.baseId);
+            continue;
+          }
+          delete entry.worn; delete entry.wornLeft;
+        }
         // Incoming equipment echoes update the live model while loading.
         // Restore the original saved snapshot, not that transient model.
         for (const equipped of msg.equipment.inv.entries) {
           if (equipped.count <= 0 || (!equipped.worn && !equipped.wornLeft)) { continue; }
-          const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true));
+          if (replacedSlots && (slots(equipped.baseId) & replacedSlots)) { continue; }
+          const owned = inv.entries.find(entry => entry.count > 0 && !entry.worn && !entry.wornLeft && inventoryEntriesEqual(entry, equipped, true, true));
+          // A later pack can remove a saved piece. A piece missing from
+          // the original snapshot still has to arrive before we can finish.
+          if (!owned && refreshed && inOriginal(equipped)) { continue; }
           if (!owned) { return waitFor('worn-piece-not-in-pack', { entry: outfitEntry(equipped) }); }
           if (owned.count > 1) { inv.entries.push({...owned, count: owned.count - 1}); owned.count = 1; }
           owned.worn = equipped.worn; owned.wornLeft = equipped.wornLeft;
@@ -908,7 +980,7 @@ export class RemoteServer extends ClientListener {
       }
       const actual = getInventory(pc);
       setPcInventory(inv);
-      const packDiff = getDiff(inv, actual, true).entries;
+      const packDiff = getDiff(inv, actual, true, true).entries;
       if (packDiff.length !== 0) {
         // Even a partial apply that throws may have queued earlier entries.
         // Fence those entries before the next diff so they cannot duplicate.
@@ -960,9 +1032,13 @@ export class RemoteServer extends ClientListener {
       const worn = (inventory: Inventory): Inventory => ({ entries: inventory.entries.filter(entry =>
         entry.count > 0 && (entry.worn || entry.wornLeft) && !Ammo.from(Game.getFormEx(entry.baseId))) });
       if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
-      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false).entries;
+      const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false, true).entries;
       if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
-      if (ownerIsCurrent()) { this.ownerOutfitWaiting = undefined; }
+      if (ownerIsCurrent()) {
+        // A later face menu checks this settled pack until a new one arrives.
+        if (this.ownerUseSpawnEquipment) { this.ownerInventory = inv; }
+        this.ownerOutfitWaiting = undefined;
+      }
       return true;
     };
     if (msg.isMe) { this.ownerOutfitIsReady = () => ownerIsCurrent() && ownerIsLoaded() && applyPcInv(); }
@@ -1002,7 +1078,7 @@ export class RemoteServer extends ClientListener {
               }
               delete (globalThis as any).__thornswoodSelectionStage;
               this.finishOwnerSpawn?.(true);
-              if (!this.raceMenuRequested) { delete storage['ownerInventorySettling']; }
+              if (!this.raceMenuRequested) { this.releaseOwnerInventory(); }
               return;
             }
           } catch (e) {
@@ -1212,10 +1288,6 @@ export class RemoteServer extends ClientListener {
               alreadyInAGame = false;
             }
             if (alreadyInAGame) {
-              try {
-                (globalThis as any).__thornswoodSpawnedByMove =
-                  ((globalThis as any).__thornswoodSpawnedByMove || 0) + 1;
-              } catch (e) { }
               return;
             }
 
@@ -1400,18 +1472,6 @@ export class RemoteServer extends ClientListener {
       return;
     }
 
-    // THORNSWOOD #6746 measurement: a viewer's first half of one outfit
-    // change, for people only (form.appearance). A view puts on an outfit
-    // only when its number differs from the last one it put on, so the line
-    // says when a new outfit came with the number already held.
-    if (form.appearance) {
-      const had = form.equipment;
-      const sameNumber = !!had && had.numChanges === msg.data.numChanges;
-      const sameOutfit = wornList(had) === wornList(msg.data);
-      logTrace(this, `Equipment received for ${(form.refrId ?? 0).toString(16)} change ${msg.data.numChanges} (had ${had ? had.numChanges : 'none'}), worn ${wornList(msg.data)}`
-        + (sameNumber && !sameOutfit ? `; SAME NUMBER, DIFFERENT OUTFIT (had ${wornList(had)})` : ''));
-    }
-
     form.equipment = msg.data;
     this.changed(form);
   }
@@ -1423,14 +1483,17 @@ export class RemoteServer extends ClientListener {
     if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite) ||
         typeof worldOrCell !== 'number' || !Number.isInteger(worldOrCell) ||
         typeof teleportSeq !== 'number' || !Number.isInteger(teleportSeq)) return;
+    const epoch = this.ownerSpawnEpoch;
     once('update', () => {
-      if (this.getMyRemoteRefrId() !== owner || teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+      if (epoch !== this.ownerSpawnEpoch || this.getMyRemoteRefrId() !== owner ||
+          teleportSeq <= this.getCarriedOutTeleportSeq()) return;
       const world = WorldSpace.from(Game.getFormEx(worldOrCell));
       // The front compiles against the previous public SP type package during
       // CI; this newly paired native is present in the release's actual DLL.
       const carry = (TESModPlatform as unknown as { carryFerryPlayer?: (world: WorldSpace, x: number, y: number, z: number) => boolean }).carryFerryPlayer;
       if (world && carry && carry(world, pos[0], pos[1], pos[2])) {
         storage[carriedOutTeleportSeqKey] = teleportSeq;
+        delete storage['thornswoodTeleportArrival'];
       }
     });
   }
@@ -1438,6 +1501,16 @@ export class RemoteServer extends ClientListener {
   private onUpdatePropertyMessage(event: ConnectionMessage<UpdatePropertyMessage>): void {
     const msg = event.message;
     const msgData = this.extractUpdatePropertyMessageData(msg);
+    if (msg.propName === 'recoveredTeleport') {
+      // Only the server can confirm a long move back from under the map.
+      // A delayed receipt for an older move must not clear a newer target.
+      const owner = this.getMyRemoteRefrId();
+      if (owner && (msg.refrId === owner || msg.refrId + 0x100000000 === owner) &&
+          typeof msgData === 'number' && msgData > 0 && msgData === this.getCarriedOutTeleportSeq()) {
+        delete storage['thornswoodTeleportArrival'];
+      }
+      return;
+    }
     if (msg.propName === 'ferryCarryPose') { this.onFerryCarryPose(msg, msgData); return; }
 
     // THORNSWOOD (Thornswood #10234). An actor the plugins place has a form
@@ -1506,6 +1579,12 @@ export class RemoteServer extends ClientListener {
       return;
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
+    // THORNSWOOD (Thornswood #10547). What our own character may cast in
+    // changed while it stands here: a faction took it in, or let it go.
+    if (msg.propName === 'spellcastingRobes' && Array.isArray(msgData)
+        && i === this.worldModel.playerCharacterFormIdx) {
+      this.setSpellcastingRobes(msgData);
+    }
     // THORNSWOOD (Thornswood #6247). See FormModel.numHostedByOtherChanges.
     if (msg.propName === 'isHostedByOther') {
       form.numHostedByOtherChanges = (form.numHostedByOtherChanges || 0) + 1;
@@ -1580,7 +1659,6 @@ export class RemoteServer extends ClientListener {
           });
         } catch (e) {
           if (e instanceof RespawnNeededError) {
-            traceRespawnNeeded("alive-again", form.refrId, actor.getFormID());
             actor.disableNoWait(false);
             actor.delete();
           } else {
@@ -1620,7 +1698,6 @@ export class RemoteServer extends ClientListener {
 
   suspendForDetachedObservation(): void {
     this.cancelOwnerSpawn();
-    this.teleportsOnTheirWay.clear();
     this.worldModel.forms = [];
     this.worldModel.playerCharacterFormIdx = -1;
     this.worldModel.playerCharacterRefrId = 0;
@@ -1634,7 +1711,6 @@ export class RemoteServer extends ClientListener {
     // THORNSWOOD. A new connection starts at 0, as the server does when it
     // attaches the character (PartOne::SetUserActor).
     storage[carriedOutTeleportSeqKey] = 0;
-    this.teleportsOnTheirWay.clear();
     this.worldModel.forms = [];
     this.worldModel.playerCharacterFormIdx = -1;
     this.worldModel.playerCharacterRefrId = 0;
@@ -1683,8 +1759,11 @@ export class RemoteServer extends ClientListener {
   private cancelOwnerSpawn(): void {
     this.mountAttempts.clear();
     this.mountedLocals.clear();
+    this.sp.setMountedStorm?.(0, 0);
     this.setSpellcastingRobes();
     this.ownerSpawnEpoch++;
+    this.teleportsOnTheirWay.clear();
+    delete storage['thornswoodTeleportArrival'];
     // Owner-native base/percentage bootstrap runs for each new character.
     // Let the front discard additions and overrides belonging to an old one.
     const front = (globalThis as any).Thornswood;
@@ -1696,13 +1775,12 @@ export class RemoteServer extends ClientListener {
     this.ownerSpawnReady = undefined;
     this.ownerInventory = undefined;
     this.ownerInventoryPending = undefined;
-    this.ownerInventoryIsSnapshot = false;
     this.ownerSpawnSettled = false;
     this.ownerOutfitIsReady = undefined;
     this.ownerOutfitWaiting = undefined;
     this.ownerSpawnTarget = undefined;
     delete storage['pcInv'];
-    delete storage['ownerInventorySettling'];
+    this.releaseOwnerInventory();
   }
 
   private setSpellcastingRobes(forms?: unknown[]): void {
@@ -1745,8 +1823,8 @@ export class RemoteServer extends ClientListener {
       const summarize = (inv?: Inventory) => (inv?.entries || []).slice(0, 32).map(entry => ({
         baseId: entry.baseId, count: entry.count, worn: !!entry.worn, wornLeft: !!entry.wornLeft,
       }));
-      // The front writes these bounded transitions to its existing disk log.
-      // Console-only readiness messages could not diagnose connected failures.
+      // The one record of where the outfit check stands. Thornswood's own game
+      // runs read it (thornswood-test.js); nothing writes it to a log.
       const actual = pc ? getInventory(pc) : undefined;
       const check = {
         at: Date.now(), stage, epoch: this.ownerSpawnEpoch,
@@ -1765,20 +1843,6 @@ export class RemoteServer extends ClientListener {
         version: 'native-outfit-v2', ...check,
         desired: summarize(this.ownerInventory), actual: summarize(actual),
       });
-      // Native exports (including storage) are recreated for each plugin.
-      // This console reaches the disk log even when the front cannot see it.
-      logTrace(this, 'Owner outfit', storage['ownerOutfitDiagnostic']);
-      // THORNSWOOD PATCH (Thornswood #7628). The check's own records, every
-      // one, for the front to write to a small log of their own: the
-      // launcher sends the long logs by their tail, and a login half an hour
-      // back was gone from both of them (#6723). A queue, not the one note
-      // above, because two records in one frame would leave the front only
-      // the second. A pack arriving is not a step of the check.
-      if (stage !== 'inventory-received') {
-        const line = JSON.stringify(check);
-        const queue = storage['ownerOutfitChecks'];
-        if (Array.isArray(queue)) { queue.push(line); } else { storage['ownerOutfitChecks'] = [line]; }
-      }
     } catch (e) { logError(this, 'Could not capture owner outfit', e); }
   }
 
@@ -1786,7 +1850,7 @@ export class RemoteServer extends ClientListener {
     this.raceMenuRequested = event.message.open;
     const request = ++this.raceMenuRequest;
     if (!event.message.open) {
-      if (this.ownerSpawnSettled && !this.ownerInventoryPending) { delete storage['ownerInventorySettling']; }
+      if (this.ownerSpawnSettled && !this.ownerInventoryPending) { this.releaseOwnerInventory(); }
       return;
     }
     if (this.worldModel.playerCharacterFormIdx < 0) { return; }
@@ -1810,7 +1874,7 @@ export class RemoteServer extends ClientListener {
               this.recordOwnerOutfit('before-face-menu');
               Game.showRaceMenu();
             }
-            delete storage['ownerInventorySettling'];
+            this.releaseOwnerInventory();
             return;
           }
         } catch (e) {
@@ -1833,10 +1897,47 @@ export class RemoteServer extends ClientListener {
     return this.worldModel.playerCharacterFormIdx;
   }
 
-  // THORNSWOOD #1932. The teleportSeq of the newest teleport of the own
-  // character this client has carried out on this connection, 0 before the
-  // first. Kept in storage like worldModel so a script reload keeps it.
-  getCarriedOutTeleportSeq(): number {
+  private onPlayerPosition(phase: PlayerPositionEventType): void {
+    const pending = storage['thornswoodTeleportArrival'] as TeleportArrival | undefined;
+    // Unset keys on SkyrimPlatform's storage proxy return functions.
+    if (!pending || typeof pending !== 'object') return;
+    if (phase === PlayerPositionEventType.PreCellTransition ||
+        phase === PlayerPositionEventType.CellTransitionFinish) {
+      pending.changing = phase === PlayerPositionEventType.PreCellTransition;
+      pending.since = Date.now();
+    }
+  }
+
+  // #1932, #8752. The newest local move for ordering incoming requests.
+  // For an outgoing packet, check the exact sample it will carry first.
+  getCarriedOutTeleportSeq(): number;
+  getCarriedOutTeleportSeq(sample: Pick<Movement, 'worldOrCell' | 'pos'>, purpose?: 'fall'): number | undefined;
+  getCarriedOutTeleportSeq(sample?: Pick<Movement, 'worldOrCell' | 'pos'>, purpose?: 'fall'): number | undefined {
+    const target = storage['thornswoodTeleportArrival'] as TeleportArrival | undefined;
+    if (sample && target && typeof target === 'object') {
+      const now = Date.now();
+      if (!sample.worldOrCell || Ui.isMenuOpen('Loading Menu') || !Game.getPlayer()?.is3DLoaded()) {
+        target.since = now;
+        return;
+      }
+      // An intermediate frame can already name the new world. Wait for the
+      // finish event, but recover if a script reload lost it. The longest
+      // transition recorded in #8752 took 14.47 s, including the load.
+      const elapsed = now - target.since;
+      if (target.changing && elapsed < 30000) return;
+      const distance = sample.worldOrCell === target.worldOrCell
+        ? Math.hypot(sample.pos[0] - target.pos[0], sample.pos[1] - target.pos[1],
+          sample.pos[2] - target.pos[2]) : Infinity;
+      // Allow a rejected native move to receive the server's correction.
+      // Only movement may request that correction. A fall cannot use a
+      // timeout as evidence that the actor reached the destination (#8899).
+      // All 540 recorded transitions began within 71 ms of native return.
+      if (!(distance < 256) && (purpose === 'fall' || elapsed < 1000)) return;
+      // A correction request can be sent before a late landing from the old
+      // cell arrives. Preserve the target until a move the server can accept
+      // (under one cell width or the server's explicit recovery receipt).
+      if (distance < 4096) delete storage['thornswoodTeleportArrival'];
+    }
     const value = storage[carriedOutTeleportSeqKey];
     return typeof value === "number" ? value : 0;
   }
@@ -1914,7 +2015,16 @@ export class RemoteServer extends ClientListener {
     const msg = event.message;
 
     once('update', () => {
-      const ac = Actor.from(Game.getFormEx(remoteIdToLocalId(msg.data.caster)));
+      // THORNSWOOD (Thornswood #10536). Without animation variables it is the
+      // server's own, by an NPC it runs, and names everybody by the server's
+      // ids. castSpellImmediate aims it at this game's copy of the target.
+      const isServersCast = msg.data.actorAnimationVariables.booleans.length === 0 &&
+        msg.data.actorAnimationVariables.floats.length === 0 &&
+        msg.data.actorAnimationVariables.integers.length === 0;
+      const toLocalId = (id: number) => isServersCast
+        ? serverIdToLocalId(id, this.getMyRemoteRefrId()) : remoteIdToLocalId(id);
+
+      const ac = Actor.from(Game.getFormEx(toLocalId(msg.data.caster)));
       if (!ac) {
         return;
       }
@@ -1947,7 +2057,7 @@ export class RemoteServer extends ClientListener {
         // eighth argument is not in the npm typings this client builds
         // against, hence the cast.
         const durationMult = typeof msg.data.durationMult === 'number' ? msg.data.durationMult : 1;
-        (castSpellImmediate as any)(ac.getFormID(), msg.data.castingSource, spell.getFormID(), remoteIdToLocalId(msg.data.target),
+        (castSpellImmediate as any)(ac.getFormID(), msg.data.castingSource, spell.getFormID(), toLocalId(msg.data.target),
           msg.data.aimAngle, msg.data.aimHeading, actorAnimationVariables, durationMult);
       }
     });
@@ -1986,7 +2096,7 @@ export class RemoteServer extends ClientListener {
   private finishOwnerSpawn?: (ready: boolean) => void;
   private ownerInventory?: Inventory;
   private ownerInventoryPending?: () => boolean;
-  private ownerInventoryIsSnapshot = false;
+  private ownerUseSpawnEquipment = false;
   private ownerSpawnSettled = false;
   private ownerOutfitIsReady?: () => boolean;
   // THORNSWOOD PATCH (Thornswood #7628): what the outfit check last said it

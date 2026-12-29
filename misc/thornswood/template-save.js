@@ -374,10 +374,9 @@ function handProblems(save) {
 // (thornswood-plugin-records.txt.gz), and Thornswood's checks hold the pinned
 // template to each content build the same way (#8366). A change form of a
 // record in it goes whole, and the record loads as the plugins leave it,
-// with two kinds left: a REFR or ACHR form that only marks its reference
-// promoted (persistent, CHANGE_REFR_PROMOTED) or carries extra data no plugin
-// can hold (CHANGE_REFR_EXTRA_GAME_ONLY) says nothing a plugin says; and the
-// player's reference (0x14) and base (0x7) are LoadGame's to write.
+// except the player's own forms (0x14 and 0x7) and forms with only
+// promotion or game-only extras. Promotion can include an initial position.
+// See movedDoors for doors repositioned by the collection's other plugins.
 const CHANGE_REFR_PROMOTED = 0x02000000;
 const CHANGE_REFR_EXTRA_GAME_ONLY = 0x80000000;
 const SAYS_NOTHING_A_PLUGIN_SAYS = (CHANGE_REFR_PROMOTED | CHANGE_REFR_EXTRA_GAME_ONLY) >>> 0;
@@ -388,6 +387,32 @@ function refKey(save, f) {
   const top = f.formId >>> 24;
   if (top >= save.plugins.length) return null;
   return (f.formId & 0xffffff).toString(16) + ':' + save.plugins[top].toLowerCase();
+}
+
+// WindhelmSSE and CWE move the docks gate into its frame (#9523). Neither
+// is in the list of Thornswood's own plugin records. The starting save's
+// promoted REFR (0x82000000) carries the original world and transform even
+// without CHANGE_REFR_MOVE. Loading it leaves a gap beside the closed gate.
+// Leave the whole door to the winning plugin, whatever that position is.
+function movedDoors(save) {
+  return save.forms.filter((f) => f.type === TYPE_REFR && refKey(save, f) === 'a17d3:skyrim.esm');
+}
+
+// THE ACTORS PLACED IN THE WORLD (Thornswood #8366). A list of what the
+// plugins change is only true of the content build it was read from. Between
+// the build of 13 Dec 2026 and the one of 23 Dec the plugins took on 136 more
+// of the masters' placed actors, and the template still held a place, a drawn
+// leveled actor or a pack for each, which win over the plugins: the third
+// time in three weeks, each one a new list, a new template, a new engine and
+// a new pin after people already had the content. Nothing in a starting save
+// needs any of it. The server says which actors there are, where they stand
+// and what they hold, and the plugins say the rest. So every masters' placed
+// actor's form that says something a plugin says goes, on the list or not,
+// and no content build can meet one again. The four actors the saved game
+// made itself (0xff ids) are no plugin's, and stay.
+function placedActors(save) {
+  return save.forms.filter((f) => f.type === TYPE_ACHR && f.formId !== PLAYER_REF && refKey(save, f) !== null &&
+    ((f.flags & ~SAYS_NOTHING_A_PLUGIN_SAYS) >>> 0) !== 0);
 }
 
 // The change forms whose saved state the game would apply over a record in
@@ -453,7 +478,7 @@ function stoppedQuestData(save, stopped) {
 }
 
 module.exports = { TEMPLATE, CHANGE_OBJECT_EXTRA_LOCK, PLAYER_REF, read, locks, name, without, rewrite,
-  hands, bareHands, handProblems, overrides, refKey, stoppedQuestData, SAYS_NOTHING_A_PLUGIN_SAYS, PLAYER_BASE };
+  hands, bareHands, handProblems, overrides, placedActors, movedDoors, refKey, stoppedQuestData, SAYS_NOTHING_A_PLUGIN_SAYS, PLAYER_BASE };
 
 if (require.main === module) {
   const buf = fs.readFileSync(TEMPLATE);
@@ -470,7 +495,11 @@ if (require.main === module) {
   console.log(over.length + ' change form(s) carry state over a record Thornswood\'s plugins change' +
     (over.length ? ': ' + over.slice(0, 20).map((f) => name(save, f) + ' (0x' + (f.flags >>> 0).toString(16) + ')').join(', ') +
       (over.length > 20 ? ' and ' + (over.length - 20) + ' more' : '') : ''));
-  const drop = [...new Set([...found, ...over])];
+  const actors = placedActors(save);
+  console.log(actors.length + ' placed actor(s) of the masters carry state of the saved game');
+  const doors = movedDoors(save);
+  console.log(doors.length + ' saved door(s) moved by the city plugins');
+  const drop = [...new Set([...found, ...over, ...actors, ...doors])];
   const bad = drop.length > 0 || held.length > 0 || quests.removed > 0;
   if (process.argv.includes('--write')) {
     if (!bad) { console.log('nothing to write'); process.exit(0); }
@@ -478,14 +507,14 @@ if (require.main === module) {
     if (held.length) { const b = bareHands(save); replace.set(b.form, b.bytes); }
     const out = rewrite(save, drop, replace, quests);
     const again = read(out);
-    if (locks(again).length || handProblems(again).length || overrides(again, list.records).length ||
-        stoppedQuestData(again, list.records).removed ||
+    if (locks(again).length || handProblems(again).length || overrides(again, list.records).length || placedActors(again).length ||
+        movedDoors(again).length || stoppedQuestData(again, list.records).removed ||
         again.forms.length !== save.forms.length - drop.length) {
       throw new Error('the rewritten save does not read back as the template without them');
     }
     fs.writeFileSync(TEMPLATE, out);
-    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, nothing over a record ' +
-      'Thornswood\'s plugins change, the player\'s pack and graphs bare)');
+    console.log('wrote ' + TEMPLATE + ' (' + again.forms.length + ' change forms, no lock, no placed actor\'s state, nothing over a ' +
+      'record Thornswood\'s plugins change, the player\'s pack and graphs bare)');
     process.exit(0);
   }
   process.exit(bad ? 1 : 0);

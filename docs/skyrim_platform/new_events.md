@@ -230,6 +230,7 @@ More info and samples for these will be added later:
   - `actionWeaponSwing`
 - `activate`
 - `actorKill`
+- `bookMenuRefused`: the game did not open a book record named to `setBookMenuRefused`. Carries `bookId`, the copy's own `name` (empty when it has none) and `refId` (0 when it was read in a menu)
 - `bookRead`
 - `browserMessage`
 - input event group
@@ -312,6 +313,7 @@ More info and samples for these will be added later:
 - `spellCast`
 - `spellsLearned`
 - `switchRaceComplete`
+- `tomeRead`: this character read a spell tome while `setTomeReadsAsked` was on, and the game did nothing for it. Carries `bookId`
 - `trackedStats`
 - translation event group
   - `translationAlmostCompleted`

@@ -107,6 +107,9 @@ struct WorldState::Impl
   WorldGround ground;
   WorldWater water;
   std::optional<std::vector<uint32_t>> spellcastingRobes;
+  // Thornswood #10547: sorted. The second is by character.
+  std::vector<uint32_t> memberRobes;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> ownRobes;
   // Thornswood #9063: the float game settings by lowercase editor id.
   std::optional<std::unordered_map<std::string, float>> floatGameSettings;
   // THORNSWOOD (Thornswood #9077). Primitive::PersonTriggerLayers of the
@@ -486,7 +489,9 @@ const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
       const bool clothing = data.bod2.present
         ? data.bod2.skill == 2
         : data.bodt.present && data.bodt.skill == 2;
-      if (SpellcastingRobes::IsRobe(editorId, slots, clothing)) {
+      if (SpellcastingRobes::IsRobe(editorId, slots, clothing) &&
+          !std::binary_search(pImpl->memberRobes.begin(),
+                              pImpl->memberRobes.end(), id)) {
         robes.push_back(id);
       }
     } catch (const std::runtime_error&) {
@@ -496,6 +501,70 @@ const std::vector<uint32_t>* WorldState::GetSpellcastingRobes() const
   std::sort(robes.begin(), robes.end());
   pImpl->spellcastingRobes = std::move(robes);
   return &*pImpl->spellcastingRobes;
+}
+
+namespace {
+std::vector<uint32_t> SortedOnce(std::vector<uint32_t> formIds)
+{
+  std::sort(formIds.begin(), formIds.end());
+  formIds.erase(std::unique(formIds.begin(), formIds.end()), formIds.end());
+  return formIds;
+}
+}
+
+bool WorldState::SetMemberRobes(std::vector<uint32_t> formIds)
+{
+  auto next = SortedOnce(std::move(formIds));
+  if (next == pImpl->memberRobes) {
+    return false;
+  }
+  pImpl->memberRobes = std::move(next);
+  pImpl->spellcastingRobes.reset();
+  return true;
+}
+
+bool WorldState::SetOwnRobes(uint32_t actorFormId,
+                             std::vector<uint32_t> formIds)
+{
+  auto next = SortedOnce(std::move(formIds));
+  const auto it = pImpl->ownRobes.find(actorFormId);
+  if (it == pImpl->ownRobes.end() ? next.empty() : it->second == next) {
+    return false;
+  }
+  if (next.empty()) {
+    pImpl->ownRobes.erase(it);
+  } else {
+    pImpl->ownRobes[actorFormId] = std::move(next);
+  }
+  return true;
+}
+
+SpellcastingRobes::RobesFor WorldState::GetSpellcastingRobesFor(
+  uint32_t actorFormId) const
+{
+  const auto it = pImpl->ownRobes.find(actorFormId);
+  return { GetSpellcastingRobes(),
+           it == pImpl->ownRobes.end() ? nullptr : &it->second };
+}
+
+std::optional<std::string> WorldState::GetSpellcastingRobesDump(
+  uint32_t actorFormId) const
+{
+  const auto robes = GetSpellcastingRobesFor(actorFormId);
+  if (!robes) {
+    return std::nullopt;
+  }
+  auto forms = nlohmann::json::array();
+  for (const auto* list : { robes.everybody, robes.own }) {
+    if (!list) {
+      continue;
+    }
+    for (const auto id : *list) {
+      const auto desc = FormDesc::FromFormId(id, espmFiles);
+      forms.push_back({ desc.shortFormId, desc.file });
+    }
+  }
+  return forms.dump();
 }
 
 void WorldState::AttachSaveStorage(

@@ -21,6 +21,10 @@ export declare function blockPapyrusEvents(block: boolean): void
 export declare function setMenuOpenKeyBlocked(userEvent: string, code: number, blocked: boolean, exceptMenus?: string[]): void
 // Thornswood #4566: opens the game's own Book Menu on the book record `bookFormId`, showing `text` in place of the record's words. The words are kept until that menu closes. False, opening nothing, when it is not a book or the game is not ready.
 export declare function openBookWithText(bookFormId: number, text: string): boolean
+// Thornswood #8872: while `refused`, the game opens nothing when the book record `bookFormId` is read, from the pack or from the world, and `bookMenuRefused` says which copy it was. openBookWithText still opens it. False, refusing nothing, when it is not a book or the game's opens could not be hooked.
+export declare function setBookMenuRefused(bookFormId: number, refused: boolean): boolean
+// Thornswood #4618: while `asked`, the game does nothing for a spell tome this character reads: no spell is taught, the tome stays in the pack, and `tomeRead` says which it was. Every other book reads as before. False, changing nothing, when the game's reads could not be hooked.
+export declare function setTomeReadsAsked(asked: boolean): boolean
 // Thornswood #4511: runs function `functionName` of the script `scriptName` attached to form `formId`, a script's own Papyrus function and not only a native one, with `args` (strings and booleans only). Resolves true once the function has returned, false when it could not be started (no such form, script or function, or the arguments do not match).
 export declare function runScriptFunction(formId: number, scriptName: string, functionName: string, args?: (string | boolean)[]): Promise<boolean>
 // Thornswood #4511: the property `propertyName` of the script `scriptName` attached to form `formId`, as it is now: a boolean, number, string, form, or an array of one of those, null for a None object or array. Undefined when the script is not attached or has no such property.
@@ -37,8 +41,11 @@ export declare function setShotTarget(shooterFormId: number, targetFormId: numbe
 // Thornswood #1385: while ignored, the game does not hold form `formId` to its carry weight (Actor::IsOverEncumbered answers no), so being overloaded never makes it walk.
 export declare function setOverEncumberedIgnored(formId: number, ignored: boolean): void
 export declare function isOverEncumberedIgnored(formId: number): boolean
+// Thornswood #9823: while quiet, the spells form `formId` casts make none of their own sounds on this machine. What a projectile does in the air and where it lands is still heard.
+export declare function setCastsQuietly(formId: number, quiet: boolean): void
 // Thornswood #2848: every `every`th cast this machine makes for form `formId` of a spell that holds (a spell cast and let go, with an effect that lasts a time and none that takes health) holds `mult` times its usual time. every=0 takes it off.
 export declare function setCastDurationEvery(formId: number, every: number, mult: number): void
+export declare function setCastDurationSchool(formId: number, school: number, mult: number): void
 export declare function sendIpcMessage(targetSystemName: string, message: ArrayBuffer): void
 export declare function encodeUtf8(text: string): ArrayBuffer
 export declare function decodeUtf8(buffer: ArrayBuffer): string
@@ -98,11 +105,23 @@ export declare function setExperimentalRoomCamera(sessionId: string, action: "be
 /** Render-only furniture preview and loaded-cell collision ray. Call in update. */
 export declare function updateRoomPreview(sessionId: string, action: "ray" | "preview" | "clear",
   baseId: number, screenX: number, screenY: number, position: number[], angle: number): Promise<{status: string, position: number[], target: number}>
+/** Something carried in the hands to where it will stand (Thornswood #10727), drawn on the ground the middle of the
+ * screen points at while the person walks with their own camera. Call in update, again and again: it ends 2 seconds
+ * after the last call, or with endPlacement. parts are what it is made of, each at its offset from the first point,
+ * turned with it; angle is its turn in degrees, clockwise from north; reach is at most 1024 from the person's head.
+ * hidden are the local references not drawn until it ends, which the aim passes through. Resolves with status "preview" and the point, or
+ * "no-hit" (no ground there; it stays where it was drawn), "unavailable", "model-unavailable" or "closed". Throws
+ * while the last call has not been answered. */
+export declare function updatePlacement(sessionId: string, parts: { baseId: number, offset: number[] }[], angle: number,
+  reach: number, hidden: number[]): Promise<{status: string, position: number[]}>
+export declare function endPlacement(sessionId: string): void
 
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update.
- * With the middle, width and height of a hole in the page, in shares of the screen and y from the top,
- * the camera moves until the character fills it (Thornswood #9329). */
-export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number): "live" | "pending" | "closed" | "unavailable"
+ * It is the game's free camera, held before the character's own body: nothing the person presses moves it
+ * (Thornswood #9833). With the middle, width and height of a hole in the page, in shares of the screen and
+ * y from the top, the character stands in that hole, and without one in the left half of the screen.
+ * zoom is from 1, the whole of them, to 4, their head and shoulders. */
+export declare function setCharacterPortraitCamera(angle: number | null, x?: number, y?: number, width?: number, height?: number, zoom?: number): "live" | "pending" | "closed" | "unavailable"
 /** Writes the character in that hole to Data/Platform/thornswood-portrait-<profile>.jpg with the next frame,
  * without the page over it. False, and nothing is written, until they fill the hole. Call in update. */
 export declare function saveCharacterPortrait(profile: number): boolean
@@ -216,6 +235,8 @@ export interface InventoryEntry {
 }
 // The live mount relationship; last-ridden horses are not active mounts.
 export declare function getCurrentMount(actorId: number): number | null
+// The rider's storm percentage for the current horse. Pass (0, 0) to clear.
+export declare function setMountedStorm(horseId: number, penalty: number): void
 export declare let getContainer: (baseId: number) => InventoryEntry[]
 // Thornswood #9059: the form ids the player holds as favourites now, inventory items first, then spells and shouts.
 export declare function getFavorites(): number[]
@@ -304,6 +325,8 @@ export interface ContainerChangedEvent {
   numItems: number
   uniqueID: number
   reference: ObjectReference
+  // The custom name carried by the item dropped from the player's pack.
+  droppedName?: string
 }
 
 export interface HitEvent {
@@ -426,6 +449,20 @@ export interface BookReadEvent {
   book: Book
 }
 
+// Thornswood #4618: a spell tome was read, and the game did nothing for it (setTomeReadsAsked).
+export interface TomeReadEvent {
+  bookId: number
+}
+
+// Thornswood #8872: the game was kept from opening a book (setBookMenuRefused).
+export interface BookMenuRefusedEvent {
+  bookId: number
+  // The name this copy carries, empty when it has none of its own.
+  name: string
+  // The book's reference in the world, 0 when it was read in a menu.
+  refId: number
+}
+
 export interface SellEvent {
   target: ObjectReference
   seller: ObjectReference
@@ -463,6 +500,13 @@ export interface SceneActionEvent {
   actionIndex: number
   scene: Scene
   quest: Quest
+}
+
+// Thornswood #8899. The local character's health in points around one fall.
+export interface FallDamageEvent {
+  before: number
+  after: number
+  maximum: number
 }
 
 export interface PlayerBowShotEvent {
@@ -812,6 +856,12 @@ export declare function once(eventName: 'locationChanged', callback: (event: Loc
 export declare function on(eventName: 'bookRead', callback: (event: BookReadEvent) => void): EventHandle
 export declare function once(eventName: 'bookRead', callback: (event: BookReadEvent) => void): EventHandle
 
+export declare function on(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
+export declare function once(eventName: 'bookMenuRefused', callback: (event: BookMenuRefusedEvent) => void): EventHandle
+
+export declare function on(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle
+export declare function once(eventName: 'tomeRead', callback: (event: TomeReadEvent) => void): EventHandle
+
 export declare function on(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle
 export declare function once(eventName: 'sell', callback: (event: SellEvent) => void): EventHandle
 
@@ -841,6 +891,9 @@ export declare function once(eventName: 'destructionStageChanged', callback: (ev
 
 export declare function on(eventName: 'sceneAction', callback: (event: SceneActionEvent) => void): EventHandle
 export declare function once(eventName: 'sceneAction', callback: (event: SceneActionEvent) => void): EventHandle
+
+export declare function on(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle
+export declare function once(eventName: 'fallDamage', callback: (event: FallDamageEvent) => void): EventHandle
 
 export declare function on(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle
 export declare function once(eventName: 'playerBowShot', callback: (event: PlayerBowShotEvent) => void): EventHandle

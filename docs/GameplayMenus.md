@@ -157,12 +157,9 @@ messages after rendering too. The UI job at ID 39042 `+B`, Main's earlier
 message call at `+A8A`, and its movies/console calls at `+AF0..B02` are disabled
 as one checked set. Other rendering and Main logic remain intact.
 
-The three native function entries have passive Gum observers. The bounded
-`menu UI owner` summary records owner frames, actual function invocations,
-per-frame count mismatches and calls from outside the owner. Native acceptance
-must demonstrate one pass per owner frame and zero mismatches/outside calls
-through title, loading, creation and gameplay menus. The portable test alone
-cannot prove engine scheduling.
+Until 28 Dec 2026 the three native function entries had passive observers and
+a `menu UI owner` summary counted their calls. They were there to prove one
+pass per owner frame (#6497, closed 18 Nov) and went with it (#10723).
 
 ## Installation and session lifetime
 
@@ -174,7 +171,7 @@ calls Initialize from the CRT command-line hook before returning WinMain's
 argument. Initialize calls PluginManager.Init, whose InstallPlugins invokes
 SKSEPlugin_Load synchronously. Skyrim Platform's entry DLL forwards that call
 to Impl immediately. Main Update and the game's UI jobs have not begun.
-Only addresses, bytes, private trampoline memory and Gum are accessed during
+Only addresses, bytes and private trampoline memory are accessed during
 installation; UI/player objects are first accessed from the later main loop.
 All code pages are prepared before any instruction is written, with the
 original protections restored on failure.

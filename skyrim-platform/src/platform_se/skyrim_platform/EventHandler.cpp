@@ -4,12 +4,17 @@
 #include "CastDurationsGame.h"
 #include "EventManager.h"
 #include "EventsApi.h"
+#include "FallDamageHook.h"
 #include "FavoritesMenuUnpaused.h"
 #include "GameplayMenuUnpaused.h"
+#include "InvisibilityLeftToServer.h"
 #include "JournalMenuUnpaused.h"
 #include "JsUtils.h"
+#include "MountApi.h"
+#include "ParalysisLeftToServer.h"
 #include "PersonContainerChanges.h"
 #include "SkyrimPlatform.h"
+#include "TextDisplayNames.h"
 #include "TickHandler.h"
 #include <chrono>
 #include <mutex>
@@ -104,26 +109,35 @@ void EventHandler::HandleSKSEMessage(SKSE::MessagingInterface::Message* msg)
       // Before any plugin runs, so the page's focus menu is registered
       // before the first focus a plugin asks for (Thornswood #6215).
       BrowserApiTilted::WatchMenus();
+      ParalysisLeftToServer::Install();
+      InvisibilityLeftToServer::Install();
       TickHandler::GetSingleton()->Update();
 
       EventManager::Init();
       SendSimpleEventOnTick("skyrimLoaded");
     } break;
     case SKSE::MessagingInterface::kNewGame:
+      FallDamageHook::Clear();
+      MountApi::ForgetStorm();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
+      CameraApi::ClearPlacement();
       GameplayMenuUnpaused::WorldLoaded(true);
       SendSimpleEventOnTick("newGame");
       break;
     case SKSE::MessagingInterface::kPreLoadGame:
+      FallDamageHook::Clear();
+      MountApi::BeforeLoad();
       CameraApi::ClearRoomCamera(false);
       CameraApi::ClearCharacterPortrait(false);
       CameraApi::ClearLoadedObservation(false);
+      CameraApi::ClearPlacement();
       GameplayMenuUnpaused::WorldLoading();
       SendSimpleEventOnTick("preLoadGame");
       break;
     case SKSE::MessagingInterface::kPostLoadGame:
+      FallDamageHook::Clear();
       GameplayMenuUnpaused::PostLoad(msg->data);
       SendSimpleEventOnTick("postLoadGame");
       break;
@@ -456,7 +470,7 @@ EventResult EventHandler::ProcessEvent(
     return EventResult::kContinue;
   }
 
-  auto refr = event->reference.get().get();
+  auto refr = event->reference.get();
   auto refrId = refr ? refr->GetFormID() : 0;
 
   auto baseObjId = event->baseObj;
@@ -497,6 +511,23 @@ EventResult EventHandler::ProcessEvent(
       AddObjProperty(&obj, "numItems", itemCount);
       AddObjProperty(&obj, "uniqueID", uniqueID);
       AddObjProperty(&obj, "reference", reference, "ObjectReference");
+
+      // Read the game's own copy before any listener can delete it. A
+      // quest or message can supply a label even on a plain item (#4566).
+      if (reference && oldContainerId == PersonContainerChanges::kPersonRef &&
+          !newContainerId) {
+        using Display = RE::ExtraTextDisplayData;
+        auto* text = reference->extraList.GetByType<Display>();
+        if (text && !text->displayNameText && !text->ownerQuest) {
+          const auto name = TextDisplayNames::DropName(
+            { text->ownerInstance == Display::DisplayDataType::kCustomName,
+              text->displayName.c_str() },
+            text->customNameLength, text->temperFactor > 1.0f);
+          if (name) {
+            AddObjProperty(&obj, "droppedName", *name);
+          }
+        }
+      }
 
       SendEvent("containerChanged", obj);
     });
@@ -1433,8 +1464,30 @@ EventResult EventHandler::ProcessEvent(
     event->object ? event->object->As<RE::Actor>() : nullptr,
     RE::TESForm::LookupByID<RE::MagicItem>(spellId));
 
+  // THORNSWOOD (Thornswood #10537). A scroll is in no spell slot, so its cast
+  // was taken for one no hand made and stopped below. The game uses the
+  // scroll up as it casts it, so the hand is read here, while the cast is
+  // still being made: the one whose caster holds it, or the hand itself.
+  std::optional<RE::MagicSystem::CastingSource> scrollSource;
+  auto* scroll = RE::TESForm::LookupByID<RE::ScrollItem>(spellId);
+  auto* scrollCaster = event->object && scroll
+    ? event->object->As<RE::Actor>()
+    : nullptr;
+  if (scrollCaster) {
+    for (const auto source : { RE::MagicSystem::CastingSource::kLeftHand,
+                               RE::MagicSystem::CastingSource::kRightHand }) {
+      const auto* hand = scrollCaster->GetMagicCaster(source);
+      if ((hand && hand->currentSpell == scroll) ||
+          scrollCaster->GetEquippedObject(
+            source == RE::MagicSystem::CastingSource::kLeftHand) == scroll) {
+        scrollSource = source;
+        break;
+      }
+    }
+  }
+
   SkyrimPlatform::GetSingleton()->AddUpdateTask(
-    [casterId, spellId, durationMult](Napi::Env env) {
+    [casterId, spellId, durationMult, scrollSource](Napi::Env env) {
     auto obj = Napi::Object::New(env);
 
     auto* caster = RE::TESForm::LookupByID<RE::Actor>(casterId);
@@ -1463,7 +1516,7 @@ EventResult EventHandler::ProcessEvent(
     // the enchantment of the staff held in a hand; any other enchantment
     // (a weapon's on a hit, a worn piece's) is still not a cast.
     std::optional<RE::MagicSystem::CastingSource> staffSource;
-    if (!spell->As<RE::SpellItem>()) {
+    if (!scrollSource && !spell->As<RE::SpellItem>()) {
       for (const bool leftHand : { true, false }) {
         auto* held = caster->GetEquippedObject(leftHand);
         auto* staff = held ? held->As<RE::TESObjectWEAP>() : nullptr;
@@ -1520,7 +1573,7 @@ EventResult EventHandler::ProcessEvent(
         }
       }
     }
-    if (!isCastValid && !boundSource && !staffSource) {
+    if (!isCastValid && !boundSource && !staffSource && !scrollSource) {
       return;
     }
 
@@ -1528,6 +1581,8 @@ EventResult EventHandler::ProcessEvent(
 
     if (staffSource) {
       castingSource = *staffSource;
+    } else if (scrollSource) {
+      castingSource = *scrollSource;
     } else if (boundSource) {
       castingSource = *boundSource;
     } else if (isRightHand) {
@@ -1551,7 +1606,9 @@ EventResult EventHandler::ProcessEvent(
     AddObjProperty(&obj, "caster", caster, "Actor");
     AddObjProperty(&obj, "target", handleTarget, "ObjectReference");
     AddObjProperty(&obj, "spell", spell,
-                   staffSource ? "Enchantment" : "Spell");
+                   staffSource      ? "Enchantment"
+                     : scrollSource ? "Scroll"
+                                    : "Spell");
     AddObjProperty(&obj, "isDualCasting", isDualCasting);
     AddObjProperty(&obj, "isConcentration", spell->GetCastingType() ==
         RE::MagicSystem::CastingType::kConcentration);

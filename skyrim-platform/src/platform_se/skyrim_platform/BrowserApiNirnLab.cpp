@@ -31,9 +31,10 @@ void BrowserApiNirnLab::HandleSkseMessage(
 BrowserApiNirnLab::BrowserApiNirnLab()
 {
   // Thornswood #3129: shown from the start, see BrowserApi::ShowAtStart.
-  // ApiInit hands it to the browser it makes. Not focused, as with Tilted
-  // (BrowserApiTilted::ShowAtStart): nothing on the page can act before a
-  // plugin runs, and the plugin that shows the choice focuses it.
+  // ApiInit hands it to the browser it makes. Not focused: this backend
+  // draws its own page and has no cursor for it before the game does
+  // (BrowserApiTilted::ShowAtStart has), so the plugin that shows the choice
+  // focuses it.
   if (BrowserApi::ShowAtStart()) {
     wantedIsVisible = true;
   }

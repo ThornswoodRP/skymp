@@ -21,6 +21,8 @@ export interface InventorySnapshot {
       effectId: number; magnitude: number; area: number; duration: number}[]};
     madeEnchantment?: {weapon: boolean; effects: {
       effectId: number; magnitude: number; area: number; duration: number}[]};
+    madePoison?: {name: string; poison: boolean; effects: {
+      effectId: number; magnitude: number; area: number; duration: number}[]};
     npcEquipment?: boolean;
   }[];
 }
@@ -183,6 +185,8 @@ export interface ScampServer {
   setCraftingEditorOverrides(snapshotJson: string): void;
   configureDungeonReward(refrId: number, commandJson: string): void;
   setNpcCombatStats(actorId: number, statsJson: string | null): void;
+  /** Thornswood #10494. A person who rose: undead to the server, and harmless to undead. */
+  setRisen(actorId: number, risen: boolean): void;
   getPersistenceCapabilities(): {
     version: number; durableFences: boolean; dungeonRewards: boolean; dungeonRuntimeVersion: number;
     cellDesignOriginalMovementVersion: number; cellDesignObjectIdentityVersion: number; npcCombatStats: boolean;
@@ -191,8 +195,10 @@ export interface ScampServer {
   pollPersistenceFence(ticket: number): boolean;
   cancelPersistenceFence(ticket: number): void;
   /** Thornswood #7312. A speed above the NPC's walkSpeed is a run, played as
-   * one in every game; none above its runSpeed. */
-  updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number): void;
+   * one in every game; none above its runSpeed.
+   * Thornswood #10552. direction is the way it moves, in degrees from the way
+   * it faces, 0 when left out: 180 steps back from the one it watches. */
+  updateNpcMovement(formId: number, pos: number[], angle: number[], speed: number, direction?: number): void;
   stopNpcMovement(formId: number): void;
   getNavmeshRecords(cellOrWorldId: number, pos?: number[]): number[];
   getNpcAIState(formId: number): {
@@ -212,6 +218,14 @@ export interface ScampServer {
      * types, or the defaults'; absent for people. */
     walkSpeed?: number; runSpeed?: number;
     aggression: number; confidence: number; combatTarget: number;
+    /** Thornswood #10552. Milliseconds since the blow that made combatTarget
+     * its target, 0 with none. */
+    combatTargetAge: number;
+    /** Whether a shield or weapon is raised to block. */
+    isBlocking: boolean;
+    /** Milliseconds the swing or shot a server NPC is in still runs, and
+     * until its first blow lands or its arrow flies; 0 once it has. */
+    swingEndsIn: number; swingHitsIn: number;
     /** Authored aggro radius: warn, warn or attack, attack; all 0 when off (#6493). */
     aggroRadius: [number, number, number];
     factions: { id: number; rank: number }[];
@@ -219,18 +233,63 @@ export interface ScampServer {
   getFactionReactions(factionIds: number[]): {
     source: number; target: number; reaction: number;
   }[];
-  serverNpcAttack(aggressorId: number, targetId: number): boolean;
+  /** Thornswood #10552. blow is "swing" when left out, "power" for one of
+   * the race's power attacks or "bash". False when it can't strike now, or
+   * has no such blow (getServerNpcMoves). */
+  serverNpcAttack(aggressorId: number, targetId: number, blow?: "swing" | "power" | "bash"): boolean;
+  /** Thornswood #10552. Which blows the NPC has besides its swing with what
+   * it holds, and whether it wears a shield to raise. */
+  getServerNpcMoves(formId: number): { power: boolean; bash: boolean; shield: boolean };
+  /** Thornswood #10552. Raises or lowers a living server NPC's shield in
+   * every game; while it is up, blows from the front are blocked. Whether it
+   * is up now: it needs a shield worn and the weapon drawn. A swing or power
+   * attack, a stagger, death and sheathing lower it. */
+  setNpcBlocking(formId: number, up: boolean): boolean;
   /** Thornswood #10192. Shoots the NPC's bow or crossbow at the target.
    * Returns for how many milliseconds it stands doing that (getting the bow
    * out, or drawing, holding and letting go), also when it began before; 0
    * when it has no shot to make. */
   serverNpcShoot(aggressorId: number, targetId: number): number;
+  /** Thornswood #10536. What the NPC can cast as it stands, from its record's
+   * spell list and the staff it holds. range is how far off it casts one at
+   * somebody, 0 for one it casts on itself; one that isHeld (a stream, a
+   * ward, Healing) is cast for a number of seconds. */
+  getServerNpcSpells(formId: number): {
+    id: number;
+    kind: "bolt" | "stream" | "area" | "heal" | "ward" | "armour" | "summon";
+    range: number; isHeld: boolean;
+  }[];
+  /** Thornswood #10536. The NPC casts one of those spells: at the target, or
+   * on itself when targetId is its own. seconds is how long one that isHeld
+   * is held. Returns for how many milliseconds it stands doing that (getting
+   * its hands or the spell ready, or the cast), also when it began before; 0
+   * when it has no such cast to make. Ask again once they are over: the cast
+   * itself comes after its hands are ready. */
+  serverNpcCast(casterId: number, targetId: number, spellId: number, seconds?: number): number;
+  /** Thornswood #10536. Holds an actor still for a time as the causer's doing,
+   * by the spell sourceId, as Paralyze does. onSpellHold is asked first and
+   * may shorten it to nothing. Whether they are held. */
+  freezeActor(formId: number, causerId: number, seconds: number, sourceId: number): boolean;
+  /** Thornswood #10550. Whether a spell or a potion hides an actor now. A
+   * strike, a shot, a cast or touching something ends it by itself. */
+  isActorInvisible(formId: number): boolean;
+  /** Thornswood #10550. Ends what a spell holds an actor in before its time.
+   * Nothing happens when it is in no such hold. */
+  endSpellHold(formId: number, kind: "frozen" | "calm" | "fear" | "frenzy" | "rally" | "invisible"): void;
   /** Thornswood #8986. How long each attack runs and when its blows land,
    *  by behaviour project and event, as JSON text: the content build's
    *  table, set whole. A server NPC swings only an attack it names. */
   setAttackTimings(timingsJson: string): void;
   /** Interrupt a living server NPC and replicate the stagger to observers. */
   staggerNpc(formId: number): boolean;
+  /** Thornswood #9823. Takes that many points of health off a living actor as
+   * the aggressor's doing (a bleed, a poison), so a death by it is theirs and
+   * is asked about first like any other. 0 is nobody's doing. Answers false
+   * when there is nobody living to hurt. */
+  damageActor(formId: number, points: number, aggressorId: number): boolean;
+  /** Thornswood #9823. Draws a character standing still, not blocking, in
+   * every game near them: for one whose owner left in the middle of a fight. */
+  standStill(formId: number): void;
   /** Thornswood #7312. Puts a living server NPC's weapon away in every game. */
   sheatheNpcWeapon(formId: number): void;
   /** Thornswood #9034. Plays an idle or a furniture's enter or exit on a
@@ -258,6 +317,12 @@ export interface ScampServer {
    * game is told, at most 1000. Games already showing one of the people whose
    * name changed are sent it at once. */
   setKnownNames(listenerFormId: number, knownFormIds: number[]): void;
+  /** Thornswood #10547. Every garment only a faction's members may cast in.
+   * None of them is a robe to anybody else, whatever its record is named. */
+  setMemberRobes(formIds: number[]): void;
+  /** Thornswood #10547. Which of them are a robe for this character, whole.
+   * Not saved. Their own game is told at once. */
+  setOwnRobes(actorFormId: number, formIds: number[]): void;
   getLoadedNpcIds(): number[];
   /** Thornswood #10195. Whether the world holds a form at this id, loading it
    * first as get does. False for one the server never makes. */

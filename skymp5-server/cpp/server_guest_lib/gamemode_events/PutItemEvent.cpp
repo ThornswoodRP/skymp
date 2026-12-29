@@ -1,6 +1,7 @@
 #include "PutItemEvent.h"
 
 #include "MpActor.h"
+#include <nlohmann/json.hpp>
 
 PutItemEvent::PutItemEvent(MpActor* actor_, MpObjectReference* sourceRefr_,
                            const Inventory::Entry& entry_)
@@ -25,7 +26,9 @@ std::string PutItemEvent::GetArgumentsJsonArray() const
   result += ",";
   result += std::to_string(entry.baseId);
   result += ",";
-  result += std::to_string(entry.count); // TODO: implement extra data
+  result += std::to_string(entry.count);
+  result += ",";
+  result += Inventory::EntryToGamemodeJson(entry).dump();
   result += "]";
   return result;
 }

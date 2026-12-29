@@ -37,3 +37,19 @@ TEST_CASE("A spell, a poison by somebody else and an effect on somebody else "
   // The person's poisoned blade on somebody else.
   REQUIRE_FALSE(LeftToServer(false, true, Source::Potion, Value::Health));
 }
+
+TEST_CASE("A weapon's enchantment changes a person's health, stamina and "
+          "magicka on the server only, whoever struck",
+          "[ConsumedValueEffects]")
+{
+  for (const bool byThePerson : { true, false }) {
+    for (auto value : { Value::Health, Value::Stamina, Value::Magicka }) {
+      REQUIRE(LeftToServer(true, byThePerson, Source::Weapon, value));
+      // On anybody else it is only that game's copy of them.
+      REQUIRE_FALSE(LeftToServer(false, byThePerson, Source::Weapon, value));
+    }
+    // Frost's slowness is the person's own game's to show.
+    REQUIRE_FALSE(
+      LeftToServer(true, byThePerson, Source::Weapon, Value::Other));
+  }
+}

@@ -1,5 +1,6 @@
 #include "PerkEntryPoints.h"
 
+#include "ActiveEffects.h"
 #include "ActorCombatValues.h"
 #include "EvaluateTemplate.h"
 #include "MpActor.h"
@@ -8,9 +9,13 @@
 #include "libespm/espm.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <limits>
 #include <optional>
+#include <random>
 #include <set>
 #include <spdlog/spdlog.h>
 #include <string>
@@ -34,6 +39,9 @@ struct Value
   std::optional<float> value;
   std::string why;
 };
+
+// The NPC_ record named Player, which is every person's base.
+constexpr uint32_t kPlayerBaseId = 0x7;
 
 // The functions an entry's data can use (PERK DATA's second byte).
 enum EntryFunction : uint8_t
@@ -108,6 +116,9 @@ std::optional<std::vector<ConditionRecord>> WithDagger(
 
 // An actor's keywords: its race's and its base record's (through its
 // templates, Use Keywords), each in global ids.
+// Skyrim.esm's ActorTypeUndead, which the game's IsUndead asks for.
+constexpr uint32_t kActorTypeUndead = 0x13796;
+
 std::vector<uint32_t> ActorKeywords(const MpActor& actor)
 {
   WorldState* worldState = actor.GetParent();
@@ -123,6 +134,10 @@ std::vector<uint32_t> ActorKeywords(const MpActor& actor)
     nullptr);
   if (own) {
     keywords.insert(keywords.end(), own->begin(), own->end());
+  }
+  // Thornswood #10494: somebody who rose is undead while it lasts.
+  if (actor.IsRisen()) {
+    keywords.push_back(kActorTypeUndead);
   }
   return keywords;
 }
@@ -185,9 +200,6 @@ bool WornHasKeyword(const MpActor& actor, uint32_t keywordId)
   return false;
 }
 
-// Skyrim.esm's ActorTypeUndead, which the game's IsUndead asks for.
-constexpr uint32_t kActorTypeUndead = 0x13796;
-
 // Whether the actor is somebody's summoned creature: the gamemode marks each
 // one it places for a caster (thornswoodNpcSummon, summons.ts in the
 // Thornswood repository). A summon is the only commanded actor a server has.
@@ -233,6 +245,62 @@ float EquippedItemType(const MpActor& actor, uint32_t hand)
   return 0.f;
 }
 
+// Thornswood #10588. GetCurrentCastingType and GetCurrentDeliveryType: the
+// kind of the spell in a hand (0 left, 1 right) as its record numbers it,
+// -1 with none.
+Value SpellInHand(const MpActor& actor, uint32_t hand, bool castingType)
+{
+  const auto& equipment = actor.GetEquipment();
+  const auto& spell = hand == 0 ? equipment.leftSpell : equipment.rightSpell;
+  WorldState* worldState = actor.GetParent();
+  if (hand > 1 || !spell || !*spell) {
+    return { -1.f };
+  }
+  const auto* record = espm::Convert<espm::SPEL>(
+    worldState->GetEspm().GetBrowser().LookupById(*spell).rec);
+  const auto* item =
+    record ? record->GetData(worldState->GetEspmCache()).spellItem : nullptr;
+  if (!item) {
+    return { -1.f };
+  }
+  return { castingType ? static_cast<float>(item->castType)
+                       : static_cast<float>(item->delivery) };
+}
+
+// Thornswood #10588. A disease is a spell of its own type (MpActor cures it
+// the same way).
+bool HasDisease(const MpActor& actor)
+{
+  WorldState* worldState = actor.GetParent();
+  const auto spells = actor.GetChangeForm().learnedSpells.GetLearnedSpells();
+  return std::any_of(spells.begin(), spells.end(), [&](uint32_t spellId) {
+    const auto* record = espm::Convert<espm::SPEL>(
+      worldState->GetEspm().GetBrowser().LookupById(spellId).rec);
+    const auto* item =
+      record ? record->GetData(worldState->GetEspmCache()).spellItem : nullptr;
+    return item && item->type == espm::SPEL::SpellType::Disease;
+  });
+}
+
+// 0 to 99.
+int RandomPercent()
+{
+  static std::mt19937 generator{ std::random_device{}() };
+  return std::uniform_int_distribution<int>(0, 99)(generator);
+}
+
+// Thornswood #10588. Whether other is where the actor looks, inside the 190
+// degrees the game lets an NPC see (fDetectionViewCone).
+bool Faces(const MpActor& actor, const MpActor& other)
+{
+  const auto there = other.GetPos() - actor.GetPos();
+  const auto view = actor.GetViewDirection();
+  const float length = std::hypot(there.x, there.y);
+  constexpr float kEdgeCosine = -0.0871557f; // of 95 degrees
+  return length < 1.f ||
+    (there.x * view.x + there.y * view.y) / length >= kEdgeCosine;
+}
+
 // The values the server keeps no running state of, which a condition may
 // read through ActorCombatValues: the skills, the skill and school Mods and
 // PowerMods, the resistances and the blow's own values. Any other (Health
@@ -275,7 +343,15 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
       break;
     case kGetIsID:
       if (actor) {
-        return { actor->GetBaseId() == formParam() ? 1.f : 0.f };
+        const auto baseId = formParam();
+        // Thornswood #10534. Every person here has the base Player, and in
+        // the game a cast is worked out in that is its own person alone.
+        // Harmony asks for it to leave out its caster, not everybody else.
+        if (baseId == kPlayerBaseId && subject.caster &&
+            subject.caster != actor && subject.caster->IsCreatedAsPlayer()) {
+          return { 0.f };
+        }
+        return { actor->GetBaseId() == baseId ? 1.f : 0.f };
       }
       break;
     case kGetInFaction:
@@ -319,6 +395,25 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
                  "IsEssential of an NPC whose record is unread" };
       }
       break;
+    // Thornswood #10534: what the spells that hold an actor ask of it.
+    case kGetRestrained:
+      // No script here restrains anybody (Actor.SetRestrained).
+      if (actor) {
+        return { 0.f };
+      }
+      break;
+    case kGetIsRace:
+      if (actor) {
+        return { actor->GetRaceId() == formParam() ? 1.f : 0.f };
+      }
+      break;
+    case kIsChild:
+      if (actor) {
+        const auto race =
+          espm::GetData<espm::RACE>(actor->GetRaceId(), actor->GetParent());
+        return { race.flags & espm::RACE::Flags::kChild ? 1.f : 0.f };
+      }
+      break;
     case kIsUndead:
       if (actor) {
         return { Contains(ActorKeywords(*actor), kActorTypeUndead) ? 1.f
@@ -330,12 +425,79 @@ Value Call(const ConditionRecord& condition, const espm::LookupResult& perk,
         return { IsSummon(*actor) ? 1.f : 0.f };
       }
       break;
-    case kHasMagicEffectKeyword:
-      if (actor && subject.landedKeywords) {
-        return { Contains(*subject.landedKeywords, formParam()) ? 1.f : 0.f };
+    case kGetShouldAttack:
+    case kIsHostileToActor:
+      if (actor && subject.caster) {
+        return { PerkEntryPoints::IsFighting(*actor, *subject.caster) ? 1.f
+                                                                      : 0.f };
       }
       return { std::nullopt,
-               "HasMagicEffectKeyword outside a spell that is landing" };
+               "who is hostile to whom, outside a spell that is landing" };
+    case kHasMagicEffectKeyword:
+      if (actor) {
+        const auto keywordId = formParam();
+        const bool lands =
+          subject.landed && Contains(subject.landed->keywords, keywordId);
+        return { lands || ActiveEffects::HasKeyword(*actor, keywordId) ? 1.f
+                                                                       : 0.f };
+      }
+      break;
+    // Thornswood #10588: what the effects of the spells that work by a script
+    // ask.
+    case kHasMagicEffect:
+      if (actor) {
+        const auto effect = formParam();
+        const bool lands =
+          subject.landed && Contains(subject.landed->effects, effect);
+        return { lands || ActiveEffects::Has(*actor, effect) ? 1.f : 0.f };
+      }
+      break;
+    case kGetCurrentCastingType:
+    case kGetCurrentDeliveryType:
+      if (actor) {
+        return SpellInHand(*actor, params.firstParameter,
+                           function == kGetCurrentCastingType);
+      }
+      break;
+    case kGetDisease:
+      if (actor) {
+        return { HasDisease(*actor) ? 1.f : 0.f };
+      }
+      break;
+    case kGetRandomPercent:
+      return { static_cast<float>(RandomPercent()) };
+    case kGetIsGhost:
+      if (actor) {
+        return { actor->IsGhost() ? 1.f : 0.f };
+      }
+      break;
+    case kGetVATSFrontAreaFree:
+      // How far the actor could walk ahead before a wall. The server knows no
+      // walls, so there is always room.
+      if (actor) {
+        return { std::numeric_limits<float>::max() };
+      }
+      break;
+    case kGetIsFlying:
+      // Nothing the server moves flies.
+      if (actor) {
+        return { 0.f };
+      }
+      break;
+    case kIsInCombat:
+    case kGetCombatState: // 2, searching, is no state the server has.
+      if (actor) {
+        return { actor->GetFightTarget() ? 1.f : 0.f };
+      }
+      break;
+    case kGetLineOfSight:
+      // Of whoever casts at them (Dazzling Flash asks who looks at its
+      // caster). That nothing stands between is the hit's to say.
+      if (actor && subject.caster) {
+        return { Faces(*actor, *subject.caster) ? 1.f : 0.f };
+      }
+      return { std::nullopt,
+               "who sees whom, outside a spell that is landing" };
     case kWornHasKeyword:
       if (actor) {
         return { WornHasKeyword(*actor, formParam()) ? 1.f : 0.f };
@@ -596,12 +758,11 @@ bool SelfEffectConditionsHold(
 bool LandingConditionsHold(
   const MpActor& caster, const MpActor& target,
   const espm::LookupResult& conditionsOf, uint32_t effectId,
-  const std::vector<espm::ConditionRecord>& conditions,
-  const std::vector<uint32_t>& landedKeywords)
+  const std::vector<espm::ConditionRecord>& conditions, const Landed& landed)
 {
   Subject subject = Subject::Actor(target);
   subject.caster = &caster;
-  subject.landedKeywords = &landedKeywords;
+  subject.landed = &landed;
   const Answer answer =
     All(target.GetParent(), conditions, conditionsOf, subject);
   if (answer.holds == Holds::kUnknown) {
@@ -618,6 +779,20 @@ bool LandingConditionsHold(
 bool HasKeyword(const MpActor& actor, uint32_t keywordId)
 {
   return Contains(ActorKeywords(actor), keywordId);
+}
+
+bool IsFighting(const MpActor& a, const MpActor& b)
+{
+  // As long as a server NPC fights back (MpActor::RecordServerCombatTarget).
+  constexpr auto kFightLasts = std::chrono::seconds(30);
+  const auto now = std::chrono::steady_clock::now();
+  const auto strikes = [&](const MpActor& one, const MpActor& other) {
+    const auto struck = one.GetLastHitTime(other.GetFormId());
+    return one.GetFightTarget() == other.GetFormId() ||
+      (struck != std::chrono::steady_clock::time_point() &&
+       now - struck < kFightLasts);
+  };
+  return strikes(a, b) || strikes(b, a);
 }
 
 bool IsCommanded(const MpActor& actor)

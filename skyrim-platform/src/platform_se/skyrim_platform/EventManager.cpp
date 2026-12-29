@@ -18,6 +18,9 @@ void EventManager::InitCustom()
   manager->EmplaceEvent("ipcMessage");
   manager->EmplaceEvent("woodChopImpact");
   manager->EmplaceEvent("arrowLanded");
+  manager->EmplaceEvent("fallDamage");
+  manager->EmplaceEvent("bookMenuRefused");
+  manager->EmplaceEvent("tomeRead");
   manager->EmplaceEvent("mainMenuOpened");
 
   // skse messages

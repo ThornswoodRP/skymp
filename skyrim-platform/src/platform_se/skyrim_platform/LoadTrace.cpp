@@ -1,3 +1,4 @@
+// TEMPORARY Thornswood #7763, #8888: where the game's start goes
 #include "LoadTrace.h"
 
 #include <Windows.h>
@@ -800,3 +801,4 @@ void LoadTrace::FirstTick()
       Since(g_started, now), Since(g_dataLoadedAt, now));
   g_ended = true;
 }
+// END TEMPORARY Thornswood #7763, #8888

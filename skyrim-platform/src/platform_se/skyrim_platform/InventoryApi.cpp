@@ -461,6 +461,50 @@ Napi::Value InventoryApi::RenameInventoryItems(const Napi::CallbackInfo& info)
   return Napi::Boolean::New(info.Env(), true);
 }
 
+// setWornCharge(baseId, isLeft, charge): the enchanted weapon of baseId in the
+// player's right or left hand has `charge` points left, written where it lies
+// (Thornswood #10528). An ExtraCharge of 0 is an empty weapon; one with no
+// ExtraCharge is full. Queued like AddItemEx, so it keeps its place among the
+// inventory work of the same frame and is dropped by a load.
+Napi::Value InventoryApi::SetWornCharge(const Napi::CallbackInfo& info)
+{
+  auto baseId = NapiHelper::ExtractUInt32(info[0], "baseId");
+  auto isLeft = NapiHelper::ExtractBoolean(info[1], "isLeft");
+  auto charge = NapiHelper::ExtractFloat(info[2], "charge");
+
+  if (!std::isfinite(charge) || charge < 0.f) {
+    throw std::runtime_error("charge must be zero or more");
+  }
+  if (!g_nativeCallRequirements.gameThrQ) {
+    throw NullPointerException("gameThrQ");
+  }
+
+  const auto inventoryEpoch = InventoryLoadEpoch::Capture();
+  g_nativeCallRequirements.gameThrQ->AddTask(
+    [baseId, isLeft, charge, inventoryEpoch](Viet::Void) {
+      if (!InventoryLoadEpoch::IsCurrent(inventoryEpoch))
+        return;
+      for (auto list : ListsOf(RE::PlayerCharacter::GetSingleton(), baseId)) {
+        if (isLeft ? !list->HasType<RE::ExtraWornLeft>()
+                   : !list->HasType<RE::ExtraWorn>()) {
+          continue;
+        }
+        if (auto extra = list->GetByType<RE::ExtraCharge>()) {
+          extra->charge = charge;
+          return;
+        }
+        auto extra = RE::malloc<RE::ExtraCharge>();
+        if (extra) {
+          ::new (extra) RE::ExtraCharge();
+          extra->charge = charge;
+          list->Add(extra);
+        }
+        return;
+      }
+    });
+  return info.Env().Undefined();
+}
+
 namespace {
 std::optional<std::vector<std::pair<RE::ExtraDataList*, int32_t>>>
 ListsToRemove(RE::TESObjectREFR* refr, uint32_t baseId, size_t listCount,
@@ -981,6 +1025,9 @@ void InventoryApi::Register(Napi::Env env, Napi::Object& exports)
   exports.Set("removeInventoryItems",
               Napi::Function::New(
                 env, NapiHelper::WrapCppExceptions(RemoveInventoryItems)));
+  exports.Set(
+    "setWornCharge",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetWornCharge)));
   // Call after synchronous inventory native dispatch. Completion means its
   // queued work has run; callers must still compare actual inventory to the
   // authoritative snapshot, since a paused AddItemEx can reject the call.

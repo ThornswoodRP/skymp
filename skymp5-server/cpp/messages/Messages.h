@@ -11,6 +11,8 @@
 #include "DeathStateContainerMessage.h"
 #include "DestroyActorMessage.h"
 #include "DropItemMessage.h"
+#include "DropNamedItemMessage.h"
+#include "FallDamageMessages.h"
 #include "FinishSpSnippetMessage.h"
 #include "GameClockMessage.h"
 #include "HitMessage.h"
@@ -22,7 +24,9 @@
 #include "OpenContainerMessage.h"
 #include "OpenLockMessage.h"
 #include "PlayerBowShotMessage.h"
+#include "PoisonWeaponMessage.h"
 #include "PutItemMessage.h"
+#include "RefillWeaponMessage.h"
 #include "SetInventoryMessage.h"
 #include "SetRaceMenuOpenMessage.h"
 #include "SpSnippetMessage.h"
@@ -38,6 +42,7 @@
 #include "UpdateGameModeDataMessage.h"
 #include "UpdateMovementMessage.h"
 #include "UpdatePropertyMessage.h"
+#include "WeaponChargeMessage.h"
 
 #define REGISTER_MESSAGES                                                     \
   REGISTER_MESSAGE(ActivateMessage)                                           \
@@ -46,12 +51,16 @@
   REGISTER_MESSAGE(CustomEventMessage)                                        \
   REGISTER_MESSAGE(DestroyActorMessage)                                       \
   REGISTER_MESSAGE(DropItemMessage)                                           \
+  REGISTER_MESSAGE(DropNamedItemMessage)                                      \
   REGISTER_MESSAGE(FinishSpSnippetMessage)                                    \
   REGISTER_MESSAGE(HitMessage)                                                \
   REGISTER_MESSAGE(HostMessage)                                               \
   REGISTER_MESSAGE(UpdateMovementMessage)                                     \
   REGISTER_MESSAGE(UpdateAnimationMessage)                                    \
   REGISTER_MESSAGE(DeathStateContainerMessage)                                \
+  REGISTER_MESSAGE(FallLandingMessage)                                        \
+  REGISTER_MESSAGE(FallHealthMessage)                                         \
+  REGISTER_MESSAGE(AfterFallValuesMessage)                                    \
   REGISTER_MESSAGE(ChangeValuesMessage)                                       \
   REGISTER_MESSAGE(TeleportMessage)                                           \
   REGISTER_MESSAGE(UpdatePropertyMessage)                                     \
@@ -65,6 +74,9 @@
   REGISTER_MESSAGE(ArrowLandedMessage)                                        \
   REGISTER_MESSAGE(OpenLockMessage)                                           \
   REGISTER_MESSAGE(BreakLockpickMessage)                                      \
+  REGISTER_MESSAGE(PoisonWeaponMessage)                                       \
+  REGISTER_MESSAGE(WeaponChargeMessage)                                       \
+  REGISTER_MESSAGE(RefillWeaponMessage)                                       \
   REGISTER_MESSAGE(TrapHitMessage)                                            \
   REGISTER_MESSAGE(PutItemMessage)                                            \
   REGISTER_MESSAGE(SetInventoryMessage)                                       \

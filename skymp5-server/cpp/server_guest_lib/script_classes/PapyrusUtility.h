@@ -11,6 +11,8 @@ public:
   VarValue RandomFloat(VarValue self, const std::vector<VarValue>& arguments);
   VarValue GetCurrentRealTime(VarValue self,
                               const std::vector<VarValue>& arguments);
+  // Thornswood #10588
+  VarValue SetINIFloat(VarValue self, const std::vector<VarValue>& arguments);
   VarValue WaitMenuMode(VarValue self, const std::vector<VarValue>& arguments);
   VarValue WaitGameTime(VarValue self, const std::vector<VarValue>& arguments);
   VarValue IsInMenuMode(VarValue self, const std::vector<VarValue>& arguments);

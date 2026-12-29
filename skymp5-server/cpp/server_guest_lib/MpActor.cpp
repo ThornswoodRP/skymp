@@ -3,6 +3,7 @@
 #include <cmath>
 #include "SpellcastingRobes.h"
 #include "ActiveMagicEffectsMap.h"
+#include "PerkEntryPoints.h"
 #include "Quests.h"
 #include "MagicEffectScripts.h"
 #include "ActorValues.h"
@@ -19,11 +20,13 @@
 #include "ServerState.h"
 #include "SpSnippet.h"
 #include "SpSnippetFunctionGen.h"
+#include "WeaponCharge.h"
 #include "WorldState.h"
 #include "gamemode_events/DeathEvent.h"
 #include "gamemode_events/DropItemEvent.h"
 #include "gamemode_events/DyingEvent.h"
 #include "gamemode_events/EatItemEvent.h"
+#include "gamemode_events/FallDamageEvent.h"
 #include "gamemode_events/ReadBookEvent.h"
 #include "gamemode_events/RespawnEvent.h"
 #include "libespm/IterateFields.h"
@@ -46,13 +49,15 @@
 #include <unordered_map>
 
 #include "ChangeValuesMessage.h"
+#include "HitMods.h"
+#include "HostStopMessage.h"
 #include "KillMoveMessage.h"
 #include "SetInventoryMessage.h"
+#include "SpellCastMessage.h"
 #include "TeleportMessage.h"
+#include "UpdateAnimationMessage.h"
 #include "UpdateEquipmentMessage.h"
 #include "UpdateMovementMessage.h"
-#include "UpdateAnimationMessage.h"
-#include "HostStopMessage.h"
 #include "UpdatePropertyMessage.h"
 
 // for PlaceAtMe used in MpActor::DropItem
@@ -70,6 +75,10 @@ struct MpActor::Impl
   uint32_t respawnTimerIndex = 0;
   bool isRespawning = false;
   bool isBlockActive = false;
+  // See MpActor::IsBlockJustRaised.
+  std::optional<std::chrono::system_clock::time_point> blockRaisedAt;
+  std::optional<std::chrono::system_clock::time_point> blockLoweredAt;
+  bool blockRaisedRested = false;
   std::chrono::steady_clock::time_point lastAttributesUpdateTimePoint;
   struct HitMemory
   {
@@ -79,33 +88,31 @@ struct MpActor::Impl
   };
   // Oldest first. One entry per target and hand (Thornswood #8647).
   std::vector<HitMemory> lastHitTimesLRU;
-  using RestorationTimePoints =
-    std::unordered_map<espm::ActorValue,
-                       std::chrono::steady_clock::time_point>;
-  RestorationTimePoints restorationTimePoints = {
-    { espm::ActorValue::Health, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::Stamina, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::Magicka, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::HealRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::MagickaRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::StaminaRate, std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::HealRateMult_or_CombatHealthRegenMultMod,
-      std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::MagickaRateMult_or_CombatHealthRegenMultPowerMod,
-      std::chrono::steady_clock::time_point{} },
-    { espm::ActorValue::StaminaRateMult,
-      std::chrono::steady_clock::time_point{} },
-  };
+  // Protect only the value just restored. A stale stamina sample may follow
+  // a drink in the same packet as a fresh health loss after a fall (#8899).
+  std::unordered_map<espm::ActorValue, std::chrono::steady_clock::time_point>
+    restorationTimePoints = { { espm::ActorValue::Health, {} },
+                              { espm::ActorValue::Stamina, {} },
+                              { espm::ActorValue::Magicka, {} } };
   uint32_t blockActiveCount = 0;
   std::vector<std::pair<uint32_t, MpObjectReference*>> droppedItemsQueue;
   // THORNSWOOD (Thornswood #8993). Arrows shot and not yet landed, by ammo.
   std::map<uint32_t, uint32_t> arrowsInFlight;
+  struct DrawnShot
+  {
+    uint32_t ammoId = 0;
+    float power = 1.f;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::vector<DrawnShot> drawnShots;
   std::optional<AnimationData> animationData;
   // THORNSWOOD PATCH (Thornswood #3159). See MpActor::BenchStock.
   std::optional<MpActor::BenchStock> benchStock;
   float serverMovementSpeed = 0;
   // Thornswood #7312. See MpActor::UpdateServerMovement.
   bool serverMovementRunning = false;
+  // Degrees from the way it faces (Thornswood #10552).
+  float serverMovementDirection = 0.f;
   // The race the speeds were read for, and the speeds.
   std::optional<std::pair<uint32_t, MpActor::ServerMovementSpeeds>>
     serverMovementSpeeds;
@@ -114,12 +121,18 @@ struct MpActor::Impl
   // Thornswood #6720. See MpActor::DrawServerWeapon.
   std::chrono::steady_clock::time_point serverWeaponDrawnAt{};
   std::chrono::steady_clock::time_point serverStaggerUntil{};
+  // Thornswood #10534. See MpActor::HoldBySpell, by kind.
+  std::array<std::optional<SpellHolds::Hold>, SpellHolds::kKinds> spellHolds;
+  uint64_t lastSpellHoldId = 0;
   // Thornswood #8986. See MpActor::BeginServerSwing.
   uint64_t serverSwing = 0;
   std::chrono::system_clock::time_point serverSwingEnd{};
+  std::chrono::system_clock::time_point serverSwingFirstHit{};
   // Thornswood #10192. See MpActor::NoteServerShot: weapon, and until when.
   std::vector<std::pair<uint32_t, std::chrono::system_clock::time_point>>
     serverShots;
+  // Thornswood #10536. See MpActor::ServerCast.
+  std::optional<ServerCast> serverCast;
   // Thornswood #4507. See MpActor::SetPendingKillMove.
   struct PendingKillMove
   {
@@ -127,9 +140,6 @@ struct MpActor::Impl
     uint32_t idleId = 0;
   };
   std::optional<PendingKillMove> pendingKillMove;
-
-  // this is a hot fix attempt to make permanent restoration potions work
-  std::chrono::system_clock::time_point nextRestorationTime{};
 
   struct SelfHealingCast
   {
@@ -170,8 +180,16 @@ struct MpActor::Impl
     float durationMult = 1.f;
     std::chrono::milliseconds flight{};
     std::optional<std::chrono::system_clock::time_point> landsUntil;
+    uint64_t id = 0; // Thornswood #10532
+    // Thornswood #10579. The staff it comes from, or 0, whose charge has paid
+    // for it until then.
+    uint32_t staffId = 0;
+    std::chrono::system_clock::time_point paidUntil{};
   };
   std::array<SpellStream, 2> spellStreams;
+  uint64_t lastSpellStreamId = 0;
+  SpellWards::State spellWards; // Thornswood #10535
+  std::array<uint32_t, 2> heldScrolls{}; // See HoldsScroll, by hand.
   // THORNSWOOD (Thornswood #9889). See SetGhost.
   bool ghost = false;
 
@@ -180,6 +198,7 @@ struct MpActor::Impl
   // THORNSWOOD (#6247). See TakeClientMove and NumberRelayedMove.
   Networking::UserId lastMoveUser = Networking::InvalidUserId;
   uint32_t lastMoveSeq = 0;
+  FallReports falls;
   uint32_t lastRelayedMoveSeq = 0;
   uint64_t runtimeIdentity = 0;
   uint64_t runtimeLifeIdentity = 0;
@@ -198,6 +217,7 @@ struct MpActor::Impl
     uint32_t secondsLeft = 0;
     std::optional<uint32_t> timerId;
     uint32_t causeId = 0; // Thornswood #9919
+    MpActor::ActiveEffect source; // Thornswood #10588
   };
   std::map<uint64_t, ValueOverTime> valuesOverTime;
 
@@ -210,8 +230,13 @@ struct MpActor::Impl
     bool noDeathDispel = false;
     std::optional<uint32_t> timerId;
     uint32_t effectId = 0; // Thornswood #8416
+    uint32_t spellId = 0;  // Thornswood #10588
   };
   std::map<uint64_t, HeldValueChange> heldValueChanges;
+
+  // Thornswood #10588. Whose the rates in activeMagicEffects are. Nothing
+  // for one that was on already as the actor came into the world.
+  std::map<espm::ActorValue, MpActor::ActiveEffect> rateSources;
 
   // THORNSWOOD PATCH (Thornswood #8416). See MpActor::SetGamemodeValueAdds.
   std::map<espm::ActorValue, float> gamemodeValueAdds;
@@ -222,6 +247,8 @@ struct MpActor::Impl
   // THORNSWOOD PATCH (Thornswood #9823). See MpActor::SetGamemodeHitMods.
   std::map<std::string, float> gamemodeHitMods;
   std::optional<std::chrono::system_clock::time_point> lastBlockedHitAt;
+  // Thornswood #9823. See RememberSwing.
+  std::optional<float> staminaAtSwing;
 };
 
 namespace {
@@ -264,19 +291,26 @@ void RestoreActorValuePatched(MpActor* actor, espm::ActorValue actorValue,
                               float value)
 {
   actor->RestoreActorValue(actorValue, value);
-  actor->UpdateNextRestorationTime(std::chrono::seconds{ 5 });
+  actor->UpdateNextRestorationTime(actorValue, std::chrono::seconds{ 5 });
 }
 
 }
 
-void MpActor::UpdateNextRestorationTime(std::chrono::seconds duration) noexcept
+void MpActor::UpdateNextRestorationTime(espm::ActorValue av,
+                                        std::chrono::seconds duration) noexcept
 {
-  pImpl->nextRestorationTime = std::chrono::system_clock::now() + duration;
+  if (av == espm::ActorValue::Health) pImpl->falls.Restored();
+  auto it = pImpl->restorationTimePoints.find(av);
+  if (it != pImpl->restorationTimePoints.end()) {
+    it->second = std::chrono::steady_clock::now() + duration;
+  }
 }
 
-bool MpActor::ShouldSkipRestoration() const noexcept
+bool MpActor::ShouldSkipRestoration(espm::ActorValue av) const noexcept
 {
-  return pImpl->nextRestorationTime > std::chrono::system_clock::now();
+  const auto it = pImpl->restorationTimePoints.find(av);
+  return it != pImpl->restorationTimePoints.end() &&
+    it->second > std::chrono::steady_clock::now();
 }
 
 void MpActor::BeginSelfHealing(size_t hand, uint32_t spell, float healthPerSecond,
@@ -398,10 +432,15 @@ void MpActor::InvalidateRuntimeIdentity(bool preserveLife) noexcept
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
                            false);
+  pImpl->falls.Discard();
+  // A previous owner or life can no longer have a restore in flight.
+  for (auto& entry : pImpl->restorationTimePoints) entry.second = {};
   pImpl->selfHealing = {};
   pImpl->boundWeapons = {};
   pImpl->spellPerks.clear();
   pImpl->spellsInFlight.clear();
+  pImpl->spellStreams = {};
+  pImpl->spellWards = {};
   pImpl->selfHealingPaid = 0.f;
   pImpl->selfHealingMagicka = 0.f;
   pImpl->runtimeIdentity = NextRuntimeIdentity();
@@ -718,6 +757,10 @@ void MpActor::SetServerControlled(bool controlled)
     throw std::invalid_argument("Server authority requires an NPC, not a human character");
   }
   const bool changedOwnership = IsServerControlled() != controlled;
+  if (changedOwnership) {
+    LowerServerShield();
+    EndServerCast();
+  }
   if (controlled) pImpl->hostedAuthorityReleased = false;
   if (changedOwnership) {
     InvalidateRuntimeIdentity();
@@ -855,24 +898,28 @@ MpActor::ServerMovementSpeeds MpActor::GetServerMovementSpeeds() const
 }
 
 void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
-                                  float speed)
+                                  float speed, float direction)
 {
   if (!IsServerControlled() || IsDead() || IsDisabled()) {
     throw std::invalid_argument("Movement requires an active server controlled NPC");
   }
   if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
       !std::isfinite(angle.x) || !std::isfinite(angle.y) || !std::isfinite(angle.z) ||
-      !std::isfinite(speed) || speed < 0 ||
+      !std::isfinite(speed) || speed < 0 || !std::isfinite(direction) ||
       (pos - GetPos()).Length() > 4096) {
     throw std::invalid_argument("Invalid NPC movement; use a bounded local route");
   }
-  if (IsServerNpcStaggered()) return;
+  if (IsServerNpcStaggered() || IsFrozen())
+    return;
   const auto speeds =
     speed > 0 ? GetServerMovementSpeeds() : ServerMovementSpeeds{};
   if (speed > speeds.run) {
     throw std::invalid_argument("NPC movement faster than its run");
   }
-  if (pos != GetPos()) {
+  // Thornswood #10588. It turns to whoever it fights where it stands.
+  if (IsRooted()) {
+    speed = 0.f;
+  } else if (pos != GetPos()) {
     SetPos(pos, SetPosMode::CalledByServerMovement);
   }
   if (angle != GetAngle()) {
@@ -880,6 +927,7 @@ void MpActor::UpdateServerMovement(const NiPoint3& pos, const NiPoint3& angle,
   }
   pImpl->serverMovementSpeed = speed;
   pImpl->serverMovementRunning = speed > speeds.walk;
+  pImpl->serverMovementDirection = speed > 0 ? direction : 0.f;
   SendServerStateToObservers(GetServerMovementMessage(), false);
 }
 
@@ -907,12 +955,19 @@ UpdateMovementMessage MpActor::GetServerMovementMessage() const
   msg.data.runMode = msg.data.speed <= 0 ? "Standing"
     : pImpl->serverMovementRunning      ? "Running"
                                         : "Walking";
+  msg.data.direction =
+    msg.data.speed > 0 ? pImpl->serverMovementDirection : 0.f;
   msg.data.isDead = IsDead();
   msg.data.isWeapDrawn = IsWeaponDrawn();
   msg.data.isInJumpState = GetAnimationVariableBool("bInJumpState");
   msg.data.isSneaking = GetAnimationVariableBool("IsSneaking");
   msg.data.isBlocking = GetAnimationVariableBool("IsBlocking");
   return msg;
+}
+
+namespace {
+// How long an NPC the server runs remembers who hurt it.
+constexpr auto kServerCombatMemory = std::chrono::seconds(30);
 }
 
 uint32_t MpActor::GetServerCombatTarget() const
@@ -936,8 +991,26 @@ uint32_t MpActor::GetFightTarget() const
 void MpActor::RecordServerCombatTarget(uint32_t targetId)
 {
   if (targetId == GetFormId() || IsDead()) return;
+  EndSpellHold(SpellHolds::Kind::Calm);
+  const bool begins = GetFightTarget() == 0;
   pImpl->serverCombatTarget = targetId;
-  pImpl->serverCombatUntil = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  pImpl->serverCombatUntil = std::chrono::steady_clock::now() + kServerCombatMemory;
+  if (begins && GetParent()) {
+    GetParent()->GetMagicEffectScripts().OnFightBegins(GetFormId());
+  }
+}
+
+void MpActor::ForgetServerCombatTarget()
+{
+  pImpl->serverCombatTarget = 0;
+}
+
+std::chrono::milliseconds MpActor::GetServerCombatTargetAge() const
+{
+  if (!GetServerCombatTarget()) return std::chrono::milliseconds(0);
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now() -
+    (pImpl->serverCombatUntil - kServerCombatMemory));
 }
 
 // Thornswood #6720. A server NPC's weapon comes out before its first swing,
@@ -973,6 +1046,8 @@ void MpActor::SheatheServerWeapon()
     throw std::invalid_argument("Sheathing a weapon requires a living server NPC");
   }
   if (!IsWeaponDrawn()) return;
+  LowerServerShield();
+  EndServerCast();
   SetAnimationVariableBool(AnimationVariableBool::kVariable__skymp_isWeapDrawn, false);
   SendServerStateToObservers(GetServerMovementMessage(), true);
 }
@@ -981,6 +1056,40 @@ bool MpActor::IsServerNpcStaggered() const
 {
   return IsServerControlled() && !IsDead() && !IsDisabled() &&
     std::chrono::steady_clock::now() < pImpl->serverStaggerUntil;
+}
+
+void MpActor::LowerServerShield()
+{
+  if (!IsServerControlled() || !IsBlockActive()) return;
+  SetIsBlockActive(false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, false);
+}
+
+// Thornswood #10552. Until 28 Dec 2026 no server NPC ever blocked: an NPC
+// with a shield took every blow as if it had none. A person's block reaches
+// other games in the movement message (isBlocking, which movementApply.ts
+// plays as BlockStart and BlockStop) and the damage in SetIsBlockActive; an
+// NPC's goes the same two ways.
+bool MpActor::SetServerBlocking(bool up)
+{
+  if (!IsServerControlled() || IsDead() || IsDisabled()) {
+    throw std::invalid_argument("Blocking requires a living server NPC");
+  }
+  if (up == IsBlockActive()) return up;
+  if (!up) {
+    LowerServerShield();
+  } else {
+    // Not in the middle of a swing: the shield comes up once it is over.
+    if (!IsWeaponDrawn() || IsServerNpcStaggered() || IsFrozen() ||
+        !GetEquippedShield()[0] ||
+        GetParent()->GetTimerNow() < pImpl->serverSwingEnd) {
+      return false;
+    }
+    SetIsBlockActive(true);
+    SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, true);
+  }
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  return up;
 }
 
 bool MpActor::StaggerServerNpc()
@@ -992,6 +1101,9 @@ bool MpActor::StaggerServerNpc()
   // swing waits for the stagger, not for the broken one's end.
   ++pImpl->serverSwing;
   pImpl->serverSwingEnd = {};
+  pImpl->serverSwingFirstHit = {};
+  LowerServerShield();
+  EndServerCast();
   pImpl->serverMovementSpeed = 0;
   pImpl->serverMovementRunning = false;
   SendServerStateToObservers(GetServerMovementMessage(), true);
@@ -1007,21 +1119,180 @@ bool MpActor::StaggerServerNpc()
   return true;
 }
 
-uint64_t MpActor::BeginServerSwing(std::chrono::system_clock::time_point end)
+void MpActor::HoldBySpell(SpellHolds::Kind kind, uint32_t causerId,
+                          std::chrono::milliseconds time, uint32_t sourceId,
+                          uint32_t effectId)
 {
+  using Kind = SpellHolds::Kind;
+  if (IsDead() || time.count() <= 0) {
+    return;
+  }
+  const bool mood = SpellHolds::IsMood(kind);
+  if (mood) {
+    if (const auto last = GetMood(); last && last->kind != kind) {
+      EndSpellHold(last->kind);
+    }
+  }
+  if (kind == Kind::Rally) {
+    EndSpellHold(Kind::Fear);
+  }
+
+  auto& world = *GetParent();
+  const auto now = world.GetTimerNow();
+  const bool wasFrozen = IsFrozen();
+  const bool wasInvisible = IsInvisible();
+  const bool wasRooted = IsRooted();
+  const auto id = ++pImpl->lastSpellHoldId;
+  pImpl->spellHolds.at(static_cast<size_t>(kind)) =
+    SpellHolds::Hold{ kind, causerId, now + time, id, sourceId, effectId };
+  world.SetEffectTimer(time).Then([&world, formId = GetFormId(), kind,
+                                   id](Viet::Void) {
+    const auto form = world.LookupFormByIdNoLoad(formId);
+    const auto actor = form ? form->AsActor() : nullptr;
+    if (!actor) {
+      return;
+    }
+    const auto& hold = actor->pImpl->spellHolds.at(static_cast<size_t>(kind));
+    if (hold && hold->id == id) {
+      actor->EndSpellHold(kind);
+    }
+  });
+
+  if (mood) {
+    // Whom it fought before is no longer why it fights, runs or stands.
+    pImpl->serverCombatTarget = 0;
+  }
+  if (kind == Kind::Frozen) {
+    for (size_t hand = 0; hand < pImpl->spellStreams.size(); ++hand) {
+      EndSpellStream(hand, now);
+      EndSelfHealing(hand, 0, now);
+    }
+    if (!wasFrozen) {
+      SendMessageToActorListeners(
+        CreatePropertyMessage_(this, "isFrozen", "true"), true);
+    }
+  }
+  if (kind == Kind::Invisible && !wasInvisible) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isInvisible", "true"), true);
+  }
+  if (kind == Kind::Rooted && !wasRooted) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isRooted", "true"), true);
+    if (IsServerControlled() && !IsDisabled()) {
+      pImpl->serverMovementSpeed = 0;
+      pImpl->serverMovementRunning = false;
+      SendServerStateToObservers(GetServerMovementMessage(), true);
+    }
+  }
+  if (IsServerControlled() && !IsDisabled() &&
+      (mood || kind == Kind::Frozen)) {
+    BreakServerSwing();
+  }
+}
+
+void MpActor::BreakServerSwing()
+{
+  const bool swinging = GetParent()->GetTimerNow() < pImpl->serverSwingEnd;
+  ++pImpl->serverSwing;
+  pImpl->serverSwingEnd = {};
+  pImpl->serverSwingFirstHit = {};
+  LowerServerShield();
+  pImpl->serverMovementSpeed = 0;
+  pImpl->serverMovementRunning = false;
+  SendServerStateToObservers(GetServerMovementMessage(), true);
+  if (EndServerCast() || !swinging) {
+    return;
+  }
+  // The game's own event for an attack that ends before its blow.
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = "attackStop";
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  SetLastAnimEvent(animation);
+  UpdateAnimationMessage message;
+  message.idx = GetIdx();
+  message.data = animation;
+  SendServerStateToObservers(message, true);
+}
+
+std::optional<SpellHolds::Hold> MpActor::GetSpellHold(
+  SpellHolds::Kind kind) const
+{
+  return pImpl->spellHolds.at(static_cast<size_t>(kind));
+}
+
+std::optional<SpellHolds::Hold> MpActor::GetMood() const
+{
+  for (const auto& hold : pImpl->spellHolds) {
+    if (hold && SpellHolds::IsMood(hold->kind)) {
+      return hold;
+    }
+  }
+  return std::nullopt;
+}
+
+bool MpActor::IsFrozen() const
+{
+  return GetSpellHold(SpellHolds::Kind::Frozen).has_value();
+}
+
+bool MpActor::IsRooted() const
+{
+  return GetSpellHold(SpellHolds::Kind::Rooted).has_value();
+}
+
+bool MpActor::IsInvisible() const
+{
+  return GetSpellHold(SpellHolds::Kind::Invisible).has_value();
+}
+
+void MpActor::EndSpellHold(SpellHolds::Kind kind)
+{
+  auto& hold = pImpl->spellHolds.at(static_cast<size_t>(kind));
+  if (!hold) {
+    return;
+  }
+  hold.reset();
+  if (kind == SpellHolds::Kind::Frozen) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isFrozen", "false"), true);
+  }
+  if (kind == SpellHolds::Kind::Invisible) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isInvisible", "false"), true);
+  }
+  if (kind == SpellHolds::Kind::Rooted) {
+    SendMessageToActorListeners(
+      CreatePropertyMessage_(this, "isRooted", "false"), true);
+  }
+}
+
+uint64_t MpActor::BeginServerSwing(
+  std::chrono::system_clock::time_point end,
+  std::chrono::system_clock::time_point firstHit)
+{
+  // Thornswood #10550. A strike, a shot or a cast is seen.
+  EndSpellHold(SpellHolds::Kind::Invisible);
   pImpl->serverSwingEnd = end;
+  pImpl->serverSwingFirstHit = firstHit;
   return ++pImpl->serverSwing;
 }
 
 bool MpActor::IsServerSwingCurrent(uint64_t swing) const
 {
   return swing == pImpl->serverSwing && IsServerControlled() && !IsDead() &&
-    !IsDisabled() && !IsServerNpcStaggered();
+    !IsDisabled() && !IsServerNpcStaggered() && !IsFrozen();
 }
 
 std::chrono::system_clock::time_point MpActor::GetServerSwingEnd() const
 {
   return pImpl->serverSwingEnd;
+}
+
+std::chrono::system_clock::time_point MpActor::GetServerSwingFirstHit() const
+{
+  return pImpl->serverSwingFirstHit;
 }
 
 void MpActor::NoteServerShot(uint32_t weaponId,
@@ -1046,6 +1317,42 @@ bool MpActor::TakeServerShot(uint32_t weaponId)
   if (shot == shots.end()) return false;
   shots.erase(shot);
   return true;
+}
+
+void MpActor::SetServerCast(const std::optional<ServerCast>& cast)
+{
+  pImpl->serverCast = cast;
+}
+
+bool MpActor::EndServerCast(uint64_t swing)
+{
+  if (!pImpl->serverCast || (swing && pImpl->serverCast->swing != swing)) {
+    return false;
+  }
+  const auto cast = *pImpl->serverCast;
+  pImpl->serverCast.reset();
+  if (cast.isStreaming) {
+    EndSpellStream(cast.hand, GetParent()->GetTimerNow());
+    SpellCastMessage stop;
+    stop.data.caster = GetFormId();
+    stop.data.spell = cast.spellId;
+    stop.data.castingSource = static_cast<int32_t>(cast.hand);
+    stop.data.interruptCast = true;
+    PublishServerCast(stop);
+  }
+  const auto last = GetLastAnimEvent();
+  AnimationData animation;
+  animation.animEventName = cast.stopEvent;
+  animation.numChanges = last ? last->numChanges + 1 : 1;
+  PublishServerAttackAnimation(animation);
+  return true;
+}
+
+void MpActor::PublishServerCast(const SpellCastMessage& cast)
+{
+  if (IsServerControlled()) {
+    SendServerStateToObservers(cast, true);
+  }
 }
 
 void MpActor::PublishServerAttackAnimation(const AnimationData& animation)
@@ -1236,14 +1543,6 @@ void MpActor::PublishEquipment()
   UpdateEquipmentMessage msg;
   msg.data = GetEquipment();
   msg.idx = GetIdx();
-  // THORNSWOOD #6746 measurement. A change the server makes to a person's
-  // outfit (a worn piece leaving the pack, a gamemode write) is numbered on
-  // the same record as the game's own changes, so it gets the same line as
-  // OnUpdateEquipment. An NPC's outfit is left out: there are thousands.
-  if (IsCreatedAsPlayer()) {
-    spdlog::info("PublishEquipment {:x} - server change {}, worn {}",
-                 GetFormId(), msg.data.numChanges, msg.data.WornList());
-  }
   // Once to each person near it (Thornswood #6252). A plain loop, not
   // SendMessageToActorListeners: this runs from Init (EquipBestWeapon), before
   // the form is in the world, where that one's lookup of the form would load
@@ -1606,20 +1905,91 @@ void MpActor::RecordSpellInFlight(
   casts.push_back({ spellId, durationMult, flightEnds, {} });
 }
 
-void MpActor::BeginSpellStream(size_t hand, uint32_t spellId,
-                               float durationMult,
-                               std::chrono::milliseconds flight)
+std::optional<uint64_t> MpActor::BeginSpellStream(
+  size_t hand, uint32_t spellId, float durationMult,
+  std::chrono::milliseconds flight)
 {
-  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {} };
+  if (IsStreamingSpell(hand, spellId)) {
+    pImpl->spellStreams.at(hand).durationMult = durationMult;
+    return std::nullopt;
+  }
+  const uint64_t id = ++pImpl->lastSpellStreamId;
+  pImpl->spellStreams.at(hand) = { spellId, durationMult, flight, {}, id };
+  return id;
+}
+
+void MpActor::CountSpellStream(size_t hand, uint32_t staffId,
+                               std::chrono::system_clock::time_point now)
+{
+  auto& stream = pImpl->spellStreams.at(hand);
+  stream.staffId = staffId;
+  stream.paidUntil = now;
+}
+
+uint32_t MpActor::GetSpellStreamStaff(size_t hand) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return stream.landsUntil ? 0 : stream.staffId;
+}
+
+float MpActor::TakeSpellStreamSeconds(
+  size_t hand, std::chrono::system_clock::time_point now)
+{
+  auto& stream = pImpl->spellStreams.at(hand);
+  if (!GetSpellStreamStaff(hand) || now <= stream.paidUntil) {
+    return 0.f;
+  }
+  const std::chrono::duration<float> held = now - stream.paidUntil;
+  stream.paidUntil = now;
+  return held.count();
+}
+
+bool MpActor::IsStreamingSpell(size_t hand, uint32_t spellId) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return spellId != 0 && stream.spellId == spellId && !stream.landsUntil;
+}
+
+bool MpActor::IsSpellStreaming(size_t hand, uint64_t streamId) const
+{
+  const auto& stream = pImpl->spellStreams.at(hand);
+  return streamId != 0 && stream.id == streamId && !stream.landsUntil;
+}
+
+SpellWards::State& MpActor::EditSpellWards()
+{
+  return pImpl->spellWards;
 }
 
 void MpActor::EndSpellStream(size_t hand,
                              std::chrono::system_clock::time_point now)
 {
+  WeaponCharge::SpendOnStream(*this, hand, now);
   auto& stream = pImpl->spellStreams.at(hand);
   if (!stream.landsUntil) {
     stream.landsUntil = now + stream.flight;
   }
+}
+
+bool MpActor::HasSpellLanding(uint32_t spellId, uint32_t targetId,
+                              std::chrono::system_clock::time_point now) const
+{
+  for (const auto& stream : pImpl->spellStreams) {
+    if (spellId && stream.spellId == spellId &&
+        (!stream.landsUntil || now < *stream.landsUntil)) {
+      return true;
+    }
+  }
+  const auto& casts = pImpl->spellsInFlight;
+  const auto newest = std::find_if(
+    casts.rbegin(), casts.rend(),
+    [&](const auto& cast) { return cast.spellId == spellId; });
+  return std::any_of(casts.begin(), casts.end(), [&](const auto& cast) {
+    return cast.spellId == spellId &&
+      (now < cast.flightEnds || &cast == &*newest) &&
+      std::find(cast.landedOn.begin(), cast.landedOn.end(), targetId) ==
+      cast.landedOn.end();
+  });
 }
 
 std::optional<float> MpActor::TakeSpellLanding(
@@ -1650,6 +2020,9 @@ std::optional<float> MpActor::TakeSpellLanding(
 
 void MpActor::SetGhost(bool ghost)
 {
+  if (ghost) {
+    pImpl->falls.CancelPending();
+  }
   pImpl->ghost = ghost;
 }
 
@@ -1663,10 +2036,11 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   if (auto* world = GetParent()) {
     const auto left = pImpl->selfHealing[0].spell;
     const auto right = pImpl->selfHealing[1].spell;
-    const auto* robes = (left || right) && GetUserId() != Networking::InvalidUserId
-      ? world->GetSpellcastingRobes() : nullptr;
+    const auto robes = (left || right) && GetUserId() != Networking::InvalidUserId
+      ? world->GetSpellcastingRobesFor(GetFormId())
+      : SpellcastingRobes::RobesFor{};
     const bool lostRobe = robes &&
-      !SpellcastingRobes::HasWornRobe(newEquipment, *robes);
+      !SpellcastingRobes::HasWornRobe(newEquipment, robes);
     if (left && (lostRobe || left != newEquipment.leftSpell.value_or(0))) {
       EndSelfHealing(0, left, world->GetTimerNow());
     }
@@ -1676,6 +2050,90 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   }
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
+
+  // Thornswood #10537. See HoldsScroll.
+  if (GetParent() && GetParent()->HasEspm()) {
+    const auto scrolls = GetEquippedScroll();
+    const auto weapons = GetEquippedWeapon();
+    const auto lights = GetEquippedLight();
+    const auto shields = GetEquippedShield();
+    for (size_t hand = 0; hand < pImpl->heldScrolls.size(); ++hand) {
+      const auto spell =
+        hand == 0 ? newEquipment.leftSpell : newEquipment.rightSpell;
+      if (scrolls[hand]) {
+        pImpl->heldScrolls[hand] = scrolls[hand]->baseId;
+      } else if (weapons[hand] || lights[hand] || shields[hand] ||
+                 spell.value_or(0)) {
+        pImpl->heldScrolls[hand] = 0;
+      }
+    }
+  }
+}
+
+void MpActor::SendSpellcastingRobes()
+{
+  if (GetUserId() == Networking::InvalidUserId) {
+    return;
+  }
+  if (auto robes = GetParent()->GetSpellcastingRobesDump(GetFormId())) {
+    SendToUser(CreatePropertyMessage_(this, "spellcastingRobes", *robes),
+               true);
+  }
+}
+
+namespace {
+// How unlike the pack's stack is to the worn weapon in what the two may
+// disagree on: wear renames the pack's piece, and charge runs out of it.
+std::pair<bool, float> UnlikeWorn(const Inventory::Entry& pack,
+                                  const Inventory::Entry& worn)
+{
+  return { pack.name != worn.name, pack.ChargeApart(worn) };
+}
+
+bool SameWeapon(const Inventory::Entry& pack, const Inventory::Entry& worn)
+{
+  return pack.count > 0 && pack.baseId == worn.baseId &&
+    pack.enchantmentId == worn.enchantmentId &&
+    pack.poisonId == worn.poisonId && pack.poisonCount == worn.poisonCount;
+}
+}
+
+bool MpActor::EditHeldWeapon(
+  size_t hand, const std::function<void(Inventory::Entry&)>& change)
+{
+  const auto worn = hand == 0 ? Inventory::Worn::Left : Inventory::Worn::Right;
+  const auto held = hand < 2 ? GetEquippedWeapon()[hand] : std::nullopt;
+  Equipment equipment = GetEquipment();
+  const auto entry =
+    std::find_if(equipment.inv.entries.begin(), equipment.inv.entries.end(),
+                 [&](const Inventory::Entry& e) {
+                   return held && e.GetWorn() == worn && e == *held;
+                 });
+  if (entry == equipment.inv.entries.end()) {
+    return false;
+  }
+  Inventory pack = GetInventory();
+  const Inventory::Entry* stack = nullptr;
+  for (const auto& e : pack.entries) {
+    if (SameWeapon(e, *entry) &&
+        (!stack || UnlikeWorn(e, *entry) < UnlikeWorn(*stack, *entry))) {
+      stack = &e;
+    }
+  }
+  if (!stack) {
+    return false;
+  }
+  Inventory::Entry one = *stack;
+  one.count = 1;
+  pack.RemoveItems({ one });
+  change(one);
+  pack.AddItems({ one });
+  change(*entry);
+  EditChangeForm([&](MpChangeForm& changeForm) {
+    changeForm.inv = pack;
+    changeForm.equipment = equipment;
+  });
+  return true;
 }
 
 void MpActor::SetHealthRespawnPercentage(float percentage)
@@ -1813,6 +2271,17 @@ void MpActor::VisitProperties(CreateActorMessage& message,
       { "valueMods", GetValueModsDump() });
   }
 
+  // Thornswood #10534. For everybody who comes near it.
+  if (IsFrozen()) {
+    message.customPropsJsonDumps.push_back({ "isFrozen", "true" });
+  }
+  if (IsRooted()) {
+    message.customPropsJsonDumps.push_back({ "isRooted", "true" });
+  }
+  if (IsInvisible()) {
+    message.customPropsJsonDumps.push_back({ "isInvisible", "true" });
+  }
+
   if (mode == VisitPropertiesMode::All || IsServerControlled()) {
     baseActorValues.VisitBaseActorValuesAndPercentages(baseActorValues,
                                                        changeForm, message);
@@ -1947,6 +2416,13 @@ bool MpActor::OnEquip(uint32_t baseId)
 
   const auto recordType = lookupRes.rec->GetType();
 
+  // THORNSWOOD (Thornswood #10529). Nobody drinks a poison: it goes on a
+  // weapon, which their game says by itself (WeaponMagic::PutPoisonOn).
+  if (const auto* bottle = espm::Convert<espm::ALCH>(lookupRes.rec);
+      bottle && bottle->GetData(GetParent()->GetEspmCache()).isPoison) {
+    return false;
+  }
+
   const bool isSpell = recordType == "SPEL";
   const bool isBook = recordType == "BOOK";
   const bool isIngredient = recordType == "INGR";
@@ -2045,7 +2521,9 @@ bool MpActor::OnEquipMade(uint32_t baseId)
       break;
     }
   }
-  if (!held) {
+  // Thornswood #10529. A poison goes on a blade, not down the throat, and
+  // their game says so by itself (WeaponMagic::PutPoisonOn).
+  if (!held || held->made->poison) {
     return false;
   }
 
@@ -2055,21 +2533,18 @@ bool MpActor::OnEquipMade(uint32_t baseId)
   Inventory::Entry one = *held;
   one.count = 1;
 
-  if (!one.made->poison) {
-    std::vector<espm::Effects::Effect> effects;
-    for (const auto& e : one.made->effects) {
-      espm::Effects::Effect effect;
-      effect.effectId = e.effectId;
-      effect.magnitude = e.magnitude;
-      effect.areaOfEffect = e.area;
-      effect.duration = e.duration;
-      effects.push_back(effect);
-    }
-    EatItemEvent eatItemEvent(this, baseId, std::move(effects));
-    eatItemEvent.Fire(GetParent());
+  std::vector<espm::Effects::Effect> effects;
+  for (const auto& e : one.made->effects) {
+    espm::Effects::Effect effect;
+    effect.effectId = e.effectId;
+    effect.magnitude = e.magnitude;
+    effect.areaOfEffect = e.area;
+    effect.duration = e.duration;
+    effects.push_back(effect);
   }
+  EatItemEvent eatItemEvent(this, baseId, std::move(effects));
+  eatItemEvent.Fire(GetParent());
 
-  // A poison goes on the blade, not down the throat: it is only spent.
   RemoveItems({ one });
   return true;
 }
@@ -2112,12 +2587,14 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // THORNSWOOD PATCH (Thornswood #8391). Values over time belong to the
   // state the new change form replaces; it carries none of its own.
   EndValuesOverTime(false);
+  pImpl->rateSources.clear();
   // Thornswood #8416. So do the gamemode's additions: it writes them again
   // for the character it puts in the world.
   pImpl->gamemodeValueAdds.clear();
   // Thornswood #9823. And what its perks do to a hit, the same way.
   pImpl->gamemodeHitMods.clear();
   pImpl->lastBlockedHitAt.reset();
+  pImpl->staminaAtSwing.reset();
 
   // Published-to-hidden only. An NPC stays published with an empty dump, so
   // an empty dump alone must not remove anyone. Do this before the assign,
@@ -2157,6 +2634,14 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
       }
     },
     Mode::NoRequestSave);
+  // THORNSWOOD (Thornswood #10192). What an NPC holds is worked out from its
+  // pack, and Init did so before this form replaced the result. An archer
+  // saved before NPCs wore their arrows so came back at every start with a
+  // bow and no arrow on it, and never shot. A person's outfit is their own.
+  if (!IsCreatedAsPlayer() && GetProfileId() < 0 && GetParent() &&
+      GetParent()->HasEspm()) {
+    EquipBestWeapon();
+  }
   ReapplyMagicEffects();
 
   if (IsServerControlled()) {
@@ -2216,7 +2701,74 @@ void MpActor::SetGodMode(bool value)
 {
   if (value && (IsDead() || pImpl->isRespawning || !GetRuntimeIdentity()))
     throw std::invalid_argument("Cannot protect a dead or unavailable actor");
+  if (value) {
+    pImpl->falls.CancelPending();
+  }
   pImpl->godModeRuntime = value ? GetRuntimeIdentity() : 0;
+}
+
+// Thornswood #8899. The two reports have their own owner and sequence.
+// Never infer a fall from a change of health or a nearby animation.
+void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
+                         std::optional<FallReports::Landing> landing,
+                         std::optional<float> health)
+{
+  if (teleportSeq != pImpl->newestTeleportSeq || !GetRuntimeIdentity() ||
+      GetUserId() == Networking::InvalidUserId) {
+    return;
+  }
+  const bool unavailable = IsDead() || IsRespawning() || IsDisabled();
+  const bool protectedActor = IsGodMode() || IsGhost();
+  const auto current = GetActorValues().healthPercentage;
+  const auto fall = pImpl->falls.Take(seq, landing, health, current,
+                                      unavailable || protectedActor);
+  if (!fall) {
+    // As for a protected ChangeValues loss, tell the owner what was kept.
+    if (!unavailable && protectedActor && health && std::isfinite(*health) &&
+        *health >= 0.f) {
+      NetSendChangeValues(GetActorValues(),
+                          std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+    }
+    return;
+  }
+
+  // Take the measured drop without overwriting freshly restored health
+  // with an older starting value.
+  const auto healthAfter = fall->staleStart && ShouldSkipRestoration()
+    ? std::max(fall->health, static_cast<float>(current - fall->loss))
+    : fall->health;
+  if (healthAfter >= current) {
+    return;
+  }
+
+  // This is a finite decrease only. SetPercentage would replace a lethal
+  // zero with the gamemode's downed floor, so report the accepted loss first.
+  // A listener can remove the actor or start another life synchronously.
+  const auto keepAlive = GetParent()->LookupFormById(GetFormId());
+  const auto runtime = GetRuntimeIdentity();
+  FallDamageEvent event(GetFormId(), fall->loss);
+  event.Fire(GetParent());
+  if (!HasRuntimeIdentity(runtime) || IsDead() || IsRespawning() ||
+      GetActorValues().healthPercentage != current) {
+    return;
+  }
+  SetPercentage(espm::ActorValue::Health, healthAfter);
+  if (healthAfter == fall->health && healthAfter > 0 && HasRuntimeIdentity(runtime) &&
+      !IsDead() && !IsRespawning() && !IsGhost() && !IsGodMode() &&
+      teleportSeq == pImpl->newestTeleportSeq &&
+      GetActorValues().healthPercentage == healthAfter) {
+    pImpl->falls.AllowFollowUp(seq, !fall->staleStart);
+  }
+  if (healthAfter > fall->health && HasRuntimeIdentity(runtime) &&
+      !IsDead() && !IsRespawning()) {
+    NetSendChangeValues(GetActorValues(),
+                        std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  }
+}
+
+FallReports::FollowUp MpActor::TakeFallFollowUp(uint32_t seq) noexcept
+{
+  return pImpl->falls.TakeFollowUp(seq, ShouldSkipRestoration());
 }
 
 void MpActor::SetPercentage(espm::ActorValue av, float percentage)
@@ -2604,6 +3156,21 @@ bool MpActor::MayOpenPack(const MpActor& taker, const MpActor& mark)
   return MayPickpocket(taker, mark) || MaySearchDowned(taker, mark);
 }
 
+bool MpActor::MayTakeWorn(const MpActor& thief, const MpActor& mark,
+                          uint32_t baseId, uint32_t count)
+{
+  if (count != 1 || !MayPickpocket(thief, mark) ||
+      HitMods::Of(thief, HitMods::kPickpocketWornJewellery, 0.f) <= 0.f) {
+    return false;
+  }
+  auto* worldState = mark.GetParent();
+  if (!worldState->HasKeyword(baseId, "VendorItemJewelry") ||
+      worldState->HasKeyword(baseId, "ClothingCirclet")) {
+    return false;
+  }
+  return mark.GetInventory().GetItemCount(baseId) >= count;
+}
+
 uint64_t MpActor::GetUnwornCount(uint32_t baseId) const
 {
   const uint64_t carried = GetInventory().GetItemCount(baseId);
@@ -2846,7 +3413,18 @@ bool MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   auto position = GetSpawnPoint();
 
   std::optional<int64_t> nextGeneration;
-  if (isDead || IsDead()) pImpl->serverStaggerUntil = {};
+  if (isDead || IsDead()) {
+    pImpl->serverStaggerUntil = {};
+    LowerServerShield();
+    EndServerCast();
+  }
+  // Thornswood #10534. Told before the death, so a game that let a frozen
+  // person go again does it before it lets them fall.
+  if (isDead) {
+    for (size_t kind = 0; kind < SpellHolds::kKinds; ++kind) {
+      EndSpellHold(static_cast<SpellHolds::Kind>(kind));
+    }
+  }
   if (!isDead && IsDead() && IsServerControlled()) {
     const auto saved = nlohmann::json::parse(
       ChangeForm().dynamicFields.GetValueDump("_skympNpcLifeGeneration"));
@@ -3438,15 +4016,7 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
 
           // This will do nothing if death item resolved to no items
           auto deathItem = EvaluateDeathItem();
-          if (deathItem.empty()) {
-            spdlog::info("MpActor::RespawnWithDelay {:x} - death item "
-                         "resolved to no items, keeping inventory",
-                         GetFormId());
-          } else {
-            spdlog::info("MpActor::RespawnWithDelay {:x} - death item "
-                         "resolved to {} items, re-adding base inventory",
-                         GetFormId(), deathItem.size());
-
+          if (!deathItem.empty()) {
             if (!worldState->HasEspm()) {
               spdlog::error(
                 "MpActor::RespawnWithDelay {:x} - no espm attached",
@@ -3474,16 +4044,14 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
               if (!HasRuntimeIdentity(runtimeIdentity) || !IsDead() ||
                   !IsRespawning() || respawnTimerIndex != pImpl->respawnTimerIndex)
                 return;
-              spdlog::info("MpActor::RespawnWithDelay {:x} - {} inventory "
-                           "entries with keyword kept",
-                           GetFormId(), inventoryToKeep.entries.size());
             }
           }
 
-          // Do actual respawn
+          // Do actual respawn. One line for each that comes back, not three
+          // (Thornswood #10742).
           spdlog::info("MpActor::RespawnWithDelay {:x} - finally, respawn "
-                       "after {} seconds",
-                       GetFormId(), respawnTime);
+                       "after {} seconds, death item of {} item(s)",
+                       GetFormId(), respawnTime, deathItem.size());
           Respawn(shouldTeleport);
         }
       }
@@ -3549,6 +4117,32 @@ void MpActor::CarryWithFerry(const NiPoint3& position)
   SendToUser(owner, true);
 }
 
+void MpActor::RememberSwing()
+{
+  pImpl->staminaAtSwing =
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina;
+}
+
+float MpActor::GetStaminaAtSwing() const
+{
+  return pImpl->staminaAtSwing.value_or(
+    ChangeForm().actorValues.staminaPercentage * GetMaximumValues().stamina);
+}
+
+void MpActor::StandStill()
+{
+  SetIsBlockActive(false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsBlocking, false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
+                           false);
+  SetAnimationVariableBool(AnimationVariableBool::kVariable_bInJumpState,
+                           false);
+  auto move = GetServerMovementMessage();
+  move.data.moveSeq = NumberRelayedMove();
+  move.data.settled = true;
+  SendServerStateToObservers(move, true);
+}
+
 std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
 {
   SetAnimationVariableBool(AnimationVariableBool::kVariable_IsSprinting,
@@ -3559,6 +4153,7 @@ std::optional<uint32_t> MpActor::NumberTeleportForOwnClient()
   }
   // Numbers come from the WorldState so they never repeat in one server run,
   // even when a connection is moved from one actor to another.
+  pImpl->falls.Discard();
   pImpl->newestTeleportSeq = ++worldState->lastTeleportSeq;
   return pImpl->newestTeleportSeq;
 }
@@ -3592,6 +4187,7 @@ void MpActor::ForgetClientMoves()
 {
   pImpl->lastMoveUser = Networking::InvalidUserId;
   pImpl->lastMoveSeq = 0;
+  pImpl->falls = {};
 }
 
 uint32_t MpActor::NumberRelayedMove()
@@ -3728,6 +4324,10 @@ void MpActor::SetIsDead(bool isDead)
 
 void MpActor::RestoreActorValue(espm::ActorValue av, float value)
 {
+  if (av == espm::ActorValue::Health && IsRisen()) {
+    DamageActorValue(av, value); // Thornswood #10494: healing burns the dead.
+    return;
+  }
   ModifyActorValuePercentage(
     av, std::abs(value) / GetMaximumValues().GetValue(av));
 }
@@ -3764,7 +4364,7 @@ void MpActor::RefreshPlayerBase(const BaseActorValues& base)
   }, Mode::NoRequestSave);
 }
 
-BaseActorValues MpActor::GetBaseValues()
+BaseActorValues MpActor::GetBaseValues() const
 {
   auto values = GetRecordValues();
   values.health = GetNpcHealthFrom(values.health);
@@ -3851,6 +4451,27 @@ std::optional<float> NpcOwnHealthOf(const nlohmann::json& stats)
 }
 }
 
+namespace {
+constexpr const char* kRisenProperty = "_skympRisen";
+}
+
+void MpActor::SetRisen(bool risen)
+{
+  SetPropertyValueDump(kRisenProperty, risen ? "true" : "null", false, false);
+}
+
+bool MpActor::IsRisen() const
+{
+  return GetDynamicFields().GetValueDump(kRisenProperty) == "true";
+}
+
+bool MpActor::CanHarm(const MpActor& target) const
+{
+  constexpr uint32_t kActorTypeUndead = 0x13796; // Skyrim.esm
+  return !IsRisen() || !target.GetParent() || !target.GetParent()->HasEspm() ||
+    !PerkEntryPoints::HasKeyword(target, kActorTypeUndead);
+}
+
 void MpActor::SetNpcCombatStats(const nlohmann::json& stats)
 {
   if (!IsServerControlled() || IsCreatedAsPlayer() || GetProfileId() >= 0 ||
@@ -3903,7 +4524,7 @@ std::optional<float> MpActor::GetNpcOwnHealth() const
   return NpcOwnHealthOf(saved);
 }
 
-BaseActorValues MpActor::GetMaximumValues()
+BaseActorValues MpActor::GetMaximumValues() const
 {
   /*
     THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
@@ -4172,6 +4793,51 @@ void MpActor::NoteArrowShot(uint32_t ammoId)
   ++pImpl->arrowsInFlight[ammoId];
 }
 
+void MpActor::NoteShotPower(uint32_t ammoId, float power,
+                            std::chrono::steady_clock::time_point at)
+{
+  // The game's least for an arrow let go at once (its fArrowMinPower).
+  constexpr float kLeastPower = 0.35f;
+  // No arrow flies longer than this before it is gone from the world.
+  constexpr std::chrono::seconds kLongestFlight{ 10 };
+  auto& shots = pImpl->drawnShots;
+  shots.erase(std::remove_if(shots.begin(), shots.end(),
+                             [&](const Impl::DrawnShot& shot) {
+                               return at - shot.at > kLongestFlight;
+                             }),
+              shots.end());
+  shots.push_back({ ammoId,
+                    std::isfinite(power) ? std::clamp(power, kLeastPower, 1.f)
+                                         : kLeastPower,
+                    at });
+}
+
+float MpActor::TakeShotPower(uint32_t ammoId, float distance, float speed,
+                             std::chrono::steady_clock::time_point now)
+{
+  auto& shots = pImpl->drawnShots;
+  auto best = shots.end();
+  float bestMiss = 0.f;
+  for (auto it = shots.begin(); it != shots.end(); ++it) {
+    if (it->ammoId != ammoId) {
+      continue;
+    }
+    const float inTheAir = std::chrono::duration<float>(now - it->at).count();
+    const float flight = speed > 0.f ? distance / (speed * it->power) : 0.f;
+    const float miss = std::abs(inTheAir - flight);
+    if (best == shots.end() || miss < bestMiss) {
+      best = it;
+      bestMiss = miss;
+    }
+  }
+  if (best == shots.end()) {
+    return 1.f;
+  }
+  const float power = best->power;
+  shots.erase(best);
+  return power;
+}
+
 uint32_t MpActor::ArrowsInFlight(uint32_t ammoId) const
 {
   auto it = pImpl->arrowsInFlight.find(ammoId);
@@ -4248,12 +4914,38 @@ bool MpActor::PlaceLandedArrow(uint32_t ammoId, const NiPoint3& pos,
 
 void MpActor::SetIsBlockActive(bool active)
 {
+  if (active == pImpl->isBlockActive) {
+    return;
+  }
   pImpl->isBlockActive = active;
+  WorldState* worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const auto now = worldState->GetTimerNow();
+  if (active) {
+    pImpl->blockRaisedAt = now;
+    pImpl->blockRaisedRested = !pImpl->blockLoweredAt ||
+      now - *pImpl->blockLoweredAt >= kPerfectBlockRest;
+  } else {
+    pImpl->blockLoweredAt = now;
+  }
+}
+
+bool MpActor::IsBlockJustRaised() const
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !pImpl->isBlockActive || !pImpl->blockRaisedAt ||
+      !pImpl->blockRaisedRested) {
+    return false;
+  }
+  return worldState->GetTimerNow() - *pImpl->blockRaisedAt <=
+    kPerfectBlockWindow;
 }
 
 bool MpActor::IsBlockActive() const
 {
-  return pImpl->isBlockActive;
+  return pImpl->isBlockActive && !IsFrozen();
 }
 
 const float kAngleToRadians = std::acos(-1.f) / 180.f;
@@ -4315,7 +5007,8 @@ void MpActor::SetActorValues(const ActorValues& actorValues)
 }
 
 void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
-                               bool durationOverriden, uint32_t causeId)
+                               bool durationOverriden, uint32_t causeId,
+                               uint32_t spellId)
 {
   WorldState* worldState = GetParent();
   auto data = espm::GetData<espm::MGEF>(effect.effectId, worldState).data;
@@ -4329,6 +5022,20 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
         spdlog::trace("Curing disease {:x}", spellId);
         RemoveSpell(spellId);
       }
+    }
+    return;
+  }
+
+  // Thornswood #10534. An ingredient or a poison that paralyses whoever eats
+  // it, or a trap's spell. One that is on again as the actor comes back
+  // (durationOverriden) is none of these.
+  if (const auto kind = SpellHolds::KindOf(data)) {
+    const auto causeForm = worldState->LookupFormByIdNoLoad(causeId);
+    MpActor* cause = causeForm ? causeForm->AsActor() : nullptr;
+    if (!durationOverriden) {
+      SpellHolds::Land(cause ? *cause : *this, *this, *kind,
+                       static_cast<float>(effect.duration), effect.effectId,
+                       effect.effectId);
     }
     return;
   }
@@ -4356,6 +5063,14 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       restored whatever came: Imp Stool or Nightshade would have healed.
     */
     const bool detrimental = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
+    if (detrimental && causeId) {
+      // Thornswood #10494: a risen person's poison does nothing to undead.
+      const auto causeForm = worldState->LookupFormByIdNoLoad(causeId);
+      const MpActor* cause = causeForm ? causeForm->AsActor() : nullptr;
+      if (cause && !cause->CanHarm(*this)) {
+        return;
+      }
+    }
     float magnitude = effect.magnitude;
     if (hasSweetpie) {
       // this coefficient (workaround) has been added for sake of game
@@ -4375,7 +5090,7 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     */
     const bool recover = data.IsFlagSet(espm::MGEF::Flags::Recover);
     const bool peak = type == espm::MGEF::EffectType::PeakValueMod;
-    const bool overTime = type == espm::MGEF::EffectType::ValueMod &&
+    const bool overTime = (type == espm::MGEF::EffectType::ValueMod || peak) &&
       !recover && effect.duration > 0 && !durationOverriden;
     /*
       THORNSWOOD PATCH (Thornswood #8408). A Peak Value Modifier effect
@@ -4386,17 +5101,21 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       Ravage Health hurt, and nothing came back at the end. With no duration
       such an effect is over as soon as it starts and changes nothing.
     */
-    const bool held = peak || recover;
+    // Thornswood #10533. Without the Recover flag it gives nothing back and
+    // moves the value every second, as a Value Modifier does (overTime):
+    // Odin's Wizard Rend takes 25 magicka a second.
+    const bool held = (peak && !overTime) || recover;
     if (held) {
       if (effect.duration > 0 && !durationOverriden) {
         const float delta = detrimental ? -magnitude : magnitude;
         StartHeldValueChange(av, peak ? delta : 0.f, delta, effect.duration,
-                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel));
+                             data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
+                             effect.effectId, spellId);
       }
     } else if (overTime) {
       StartValueOverTime(av, magnitude, detrimental, effect.duration,
                          data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
-                         causeId);
+                         causeId, { spellId, effect.effectId });
     } else if (detrimental) {
       DamageActorValue(av, magnitude);
     } else {
@@ -4424,7 +5143,7 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
       : effect.magnitude;
     StartHeldValueChange(av, delta, delta, effect.duration,
                          data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel),
-                         effect.effectId);
+                         effect.effectId, spellId);
   }
 
   if (isRate || isMult) {
@@ -4471,15 +5190,20 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
     EditChangeForm([av, pEntry = &entry](MpChangeForm& changeForm) {
       changeForm.activeMagicEffects.Add(av, *pEntry);
     });
+    pImpl->rateSources[av] = { spellId, effect.effectId };
+    // Thornswood #10533. A harmful one lowers it, to nothing at most (Hush
+    // stops magicka coming back); this raised it whatever the effect was.
+    const bool lowers = data.IsFlagSet(espm::MGEF::Flags::Detrimental);
     if (isRate) {
-      SetActorValue(av, effect.magnitude);
+      SetActorValue(av, lowers ? std::max(0.f, baseValue - effect.magnitude)
+                               : effect.magnitude);
     } else {
       float mult = 1.f;
-      if (type == espm::MGEF::EffectType::PeakValueMod) {
+      if (lowers) {
+        mult = std::max(0.f, MathUtils::PercentToMultNeg(effect.magnitude));
+      } else if (type == espm::MGEF::EffectType::PeakValueMod) {
         mult = MathUtils::PercentToMultPos(effect.magnitude);
-      }
-
-      if (type == espm::MGEF::EffectType::ValueMod) {
+      } else if (type == espm::MGEF::EffectType::ValueMod) {
         mult = MathUtils::PercentToMultNeg(effect.magnitude);
       }
       if (MathUtils::IsNearlyEqual(1.f, mult)) {
@@ -4515,6 +5239,7 @@ void MpActor::ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
 
 void MpActor::RemoveMagicEffect(const espm::ActorValue actorValue)
 {
+  pImpl->rateSources.erase(actorValue);
   try {
     const ActorValues baseActorValues = GetRecordValues();
     const float baseActorValue = baseActorValues.GetValue(actorValue);
@@ -4530,6 +5255,7 @@ void MpActor::RemoveMagicEffect(const espm::ActorValue actorValue)
 
 void MpActor::RemoveAllMagicEffects()
 {
+  pImpl->rateSources.clear();
   try {
     const ActorValues baseActorValues = GetRecordValues();
     SetActorValues(baseActorValues);
@@ -4566,7 +5292,8 @@ uint64_t NextValueOverTimeId() noexcept
 
 void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
                                  bool detrimental, uint32_t seconds,
-                                 bool noDeathDispel, uint32_t causeId)
+                                 bool noDeathDispel, uint32_t causeId,
+                                 ActiveEffect source)
 {
   WorldState* worldState = GetParent();
   if (!worldState || seconds == 0) {
@@ -4580,6 +5307,7 @@ void MpActor::StartValueOverTime(espm::ActorValue av, float perSecond,
   entry.noDeathDispel = noDeathDispel;
   entry.secondsLeft = seconds;
   entry.causeId = causeId;
+  entry.source = source;
 
   pImpl->valuesOverTime[id] = entry;
   QueueValueOverTimeTick(id);
@@ -4689,7 +5417,8 @@ bool IsPoolValue(espm::ActorValue av)
 
 void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
                                    float currentDelta, uint32_t seconds,
-                                   bool noDeathDispel, uint32_t effectId)
+                                   bool noDeathDispel, uint32_t effectId,
+                                   uint32_t spellId)
 {
   WorldState* worldState = GetParent();
   if (!worldState || seconds == 0 || IsDead()) {
@@ -4716,6 +5445,7 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
     entry.currentDelta = currentDelta;
     entry.noDeathDispel = noDeathDispel;
     entry.effectId = effectId;
+    entry.spellId = spellId;
     uint32_t timerId = 0;
     worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
       .Then([worldState, formId = GetFormId(), id](Viet::Void) {
@@ -4739,6 +5469,8 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
   entry.maxDelta = maxDelta;
   entry.currentDelta = currentDelta;
   entry.noDeathDispel = noDeathDispel;
+  entry.effectId = effectId;
+  entry.spellId = spellId;
   uint32_t timerId = 0;
   worldState->SetEffectTimer(std::chrono::seconds(seconds), &timerId)
     .Then([worldState, formId = GetFormId(), id](Viet::Void) {
@@ -4757,6 +5489,111 @@ void MpActor::StartHeldValueChange(espm::ActorValue av, float maxDelta,
   SetPercentageOf(values, av,
                   (current + currentDelta) / GetMaximumValues().GetValue(av));
   NetSetPercentages(values, nullptr, std::vector<espm::ActorValue>{ av });
+}
+
+void MpActor::EndHeldValueChangesLike(espm::ActorValue av, bool lowers,
+                                      uint32_t effectId,
+                                      const std::vector<uint32_t>& keywordIds)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return;
+  }
+  std::vector<uint64_t> alike;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    if (held.av != av || !held.effectId || (held.currentDelta < 0.f) != lowers) {
+      continue;
+    }
+    const auto keywords =
+      worldState->GetEspm().GetBrowser().LookupById(held.effectId)
+        .GetGlobalKeywordIds(worldState->GetEspmCache());
+    if (held.effectId == effectId ||
+        std::any_of(keywords.begin(), keywords.end(), [&](uint32_t keyword) {
+          return std::find(keywordIds.begin(), keywordIds.end(), keyword) !=
+            keywordIds.end();
+        })) {
+      alike.push_back(id);
+    }
+  }
+  for (const auto id : alike) {
+    const auto it = pImpl->heldValueChanges.find(id);
+    if (it != pImpl->heldValueChanges.end() && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    EndHeldValueChange(id);
+  }
+}
+
+std::vector<MpActor::ActiveEffect> MpActor::GetActiveEffects() const
+{
+  std::vector<ActiveEffect> result;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    result.push_back({ held.spellId, held.effectId });
+  }
+  for (const auto& [id, overTime] : pImpl->valuesOverTime) {
+    result.push_back(overTime.source);
+  }
+  for (const auto& [av, source] : pImpl->rateSources) {
+    result.push_back(source);
+  }
+  for (const auto& hold : pImpl->spellHolds) {
+    if (hold) {
+      result.push_back({ hold->sourceId, hold->effectId });
+    }
+  }
+  return result;
+}
+
+void MpActor::EndEffectsOfSpell(uint32_t spellId)
+{
+  WorldState* worldState = GetParent();
+  if (!worldState) {
+    return;
+  }
+  const auto ends = [spellId](uint32_t source) {
+    return source != 0 && (spellId == 0 || source == spellId);
+  };
+  std::vector<uint64_t> held;
+  for (const auto& [id, change] : pImpl->heldValueChanges) {
+    if (ends(change.spellId)) {
+      held.push_back(id);
+    }
+  }
+  for (const auto id : held) {
+    const auto it = pImpl->heldValueChanges.find(id);
+    if (it != pImpl->heldValueChanges.end() && it->second.timerId) {
+      worldState->RemoveEffectTimer(*it->second.timerId);
+    }
+    EndHeldValueChange(id);
+  }
+  std::erase_if(pImpl->valuesOverTime, [&](const auto& entry) {
+    if (!ends(entry.second.source.spellId)) {
+      return false;
+    }
+    if (entry.second.timerId) {
+      worldState->RemoveEffectTimer(*entry.second.timerId);
+    }
+    return true;
+  });
+  std::vector<espm::ActorValue> rates;
+  for (const auto& [av, source] : pImpl->rateSources) {
+    if (ends(source.spellId)) {
+      rates.push_back(av);
+    }
+  }
+  for (const auto av : rates) {
+    const auto changeForm = GetChangeForm();
+    if (const auto entry = changeForm.activeMagicEffects.Get(av)) {
+      worldState->RemoveEffectTimer(entry->get().timerId);
+    }
+    RemoveMagicEffect(av);
+  }
+  for (size_t kind = 0; kind < SpellHolds::kKinds; ++kind) {
+    if (const auto& hold = pImpl->spellHolds[kind];
+        hold && ends(hold->sourceId)) {
+      EndSpellHold(static_cast<SpellHolds::Kind>(kind));
+    }
+  }
 }
 
 void MpActor::EndHeldValueChange(uint64_t id)
@@ -4947,6 +5784,30 @@ float MpActor::GetHeldValueDelta(espm::ActorValue av) const
   return sum;
 }
 
+float MpActor::GetHeldValueDeltaOf(espm::ActorValue av,
+                                   uint32_t keywordId) const
+{
+  WorldState* worldState = GetParent();
+  if (!worldState || !worldState->HasEspm()) {
+    return 0.f;
+  }
+  float sum = 0.f;
+  for (const auto& [id, held] : pImpl->heldValueChanges) {
+    if (held.av != av || !held.effectId) {
+      continue;
+    }
+    const auto keywords = worldState->GetEspm()
+                            .GetBrowser()
+                            .LookupById(held.effectId)
+                            .GetGlobalKeywordIds(worldState->GetEspmCache());
+    if (std::find(keywords.begin(), keywords.end(), keywordId) !=
+        keywords.end()) {
+      sum += held.maxDelta;
+    }
+  }
+  return sum;
+}
+
 void MpActor::EndValuesOverTime(bool death)
 {
   WorldState* worldState = GetParent();
@@ -5021,6 +5882,13 @@ std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedScroll()
     }
   }
   return wornEntries;
+}
+
+bool MpActor::HoldsScroll(uint32_t scrollId) const
+{
+  const auto& held = pImpl->heldScrolls;
+  return scrollId != 0 &&
+    std::find(held.begin(), held.end(), scrollId) != held.end();
 }
 
 std::array<std::optional<Inventory::Entry>, 2> MpActor::GetEquippedLight()

@@ -21,6 +21,7 @@ constexpr uint32_t kA = 0x41;
 constexpr uint32_t kBack = 0x08;
 constexpr uint32_t kEscape = 0x1B;
 constexpr int64_t kDelay = 500;
+constexpr int64_t kEvery = 33;
 
 struct Page
 {
@@ -35,10 +36,10 @@ void Key(PageHeldKeys& k, Page& page, uint32_t code, bool down, bool focused,
 }
 
 // One read of the keyboard.
-void Read(const PageHeldKeys& k, Page& page, bool focused, int64_t now)
+void Read(PageHeldKeys& k, Page& page, bool focused, int64_t now)
 {
   for (uint32_t i = 0; i < 256; ++i)
-    if (k.Repeats(i, focused, now, kDelay))
+    if (k.Repeats(i, focused, now, kDelay, kEvery))
       page.repeats.push_back(i);
 }
 }
@@ -74,6 +75,41 @@ TEST_CASE("A key held in the page repeats after half a second, until it is "
   Key(k, page, kBack, false, true, 1750);
   Read(k, page, true, 1800);
   REQUIRE(page.repeats.size() == 2);
+}
+
+TEST_CASE("A held key repeats as often on a fast machine as on a slow one",
+          "[PageHeldKeys]")
+{
+  // Two seconds of reads after the wait, 240, 130, 60 and 40 a second.
+  for (const double frame :
+       { 1000.0 / 240, 1000.0 / 130, 1000.0 / 60, 25.0 }) {
+    CAPTURE(frame);
+    PageHeldKeys k;
+    Page page;
+    Key(k, page, kBack, true, true, 1000);
+    for (double t = 1500; t < 3500; t += frame)
+      Read(k, page, true, static_cast<int64_t>(t));
+    REQUIRE(page.repeats.size() >= 58);
+    REQUIRE(page.repeats.size() <= 62);
+  }
+}
+
+TEST_CASE("A read that comes late repeats the key once", "[PageHeldKeys]")
+{
+  PageHeldKeys k;
+  Page page;
+  Key(k, page, kBack, true, true, 1000);
+  Read(k, page, true, 1501);
+  Read(k, page, true, 2501); // the game stood still for a second
+  Read(k, page, true, 2502);
+  REQUIRE(page.repeats.size() == 2);
+  Read(k, page, true, 2534);
+  REQUIRE(page.repeats.size() == 3);
+  // Pressed again, it waits again.
+  Key(k, page, kBack, false, true, 2540);
+  Key(k, page, kBack, true, true, 2600);
+  Read(k, page, true, 3000);
+  REQUIRE(page.repeats.size() == 3);
 }
 
 TEST_CASE("J let go after the journal gives the keyboard back comes up in "
@@ -172,6 +208,6 @@ TEST_CASE("Codes past the table go to the page only while it has the "
   REQUIRE(k.Change(256, true, true, 1000));
   REQUIRE(k.Change(256, false, true, 1000));
   REQUIRE_FALSE(k.Change(256, false, false, 1000));
-  REQUIRE_FALSE(k.Repeats(256, true, 9000, kDelay));
+  REQUIRE_FALSE(k.Repeats(256, true, 9000, kDelay, kEvery));
   REQUIRE(k.HeldCount() == 0);
 }

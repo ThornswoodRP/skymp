@@ -3,6 +3,7 @@
 #include "NiPoint3.h"
 #include "PartOne.h"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,8 @@ bool Validate(PartOne& partOne, const NiPoint3& currentPos,
               const NiPoint3& currentRot, const FormDesc& currentCellOrWorld,
               const NiPoint3& newPos, const FormDesc& newCellOrWorld,
               Networking::UserId userId, MpActor* actor,
-              const espm::LoadOrder& espmFiles);
+              const espm::LoadOrder& espmFiles,
+              std::optional<uint32_t> teleportSeq = {});
 
 // THORNSWOOD (Thornswood #8935). Whether a move of a character's own client
 // is the game putting back a character that fell out of the world: the

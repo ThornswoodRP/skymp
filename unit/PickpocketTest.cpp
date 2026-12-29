@@ -250,6 +250,65 @@ TEST_CASE("A pickpocket takes nothing the mark wears",
   Done(w);
 }
 
+// Thornswood #9823, the Light Fingers perk: "Take a worn ring or necklace".
+TEST_CASE("Light Fingers takes a worn ring or necklace and nothing else worn",
+          "[Thornswood9823][Thornswood6622][espm]")
+{
+  constexpr uint32_t kGoldRing = 0x1cf2b;      // JewelryRingGold
+  constexpr uint32_t kAmuletOfTalos = 0xcc846; // ReligiousTalosMankind
+  constexpr uint32_t kGoldCirclet = 0x166ff;   // a circlet
+  auto w = TwoPeople();
+  w.mark.SetInventory(Inventory().AddItems({ { kGoldRing, 1 },
+                                             { kAmuletOfTalos, 1 },
+                                             { kGoldCirclet, 1 },
+                                             { kSword, 1 } }));
+  Equipment eq;
+  eq.inv.AddItems({ Worn(kGoldRing), Worn(kAmuletOfTalos), Worn(kGoldCirclet),
+                    Worn(kSword) });
+  eq.numChanges = 1;
+  w.mark.SetEquipment(eq);
+  Sneak(w.thief, true);
+  w.mark.Activate(w.thief);
+
+  // Without the perk a worn ring stays where it is.
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGoldRing, 1 }),
+                      ContainsSubstring("wears them"));
+
+  w.thief.SetGamemodeHitMods({ { "pickpocketWornJewellery", 1.f } });
+  w.mark.TakeItem(w.thief, { kGoldRing, 1 });
+  w.mark.TakeItem(w.thief, { kAmuletOfTalos, 1 });
+  REQUIRE(w.thief.GetInventory().GetItemCount(kGoldRing) == 1);
+  REQUIRE(w.thief.GetInventory().GetItemCount(kAmuletOfTalos) == 1);
+  REQUIRE(w.mark.GetInventory().GetItemCount(kGoldRing) == 0);
+  // Off the mark's body too, not only out of the pack.
+  for (const auto& entry : w.mark.GetEquipment().inv.entries) {
+    REQUIRE(entry.baseId != kGoldRing);
+    REQUIRE(entry.baseId != kAmuletOfTalos);
+  }
+
+  // Nothing else that is worn, and no ring that is not there.
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGoldCirclet, 1 }),
+                      ContainsSubstring("wears them"));
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kSword, 1 }),
+                      ContainsSubstring("wears them"));
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGoldRing, 1 }),
+                      ContainsSubstring("wears them"));
+
+  // It is a pickpocket's: a downed person's worn ring stays on them.
+  w.mark.SetInventory(Inventory().AddItems({ { kGoldRing, 1 } }));
+  Equipment ring;
+  ring.inv.AddItems({ Worn(kGoldRing) });
+  ring.numChanges = 2;
+  w.mark.SetEquipment(ring);
+  Sneak(w.thief, false);
+  w.mark.SetPropertyValueDump("thornswoodDown", R"({"down":true,"at":1})",
+                              false, false);
+  REQUIRE_THROWS_WITH(w.mark.TakeItem(w.thief, { kGoldRing, 1 }),
+                      ContainsSubstring("wears them"));
+
+  Done(w);
+}
+
 TEST_CASE("A robbery notice follows a completed take only",
           "[Thornswood6622][espm]")
 {
