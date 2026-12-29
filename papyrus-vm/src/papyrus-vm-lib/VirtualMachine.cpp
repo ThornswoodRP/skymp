@@ -278,7 +278,8 @@ VarValue VirtualMachine::CallMethod(
   IGameObject* selfObj, const char* methodName,
   std::vector<VarValue>& arguments, std::shared_ptr<StackData> stackData,
   const std::vector<std::shared_ptr<ActivePexInstance>>*
-    activePexInstancesOverride)
+    activePexInstancesOverride,
+  const ActivePexInstance* caller)
 {
   if (!stackData) {
     stackData.reset(new StackData{ StackIdHolder{ *this } });
@@ -387,6 +388,10 @@ VarValue VirtualMachine::CallMethod(
   // Keep Scene.Start distinct from Quest.Start after walking the parents.
   e += nativeClass;
   e += (nativeClass[0] ? "." : "") + std::string(methodName) + "'";
+  // The script whose code made the call. None when the server itself did.
+  if (caller) {
+    e += ", called by " + caller->GetSourcePexName();
+  }
 
   spdlog::error("VirtualMachine::CallMethod - {}", e);
 
