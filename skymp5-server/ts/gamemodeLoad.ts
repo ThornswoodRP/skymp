@@ -46,7 +46,17 @@ function requireTemp(contents: string): boolean {
     const tempPath = path.join(tmpDir, Math.random() + '-' + Date.now() + '.js');
     fs.writeFileSync(tempPath, contents);
 
-    require(tempPath);
+    // Each arrival gets a unique file. Deleting it from disk leaves both
+    // CommonJS references alive (Thornswood #9718). Resolve before removing
+    // it, since the system temp directory may itself be a symlink.
+    const id = require.resolve(tempPath);
+    try {
+      require(id);
+    } finally {
+      delete require.cache[id];
+      const index = module.children.findIndex(child => child.filename === id);
+      if (index !== -1) module.children.splice(index, 1);
+    }
     return true;
   } catch (e) {
     console.error(e.stack);
