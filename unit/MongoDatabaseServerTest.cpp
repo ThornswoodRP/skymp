@@ -73,11 +73,11 @@ struct ScopedMongoDatabase
   }
   std::shared_ptr<MongoDatabase> Open(
     const espm::LoadOrder& order =
-      espm::LoadOrder::FullPlugins({ "Skyrim.esm" })) const
+      espm::LoadOrder::FullPlugins({ "Skyrim.esm" }),
+    const std::vector<std::string>& forget = {}) const
   {
     return std::make_shared<MongoDatabase>(
-      MongoUri(), name,
-      std::make_shared<const StableIds>(order, std::vector<std::string>{}));
+      MongoUri(), name, std::make_shared<const StableIds>(order, forget));
   }
   const std::string name;
 };
@@ -205,6 +205,39 @@ TEST_CASE("MongoDB driver refuses to start on a form kept twice",
   }
   REQUIRE_THROWS_WITH(scoped.Open(),
                       Catch::Matchers::ContainsSubstring("kept twice"));
+}
+
+TEST_CASE("MongoDB skips a forgotten chest before reading its inventory",
+          "[MongoDatabaseServer]")
+{
+  SKIP_WITHOUT_MONGO();
+  ScopedMongoDatabase scoped("tw_skip_chest_");
+  auto before = espm::LoadOrder::FullPlugins({ "Skyrim.esm", "Town.esp" });
+  auto after = espm::LoadOrder::FullPlugins({ "Skyrim.esm" });
+
+  auto person = Form("14", 42);
+  person.inv.AddItem(0xf, 30);
+  auto chest = Form("801:Town.esp");
+  chest.inv.AddItem(0xf, 120);
+  auto next = Form("900:Skyrim.esm");
+  REQUIRE(scoped.Open(before)->Upsert({ next, chest, person }) == 3);
+
+  auto db = scoped.Open(after, { "Town.esp" });
+  auto kept = All(*db);
+  REQUIRE(kept.size() == 2);
+  REQUIRE(DumpChangeForm(kept[0]) == DumpChangeForm(person));
+  REQUIRE(DumpChangeForm(kept[1]) == DumpChangeForm(next));
+
+  // The filtered count includes the skipped row, but no form is delivered.
+  size_t delivered = 0;
+  db->Iterate([&](const MpChangeForm&) { ++delivered; },
+              std::vector<FormDesc>{ chest.formDesc });
+  REQUIRE(delivered == 0);
+
+  // Returning to the previous collection must bring back the whole chest.
+  auto original = All(*scoped.Open(before));
+  REQUIRE(original.size() == 3);
+  REQUIRE(DumpChangeForm(original[1]) == DumpChangeForm(chest));
 }
 
 TEST_CASE("MongoDB driver keeps a character's items through a load order "
