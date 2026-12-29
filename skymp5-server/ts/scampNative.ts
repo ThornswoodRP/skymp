@@ -213,6 +213,10 @@ export interface ScampServer {
     /** Thornswood #10192. How far off it can shoot the bow or crossbow it
      * holds, 0 when it can't. */
     shotRange: number;
+    /** Thornswood #10192. The archer holds its bow and carries a melee weapon;
+     * or holds that, and the bow in its pack shoots this far, else 0.
+     * serverNpcSwapWeapon takes the other. */
+    spareBlade: boolean; spareShotRange: number;
     canSwim: boolean; canFly: boolean; immobile: boolean;
     /** Thornswood #7312. The forward walk and run of the race's movement
      * types, or the defaults'; absent for people. */
@@ -250,6 +254,11 @@ export interface ScampServer {
    * out, or drawing, holding and letting go), also when it began before; 0
    * when it has no shot to make. */
   serverNpcShoot(aggressorId: number, targetId: number): number;
+  /** Thornswood #10192. An archer takes the best melee weapon it carries in
+   * place of its bow (getNpcAIState's spareBlade), or its bow again
+   * (spareShotRange). False when it has no other weapon, or is in the middle
+   * of a swing or a shot. */
+  serverNpcSwapWeapon(actorId: number): boolean;
   /** Thornswood #10536. What the NPC can cast as it stands, from its record's
    * spell list and the staff it holds. range is how far off it casts one at
    * somebody, 0 for one it casts on itself; one that isHeld (a stream, a

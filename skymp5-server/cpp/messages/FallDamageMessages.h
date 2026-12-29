@@ -53,6 +53,26 @@ struct FallHealthMessage : public MessageBase<FallHealthMessage>
   float after = 0;
 };
 
+// An old cell or a loading frame can inflict a fall that does not belong
+// to the new position. Ask for the owner's current health, without sending
+// an old sample and without opening or consuming a fall report.
+struct FallResyncMessage : public MessageBase<FallResyncMessage>
+{
+  static constexpr auto kMsgType =
+    std::integral_constant<char, static_cast<char>(MsgType::FallResync)>{};
+
+  template <class Archive>
+  void Serialize(Archive& archive)
+  {
+    archive.Serialize("t", kMsgType)
+      .Serialize("idx", idx)
+      .Serialize("teleportSeq", teleportSeq);
+  }
+
+  uint32_t idx = 0;
+  uint32_t teleportSeq = 0;
+};
+
 // A separate loss can happen before the next frame. Carry the first
 // such sample in reliable order after its landing. It can never start or
 // complete a fall. The normal ChangeValues and death packet stay unchanged.

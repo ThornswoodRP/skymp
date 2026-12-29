@@ -2492,6 +2492,75 @@ TEST_CASE("An archer saved without its arrows on wears them once it is loaded",
   REQUIRE(f.Human().GetEquipment().inv.GetItemCount(kShotSteelArrow) == 0);
 }
 
+// Until 28 Dec 2026 an archer kept the bow in its hands whatever came near,
+// and struck with it for next to nothing, with an axe in its pack.
+TEST_CASE("An archer takes its blade in reach of somebody and its bow again after",
+          "[ServerNpcCombat][ServerNpcShot][PartOne][espm]")
+{
+  ShotFixture f;
+  auto& listener = f.p.GetActionListener();
+  const auto holds = [&](uint32_t baseId) {
+    return f.Npc().GetEquipment().inv.GetItemCount(baseId) > 0;
+  };
+  const auto onlyBow = [&] {
+    Inventory pack;
+    pack.AddItem(kShotBow, 1);
+    pack.AddItem(kShotSteelArrow, 20);
+    f.Npc().SetInventory(pack);
+    f.HoldBow();
+  };
+
+  SECTION("Both, and nothing left behind")
+  {
+    onlyBow();
+    f.Npc().AddItem(kDagger, 1);
+    REQUIRE(ActionListener::HasServerNpcSpareBlade(f.Npc()));
+    REQUIRE(ActionListener::GetServerNpcSpareShotRange(f.Npc()) == 0.f);
+
+    REQUIRE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    REQUIRE(holds(kDagger));
+    REQUIRE_FALSE(holds(kShotBow));
+    REQUIRE_FALSE(holds(kShotSteelArrow));
+    REQUIRE_FALSE(ActionListener::HasServerNpcSpareBlade(f.Npc()));
+    REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 0.f);
+    REQUIRE(ActionListener::GetServerNpcSpareShotRange(f.Npc()) == 2000.f);
+
+    REQUIRE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    REQUIRE(holds(kShotBow));
+    REQUIRE(holds(kShotSteelArrow));
+    REQUIRE_FALSE(holds(kDagger));
+    REQUIRE(ActionListener::GetServerNpcShotRange(f.Npc()) == 2000.f);
+  }
+  SECTION("Never in the middle of a shot")
+  {
+    onlyBow();
+    f.Npc().AddItem(kDagger, 1);
+    const auto takes = f.Shoot();
+    REQUIRE(f.Sent().size() == 1);
+    REQUIRE_FALSE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    REQUIRE(holds(kShotBow));
+    f.Clock().Advance(std::chrono::milliseconds(takes));
+    REQUIRE(listener.ServerNpcSwapWeapon(kCombatNpc));
+  }
+  SECTION("An archer with no blade keeps its bow")
+  {
+    onlyBow();
+    REQUIRE_FALSE(ActionListener::HasServerNpcSpareBlade(f.Npc()));
+    REQUIRE_FALSE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    REQUIRE(holds(kShotBow));
+  }
+  SECTION("No arrows, no bow to go back to")
+  {
+    onlyBow();
+    f.Npc().AddItem(kDagger, 1);
+    REQUIRE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    f.Npc().RemoveItem(kShotSteelArrow, 20, nullptr);
+    REQUIRE(ActionListener::GetServerNpcSpareShotRange(f.Npc()) == 0.f);
+    REQUIRE_FALSE(listener.ServerNpcSwapWeapon(kCombatNpc));
+    REQUIRE(holds(kDagger));
+  }
+}
+
 // Thornswood #10552. Until 28 Dec 2026 a server NPC had one blow, its plain
 // swing: it never made a power attack, never bashed and never raised a shield.
 TEST_CASE("A server NPC makes the power attacks and bashes of its own race",

@@ -1746,6 +1746,13 @@ export class RemoteServer extends ClientListener {
       const { health, stamina, magicka } = msg.data;
       if (!form?.serverNpcHealth && typeof health === "number") {
         setActorValuePercentage(ac, 'health', health);
+        // #8899. The native maximum can round a point differently. Resume
+        // sampling only once this owner has actually applied this answer.
+        if (form && form.isMyClone && id === this.getMyActorIndex()) {
+          this.controller.emitter.emit('ownerHealthApplied', {
+            form, message: msg, health: ac.getActorValuePercentage('health')
+          });
+        }
       }
       if (typeof stamina === "number") {
         setActorValuePercentage(ac, 'stamina', stamina);

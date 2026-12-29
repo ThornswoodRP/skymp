@@ -22,6 +22,7 @@ public:
     float health;
     double loss;
     bool staleStart;
+    bool correctOwner = false;
   };
 
   // The two messages for each fall are adjacent on one reliable ordered
@@ -29,8 +30,9 @@ public:
   // finishing so a repeated packet cannot spend the same loss a second time.
   std::optional<Accepted> Take(uint32_t seq, std::optional<Landing> landing,
                                std::optional<float> health, float current,
-                               bool refused)
+                               bool refused, bool* newlyRefused = nullptr)
   {
+    if (newlyRefused) *newlyRefused = false;
     // Zero is reserved. Compare on the uint32 ring so UINT32_MAX -> 1
     // starts a fresh pair while a delayed pre-wrap packet stays stale.
     if (!seq || (number && seq - number >= (uint32_t{ 1 } << 31))) {
@@ -46,6 +48,7 @@ public:
     }
     if (finished) return {};
     if (refused || landing.has_value() == health.has_value()) {
+      if (newlyRefused) *newlyRefused = refused;
       Discard();
       return {};
     }
@@ -72,12 +75,23 @@ public:
       return {};
     }
 
+    const auto beforeServerLoss = serverStart;
     Discard();
     if (*end >= start->before || !std::isfinite(current) || current <= 0 ||
         current > 1) {
       return {};
     }
     const float after = *end / start->maximum;
+    const float before = start->before / start->maximum;
+    const double measured =
+      (static_cast<double>(start->before) - *end) / start->maximum;
+    // A server hit can cross the owner's two packets. Where the client
+    // has not yet seen that hit, apply only the native fall delta to the
+    // remaining health. Never include the hit in the reported fall.
+    if (beforeServerLoss && before <= *beforeServerLoss && before > current) {
+      const double taken = std::min(measured, static_cast<double>(current));
+      return Accepted{ static_cast<float>(current - taken), taken, false, true };
+    }
     if (after >= current) {
       // The server already charged at least this much. There is no fall
       // to report, but the next independent loss still belongs to us.
@@ -89,10 +103,8 @@ public:
     // must not inflate the loss, nor can a client spend health the server
     // already took. Subtract in points first: 90/100 - 40/100 in float is
     // just under half, even though that fall took exactly 50 points.
-    const double measured =
-      (static_cast<double>(start->before) - *end) / start->maximum;
-    if (current >= start->before / start->maximum) {
-      return Accepted{ after, measured, current > start->before / start->maximum };
+    if (current >= before) {
+      return Accepted{ after, measured, current > before };
     }
     // The server already charged a separate loss. Recover an exact half
     // only when the required starting points are an actual float sample
@@ -115,7 +127,22 @@ public:
     follow = true;
     sawRestore = sawRestoredHealth;
   }
-  void Restored() noexcept { sawRestore = false; }
+  // Only accepted, server-originated decreases qualify. Once the owner
+  // reports health, a later landing cannot reuse that earlier interval.
+  void ServerHealth(float before, float after) noexcept
+  {
+    if (after >= before || !(after > 0.f && before <= 1.f)) {
+      serverStart.reset();
+    } else if (!serverStart) {
+      serverStart = before;
+    }
+  }
+  void OwnerHealth() noexcept { serverStart.reset(); }
+  void Restored() noexcept
+  {
+    OwnerHealth();
+    sawRestore = false;
+  }
   enum class FollowUp { Stale, ResourcesOnly, Fresh };
   FollowUp TakeFollowUp(uint32_t seq, bool restoring) noexcept
   {
@@ -126,12 +153,16 @@ public:
   // Starting protection invalidates an unfinished pair. A completed pair
   // can still be followed by a separate loss, subject to SetPercentage's
   // current protection check. A teleport or new life revokes both.
-  void CancelPending() noexcept
+  bool CancelPending() noexcept
   {
-    if (!finished) Discard();
+    OwnerHealth();
+    if (finished || (!start && !end)) return false;
+    Discard();
+    return true;
   }
   void Discard() noexcept
   {
+    OwnerHealth();
     finished = true;
     follow = false;
     sawRestore = false;
@@ -142,6 +173,7 @@ private:
   bool finished = false;
   bool follow = false;
   bool sawRestore = false;
+  std::optional<float> serverStart;
   std::optional<Landing> start;
   std::optional<float> end;
 };

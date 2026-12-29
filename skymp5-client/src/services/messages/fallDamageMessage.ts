@@ -18,6 +18,14 @@ export interface FallHealthMessage extends FallSample {
     after: number;
 }
 
+// Ask for the health the server kept after an old-cell landing.
+// No player-supplied health or fall measurement travels with this request.
+export interface FallResyncMessage {
+    t: MsgType.FallResync;
+    idx: number;
+    teleportSeq: number;
+}
+
 export interface AfterFallValuesMessage {
     t: MsgType.AfterFallValues;
     idx: number;

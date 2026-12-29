@@ -126,6 +126,25 @@ struct FallFixture
            { "seq", seq }, { "data", { { "health", health } } } });
   }
 
+  void ServerHealth(float health)
+  {
+    actor->NetSetPercentages(
+      { health, 1.f, 1.f }, nullptr,
+      std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  }
+
+  void RequireCorrection(float health)
+  {
+    REQUIRE(p.Messages().size() == 1);
+    const auto& reply = p.Messages().front();
+    REQUIRE(reply.reliable);
+    REQUIRE(reply.j.at("t") == MsgType::ChangeValues);
+    REQUIRE(reply.j.at("idx") == actor->GetIdx());
+    const auto& values = reply.j.at("data");
+    REQUIRE(values.size() == 1);
+    REQUIRE(std::abs(values.at("health").get<float>() - health) < .000001f);
+  }
+
   void ChangeHealth(float health)
   {
     RawMessageData raw{};
@@ -215,6 +234,108 @@ TEST_CASE_METHOD(FallFixture, "Only native fall damage is attributed to a fall",
   }
 }
 
+TEST_CASE_METHOD(FallFixture, "An independent server hit crossing a landing",
+                 "[FallDamage]")
+{
+  SECTION("A spell taking ten points cannot hide an exact half")
+  {
+    Land(1);
+    ServerHealth(.9f);
+    p.Messages().clear();
+    After(1, 50);
+    REQUIRE(listener->losses == std::vector<double>{ .5 });
+    REQUIRE(std::abs(Health() - .4f) < .000001f);
+    RequireCorrection(.4f);
+  }
+  SECTION("The health packet can lead and two hits cannot make a fracture")
+  {
+    After(1, 75);
+    ServerHealth(.9f);
+    ServerHealth(.6f);
+    p.Messages().clear();
+    Land(1);
+    REQUIRE(listener->losses == std::vector<double>{ .25 });
+    RequireCorrection(.35f);
+    REQUIRE(std::abs(Health() - .35f) < .000001f);
+  }
+  SECTION("An unseen earlier hit is charged once")
+  {
+    ServerHealth(.8f);
+    Land(1);
+    After(1, 51);
+    REQUIRE(listener->losses == std::vector<double>{ .49 });
+    REQUIRE(std::abs(Health() - .31f) < .000001f);
+  }
+  SECTION("The client had already seen the hit before the fall")
+  {
+    ServerHealth(.8f);
+    p.Messages().clear();
+    Land(1, 80);
+    After(1, 30);
+    REQUIRE(listener->losses == std::vector<double>{ .5 });
+    REQUIRE(Health() == .3f);
+    REQUIRE(p.Messages().empty());
+  }
+  SECTION("Only remaining health can be lost on a lethal landing")
+  {
+    listener->keepAlive = true;
+    ServerHealth(.4f);
+    p.Messages().clear();
+    After(1, 50);
+    Land(1);
+    REQUIRE(listener->losses.size() == 1);
+    REQUIRE(listener->losses[0] == static_cast<double>(.4f));
+    REQUIRE(listener->fallsBeforeDying == 1);
+    REQUIRE(Health() == .05f);
+    RequireCorrection(.05f);
+  }
+  SECTION("An owner confirmation retires an old server reduction")
+  {
+    ServerHealth(.6f);
+    ChangeHealth(.6f);
+    Land(1);
+    After(1, 75);
+    REQUIRE(listener->losses.empty());
+    REQUIRE(Health() == .6f);
+  }
+  SECTION("A teleport retires the old server loss")
+  {
+    ServerHealth(.6f);
+    const auto seq = actor->NumberTeleportForOwnClient();
+    REQUIRE(seq);
+    Land(1, 100, 100, *seq);
+    After(1, 75, *seq);
+    REQUIRE(listener->losses.empty());
+    REQUIRE(Health() == .6f);
+  }
+}
+
+TEST_CASE_METHOD(FallFixture, "Arrival reads only this owner's current health",
+                 "[FallDamage]")
+{
+  actor->SetPercentages({ .7f, .4f, .5f });
+  const auto seq = actor->NumberTeleportForOwnClient();
+  REQUIRE(seq);
+  const auto idx = actor->GetIdx();
+  auto request = [&](uint32_t requested, uint32_t teleport) {
+    Send({ { "t", MsgType::FallResync }, { "idx", requested },
+           { "teleportSeq", teleport } });
+  };
+  p.Messages().clear();
+  request(idx + 1, *seq);
+  request(idx, 0);
+  request(idx, *seq + 1);
+  REQUIRE(p.Messages().empty());
+  After(1, 20, *seq);
+  request(idx, *seq);
+  RequireCorrection(.7f);
+  REQUIRE(Health() == .7f);
+  REQUIRE(listener->losses.empty());
+  Land(1, 70, 100, *seq);
+  REQUIRE(listener->losses == std::vector<double>{ .5 });
+  REQUIRE(Health() == .2f);
+}
+
 TEST_CASE_METHOD(FallFixture, "Refused fall damage stays refused",
                  "[FallDamage]")
 {
@@ -239,10 +360,26 @@ TEST_CASE_METHOD(FallFixture, "Refused fall damage stays refused",
     actor->SetGhost(false);
     After(1, 0);
   }
+  SECTION("First half received during protection, second afterwards")
+  {
+    actor->SetGodMode(true);
+    Land(1);
+    actor->SetGodMode(false);
+    After(1, 0);
+  }
+  SECTION("Protection cancels a pending health packet")
+  {
+    After(1, 0);
+    actor->SetGodMode(true);
+    actor->SetGodMode(false);
+    Land(1);
+  }
   REQUIRE(Health() == 1.f);
   REQUIRE(listener->losses.empty());
+  RequireCorrection(1.f);
   Land(1);
   After(1, 0);
+  RequireCorrection(1.f);
   REQUIRE(Health() == 1.f);
   REQUIRE(listener->losses.empty());
   Land(2);

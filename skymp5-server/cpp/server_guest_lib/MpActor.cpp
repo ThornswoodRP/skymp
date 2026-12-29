@@ -1434,14 +1434,81 @@ void MpActor::SetConsoleCommandsAllowedFlag(bool newValue)
   });
 }
 
-void MpActor::EquipBestWeapon()
+namespace {
+bool IsBowOrCrossbow(const espm::WEAP::DNAM* dnam)
+{
+  return dnam &&
+    (dnam->animType == espm::WEAP::AnimType::Bow ||
+     dnam->animType == espm::WEAP::AnimType::Crossbow);
+}
+}
+
+Inventory::Entry MpActor::FindBestWeapon(WeaponChoice choice) const
+{
+  Inventory::Entry bestEntry;
+  if (!GetParent() || !GetParent()->HasEspm()) {
+    return bestEntry;
+  }
+  auto& browser = GetParent()->GetEspm().GetBrowser();
+  auto& cache = GetParent()->GetEspmCache();
+  int16_t bestDamage = -1;
+  for (auto& entry : GetInventory().entries) {
+    if (!entry.baseId) {
+      continue;
+    }
+    const auto weap =
+      espm::Convert<espm::WEAP>(browser.LookupById(entry.baseId).rec);
+    if (!weap) {
+      continue;
+    }
+    const auto data = weap->GetData(cache);
+    if (choice == WeaponChoice::Melee &&
+        (!data.weapDNAM || IsBowOrCrossbow(data.weapDNAM) ||
+         data.weapDNAM->animType == espm::WEAP::AnimType::Staff)) {
+      continue;
+    }
+    if (!bestEntry.count || data.weapData->damage > bestDamage) {
+      bestEntry = entry;
+      bestDamage = data.weapData->damage;
+    }
+  }
+  return bestEntry;
+}
+
+Inventory::Entry MpActor::FindBestAmmo(uint32_t weaponId) const
+{
+  Inventory::Entry bestAmmo;
+  if (!GetParent() || !GetParent()->HasEspm()) {
+    return bestAmmo;
+  }
+  auto& browser = GetParent()->GetEspm().GetBrowser();
+  auto& cache = GetParent()->GetEspmCache();
+  const auto bow = espm::Convert<espm::WEAP>(browser.LookupById(weaponId).rec);
+  const auto dnam = bow ? bow->GetData(cache).weapDNAM : nullptr;
+  if (!IsBowOrCrossbow(dnam)) {
+    return bestAmmo;
+  }
+  const bool isCrossbow = dnam->animType == espm::WEAP::AnimType::Crossbow;
+  float bestDamage = 0.f;
+  for (auto& entry : GetInventory().entries) {
+    const auto ammo =
+      espm::Convert<espm::AMMO>(browser.LookupById(entry.baseId).rec);
+    if (!ammo || !entry.count) continue;
+    const auto data = ammo->GetData(cache);
+    if (data.isBolt != isCrossbow || !data.projectile) continue;
+    if (!bestAmmo.count || data.damage > bestDamage) {
+      bestAmmo = entry;
+      bestDamage = data.damage;
+    }
+  }
+  return bestAmmo;
+}
+
+void MpActor::EquipBestWeapon(WeaponChoice choice)
 {
   if (!GetParent()->HasEspm()) {
     return;
   }
-
-  auto& loader = GetParent()->GetEspm();
-  auto& cache = GetParent()->GetEspmCache();
 
   const Equipment eq = GetEquipment();
 
@@ -1461,22 +1528,7 @@ void MpActor::EquipBestWeapon()
     newEq.inv.AddItems({ entry });
   }
 
-  const Inventory& inv = GetInventory();
-  Inventory::Entry bestEntry;
-  int16_t bestDamage = -1;
-  for (auto& entry : inv.entries) {
-    if (entry.baseId) {
-      auto lookupRes = loader.GetBrowser().LookupById(entry.baseId);
-      if (auto weap = espm::Convert<espm::WEAP>(lookupRes.rec)) {
-        if (!bestEntry.count ||
-            weap->GetData(cache).weapData->damage > bestDamage) {
-          bestEntry = entry;
-          bestDamage = weap->GetData(cache).weapData->damage;
-        }
-      }
-    }
-  }
-
+  auto bestEntry = FindBestWeapon(choice);
   if (bestEntry.count > 0) {
     bestEntry.SetWorn(Inventory::Worn::Right);
     newEq.inv.AddItems({ bestEntry });
@@ -1488,30 +1540,10 @@ void MpActor::EquipBestWeapon()
   // and nothing put them on: no game's copy of the archer had an arrow to put
   // on the string, and a shot counted no arrow's damage (ShotAmmo).
   if (!IsCreatedAsPlayer() && bestEntry.count > 0) {
-    const auto bow = espm::Convert<espm::WEAP>(
-      loader.GetBrowser().LookupById(bestEntry.baseId).rec);
-    const auto dnam = bow ? bow->GetData(cache).weapDNAM : nullptr;
-    const bool isCrossbow =
-      dnam && dnam->animType == espm::WEAP::AnimType::Crossbow;
-    if (dnam &&
-        (isCrossbow || dnam->animType == espm::WEAP::AnimType::Bow)) {
-      Inventory::Entry bestAmmo;
-      float bestAmmoDamage = 0.f;
-      for (auto& entry : inv.entries) {
-        const auto ammo = espm::Convert<espm::AMMO>(
-          loader.GetBrowser().LookupById(entry.baseId).rec);
-        if (!ammo || !entry.count) continue;
-        const auto data = ammo->GetData(cache);
-        if (data.isBolt != isCrossbow || !data.projectile) continue;
-        if (!bestAmmo.count || data.damage > bestAmmoDamage) {
-          bestAmmo = entry;
-          bestAmmoDamage = data.damage;
-        }
-      }
-      if (bestAmmo.count > 0) {
-        bestAmmo.SetWorn(Inventory::Worn::Right);
-        newEq.inv.AddItems({ bestAmmo });
-      }
+    auto bestAmmo = FindBestAmmo(bestEntry.baseId);
+    if (bestAmmo.count > 0) {
+      bestAmmo.SetWorn(Inventory::Worn::Right);
+      newEq.inv.AddItems({ bestAmmo });
     }
   }
 
@@ -2020,10 +2052,10 @@ std::optional<float> MpActor::TakeSpellLanding(
 
 void MpActor::SetGhost(bool ghost)
 {
-  if (ghost) {
-    pImpl->falls.CancelPending();
-  }
   pImpl->ghost = ghost;
+  if (ghost && pImpl->falls.CancelPending()) {
+    ResyncFallHealth(pImpl->newestTeleportSeq);
+  }
 }
 
 bool MpActor::IsGhost() const noexcept
@@ -2701,10 +2733,26 @@ void MpActor::SetGodMode(bool value)
 {
   if (value && (IsDead() || pImpl->isRespawning || !GetRuntimeIdentity()))
     throw std::invalid_argument("Cannot protect a dead or unavailable actor");
-  if (value) {
-    pImpl->falls.CancelPending();
-  }
   pImpl->godModeRuntime = value ? GetRuntimeIdentity() : 0;
+  if (value && pImpl->falls.CancelPending()) {
+    ResyncFallHealth(pImpl->newestTeleportSeq);
+  }
+}
+
+void MpActor::ResyncFallHealth(uint32_t teleportSeq)
+{
+  if (teleportSeq != pImpl->newestTeleportSeq || !GetRuntimeIdentity() ||
+      GetUserId() == Networking::InvalidUserId || IsDead() || IsRespawning() ||
+      IsDisabled()) {
+    return;
+  }
+  NetSendChangeValues(GetActorValues(),
+                      std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+}
+
+void MpActor::ConfirmOwnerHealth() noexcept
+{
+  pImpl->falls.OwnerHealth();
 }
 
 // Thornswood #8899. The two reports have their own owner and sequence.
@@ -2720,15 +2768,12 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
   const bool unavailable = IsDead() || IsRespawning() || IsDisabled();
   const bool protectedActor = IsGodMode() || IsGhost();
   const auto current = GetActorValues().healthPercentage;
+  bool rejected = false;
   const auto fall = pImpl->falls.Take(seq, landing, health, current,
-                                      unavailable || protectedActor);
+                                      unavailable || protectedActor, &rejected);
   if (!fall) {
     // As for a protected ChangeValues loss, tell the owner what was kept.
-    if (!unavailable && protectedActor && health && std::isfinite(*health) &&
-        *health >= 0.f) {
-      NetSendChangeValues(GetActorValues(),
-                          std::vector<espm::ActorValue>{ espm::ActorValue::Health });
-    }
+    if (rejected && !unavailable) ResyncFallHealth(teleportSeq);
     return;
   }
 
@@ -2759,10 +2804,9 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
       GetActorValues().healthPercentage == healthAfter) {
     pImpl->falls.AllowFollowUp(seq, !fall->staleStart);
   }
-  if (healthAfter > fall->health && HasRuntimeIdentity(runtime) &&
-      !IsDead() && !IsRespawning()) {
-    NetSendChangeValues(GetActorValues(),
-                        std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  if ((healthAfter > fall->health || fall->correctOwner) && healthAfter > 0 &&
+      HasRuntimeIdentity(runtime)) {
+    ResyncFallHealth(teleportSeq);
   }
 }
 
@@ -2802,6 +2846,7 @@ void MpActor::SetPercentage(espm::ActorValue av, float percentage)
   EditChangeForm([&](MpChangeForm& changeForm) {
     switch (av) {
       case espm::ActorValue::Health:
+        ConfirmOwnerHealth();
         changeForm.actorValues.healthPercentage = percentage;
         break;
       case espm::ActorValue::Magicka:
@@ -2830,6 +2875,12 @@ void MpActor::SetPercentage(espm::ActorValue av, float percentage)
 void MpActor::SetPercentages(const ActorValues& requestedActorValues,
                              MpActor* aggressor)
 {
+  ApplyPercentages(requestedActorValues, aggressor, false);
+}
+
+void MpActor::ApplyPercentages(const ActorValues& requestedActorValues,
+                               MpActor* aggressor, bool sentHealth)
+{
   if (IsDead() || pImpl->isRespawning) {
     return;
   }
@@ -2840,6 +2891,14 @@ void MpActor::SetPercentages(const ActorValues& requestedActorValues,
   if (actorValues.healthPercentage <= 0.f) {
     Kill(aggressor);
     return;
+  }
+  const auto previous = ChangeForm().actorValues.healthPercentage;
+  if (previous != actorValues.healthPercentage) {
+    if (sentHealth && GetUserId() != Networking::InvalidUserId) {
+      pImpl->falls.ServerHealth(previous, actorValues.healthPercentage);
+    } else {
+      ConfirmOwnerHealth();
+    }
   }
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.actorValues.healthPercentage = actorValues.healthPercentage;
@@ -2934,7 +2993,11 @@ void MpActor::NetSetPercentages(
   NetSendChangeValues(actorValues, avFilter);
   if (!HasRuntimeIdentity(runtimeIdentity) ||
       (aggressor && !aggressor->HasRuntimeIdentity(aggressorRuntime))) return;
-  SetPercentages(actorValues, aggressor);
+  const bool sentHealth = requestedActorValues.healthPercentage > 0.f &&
+    (!avFilter || avFilter->empty() ||
+     std::find(avFilter->begin(), avFilter->end(), espm::ActorValue::Health) !=
+       avFilter->end());
+  ApplyPercentages(actorValues, aggressor, sentHealth);
 }
 
 std::chrono::steady_clock::time_point
