@@ -376,7 +376,8 @@ void ActivePexInstance::ExecuteOpCode(
 
       auto res =
         parentVM->CallMethod(gameObject, (const char*)(*args[0]), argsForCall,
-                             ctx->stackData, &activePexInstancesForCallParent);
+                             ctx->stackData, &activePexInstancesForCallParent,
+                             this);
       if (EnsureCallResultIsSynchronous(res, ctx)) {
         *args[1] = res;
       }
@@ -427,7 +428,7 @@ void ActivePexInstance::ExecuteOpCode(
         auto nullableGameObject = static_cast<IGameObject*>(*object);
         auto res =
           parentVM->CallMethod(nullableGameObject, functionName.c_str(),
-                               argsForCall, ctx->stackData);
+                               argsForCall, ctx->stackData, nullptr, this);
         spdlog::trace("callmethod object={} funcName={} result={}",
                       object->ToString(), functionName, res.ToString());
         if (EnsureCallResultIsSynchronous(res, ctx)) {

@@ -683,6 +683,28 @@ VarValue PapyrusActor::GetFactions(VarValue self,
   return result;
 }
 
+VarValue PapyrusActor::GetFactionReaction(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto other =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  return VarValue(actor && other ? actor->GetFactionReaction(*other) : 0);
+}
+
+VarValue PapyrusActor::GetRelationshipRank(
+  VarValue self, const std::vector<VarValue>& arguments)
+{
+  const auto actor = GetFormPtr<MpActor>(self);
+  const auto other =
+    arguments.empty() ? nullptr : GetFormPtr<MpActor>(arguments[0]);
+  if (!actor || !other || !actor->GetParent()) {
+    return VarValue(0);
+  }
+  return VarValue(actor->GetParent()->GetRelationshipRank(
+    actor->GetBaseId(), other->GetBaseId()));
+}
+
 VarValue PapyrusActor::RemoveFromFaction(
   VarValue self, const std::vector<VarValue>& arguments)
 {
@@ -1386,6 +1408,8 @@ void PapyrusActor::Register(
   AddMethod(vm, "AddToFaction", &PapyrusActor::AddToFaction);
   AddMethod(vm, "IsInFaction", &PapyrusActor::IsInFaction);
   AddMethod(vm, "GetFactions", &PapyrusActor::GetFactions);
+  AddMethod(vm, "GetFactionReaction", &PapyrusActor::GetFactionReaction);
+  AddMethod(vm, "GetRelationshipRank", &PapyrusActor::GetRelationshipRank);
   AddMethod(vm, "RemoveFromFaction", &PapyrusActor::RemoveFromFaction);
   AddMethod(vm, "AddSpell", &PapyrusActor::AddSpell);
   AddMethod(vm, "RemoveSpell", &PapyrusActor::RemoveSpell);

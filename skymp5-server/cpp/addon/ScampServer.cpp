@@ -2985,17 +2985,14 @@ Napi::Value ScampServer::GetFactionReactions(const Napi::CallbackInfo& info)
     if (input.Length() > 128) throw std::invalid_argument("At most 128 factions per request");
     auto output = Napi::Array::New(info.Env());
     size_t i = 0;
-    auto& cache = partOne->worldState.GetEspmCache();
     for (uint32_t j = 0; j < input.Length(); ++j) {
       const auto id = NapiHelper::ExtractUInt32(input.Get(j), "factionId");
-      auto lookup = partOne->GetEspm().GetBrowser().LookupById(id);
-      auto faction = espm::Convert<espm::FACT>(lookup.rec);
-      if (!faction) continue;
-      for (const auto& relation : faction->GetData(cache).interfactionRelations) {
+      for (const auto& [target, reaction] :
+           partOne->worldState.GetFactionReactions(id)) {
         auto value = Napi::Object::New(info.Env());
         value.Set("source", id);
-        value.Set("target", lookup.ToGlobalId(relation.factionFormId));
-        value.Set("reaction", static_cast<int32_t>(relation.combat));
+        value.Set("target", target);
+        value.Set("reaction", reaction);
         output.Set(i++, value);
       }
     }

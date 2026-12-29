@@ -58,6 +58,12 @@ public:
 
   VarValue GetFactions(VarValue self, const std::vector<VarValue>& arguments);
 
+  // THORNSWOOD (Thornswood #8190)
+  VarValue GetFactionReaction(VarValue self,
+                              const std::vector<VarValue>& arguments);
+  VarValue GetRelationshipRank(VarValue self,
+                               const std::vector<VarValue>& arguments);
+
   VarValue RemoveFromFaction(VarValue self,
                              const std::vector<VarValue>& arguments);
 
