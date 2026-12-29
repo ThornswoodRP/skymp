@@ -8,11 +8,12 @@ function load(file,map){
   const out=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
   const m=new Module(file);m.filename=file;m.paths=Module._nodeModulePaths(path.dirname(file));
   const real=m.require.bind(m);m.require=(name)=>name in map?map[name]:real(name);
-  m._compile(out,file);return m.exports;
+  m._compile(out,file);return m;
 }
 const root=path.join(__dirname,'..');
-const scripts=load(path.join(root,'ts/gamemodeClientScripts.ts'),{});
-const loader=load(path.join(root,'ts/gamemodeLoad.ts'),{'./gamemodeClientScripts':scripts});
+const scripts=load(path.join(root,'ts/gamemodeClientScripts.ts'),{}).exports;
+const loaderModule=load(path.join(root,'ts/gamemodeLoad.ts'),{'./gamemodeClientScripts':scripts});
+const loader=loaderModule.exports;
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gamemode-load-'));
 const gm=path.join(dir,'gamemode.js');
@@ -25,8 +26,9 @@ globalThis.mp=server;
 const hooks=[];
 // A gamemode: one property with this script, a hook unless told not to, and a
 // throw half way when asked.
-function write(script,{hook=true,throwAt=false}={}){
+function write(script,{hook=true,throwAt=false,track=false}={}){
   fs.writeFileSync(gm,
+    (track?'globalThis.__reloadFiles.push(__filename);\n':'')+
     `mp.makeProperty('p',{isVisibleByOwner:true,updateOwner:${JSON.stringify(script)},updateNeighbor:''});\n`+
     (throwAt?`throw new Error('half way');\n`:'')+
     (hook?`globalThis.__thornswoodGamemodeLoaded=(l)=>globalThis.__hooks.push(Object.assign({script:${JSON.stringify(script)}},l));\n`:''));
@@ -82,6 +84,34 @@ check('a gamemode with no hook is loaded and nothing earlier answers for it',()=
   assert.ok(out.some(l=>/, changed since the last load$/.test(l)),out.join('\n'));
   assert.equal(hooks.length,0);
 });
+
+// Thornswood #9718. These are two independent roots. Removing the file on
+// disk does not evict the module, and evicting it leaves the parent's child.
+const other=path.join(dir,'other.js');
+fs.writeFileSync(other,'module.exports={};');
+const otherExports=loaderModule.require(other);
+const otherModule=require.cache[require.resolve(other)];
+for(const fail of [false,true]){
+  check('temporary modules are released after repeated '+(fail?'failed':'successful')+' loads',()=>{
+    const files=globalThis.__reloadFiles=[];
+    try{
+      for(let n=0;n<6;n++){
+        write('pass-'+n,{hook:false,throwAt:fail,track:true});
+        const out=run();
+        assert.ok(out.some(l=>l.includes(fail?'gamemode did not load':'gamemode client scripts')),out.join('\n'));
+        assert.deepEqual(run(),[],'a second event for this arrival is ignored');
+      }
+      assert.equal(files.length,6);
+      assert.ok(files.every(file=>!fs.existsSync(file)),'the temporary files were removed');
+      assert.ok(loaderModule.children.includes(otherModule),'an unrelated child is still attached');
+      assert.equal(loaderModule.require(other),otherExports,'an unrelated module is still cached');
+      assert.deepEqual({
+        cached:files.filter(file=>require.cache[file]).length,
+        children:loaderModule.children.filter(child=>files.includes(child.filename)).length,
+      },{cached:0,children:0});
+    }finally{delete globalThis.__reloadFiles;}
+  });
+}
 
 console.log=log;console.error=err;
 fs.rmSync(dir,{recursive:true,force:true});
