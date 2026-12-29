@@ -131,4 +131,16 @@ draw();
 draw();
 assert.deepEqual(played.splice(0), ['IdleBedRightEnterStart', exit], 'a second visit has its own wake');
 assert.equal(counters.get('skymp.idleAllowed.' + copy + ':' + exit), 2, 'one graph allowance per wake');
+// Unreliable idles are not ordered with reliable bed changes. Exercise
+// both cases, with the newer idle already drawn or still pending.
+deliver(wave, 7);
+deliver(exit, 6);
+draw();
+assert.deepEqual(played.splice(0), [exit, wave]);
+deliver(wave, 9);
+draw();
+deliver(exit, 8);
+draw();
+draw();
+assert.deepEqual(played.splice(0), [wave, exit], 'a late wake cannot replay an idle');
 console.log('PASS bed transitions survive sampling, delivery and deferred rendering');

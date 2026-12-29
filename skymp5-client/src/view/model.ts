@@ -9,6 +9,10 @@ import { CreateActorMessageMainProps, CreateActorMessageAdditionalProps } from "
 export interface FormModel extends CreateActorMessageAdditionalProps, CreateActorMessageMainProps{
   idx?: number;
   movement?: Movement;
+  // Thornswood #9525. The last accepted bed change belongs to this stream
+  // of this actor. Only the pending event needs a loaded view.
+  lastBedChange?: number;
+  pendingBed?: Animation;
   // Set by the server for NPCs whose health arrives on the reliable channel.
   serverNpcHealth?: boolean;
   thornswoodMount?: number | null;

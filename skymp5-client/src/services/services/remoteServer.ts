@@ -25,6 +25,7 @@ import { IdManager } from '../../lib/idManager';
 import { nameof } from '../../lib/nameof';
 import { setActorValuePercentage } from '../../sync/actorvalues';
 import { applyAppearanceToPlayer } from '../../sync/appearance';
+import { isBedTransition } from '../../sync/animation';
 import { isBadMenuShown, syncSpellEquipment, SpellType } from '../../sync/equipment';
 import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getInventory, inventoryEntriesEqual, resetInventoryBase } from '../../sync/inventory';
 import { Movement, Transform } from '../../sync/movement';
@@ -813,6 +814,10 @@ export class RemoteServer extends ClientListener {
 
     if (msg.animation) {
       form.animation = msg.animation;
+      if (isBedTransition(msg.animation.animEventName)) {
+        form.lastBedChange = msg.animation.numChanges;
+        form.pendingBed = msg.animation;
+      }
     }
 
     if (msg.props) {
@@ -1427,6 +1432,20 @@ export class RemoteServer extends ClientListener {
       return;
     }
 
+    // Thornswood #9525. An older server may deliver a duplicate or a late
+    // enter after the exit. Compare bed changes only. An unrelated later
+    // idle might already have arrived before the reliable exit.
+    if (isBedTransition(msg.data.animEventName)) {
+      if (form.lastBedChange !== undefined && msg.data.numChanges <= form.lastBedChange) {
+        return;
+      }
+      form.lastBedChange = msg.data.numChanges;
+      form.pendingBed = msg.data;
+      if (form.animation && form.animation.numChanges > msg.data.numChanges) {
+        this.changed(form);
+        return;
+      }
+    }
     form.animation = msg.data;
     this.changed(form);
   }

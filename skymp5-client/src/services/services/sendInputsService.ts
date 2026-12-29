@@ -494,26 +494,31 @@ export class SendInputsService extends ClientListener {
         }
         const anim = animSource.getAnimation();
 
-        const lastAnimationSent = this.lastAnimationSent.get(refrIdStr);
-        if (
-            !lastAnimationSent ||
-            anim.numChanges !== lastAnimationSent.numChanges
-        ) {
-            // Drink potion anim from this mod https://www.nexusmods.com/skyrimspecialedition/mods/97660
-            if (anim.animEventName !== '' && !anim.animEventName.startsWith("DrinkPotion_")) {
-                this.lastAnimationSent.set(refrIdStr, anim);
-                this.updateActorValuesAfterAnimation(anim.animEventName);
-                const message: MessageWithRefrId<UpdateAnimationMessage> = {
-                    t: MsgType.UpdateAnimation,
-                    data: anim,
-                    _refrId
-                };
-                this.controller.emitter.emit("sendMessageWithRefrId", {
-                    message,
-                    reliability: "unreliable"
-                });
-            }
+        // Thornswood #9525. Drain a bed change before the ordinary latest
+        // animation. Keep its existing packet, on the ordered channel.
+        const last = this.lastAnimationSent.get(refrIdStr);
+        const bed = animSource.bedTransition;
+        if (bed && (!last || bed.numChanges > last.numChanges)) {
+            this.emitAnimation(refrIdStr, _refrId, bed, "reliable");
         }
+        if (anim.numChanges === bed?.numChanges || anim.numChanges === last?.numChanges) {
+            return;
+        }
+        // Drink potion anim from this mod https://www.nexusmods.com/skyrimspecialedition/mods/97660
+        if (anim.animEventName !== '' && !anim.animEventName.startsWith("DrinkPotion_")) {
+            this.emitAnimation(refrIdStr, _refrId, anim, "unreliable");
+        }
+    }
+
+    private emitAnimation(key: string, _refrId: number | undefined, anim: Animation, reliability: "reliable" | "unreliable") {
+        this.lastAnimationSent.set(key, anim);
+        this.updateActorValuesAfterAnimation(anim.animEventName);
+        const message: MessageWithRefrId<UpdateAnimationMessage> = {
+            t: MsgType.UpdateAnimation,
+            data: anim,
+            _refrId
+        };
+        this.controller.emitter.emit("sendMessageWithRefrId", { message, reliability });
     }
 
     private sendAppearance(_refrId?: number) {

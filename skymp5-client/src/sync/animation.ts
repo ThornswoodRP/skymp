@@ -27,6 +27,12 @@ export interface Animation {
   aimedAt?: number;
 }
 
+// Thornswood #9525. These change a lasting pose. Both lying down and
+// standing up report Standing in movement updates, so a later move cannot
+// replace the graph event. Keep this list paired with OnUpdateAnimation.
+export const isBedTransition = (name: string): boolean =>
+  name === "IdleBedLeftEnterStart" || name === "IdleBedRightEnterStart" || name === "IdleBedExitStart";
+
 export interface AnimationApplyState {
   lastNumChanges: number;
   useAnimOverrides: boolean;
@@ -303,6 +309,10 @@ export class AnimationSource {
     return { numChanges, animEventName };
   }
 
+  // The last transition survives a newer idle in the same input sample.
+  // Its existing numChanges tells the sender whether it has already gone.
+  bedTransition?: Animation;
+
   private onSendAnimationEvent(animEventName: string) {
     if (ignoredAnims.has(animEventName)) {
       return;
@@ -330,6 +340,9 @@ export class AnimationSource {
 
     this.numChanges++;
     this.animEventName = animEventName;
+    if (this.refrId === 0x14 && isBedTransition(animEventName)) {
+      this.bedTransition = this.getAnimation();
+    }
   }
 
   private refrId = 0;
