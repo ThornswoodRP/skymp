@@ -98,7 +98,8 @@ public:
                       std::vector<VarValue>& arguments,
                       std::shared_ptr<StackData> stackData = nullptr,
                       const std::vector<std::shared_ptr<ActivePexInstance>>*
-                        activePexInstancesOverride = nullptr);
+                        activePexInstancesOverride = nullptr,
+                      const ActivePexInstance* caller = nullptr);
 
   // THORNSWOOD (Thornswood #9919). A property of the game's own scripts read
   // on an object that has none of its own by that name: the engine answers

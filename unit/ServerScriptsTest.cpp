@@ -484,6 +484,43 @@ TEST_CASE("A missing method names its original receiver", "[Papyrus]")
         std::string::npos);
 }
 
+// THORNSWOOD (Thornswood #8190). Which of the game's thousands of scripts
+// makes the call is what decides the answer it needs.
+TEST_CASE("A missing method names the script that called it", "[Papyrus]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  scripts->Put("TwAsker",
+               PexBuilder("TwAsker", "")
+                 .Function({ "Ask",
+                             { { "who", "Actor" } },
+                             {},
+                             { CallMethod("MissingCall", "who", "::NoneVar") } })
+                 .Build());
+  Server server(scripts);
+  server.World().AddForm(
+    std::make_unique<MpActor>(LocationalData{ {}, {}, FormDesc::Tamriel() },
+                              FormCallbacks::DoNothing()),
+    0xff000000);
+  auto& actor = server.World().GetFormAt<MpActor>(0xff000000);
+
+  struct RestoreLogger
+  {
+    std::shared_ptr<spdlog::logger> old = spdlog::default_logger();
+    ~RestoreLogger() { spdlog::set_default_logger(old); }
+  } guard;
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+    "missing-caller", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_pattern("%v");
+  spdlog::set_default_logger(logger);
+  std::vector<VarValue> args{ VarValue(actor.ToGameObject()) };
+  server.World().GetPapyrusVm().CallStatic("TwAsker", "Ask", args);
+  INFO(out.str());
+  CHECK(out.str().find("Method not found - 'Actor.MissingCall', called by "
+                       "TwAsker") != std::string::npos);
+}
+
 TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
           "Game.GetPlayer answers the person who loaded them",
           "[Papyrus][espm]")
