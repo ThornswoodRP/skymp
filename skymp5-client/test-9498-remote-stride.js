@@ -29,10 +29,12 @@ const sp = {
 };
 const listener = { ClientListener: class {} };
 const anim = load('sync/animation', { skyrimPlatform: sp });
+const mounts = { currentMountForView: () => false };
 const deps = {
   skyrimPlatform: sp, './clientListener': listener, '../services/services/clientListener': listener,
   '../../sync/animation': anim, '../sync/animation': anim,
   '../sync/movementApply': { applyMovement: (_, move) => calls.push(move.runMode) },
+  '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: () => ({ lookupListener: () => mounts }) } },
   './modelApplyUtils': { ModelApplyUtils: {
     applyModelIsHarvested() {}, applyModelNodeScale() {}, applyModelNodeTextureSet() {},
   } },
@@ -44,8 +46,8 @@ deps['./formView'] = load('view/formView', deps);
 deps['./formViewArray'] = load('view/formViewArray', deps);
 const { WorldView } = load('view/worldView', deps);
 
-function observer() {
-  const model = { idx: 7, refrId: 0xff000012, appearance: {}, isHostedByOther: true };
+function observer(fields = {}) {
+  const model = { idx: 7, refrId: 0xff000012, appearance: {}, isHostedByOther: true, ...fields };
   sp.storage.worldModel = { forms: [model] };
   const receiver = Object.create(RemoteServer.prototype);
   const world = new WorldView(sp, { on() {}, once() {} });
@@ -92,6 +94,16 @@ for (const mode of ['Running', 'Walking', 'Sprinting']) {
   peer.move(mode);
   assert.deepEqual(peer.draw(), [mode]);
   assert.deepEqual(peer.draw(), []);
+  peer.move('Standing');
+  assert.deepEqual(peer.draw(), ['Standing']);
+}
+for (const pose of ['MotionDrivenIdle', 'IdleDialogueExpressiveStart', 'IdleJarlChairEnterInstant',
+  'IdleStoolEnter', 'IdleSnowElfPrinceFireAndForget', 'ChairReadingStart', 'IdleTableMugEnter']) {
+  const peer = observer();
+  peer.pose(pose);
+  peer.arrive();
+  peer.move('Walking');
+  assert.deepEqual(peer.draw(), ['Walking'], pose + ' cannot be restored after walking away');
 }
 
 // The enter can also arrive while the new copy has no 3D. A newer step
@@ -122,5 +134,22 @@ for (const mode of ['Running', 'Walking', 'Sprinting']) {
   peer.pose('IdleBedExitStart');
   peer.move('Walking');
   assert.deepEqual(peer.draw(), ['Walking', 'IdleBedExitStart'], 'a wake cannot be lost');
+}
+{
+  const peer = observer();
+  peer.pose('IdleWave');
+  peer.move('Walking');
+  assert.deepEqual(peer.draw(), ['Walking', 'IdleWave'], 'walking does not discard unrelated gestures');
+  peer.pose(chair);
+  assert.deepEqual(peer.draw(), [chair, 'collision false'], 'a seat taken after a move belongs to this arrival');
+  peer.pose('IdleBedLeftEnterStart');
+  peer.move('Standing');
+  assert.deepEqual(peer.draw(), ['Standing', 'IdleBedLeftEnterStart'], 'a bed transition survives');
+}
+for (const fields of [{ appearance: undefined }, { isMyClone: true }, { thornswoodMount: 12 }]) {
+  const other = observer(fields);
+  other.pose(chair);
+  other.move('Walking');
+  assert.deepEqual(other.draw(), ['Walking', ...seated], 'only other people moving on foot');
 }
 console.log('PASS  Remote movement retires an old seat across observer world changes');
