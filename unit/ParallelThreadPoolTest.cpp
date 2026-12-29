@@ -2,6 +2,7 @@
 #include <atomic>
 #include <catch2/catch_all.hpp>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <numeric>
 #include <set>
@@ -58,25 +59,45 @@ TEST_CASE("Every task runs exactly once", "[ParallelPool]")
 
 TEST_CASE("Slot indices stay inside the advertised range", "[ParallelPool]")
 {
+  // THORNSWOOD: this asked that the caller had run one of 400 short tasks,
+  // and the pool does not promise that: three workers can run all of them
+  // before the caller claims its first (4 of 60 runs). A worker holds the
+  // task it claimed until the caller has run one. Three workers hold at most
+  // three tasks, so there is always one left for the caller.
   ThreadPool pool(3);
   REQUIRE(pool.GetSlotCount() == 4);
 
+  const auto caller = std::this_thread::get_id();
+
   std::mutex mutex;
+  std::condition_variable cv;
+  bool callerRan = false;
   std::set<size_t> seenSlots;
+  std::set<size_t> callerSlots;
+  std::set<size_t> workerSlots;
 
   std::vector<ThreadPool::Task> tasks;
   for (size_t i = 0; i < 400; ++i) {
     tasks.emplace_back([&](size_t slot) {
-      REQUIRE(slot < 4);
-      std::lock_guard<std::mutex> lock(mutex);
+      std::unique_lock<std::mutex> lock(mutex);
       seenSlots.insert(slot);
+      if (std::this_thread::get_id() == caller) {
+        callerSlots.insert(slot);
+        callerRan = true;
+        cv.notify_all();
+      } else {
+        workerSlots.insert(slot);
+        cv.wait(lock, [&] { return callerRan; });
+      }
     });
   }
 
   pool.Run(tasks);
 
-  // The caller always participates, so slot 0 must show up.
-  REQUIRE(seenSlots.count(0) == 1);
+  // Slot 0 is the calling thread, and only that one.
+  REQUIRE(callerSlots == std::set<size_t>{ 0 });
+  REQUIRE(workerSlots.count(0) == 0);
+  REQUIRE(*seenSlots.rbegin() < 4);
 }
 
 TEST_CASE("Repeated batches all complete", "[ParallelPool]")
