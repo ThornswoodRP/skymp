@@ -706,6 +706,49 @@ TEST_CASE("A script that activates its own trap hears each press once",
   REQUIRE(presses == 2);
 }
 
+// Thornswood #8771. What a placed thing's record says of the scripts of the
+// thing it is a copy of. In Folgunthur's catacombs the levers' own two scripts
+// are taken off, and the script of the four gates moves them.
+TEST_CASE("A script its place takes off a thing does not run there",
+          "[Papyrus][espm][8771]")
+{
+  using namespace server_scripts_test;
+  auto scripts = std::make_shared<MemoryScriptStorage>();
+  for (const char* name :
+       { "NorLever01SCRIPT", "TrapLever", "defaultPillarPuzzleLever",
+         "HallofStoriesDiskScript" }) {
+    scripts->Put(name,
+                 PexBuilder(name, "ObjectReference")
+                   .Function({ "OnReset", {}, {}, { Report(name, Int(1)) } })
+                   .Build());
+  }
+  Server server(scripts);
+  const auto heard = [&](uint32_t formId) {
+    server.hits->clear();
+    server.World().GetFormAt<MpObjectReference>(formId).SendPapyrusEvent(
+      "OnReset");
+    std::multiset<std::string> res;
+    for (auto& hit : *server.hits) {
+      res.insert(hit.tag);
+    }
+    return res;
+  };
+  using Scripts = std::multiset<std::string>;
+
+  // A lever whose record says nothing, and one that says it keeps both.
+  CHECK(heard(0xbc8b8) == Scripts{ "NorLever01SCRIPT", "TrapLever" });
+  CHECK(heard(0x18025) == Scripts{ "NorLever01SCRIPT", "TrapLever" });
+  // A lever of Folgunthur's gates: both taken off.
+  CHECK(heard(0xadba3) == Scripts{});
+  // Bleak Falls Barrow's lever: TrapLever off, written "traplever" there, and
+  // the puzzle's own script on.
+  CHECK(heard(0xaa8c3) == Scripts{ "defaultPillarPuzzleLever" });
+  // One script written in two cases is one script: "traplever" on another
+  // pillar lever, "hallofstoriesdiskscript" on a claw door's ring.
+  CHECK(heard(0xb6423) == Scripts{ "defaultPillarPuzzleLever", "TrapLever" });
+  CHECK(heard(0x7c259) == Scripts{ "HallofStoriesDiskScript" });
+}
+
 // Thornswood #8493. Bleak Falls Barrow's pillar lever aa8c3 activates four
 // dart traps when it is pulled with the pillars wrong. What DartTrap asks of
 // the engine: its level, and its weapon to go off at one of its ports.
@@ -1440,6 +1483,298 @@ TEST_CASE("A script's variables and its single update survive a restart, "
     REQUIRE(ReportsBy(server, "quest update", isQuest) == 1);
     REQUIRE(ReportsBy(server, "ref update", isRef) == 1);
   }
+}
+
+// Thornswood #8994. A lever remembered over a restart that it was pulled and
+// stood unpulled in every game: the save kept its script and not its pose. And
+// nothing ever put a dungeon's levers, pillars and gates back for the next
+// group, which the game does as the cell resets.
+TEST_CASE(
+  "A thing a script moved stands so after a restart, until its room is "
+  "put back",
+  "[Papyrus][espm][save][8994]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kLever = 0xbc8b8;
+  const auto leverScripts = [] {
+    auto scripts = std::make_shared<MemoryScriptStorage>();
+    scripts->Put(
+      "NorLever01SCRIPT",
+      PexBuilder("NorLever01SCRIPT", "ObjectReference")
+        .Variable("pulls", "Int")
+        .Function({ "OnInit", {}, {}, { Report("init", Int(1)) } })
+        .Function({ "OnReset", {}, {}, { Report("reset", Int(1)) } })
+        .Function({ "OnLoad", {}, {}, { Report("load", Int(1)) } })
+        .Function(
+          { "OnActivate",
+            { { "who", "ObjectReference" } },
+            { { "played", "Bool" } },
+            { IAdd("pulls", Id("pulls"), Int(1)), Report("pulls", Id("pulls")),
+              CallMethod("PlayAnimation", "self", "played",
+                         { Str("FullPull") }),
+              CallMethod("Disable", "self", "::NoneVar", { Int(0) }) } })
+        .Build());
+    return scripts;
+  };
+  const auto pull = [](Server& server, MpActor& visitor) {
+    VarValue who(visitor.ToGameObject());
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    lever.SendPapyrusEvent("OnActivate", &who, 1);
+  };
+  const auto lastPulls = [](const Server& server) {
+    const auto pulls = server.Reported("pulls");
+    return pulls.empty() ? 0 : static_cast<int32_t>(pulls.back());
+  };
+  WorldFolder folder;
+
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    auto& visitor = server.AddPerson(lever, 0xff000000);
+    pull(server, visitor);
+    pull(server, visitor);
+    REQUIRE(lastPulls(server) == 2);
+    StopWorld(*server.partOne);
+  }
+
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    const auto room =
+      lever.GetCellOrWorld().ToFormId(server.World().espmFiles);
+    CHECK(lever.GetLastAnimation() == std::string("FullPull"));
+    CHECK(lever.IsDisabled());
+
+    // What the gamemode switches is its own to switch back.
+    MpObjectReference* other = nullptr;
+    const auto cell = lever.GetPos();
+    for (auto ref : server.World().GetNeighborsByPosition(
+           room, static_cast<int16_t>(cell.x / 4096),
+           static_cast<int16_t>(cell.y / 4096))) {
+      if (ref != &lever && !ref->AsActor() && !ref->IsDisabled()) {
+        other = ref;
+      }
+    }
+    REQUIRE(other);
+    other->Disable();
+
+    auto& visitor = server.AddPerson(lever, server.World().GenerateFormId());
+    MpObjectReference::Subscribe(&lever, &visitor);
+    pull(server, visitor);
+    CHECK(lastPulls(server) == 3);
+    CHECK_THROWS_WITH(server.World().PutRoomsBack({ room }),
+                      "Somebody is near bc8b8, so its room is not put back");
+    CHECK(lever.GetLastAnimation() == std::string("FullPull"));
+    CHECK(server.Reported("reset").empty());
+
+    MpObjectReference::Unsubscribe(&lever, &visitor);
+    CHECK(server.World().PutRoomsBack({ room + 1 }) == 0);
+    CHECK(server.World().PutRoomsBack({ room }) == 1);
+    CHECK_FALSE(lever.GetLastAnimation().has_value());
+    CHECK_FALSE(lever.IsDisabled());
+    CHECK(other->IsDisabled());
+    CHECK(server.Reported("init").size() == 1);
+    CHECK(server.Reported("reset").size() == 1);
+
+    // The next one to come finds it as the first did.
+    const auto loads = server.Reported("load").size();
+    MpObjectReference::Subscribe(&lever, &visitor);
+    CHECK(server.Reported("load").size() == loads + 1);
+    CHECK(server.Reported("init").size() == 1);
+    pull(server, visitor);
+    CHECK(lastPulls(server) == 1);
+    StopWorld(*server.partOne);
+  }
+
+  // Saved as pulled once more, and put back before anybody came near it.
+  {
+    Server server(leverScripts());
+    auto storage = folder.Open();
+    server.partOne->AttachSaveStorage(storage);
+    const auto lookup = GetEspmLoader().GetBrowser().LookupById(kLever);
+    REQUIRE(lookup.rec);
+    REQUIRE(server.World().LookupFormByIdNoLoad(kLever) == nullptr);
+    const auto* saved = server.World().FindDeferredChangeForm(kLever);
+    REQUIRE(saved);
+    CHECK(saved->lastAnimation == "FullPull");
+    CHECK(saved->switchedByScript);
+    const auto room =
+      saved->worldOrCellDesc.ToFormId(server.World().espmFiles);
+    CHECK(server.World().PutRoomsBack({ room }) >= 1);
+    auto& lever = server.World().GetFormAt<MpObjectReference>(kLever);
+    CHECK_FALSE(lever.GetLastAnimation().has_value());
+    CHECK_FALSE(lever.IsDisabled());
+    StopWorld(*server.partOne);
+  }
+}
+
+// THORNSWOOD (Thornswood #10116). Yngol Barrow's helmet opens the way out only
+// while the barrow's quest has not reached stage 50, so with the quest left
+// where the first group took it, nobody after them got out that way. A
+// dungeon's quest goes back with its rooms.
+TEST_CASE("A dungeon's quest goes back with its rooms, over a restart too",
+          "[Papyrus][espm][save][10116]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kAngarvunde = 0x7ede5;    // does not start by itself
+  constexpr uint32_t kAngarvundeRoom = 0x152c1;
+  constexpr uint32_t kYngvild = 0x7d8fb;       // starts with the game
+  constexpr uint32_t kYngvildFirstRoom = 0x151f4;
+  constexpr uint32_t kYngvildLastRoom = 0x227b9;
+  constexpr int32_t kAngarvundeKey = 11;
+  constexpr int32_t kYngvildKey = 4;
+  constexpr uint32_t kMedresi = 0x3b5b8;       // the barrow's key is on her
+  constexpr uint32_t kArondil = 0x37d81;       // and the ruin's on him
+  const auto withNpcs = [](Server& server, WorldFolder& folder) {
+    server.World().npcEnabled = true;
+    server.World().npcAllowEssential = true;
+    server.World().npcAllowCrimeFaction = true;
+    server.partOne->AttachSaveStorage(folder.Open());
+  };
+  const auto isGone = [](Server& server, uint32_t id) {
+    auto form = std::dynamic_pointer_cast<MpObjectReference>(
+      server.World().LookupFormById(id));
+    return !form || form->IsDeleted();
+  };
+  WorldFolder folder;
+  uint32_t key = 0;
+  uint32_t wizKey = 0;
+
+  {
+    Server server(std::make_shared<MemoryScriptStorage>());
+    withNpcs(server, folder);
+    auto& quests = server.World().GetQuests();
+    auto barrow = quests.Get(kAngarvunde);
+    REQUIRE_FALSE(barrow->IsStartGameEnabled());
+    REQUIRE(barrow->Start(nullptr));
+    key = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+    REQUIRE(key >= 0xff000000);
+    auto ruin = quests.Get(kYngvild);
+    REQUIRE(ruin->IsStartGameEnabled());
+    REQUIRE(ruin->Start(nullptr));
+    wizKey = ruin->GetAlias(kYngvildKey)->GetFilledId();
+    REQUIRE(wizKey >= 0xff000000);
+    StopWorld(*server.partOne);
+  }
+
+  Server server(std::make_shared<MemoryScriptStorage>());
+  withNpcs(server, folder);
+  auto& world = server.World();
+  auto& quests = world.GetQuests();
+  quests.StartQuests();
+  auto barrow = quests.Get(kAngarvunde);
+  auto ruin = quests.Get(kYngvild);
+  REQUIRE(barrow->IsRunning());
+  REQUIRE(barrow->GetAlias(kAngarvundeKey)->GetFilledId() == key);
+  REQUIRE(ruin->GetAlias(kYngvildKey)->GetFilledId() == wizKey);
+  // The quests that started since made keys and books of their own, and took
+  // neither key's id for one.
+  REQUIRE(world.GetItemHolder(key) == kMedresi);
+  REQUIRE(world.GetItemHolder(wizKey) == kArondil);
+  REQUIRE_FALSE(isGone(server, key));
+  REQUIRE_FALSE(isGone(server, wizKey));
+
+  // Rooms put back alone leave the quests as they are, and what is no quest
+  // changes nothing.
+  world.PutRoomsBack({ kAngarvundeRoom });
+  CHECK(barrow->IsRunning());
+  CHECK_THROWS_WITH(
+    world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde, kAngarvundeRoom }),
+    "152c1 is no quest, so no room is put back");
+  CHECK(barrow->IsRunning());
+
+  // The barrow's is as if it had never run, and the key it made is gone.
+  world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde });
+  CHECK_FALSE(barrow->IsRunning());
+  CHECK(barrow->GetState() == QuestState());
+  CHECK(isGone(server, key));
+  CHECK_FALSE(world.GetItemHolder(key));
+  REQUIRE(barrow->Start(nullptr));
+  const uint32_t secondKey = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+  CHECK(secondKey >= 0xff000000);
+  CHECK(secondKey != key);
+
+  // Somebody carries the ruin's key, so it stays theirs. The quest starts
+  // with the game, so it starts again and makes the next one.
+  const auto holderId = world.GetItemHolder(wizKey);
+  REQUIRE(holderId);
+  REQUIRE(*holderId);
+  auto& holder = world.GetFormAt<MpObjectReference>(*holderId);
+  auto& person = server.AddPerson(holder, 0xff0ffff0);
+  auto held = std::find_if(
+    holder.GetInventory().entries.begin(), holder.GetInventory().entries.end(),
+    [&](const Inventory::Entry& entry) { return entry.reference == wizKey; });
+  REQUIRE(held != holder.GetInventory().entries.end());
+  holder.RemoveItems({ Inventory::Entry(*held) }, &person);
+  REQUIRE(world.GetItemHolder(wizKey) == person.GetFormId());
+  world.PutRoomsBack({ kYngvildFirstRoom, kYngvildLastRoom }, { kYngvild });
+  CHECK(ruin->IsRunning());
+  CHECK_FALSE(isGone(server, wizKey));
+  CHECK(world.GetItemHolder(wizKey) == person.GetFormId());
+  const uint32_t nextKey = ruin->GetAlias(kYngvildKey)->GetFilledId();
+  CHECK(nextKey >= 0xff000000);
+  CHECK(nextKey != wizKey);
+  StopWorld(*server.partOne);
+}
+
+// THORNSWOOD (Thornswood #10116). ONCE, and out with LetGoOfReusedItemIds in
+// the next release: a server that let go of the key gave its id to a person.
+TEST_CASE("A person whose id was a quest's key is not taken for the key",
+          "[Papyrus][espm][save][10116]")
+{
+  using namespace server_scripts_test;
+  constexpr uint32_t kAngarvunde = 0x7ede5;
+  constexpr uint32_t kAngarvundeRoom = 0x152c1;
+  constexpr uint32_t kMedresi = 0x3b5b8;
+  constexpr int32_t kAngarvundeKey = 11;
+  WorldFolder folder;
+  uint32_t key = 0;
+  const auto withNpcs = [&](Server& server) {
+    server.World().npcEnabled = true;
+    server.World().npcAllowEssential = true;
+    server.World().npcAllowCrimeFaction = true;
+    server.partOne->AttachSaveStorage(folder.Open());
+  };
+  {
+    Server server(std::make_shared<MemoryScriptStorage>());
+    withNpcs(server);
+    auto barrow = server.World().GetQuests().Get(kAngarvunde);
+    REQUIRE(barrow->Start(nullptr));
+    key = barrow->GetAlias(kAngarvundeKey)->GetFilledId();
+    REQUIRE(server.World().GetItemHolder(key) == kMedresi);
+    StopWorld(*server.partOne);
+  }
+  {
+    MpChangeForm person;
+    person.recType = MpChangeForm::ACHR;
+    person.formDesc = FormDesc(key - 0xff000000, "");
+    person.baseDesc = FormDesc(0x7, "Skyrim.esm");
+    person.worldOrCellDesc = FormDesc(kAngarvundeRoom, "Skyrim.esm");
+    person.profileId = 7;
+    FileDatabase(folder.root.string(), spdlog::default_logger())
+      .Upsert({ person });
+  }
+
+  Server server(std::make_shared<MemoryScriptStorage>());
+  withNpcs(server);
+  auto& world = server.World();
+  auto& quests = world.GetQuests();
+  auto barrow = quests.Get(kAngarvunde);
+  CHECK(barrow->GetAlias(kAngarvundeKey)->GetFilledId() == 0);
+  CHECK_FALSE(world.GetItemHolder(key));
+  auto& medresi = world.GetFormAt<MpObjectReference>(kMedresi);
+  CHECK(medresi.GetInventory().References().empty());
+  CHECK(medresi.GetInventory().GetItemCount(0x8715f) == 1);
+
+  world.PutRoomsBack({ kAngarvundeRoom }, { kAngarvunde });
+  auto& person = world.GetFormAt<MpActor>(key);
+  CHECK_FALSE(person.IsDeleted());
+  CHECK(person.GetProfileId() == 7);
+  StopWorld(*server.partOne);
 }
 
 // Thornswood #10228. The dev server crashed as somebody began in Windhelm:

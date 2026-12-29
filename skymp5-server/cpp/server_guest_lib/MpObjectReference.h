@@ -379,6 +379,10 @@ public:
   static bool MoveOwnItem(WorldState& world, uint32_t itemRefId,
                           MpObjectReference* to);
 
+  // The item with its own reference itemRefId here is an ordinary one from
+  // now on. WorldState::LetGoOfReusedItemIds, and out with it.
+  void LetGoOfItemReference(uint32_t itemRefId);
+
   // Puts the base record's contents in the inventory once (a container's
   // when it is first opened, an actor's at Init). Public for a quest that
   // creates an item in a container nobody opened yet (Thornswood #8404):
@@ -395,6 +399,14 @@ public:
   static void Unsubscribe(MpObjectReference* emitter,
                           MpObjectReference* listener);
 
+  // THORNSWOOD (Thornswood #8994). A placed thing its scripts, or a script
+  // elsewhere, moved or switched, or that somebody broke (#8918), and the way
+  // back to how its plugin places it: WorldState::PutRoomsBack asks both.
+  void NoteSwitchedByScript();
+  bool IsAnybodyNear() const;
+  bool HasRoomChanges() const;
+  static bool HasRoomChanges(const MpChangeForm& changeForm);
+  void PutBackAsPlaced();
   void SetLastAnimation(const std::string& lastAnimation);
   // THORNSWOOD PATCH (Thornswood #9536). The animation PlayAnimation or
   // PlayAnimationAndWait last played on this reference, as each client that
@@ -427,7 +439,7 @@ public:
   // destruction first took it to a stage, as Skyrim brings it back when its
   // cell resets: DoReloot mends it, shows it again where a stage disabled it,
   // and sends it OnReset. One with no reloot time of its own stays as
-  // destruction left it.
+  // destruction left it until its room is put back (WorldState::PutRoomsBack).
   // The actor a script names as the cause of what this reference does
   // (SetActorCause): its explosions are that actor's. 0 for none.
   void SetActorCause(uint32_t actorId);
@@ -625,7 +637,6 @@ private:
   void NotifyReferenceSwitched();
   void SendOnLoadIfShown(MpActor* arrived = nullptr);
   static bool IsPersonHere(const MpActor* actor);
-  bool IsAnybodyNear() const;
   // Thornswood #8402. Sets the timer of the single update due at dueMs
   // (milliseconds since the Unix epoch), in place of any set before.
   // Thornswood #9664: SavedScripts::updateInterval.
@@ -725,6 +736,9 @@ private:
   void SendDestructionProperty();
   // Thornswood #8918: what a reloot does to a reference destruction used.
   void PutDestructionBack();
+  // Whole again, and shown where a stage disabled it; false when it was not
+  // broken.
+  bool MendDestruction();
 
   // Thornswood #9062. See HasLock. holderId is the half whose lock it is.
   struct LockState

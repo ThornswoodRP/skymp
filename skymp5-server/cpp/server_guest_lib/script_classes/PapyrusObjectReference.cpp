@@ -686,6 +686,9 @@ VarValue PapyrusObjectReference::Enable(VarValue self,
     return VarValue::None();
   }
   if (selfRefr) {
+    if (selfRefr->IsDisabled()) {
+      selfRefr->NoteSwitchedByScript();
+    }
     selfRefr->Enable();
   }
   SwitchForPeople(GetName(), "Enable", selfRefr, arguments);
@@ -700,6 +703,9 @@ VarValue PapyrusObjectReference::Disable(
     return VarValue::None();
   }
   if (selfRefr) {
+    if (!selfRefr->IsDisabled()) {
+      selfRefr->NoteSwitchedByScript();
+    }
     selfRefr->Disable();
   }
   SwitchForPeople(GetName(), "Disable", selfRefr, arguments);

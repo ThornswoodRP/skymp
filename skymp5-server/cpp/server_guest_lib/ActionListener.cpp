@@ -989,6 +989,14 @@ void ActionListener::OnActivate(const RawMessageData& rawMsgData,
   if (!targetPtr)
     return;
 
+  // THORNSWOOD (Thornswood #8771). The game gives nobody a static to press.
+  // Only a script or an activate parent on the server activates one: the
+  // marker that holds a puzzle, for its four buttons.
+  if (const auto& type = targetPtr->GetBaseType();
+      type == "STAT" || type == "MSTT") {
+    throw std::runtime_error("Nobody can press a static");
+  }
+
   if (msg.data.caster == 0x14 && !msg.data.isSecondActivation &&
       !msg.data.robbery.value_or(false)) {
     if (auto* horse = targetPtr->AsActor(); horse && partOne.mounts.EnabledHorse(*horse)) {

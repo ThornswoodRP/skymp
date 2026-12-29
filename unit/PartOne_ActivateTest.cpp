@@ -122,6 +122,32 @@ TEST_CASE("Activate with bad hoster", "[PartOne][espm]")
   partOne.DestroyActor(0xff000000);
 }
 
+// Thornswood #8771. Shroud Hearth's toggle marker is an XMarker its trigger
+// box activates; no game shows it to anybody.
+TEST_CASE("Nobody can press a static", "[PartOne][espm][8771]")
+{
+  auto& partOne = GetPartOne();
+
+  DoConnect(partOne, 0);
+  auto& marker = partOne.worldState.GetFormAt<MpObjectReference>(0x6f851);
+  partOne.CreateActor(
+    0xff000000, marker.GetPos(), 0,
+    marker.GetCellOrWorld().ToFormId(partOne.worldState.espmFiles));
+  partOne.SetUserActor(0, 0xff000000);
+
+  REQUIRE_THROWS_WITH(
+    DoMessage(partOne, 0,
+              nlohmann::json{ { "t", MsgType::Activate },
+                              { "data",
+                                { { "caster", 0x14 },
+                                  { "target", 0x6f851 },
+                                  { "isSecondActivation", false } } } }),
+    ContainsSubstring("Nobody can press a static"));
+
+  DoDisconnect(partOne, 0);
+  partOne.DestroyActor(0xff000000);
+}
+
 TEST_CASE("Activate with incorrect WorldSpace", "[PartOne][espm]")
 {
   auto& partOne = GetPartOne();

@@ -137,6 +137,14 @@ public:
   void Stop();
   void Reset();
 
+  // THORNSWOOD (Thornswood #10116). The first half of putting the quest back
+  // with its dungeon (WorldState::PutRoomsBack): stops it, as if it had never
+  // run. An item it created goes with it when it lies in one of these rooms
+  // or in something there, and so does an actor it created, wherever it
+  // walked: the next start creates its own. What a person carries, or took
+  // elsewhere, is theirs.
+  void PutBack(const std::set<uint32_t>& rooms);
+
   // Quest.SetCurrentStageID (SetStage): starts the quest if it is not
   // running, marks the stage done, runs the fragment of each of its log
   // entries whose conditions hold (Thornswood #8376, QuestConditions) and
@@ -186,6 +194,7 @@ private:
   // A start that fails takes back what it created (FillCreated): the game
   // deletes the references a quest that did not start made.
   void DeleteCreated();
+  void DeleteMade(uint32_t madeId, const char* why);
   // Fills the alias with the first candidate (the nearest to startedBy when
   // the alias says Closest) its conditions hold for and it may take.
   std::optional<std::string> FillFirstMatch(
@@ -256,6 +265,9 @@ public:
   // A quest's saved state, read from the save storage (WorldState::
   // LoadChangeForm). Taken back when the quest is first asked for.
   void LoadSaved(uint32_t questFormId, const QuestState& state);
+
+  // See WorldState::LetGoOfReusedItemIds. Out in the next release.
+  void LetGoOfReusedItemIds();
 
   // Queues the quest's state for the next save batch.
   void Save(const QuestGameObject& quest);

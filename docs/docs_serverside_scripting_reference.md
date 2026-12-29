@@ -279,6 +279,33 @@ clear(): void;
 mp.clear();
 ```
 
+## Rooms put back
+
+`mp.putRoomsBack(cellOrWorldDescs)` puts every placed thing in these cells or
+worlds that a script changed back to how the plugins place it, as the game
+does when a cell resets. Its scripts start over (OnInit, then OnReset), a
+lever, a pillar or a gate stands in its first pose, a door a script opened is
+shut, and what a script switched on or off is as placed. Actors, what a
+container holds, locks, and what the gamemode itself switched with
+`isDisabled` are left as they are. It answers how many things were put back.
+While somebody is near one of them it throws and changes nothing, so call it
+for rooms nobody is in.
+
+```typescript
+mp.putRoomsBack(["161eb:Skyrim.esm", "371de:Skyrim.esm"]);
+```
+
+`mp.putRoomsBack(cellOrWorldDescs, questDescs)` puts these quests back with
+them, for a dungeon whose own quest its things ask (Yngol Barrow's helmet
+opens the way out only while its quest has not reached stage 50). Each is as if
+it had never run: stopped, with no stage done. A key or a book it created goes
+if it is still in those rooms, and stays with a person who carries it. One that
+starts with the game starts again.
+
+```typescript
+mp.putRoomsBack(["151f5:Skyrim.esm"], ["434a3:Skyrim.esm"]);
+```
+
 ## Names a game is told
 
 `mp.setNamesKnownOnly(on)` decides whose names each game is told. Off is

@@ -438,6 +438,13 @@ struct ComeBackSetup
     p.worldState.SetTimerClock({});
   }
 
+  // Out of sight of everything in the room.
+  void WalkOut()
+  {
+    p.worldState.GetFormAt<MpActor>(0xff000000)
+      .SetPos(pool.GetPos() + NiPoint3{ 0, 200000, 0 });
+  }
+
   // TrapExplosiveGas.GasExplode lights it; it burns out by its own stages.
   void LightAndBurnOut()
   {
@@ -526,6 +533,43 @@ TEST_CASE("A used oil pool with no reloot time stays as it burned",
   CHECK(s.pool.IsDisabled());
   CHECK(s.pool.GetDestructionStage() == 4);
   CHECK(s.listener->resets == 0);
+}
+
+// Thornswood #8994. A dungeon's traps come back with its levers and gates, as
+// its rooms are put back, and not on a clock while somebody is inside.
+TEST_CASE(
+  "What was broken is whole again as its room is put back, but for one "
+  "with a reloot of its own",
+  "[Destruction][Reloot][espm][8994]")
+{
+  for (const bool ownTime : { false, true }) {
+    INFO("a reloot time of its own: " << ownTime);
+    const uint32_t poolId = ownTime ? kBleakFallsPool : kBleakFallsLinkedPool;
+    ComeBackSetup s(
+      poolId,
+      ownTime ? std::make_optional<std::chrono::system_clock::duration>(30min)
+              : std::nullopt);
+    s.LightAndBurnOut();
+    auto& world = s.p.worldState;
+    const uint32_t room = s.pool.GetCellOrWorld().ToFormId(world.espmFiles);
+
+    s.WalkOut();
+    REQUIRE_FALSE(s.pool.IsAnybodyNear());
+    const size_t putBack = world.PutRoomsBack({ room });
+    CHECK((putBack > 0) == !ownTime);
+    CHECK(s.pool.IsDisabled() == ownTime);
+    CHECK(s.pool.GetDestructionStage() == (ownTime ? 4 : 0));
+    CHECK(s.listener->resets == (ownTime ? 0 : 1));
+    if (ownTime) {
+      // Its own time still brings it back.
+      REQUIRE(s.pool.GetNextRelootMoment());
+      s.now += 30min;
+      s.p.Tick();
+      CHECK_FALSE(s.pool.IsDisabled());
+      CHECK(s.pool.GetDestructionStage() == 0);
+      CHECK(s.listener->resets == 1);
+    }
+  }
 }
 
 TEST_CASE("A burning reference mended in the meantime takes no more of its "

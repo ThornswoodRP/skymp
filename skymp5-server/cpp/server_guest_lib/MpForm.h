@@ -98,6 +98,10 @@ protected:
 
   void AddScript(const std::shared_ptr<ActivePexInstance>& script) noexcept;
 
+  // THORNSWOOD (Thornswood #8994). Lets go of its scripts, for one that starts
+  // them anew (MpObjectReference::PutBackAsPlaced).
+  void RemoveScripts() noexcept;
+
   MpObjectReference* asObjectReference = nullptr;
   MpActor* asActor = nullptr;
 };

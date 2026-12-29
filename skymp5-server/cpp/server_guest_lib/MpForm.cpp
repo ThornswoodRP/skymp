@@ -59,6 +59,11 @@ MpForm::ListActivePexInstances() const
   return activePexInstances;
 }
 
+void MpForm::RemoveScripts() noexcept
+{
+  activePexInstances.clear();
+}
+
 void MpForm::AddScript(
   const std::shared_ptr<ActivePexInstance>& script) noexcept
 {

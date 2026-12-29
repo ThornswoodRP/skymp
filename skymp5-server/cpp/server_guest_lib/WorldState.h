@@ -223,6 +223,23 @@ public:
   // who changes character or comes straight back has not left.
   void DetachWhenNobodyNear(uint32_t formId);
 
+  // THORNSWOOD (Thornswood #8994). Puts every placed thing in these cells or
+  // worlds that a script changed back to how the plugins place it, as the
+  // game does when a cell resets: its scripts start over, a lever, a pillar
+  // or a gate stands in its first pose, what a script switched on or off is
+  // as placed, and what was broken (an oil pool, a lamp, a web) is whole.
+  // Each then hears OnInit and OnReset. Actors, containers' contents, locks,
+  // what the gamemode switched and a broken thing with a reloot time of its
+  // own are left as they are.
+  // Answers how many were put back. Throws, with nothing changed, while
+  // somebody is near one of them: their game would go on showing the old one.
+  // The quests named go back with them (Thornswood #10116): what a dungeon's
+  // own quest remembers is as much its state as a lever is, and its things'
+  // scripts ask it. Each is as if it had never run before those scripts start
+  // over, and one that starts with the game starts once they have.
+  size_t PutRoomsBack(const std::vector<uint32_t>& cellsOrWorlds,
+                      const std::vector<uint32_t>& questIds = {});
+
   // Whether the plugins place the reference switched off: by its own flag, or
   // behind an enable parent that is (Thornswood #9964).
   bool IsPlacedDisabled(uint32_t formId) const;
@@ -287,6 +304,11 @@ public:
   void SetItemHolder(uint32_t itemRefId, uint32_t holderId);
   std::optional<uint32_t> GetItemHolder(uint32_t itemRefId) const;
   void ForgetItemHolder(uint32_t itemRefId);
+  // THORNSWOOD (Thornswood #10116). ONCE, after the saved world is read: an
+  // item an inventory holds as its own reference, whose reference a restart
+  // left out, is an ordinary item from now on, and a quest's alias lets go of
+  // it. Its id may be anybody's by now. Out in the next release.
+  void LetGoOfReusedItemIds();
 
   // THORNSWOOD (Thornswood #8376). The game's global variables, which
   // scripts and conditions share. Needs espm.
