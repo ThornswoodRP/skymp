@@ -1,0 +1,134 @@
+// node skymp5-client/test-9525-bed-exit.js
+// Exercise both real samplers around the engine's UpdateAnimation relay.
+// No game, socket, child process or player data.
+'use strict';
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+
+function load(file, imports) {
+  const source = fs.readFileSync(path.join(__dirname, 'src', file + '.ts'), 'utf8');
+  const js = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.CommonJS,
+  } }).outputText;
+  const exports = {};
+  new Function('exports', 'require', js)(exports, key => imports[key] || {});
+  return exports;
+}
+
+const enter = 'IdleBedLeftEnterStart';
+const exit = 'IdleBedExitStart';
+const wave = 'IdleWave';
+const owner = 0x14;
+const copy = 0xff000101;
+const actors = new Map();
+const handlers = [];
+const sent = [];
+const played = [];
+const counters = new Map();
+const model = { idx: 7, refrId: 0xff000001 };
+const sp = {
+  storage: { worldModel: { forms: [model] }, idManager: { getId: idx => idx === model.idx ? 0 : -1 } },
+  Game: { getPlayer: () => actors.get(owner), getFormEx: id => actors.get(id) },
+  Actor: { from: ref => ref || null }, FormType: { NPC: 43 },
+  Debug: { sendAnimationEvent(ref, name) { played.push(name); } },
+  hooks: { sendAnimationEvent: { add(handler, min, max, pattern) {
+    if (typeof handler !== 'string') handlers.push({ handler, min, max, pattern });
+  } } },
+  hooksStorage: {
+    add(key, n) { counters.set(key, (counters.get(key) || 0) + n); },
+    get: key => counters.get(key), set: (key, value) => counters.set(key, value),
+  },
+  on() {}, setTomeReadsAsked: () => true,
+  mpClientPlugin: { send(json, reliable) { sent.push({ ...JSON.parse(json), reliable }); } },
+};
+for (const id of [owner, copy]) {
+  actors.set(id, { getFormID: () => id, loaded: true, is3DLoaded() { return this.loaded; } });
+}
+const animation = load('sync/animation', { skyrimPlatform: sp });
+animation.setupHooks();
+const deps = {
+  skyrimPlatform: sp, './clientListener': { ClientListener: class {} },
+  '../../sync/animation': animation, '../sync/animation': animation,
+  '../../messages': load('messages', {}),
+  './modelApplyUtils': { ModelApplyUtils: {
+    applyModelIsHarvested() {}, applyModelNodeScale() {}, applyModelNodeTextureSet() {},
+  } },
+  './playerCharacterDataHolder': { PlayerCharacterDataHolder: { getCrosshairRefId: () => 0 } },
+};
+const { RemoteServer } = load('services/services/remoteServer', deps);
+deps['./remoteServer'] = { RemoteServer };
+const { SendInputsService } = load('services/services/sendInputsService', deps);
+const { NetworkingService } = load('services/services/networkingService', deps);
+const { FormView } = load('view/formView', deps);
+const controller = { emitter: new EventEmitter(), on() {}, lookupListener: () => ({
+  getWorldModel: () => ({ forms: [model], playerCharacterFormIdx: 0 }),
+}) };
+new NetworkingService(sp, controller);
+const sender = new SendInputsService(sp, controller);
+const receiver = Object.create(RemoteServer.prototype);
+const view = new FormView(model.refrId);
+view.refrId = copy;
+const draw = () => view.applyAll(actors.get(copy), model);
+const deliver = (animEventName, numChanges) => receiver.onUpdateAnimationMessage({
+  message: { idx: model.idx, data: { animEventName, numChanges } },
+});
+function game(name, selfId = owner, animationSucceeded = true) {
+  for (const { handler, min, max, pattern } of handlers) {
+    if (selfId < min || selfId > max) continue;
+    if (pattern && !(pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern)) continue;
+    handler.leave?.({ selfId, animEventName: name, animationSucceeded });
+  }
+}
+function sample() {
+  sender.sendAnimation();
+  return sent.splice(0).map(packet => {
+    assert.equal(packet.t, deps['../../messages'].MsgType.UpdateAnimation);
+    assert.equal(packet.idx, model.idx);
+    return [packet.data.animEventName, packet.data.numChanges, packet.reliable];
+  });
+}
+
+// The trigger and the next idle can both occur before sendInputs.
+assert.deepEqual(sample(), []);
+game(enter);
+assert.deepEqual(sample(), [[enter, 1, true]], 'a dropped enter must not race a reliable wake');
+game(exit);
+game(wave);
+assert.deepEqual(sample(), [[exit, 2, true], [wave, 3, false]], 'the next idle cannot erase wake');
+assert.deepEqual(sample(), [], 'the same sample is never sent twice');
+game(enter, owner, false);
+game(exit, copy);
+assert.deepEqual(sample(), [], 'a failed or remote animation is not an owner action');
+game('IdleChairLeftExit');
+game('IdleBedsideWave');
+assert.deepEqual(sample(), [['IdleBedsideWave', 5, false]], 'ordinary events still coalesce');
+
+// The observer can get both packets before a draw. It may not even have
+// loaded this actor's 3D yet. Use only the fields older servers provided.
+deliver(enter, 1);
+draw();
+assert.deepEqual(played.splice(0), [enter]);
+actors.get(copy).loaded = false;
+deliver(exit, 2);
+deliver(wave, 3);
+assert.equal(draw(), true);
+assert.deepEqual(played, []);
+actors.get(copy).loaded = true;
+draw();
+draw();
+assert.deepEqual(played.splice(0), [exit, wave], 'wake survives until 3D is ready and plays once');
+deliver(exit, 2);
+deliver(enter, 1);
+draw();
+assert.deepEqual(played, [], 'a duplicate or overtaken bed event cannot put them back to sleep');
+deliver('IdleBedRightEnterStart', 4);
+draw();
+deliver(exit, 5);
+draw();
+draw();
+assert.deepEqual(played.splice(0), ['IdleBedRightEnterStart', exit], 'a second visit has its own wake');
+assert.equal(counters.get('skymp.idleAllowed.' + copy + ':' + exit), 2, 'one graph allowance per wake');
+console.log('PASS bed transitions survive sampling, delivery and deferred rendering');
