@@ -2052,10 +2052,10 @@ std::optional<float> MpActor::TakeSpellLanding(
 
 void MpActor::SetGhost(bool ghost)
 {
-  if (ghost) {
-    pImpl->falls.CancelPending();
-  }
   pImpl->ghost = ghost;
+  if (ghost && pImpl->falls.CancelPending()) {
+    ResyncFallHealth(pImpl->newestTeleportSeq);
+  }
 }
 
 bool MpActor::IsGhost() const noexcept
@@ -2733,10 +2733,26 @@ void MpActor::SetGodMode(bool value)
 {
   if (value && (IsDead() || pImpl->isRespawning || !GetRuntimeIdentity()))
     throw std::invalid_argument("Cannot protect a dead or unavailable actor");
-  if (value) {
-    pImpl->falls.CancelPending();
-  }
   pImpl->godModeRuntime = value ? GetRuntimeIdentity() : 0;
+  if (value && pImpl->falls.CancelPending()) {
+    ResyncFallHealth(pImpl->newestTeleportSeq);
+  }
+}
+
+void MpActor::ResyncFallHealth(uint32_t teleportSeq)
+{
+  if (teleportSeq != pImpl->newestTeleportSeq || !GetRuntimeIdentity() ||
+      GetUserId() == Networking::InvalidUserId || IsDead() || IsRespawning() ||
+      IsDisabled()) {
+    return;
+  }
+  NetSendChangeValues(GetActorValues(),
+                      std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+}
+
+void MpActor::ConfirmOwnerHealth() noexcept
+{
+  pImpl->falls.OwnerHealth();
 }
 
 // Thornswood #8899. The two reports have their own owner and sequence.
@@ -2752,15 +2768,12 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
   const bool unavailable = IsDead() || IsRespawning() || IsDisabled();
   const bool protectedActor = IsGodMode() || IsGhost();
   const auto current = GetActorValues().healthPercentage;
+  bool rejected = false;
   const auto fall = pImpl->falls.Take(seq, landing, health, current,
-                                      unavailable || protectedActor);
+                                      unavailable || protectedActor, &rejected);
   if (!fall) {
     // As for a protected ChangeValues loss, tell the owner what was kept.
-    if (!unavailable && protectedActor && health && std::isfinite(*health) &&
-        *health >= 0.f) {
-      NetSendChangeValues(GetActorValues(),
-                          std::vector<espm::ActorValue>{ espm::ActorValue::Health });
-    }
+    if (rejected && !unavailable) ResyncFallHealth(teleportSeq);
     return;
   }
 
@@ -2791,10 +2804,9 @@ void MpActor::ReportFall(uint32_t seq, uint32_t teleportSeq,
       GetActorValues().healthPercentage == healthAfter) {
     pImpl->falls.AllowFollowUp(seq, !fall->staleStart);
   }
-  if (healthAfter > fall->health && HasRuntimeIdentity(runtime) &&
-      !IsDead() && !IsRespawning()) {
-    NetSendChangeValues(GetActorValues(),
-                        std::vector<espm::ActorValue>{ espm::ActorValue::Health });
+  if ((healthAfter > fall->health || fall->correctOwner) && healthAfter > 0 &&
+      HasRuntimeIdentity(runtime)) {
+    ResyncFallHealth(teleportSeq);
   }
 }
 
@@ -2834,6 +2846,7 @@ void MpActor::SetPercentage(espm::ActorValue av, float percentage)
   EditChangeForm([&](MpChangeForm& changeForm) {
     switch (av) {
       case espm::ActorValue::Health:
+        ConfirmOwnerHealth();
         changeForm.actorValues.healthPercentage = percentage;
         break;
       case espm::ActorValue::Magicka:
@@ -2862,6 +2875,12 @@ void MpActor::SetPercentage(espm::ActorValue av, float percentage)
 void MpActor::SetPercentages(const ActorValues& requestedActorValues,
                              MpActor* aggressor)
 {
+  ApplyPercentages(requestedActorValues, aggressor, false);
+}
+
+void MpActor::ApplyPercentages(const ActorValues& requestedActorValues,
+                               MpActor* aggressor, bool sentHealth)
+{
   if (IsDead() || pImpl->isRespawning) {
     return;
   }
@@ -2872,6 +2891,14 @@ void MpActor::SetPercentages(const ActorValues& requestedActorValues,
   if (actorValues.healthPercentage <= 0.f) {
     Kill(aggressor);
     return;
+  }
+  const auto previous = ChangeForm().actorValues.healthPercentage;
+  if (previous != actorValues.healthPercentage) {
+    if (sentHealth && GetUserId() != Networking::InvalidUserId) {
+      pImpl->falls.ServerHealth(previous, actorValues.healthPercentage);
+    } else {
+      ConfirmOwnerHealth();
+    }
   }
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.actorValues.healthPercentage = actorValues.healthPercentage;
@@ -2966,7 +2993,11 @@ void MpActor::NetSetPercentages(
   NetSendChangeValues(actorValues, avFilter);
   if (!HasRuntimeIdentity(runtimeIdentity) ||
       (aggressor && !aggressor->HasRuntimeIdentity(aggressorRuntime))) return;
-  SetPercentages(actorValues, aggressor);
+  const bool sentHealth = requestedActorValues.healthPercentage > 0.f &&
+    (!avFilter || avFilter->empty() ||
+     std::find(avFilter->begin(), avFilter->end(), espm::ActorValue::Health) !=
+       avFilter->end());
+  ApplyPercentages(actorValues, aggressor, sentHealth);
 }
 
 std::chrono::steady_clock::time_point

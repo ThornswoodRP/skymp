@@ -26,17 +26,19 @@ class DeathService {}
 class SinglePlayerService {}
 class MagicSyncService {}
 
-// Use the actual transition guard, with only the position and loading
-// state supplied by this test. The rest of RemoteServer owns the game.
+// Use the actual transition guard and deferred owner value application.
+// Supply the actor and the callback queue instead of starting the game.
 const remoteText = fs.readFileSync(path.join(__dirname, 'src/services/services/remoteServer.ts'), 'utf8');
 const remoteSource = ts.createSourceFile('remoteServer.ts', remoteText, ts.ScriptTarget.Latest, true);
 const remoteClass = remoteSource.statements.find(s => ts.isClassDeclaration(s) && s.name.text === 'RemoteServer');
 const guards = remoteClass.members.filter(m => m.body &&
-  ['getCarriedOutTeleportSeq', 'extractUpdatePropertyMessageData', 'onUpdatePropertyMessage'].includes(m.name?.text));
+  ['getCarriedOutTeleportSeq', 'extractUpdatePropertyMessageData', 'onUpdatePropertyMessage',
+    'onChangeValuesMessage'].includes(m.name?.text));
 const guardJs = ts.transpileModule('class Arrival { ' + guards.map(m => m.getText(remoteSource)).join('\n') + ' }', {
   compilerOptions: { target: ts.ScriptTarget.ES2019 },
 }).outputText;
 const makeGuard = new Function('storage', 'Game', 'Ui', 'carriedOutTeleportSeqKey',
+  'once', 'Actor', 'getObjectReference', 'setActorValuePercentage',
   guardJs + '\nreturn new Arrival();');
 const messages = load('messages');
 const stubs = {
@@ -82,6 +84,10 @@ function rig(storage = {}) {
       getFormID: () => 0x14, is3DLoaded: () => true, isDead: () => false,
       getAnimationVariableBool: () => false,
       getActorValuePercentage: name => r.values[name],
+      getActorValue: name => Math.fround(r.values[name] * 100),
+      getBaseActorValue: () => 100,
+      restoreActorValue: (name, delta) => r.values[name] = Math.min(1, r.values[name] + delta / 100),
+      damageActorValue: (name, delta) => r.values[name] += delta / 100,
       animation: { animEventName: '', numChanges: 0 },
     },
     fall: (before = 100, after = 60, maximum = 100) =>
@@ -98,7 +104,14 @@ function rig(storage = {}) {
       send: (json, reliable) => r.sent.push({ ...JSON.parse(json), reliable }),
     },
   };
-  const arrival = makeGuard(storage, sp.Game, sp.Ui, 'thornswoodCarriedOutTeleportSeq');
+  const applications = [];
+  const arrival = makeGuard(storage, sp.Game, sp.Ui, 'thornswoodCarriedOutTeleportSeq',
+    (event, callback) => { assert.equal(event, 'update'); applications.push(callback); },
+    { from: actor => actor }, () => null, stubs['../../sync/actorvalues'].setActorValuePercentage);
+  arrival.worldModel = world;
+  arrival.controller = { emitter };
+  arrival.getIdManager = () => ({ getId: idx => idx === 37 ? 1 : idx === 5 ? 0 : -1 });
+  arrival.getMyActorIndex = () => world.playerCharacterFormIdx;
   arrival.getMyRemoteRefrId = () => world.playerCharacterRefrId;
   r.recovered = (seq, refrId = form.refrId) => arrival.onUpdatePropertyMessage({
     message: { propName: 'recoveredTeleport', refrId, dataDump: JSON.stringify(seq) },
@@ -108,14 +121,14 @@ function rig(storage = {}) {
       storage.thornswoodCarriedOutTeleportSeq = r.teleport;
       return arrival.getCarriedOutTeleportSeq(...args);
     },
-      getIdManager: () => ({ getId: idx => idx === 37 ? 1 : -1 }), getRiddenHorse: () => 0 }],
+      getIdManager: arrival.getIdManager, getRiddenHorse: () => 0 }],
     [SinglePlayerService, { get isSinglePlayer() { return !!r.single; } }],
     [DeathService, { isBusy: () => !!r.busy }],
     [MagicSyncService, { isCastingHealing: () => !!r.healing }],
   ]);
   const controller = { on: events.on.bind(events), emitter, lookupListener: key => listeners.get(key) };
   emitter.on('sendMessageWithRefrId', ({message}) => {
-    if ([45, 46].includes(message.t)) {
+    if ([45, 46, 48].includes(message.t)) {
       assert.equal(Object.hasOwn(message, '_refrId'), true);
       assert.equal(message._refrId, undefined);
     }
@@ -123,7 +136,16 @@ function rig(storage = {}) {
   });
   r.inputs = new SendInputsService(sp, controller);
   new NetworkingService(sp, controller);
+  emitter.on('changeValuesMessage', event => arrival.onChangeValuesMessage(event));
+  r.receive = (data, idx = 37) => emitter.emit('changeValuesMessage', { message: { t: 16, idx, data } });
+  r.applyNext = () => applications.shift()();
+  r.correct = health => { r.receive({ health }); r.applyNext(); };
+  r.forcedFrame = () => {
+    r.actor.animation = { animEventName: 'JumpLand', numChanges: r.actor.animation.numChanges + 1 };
+    r.frame();
+  };
   r.reports = () => r.sent.filter(m => m.t === 45 || m.t === 46);
+  r.requests = () => r.sent.filter(m => m.t === 48);
   r.vitals = () => r.sent.filter(m => m.t === 16 || m.t === 47);
   return r;
 }
@@ -145,6 +167,7 @@ test('loss with no landing animation goes in points before ordinary values, with
     { t: 46, idx: 37, seq: 1, teleportSeq: 19, after: 80, reliable: true },
   ]);
   assert.deepEqual(r.vitals().map(v => v.data), [{ stamina: 0.75, magicka: 0.8 }]);
+  assert.deepEqual(r.requests(), []);
 });
 
 test('handler ignores invalid event, detached or wrong owner and loading frames', () => {
@@ -169,20 +192,24 @@ test('handler ignores invalid event, detached or wrong owner and loading frames'
   assert.deepEqual(observed.incoming, []);
 });
 
-test('an ignored spawn landing cannot charge a new owner on a later frame', () => {
+test('a discarded spawn landing waits for setup and an applied correction even across load', () => {
   const r = rig();
   r.storage.ownerInventorySettling = true;
   r.values.health = 0;
   r.fall(100, 0);
+  r.load();
   r.actor.animation = { animEventName: 'JumpLand', numChanges: 1 };
   r.frame();
+  assert.deepEqual(r.requests(), []);
   delete r.storage.ownerInventorySettling;
   r.actor.animation = { animEventName: 'JumpLand', numChanges: 2 };
   r.frame();
   assert.deepEqual(r.reports(), []);
+  assert.deepEqual(r.requests(), [{ t: 48, idx: 37, teleportSeq: 19, reliable: true }]);
   assert.ok(r.vitals().length > 0 && r.vitals().every(m => !('health' in m.data)));
+  r.correct(1);
   r.values.health = 0.25;
-  r.frame();
+  r.forcedFrame();
   assert.equal(r.vitals().at(-1).data.health, 0.25);
   assert.equal(r.vitals().at(-1).t, 16);
 });
@@ -195,6 +222,7 @@ test('ordinary landing animation still goes and cannot fabricate a fall', () => 
   assert.equal(r.sent.find(m => m.t === 3).data.animEventName, 'JumpLand');
   assert.deepEqual(r.reports(), []);
   assert.equal(r.vitals()[0].data.health, 0.56);
+  assert.deepEqual(r.requests(), []);
 });
 
 test('a move without a loading screen cannot attach a fall to the new order in the old cell', () => {
@@ -212,6 +240,7 @@ test('a move without a loading screen cannot attach a fall to the new order in t
     r.fall(100, 0);
     r.frame();
     assert.deepEqual(r.reports(), [], phase);
+    assert.deepEqual(r.requests(), [], phase);
     assert.equal(r.storage.thornswoodFallSeq, undefined, phase);
     assert.ok(r.vitals().length && r.vitals().every(v => !('health' in v.data)), phase);
     assert.equal(r.storage.thornswoodTeleportArrival, target, phase);
@@ -225,6 +254,8 @@ test('a move without a loading screen cannot attach a fall to the new order in t
     r.frame();
     assert.equal(r.storage.thornswoodTeleportArrival, undefined, phase);
     assert.ok(r.vitals().every(v => !('health' in v.data)), phase);
+    assert.deepEqual(r.requests(), [{ t: 48, idx: 37, teleportSeq: 19, reliable: true }], phase);
+    r.correct(0.8);
     r.values.health = 0.35;
     r.fall(80, 35);
     assert.deepEqual(r.reports().map(m => [m.t, m.seq, m.teleportSeq]), [[45, 1, 19], [46, 1, 19]], phase);
@@ -239,6 +270,135 @@ test('the destination can confirm arrival directly before the first movement pac
   r.fall();
   assert.equal(r.storage.thornswoodTeleportArrival, undefined);
   assert.deepEqual(r.reports().map(m => [m.t, m.teleportSeq]), [[45, 19], [46, 19]]);
+  assert.deepEqual(r.requests(), []);
+});
+
+test('a discarded 100 to 40 cannot ride along on a later 39, then 100 to 99 reports normally', () => {
+  const r = rig();
+  const target = r.storage.thornswoodTeleportArrival = {
+    worldOrCell: 0x1691d, pos: [1234, 0, 12], since: Date.now(), changing: false,
+  };
+  r.values.health = 0.4;
+  r.fall(100, 40);
+  r.frame();
+  assert.deepEqual(r.requests(), []);
+  r.actor.worldOrCell = target.worldOrCell;
+  r.actor.pos = target.pos;
+  r.inputs.lastSendMovementMoment.clear();
+  r.frame();
+  r.values = { health: 0.39, stamina: 0.45, magicka: 0.55 };
+  r.forcedFrame();
+  assert.deepEqual(r.vitals().at(-1).data, { stamina: 0.45, magicka: 0.55 });
+  r.receive({ health: 1 }, 5);
+  r.applyNext();
+  r.receive({ stamina: 0.45 });
+  r.applyNext();
+  r.fall(39, 35);
+  r.values.health = 0.35;
+  r.forcedFrame();
+  assert.deepEqual(r.reports(), [], 'a second stale baseline cannot reach the server as a fresh fall');
+  r.receive({ health: 1 });
+  r.forcedFrame();
+  assert.ok(r.vitals().every(m => !('health' in m.data)), 'receipt alone is not application');
+  assert.deepEqual(r.requests(), [{ t: 48, idx: 37, teleportSeq: 19, reliable: true }]);
+  r.applyNext();
+  assert.equal(r.values.health, 1);
+  r.values.health = 0.99;
+  r.forcedFrame();
+  assert.deepEqual(r.vitals().filter(m => 'health' in m.data).map(m => [m.t, m.data.health, m.reliable]),
+    [[16, 0.99, false]]);
+  r.frame();
+  assert.equal(r.requests().length, 1);
+});
+
+test('loading without a teleport resyncs once, including equal and rounded applications', () => {
+  for (const same of [true, false]) {
+    const r = rig();
+    r.teleport = 0;
+    r.menu = 'Loading Menu';
+    r.values.health = Math.fround(0.7);
+    r.fall(100, 70);
+    r.frame();
+    r.menu = undefined;
+    r.actor.is3DLoaded = () => false;
+    r.frame();
+    assert.deepEqual(r.requests(), []);
+    r.actor.is3DLoaded = () => true;
+    r.frame();
+    r.frame();
+    assert.deepEqual(r.requests(), [{ t: 48, idx: 37, teleportSeq: 0, reliable: true }]);
+    const requested = same ? r.values.health : 0.8;
+    r.correct(requested);
+    if (!same) assert.notEqual(r.values.health, requested, 'rounded native maximum yields a different sample');
+    r.values.health -= 0.01;
+    r.forcedFrame();
+    assert.equal(r.vitals().at(-1).data.health, r.values.health);
+    r.fall(60, 10);
+    assert.deepEqual(r.reports().map(m => [m.t, m.seq, m.teleportSeq]), [[45, 1, 0], [46, 1, 0]]);
+  }
+});
+
+test('an old queued application cannot release a new move while the real answer waits', () => {
+  const r = rig();
+  r.menu = 'Loading Menu';
+  r.fall(100, 40);
+  r.values.health = 0.4;
+  r.menu = undefined;
+  r.frame();
+  r.receive({ health: 0.6 });
+  r.teleport = 20;
+  r.frame();
+  r.receive({ health: 1 });
+  assert.deepEqual(r.requests().map(m => m.teleportSeq), [19, 20]);
+  r.applyNext();
+  r.values.health = 0.59;
+  r.forcedFrame();
+  assert.ok(r.vitals().every(m => !('health' in m.data)));
+  r.applyNext();
+  r.fall(100, 50);
+  assert.deepEqual(r.reports().map(m => [m.t, m.seq, m.teleportSeq]), [[45, 1, 20], [46, 1, 20]]);
+});
+
+test('a load during reply application cannot release health or strand the owner', () => {
+  const r = rig();
+  r.menu = 'Loading Menu';
+  r.fall(100, 40);
+  r.menu = undefined;
+  r.frame();
+  r.receive({ health: 1 });
+  r.menu = 'Loading Menu';
+  r.applyNext();
+  r.menu = undefined;
+  r.values.health = 0.39;
+  r.forcedFrame();
+  assert.deepEqual(r.requests().map(m => m.teleportSeq), [19, 19]);
+  assert.ok(r.vitals().every(m => !('health' in m.data)));
+  r.correct(1);
+  r.values.health = 0.99;
+  r.inputs.prevActorValuesUpdateTime -= 2001;
+  r.frame();
+  assert.equal(r.vitals().at(-1).data.health, 0.99);
+});
+
+test('a replacement at the same index never inherits a discarded landing or its queued correction', () => {
+  for (const alreadyRequested of [false, true]) {
+    const r = rig();
+    r.storage.ownerInventorySettling = true;
+    r.fall(100, 40);
+    delete r.storage.ownerInventorySettling;
+    if (alreadyRequested) {
+      r.frame();
+      r.receive({ health: 0.4 });
+    }
+    r.world.forms[1] = { ...r.form };
+    if (alreadyRequested) r.applyNext();
+    assert.equal(r.values.health, 1);
+    r.values.health = 0.9;
+    r.forcedFrame();
+    assert.equal(r.vitals().at(-1).data.health, 0.9);
+    assert.equal(r.requests().length, alreadyRequested ? 1 : 0);
+    assert.deepEqual(r.reports(), []);
+  }
 });
 
 test('a second stale sample during transition cannot escape as a health change after arrival', () => {
@@ -260,9 +420,10 @@ test('a second stale sample during transition cannot escape as a health change a
   r.frame();
   assert.equal(r.storage.thornswoodTeleportArrival, undefined);
   assert.ok(r.vitals().every(v => !('health' in v.data)));
-  r.values.health = 1;
-  r.frame();
-  assert.equal(r.vitals().at(-1).data.health, 1, 'fresh sample accepted in destination');
+  r.correct(1);
+  r.values.health = 0.99;
+  r.forcedFrame();
+  assert.equal(r.vitals().at(-1).data.health, 0.99, 'fresh sample accepted in destination');
 });
 
 test('a delayed rejected move can request a movement correction but cannot certify an old landing', () => {
@@ -276,6 +437,7 @@ test('a delayed rejected move can request a movement correction but cannot certi
   r.frame();
   assert.ok(r.sent.find(m => m.t === 2 && m.data.teleportSeq === 19));
   assert.ok(r.vitals().every(v => !('health' in v.data)));
+  assert.deepEqual(r.requests(), []);
 });
 
 test('a correction request before the old landing does not admit that landing', () => {
@@ -298,6 +460,9 @@ test('a correction request before the old landing does not admit that landing', 
     assert.ok(!r.vitals().some(m => m.data.health === 0));
     r.actor.worldOrCell = target.worldOrCell;
     r.actor.pos = target.pos;
+    r.inputs.lastSendMovementMoment.clear();
+    r.frame();
+    r.correct(0.9);
     r.fall(90, 40);
     assert.deepEqual(r.reports().map(m => [m.t, m.seq, m.teleportSeq]), [[45, 1, 19], [46, 1, 19]]);
   }
@@ -321,6 +486,8 @@ test('a server-confirmed return from below Jorrvaskr admits later landings, not 
   assert.equal(r.storage.thornswoodTeleportArrival, target);
   r.recovered(19);
   assert.equal(r.storage.thornswoodTeleportArrival, undefined);
+  r.frame();
+  r.correct(0.75);
   r.fall(75, 25);
   assert.deepEqual(r.reports().map(m => [m.t, m.teleportSeq]), [[45, 19], [46, 19]]);
 });
@@ -493,10 +660,10 @@ test('an owner correction only restores ordinary reporting once Skyrim reflects 
   const r = rig();
   r.fall(100, 0);
   r.values.health = 0;
-  r.emitter.emit('changeValuesMessage', { message: { idx: 37, data: { health: 0.01 } } });
+  r.receive({ health: 0.01 });
   r.frame();
   assert.ok(!('health' in r.vitals()[0].data), 'a queued correction cannot release the stale zero');
-  r.values.health = 0.01;
+  r.applyNext();
   r.frame();
   r.actor.animation = { animEventName: 'JumpLand', numChanges: 1 };
   r.values.health = 0;

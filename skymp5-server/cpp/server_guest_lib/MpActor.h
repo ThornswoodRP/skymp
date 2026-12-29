@@ -473,6 +473,8 @@ public:
   void ReportFall(uint32_t seq, uint32_t teleportSeq,
                   std::optional<FallReports::Landing> landing,
                   std::optional<float> health);
+  void ResyncFallHealth(uint32_t teleportSeq);
+  void ConfirmOwnerHealth() noexcept;
   FallReports::FollowUp TakeFallFollowUp(uint32_t seq) noexcept;
   // Runtime-only server authority. A new actor lifetime revokes protection;
   // enabling it on a dead actor is an error, never a resurrection.
@@ -842,6 +844,8 @@ public:
   Inventory GetInventoryWithBenchStock();
 
 private:
+  void ApplyPercentages(const ActorValues& values, MpActor* aggressor,
+                        bool sentHealth);
   void BreakServerSwing();
 
   struct Impl;

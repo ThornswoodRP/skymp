@@ -111,6 +111,8 @@ public:
   void OnFallHealth(const RawMessageData& rawMsgData,
                     const FallHealthMessage& msg);
 
+  void OnFallResync(const RawMessageData& rawMsgData,
+                    const FallResyncMessage& msg);
   void OnAfterFallValues(const RawMessageData& rawMsgData,
                          const AfterFallValuesMessage& msg);
   virtual void OnChangeValues(const RawMessageData& rawMsgData,
