@@ -29,6 +29,7 @@ import { isBedTransition } from '../../sync/animation';
 import { isBadMenuShown, syncSpellEquipment, SpellType } from '../../sync/equipment';
 import { Inventory, acceptPreloadedInventoryBase, applyInventory, getDiff, getInventory, inventoryEntriesEqual, resetInventoryBase } from '../../sync/inventory';
 import { Movement, Transform } from '../../sync/movement';
+import { endsOnFootstep } from '../../sync/animation';
 import { learnSpells, removeAllSpells } from '../../sync/spell';
 import { markEnchantmentsKnown } from '../../sync/enchantments';
 import { DestructionModel, ModelApplyUtils } from '../../view/modelApplyUtils';
@@ -1412,6 +1413,15 @@ export class RemoteServer extends ClientListener {
       form.lastMoveSeq = moveSeq;
     }
 
+    // Thornswood #9498. A world change rebuilds views from these models.
+    // moveStart is never relayed. Retire the previous resting pose here,
+    // only after accepting a step, before a fresh view can replay it.
+    const mode = msg.data.runMode;
+    if (form.animation && form.appearance && !form.isMyClone && !form.thornswoodMount &&
+        (mode === 'Walking' || mode === 'Running' || mode === 'Sprinting') &&
+        endsOnFootstep(form.animation.animEventName)) {
+      form.animation = undefined;
+    }
     form.movement = msg.data;
     if (!form.numMovementChanges) {
       form.numMovementChanges = 0;
