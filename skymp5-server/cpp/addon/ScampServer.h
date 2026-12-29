@@ -137,6 +137,7 @@ public:
   Napi::Value GetFactionReactions(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcAttack(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcShoot(const Napi::CallbackInfo& info);
+  Napi::Value ServerNpcSwapWeapon(const Napi::CallbackInfo& info);
   Napi::Value ServerNpcCast(const Napi::CallbackInfo& info);
   Napi::Value GetServerNpcSpells(const Napi::CallbackInfo& info);
   Napi::Value FreezeActor(const Napi::CallbackInfo& info);

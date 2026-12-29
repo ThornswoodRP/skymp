@@ -203,6 +203,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getFactionReactions", &ScampServer::GetFactionReactions),
       InstanceMethod("serverNpcAttack", &ScampServer::ServerNpcAttack),
       InstanceMethod("serverNpcShoot", &ScampServer::ServerNpcShoot),
+      InstanceMethod("serverNpcSwapWeapon", &ScampServer::ServerNpcSwapWeapon),
       InstanceMethod("serverNpcCast", &ScampServer::ServerNpcCast),
       InstanceMethod("getServerNpcSpells", &ScampServer::GetServerNpcSpells),
       InstanceMethod("freezeActor", &ScampServer::FreezeActor),
@@ -2930,6 +2931,11 @@ Napi::Value ScampServer::GetNpcAIState(const Napi::CallbackInfo& info)
     // Thornswood #10192. How far off it can shoot what it holds, 0 for no
     // bow, no arrows for it or a race with no draw in the attack timings.
     result.Set("shotRange", ActionListener::GetServerNpcShotRange(actor));
+    // An archer's other weapon (serverNpcSwapWeapon): the blade in its pack
+    // while it holds the bow, and how far the bow there shoots meanwhile.
+    result.Set("spareBlade", ActionListener::HasServerNpcSpareBlade(actor));
+    result.Set("spareShotRange",
+               ActionListener::GetServerNpcSpareShotRange(actor));
     result.Set("canSwim", (raceFlags & espm::RACE::kSwims) != 0);
     result.Set("canFly", (raceFlags & espm::RACE::kFlies) != 0);
     result.Set("immobile", (raceFlags & espm::RACE::kImmobile) != 0);
@@ -3066,6 +3072,18 @@ Napi::Value ScampServer::ServerNpcShoot(const Napi::CallbackInfo& info)
     const auto target = NapiHelper::ExtractUInt32(info[1], "targetId");
     return Napi::Number::New(info.Env(),
       partOne->GetActionListener().ServerNpcShoot(aggressor, target));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// Thornswood #10192. ActionListener::ServerNpcSwapWeapon.
+Napi::Value ScampServer::ServerNpcSwapWeapon(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto actor = NapiHelper::ExtractUInt32(info[0], "actorId");
+    return Napi::Boolean::New(info.Env(),
+      partOne->GetActionListener().ServerNpcSwapWeapon(actor));
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

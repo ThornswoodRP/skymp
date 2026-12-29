@@ -2219,73 +2219,99 @@ struct ServerNpcBow
 
 constexpr const char* kLooseEvent = "attackRelease";
 
-std::optional<ServerNpcBow> FindServerNpcBow(const MpActor& actor)
+const espm::WEAP::DNAM* FindBowData(const MpActor& actor, uint32_t weaponId)
+{
+  auto& world = *actor.GetParent();
+  const auto weapon = espm::Convert<espm::WEAP>(
+    world.GetEspm().GetBrowser().LookupById(weaponId).rec);
+  const auto dnam =
+    weapon ? weapon->GetData(world.GetEspmCache()).weapDNAM : nullptr;
+  const bool isBow = dnam && std::isfinite(dnam->speed) && dnam->speed > 0 &&
+    (dnam->animType == espm::WEAP::AnimType::Bow ||
+     dnam->animType == espm::WEAP::AnimType::Crossbow);
+  return isBow ? dnam : nullptr;
+}
+
+// The bow or crossbow in its hands, 0 for none.
+uint32_t FindHeldBow(const MpActor& actor)
+{
+  if (!actor.GetParent() || !actor.GetParent()->HasEspm()) return 0;
+  for (const auto& equipped : actor.GetEquippedWeapon()) {
+    if (equipped && actor.GetInventory().HasItem(equipped->baseId) &&
+        FindBowData(actor, equipped->baseId)) {
+      return equipped->baseId;
+    }
+  }
+  return 0;
+}
+
+// What the actor shoots with this bow of its and these arrows or bolts.
+std::optional<ServerNpcBow> ReadServerNpcBow(
+  const MpActor& actor, uint32_t weaponId,
+  const espm::LookupResult& ammoLookup)
 {
   auto* world = actor.GetParent();
-  if (!world || !world->HasEspm()) return std::nullopt;
   auto& browser = world->GetEspm().GetBrowser();
   auto& cache = world->GetEspmCache();
-  for (const auto& equipped : actor.GetEquippedWeapon()) {
-    if (!equipped || !actor.GetInventory().HasItem(equipped->baseId)) continue;
-    const auto weapon =
-      espm::Convert<espm::WEAP>(browser.LookupById(equipped->baseId).rec);
-    if (!weapon) continue;
-    const auto data = weapon->GetData(cache);
-    const auto dnam = data.weapDNAM;
-    if (!dnam || !std::isfinite(dnam->speed) || dnam->speed <= 0) continue;
-    const bool isCrossbow = dnam->animType == espm::WEAP::AnimType::Crossbow;
-    if (!isCrossbow && dnam->animType != espm::WEAP::AnimType::Bow) continue;
-
-    HitData shot{};
-    shot.source = equipped->baseId;
-    const auto ammoLookup = ActorCombatValues::ShotAmmo(actor, shot);
-    const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec);
-    if (!ammo || !actor.GetInventory().HasItem(ammoLookup.ToGlobalId(
-                   ammoLookup.rec->GetId()))) {
-      return std::nullopt;
-    }
-    const auto ammoData = ammo->GetData(cache);
-    if (ammoData.isBolt != isCrossbow) return std::nullopt;
-    const auto projectile = espm::Convert<espm::PROJ>(
-      browser.LookupById(ammoLookup.ToGlobalId(ammoData.projectile)).rec);
-    if (!projectile) return std::nullopt;
-    const auto flight = projectile->GetData(cache);
-    if (!(flight.speed > 0.f) || !(flight.range > 0.f)) return std::nullopt;
-
-    ServerNpcBow bow;
-    bow.weaponId = equipped->baseId;
-    bow.weaponSpeed = dnam->speed;
-    bow.arrowSpeed = flight.speed;
-    bow.arrowLife = flight.range / flight.speed;
-    // The weapon's own range, or where the game's arrows stop being any use
-    // when the record leaves it open, as the Falmer's bows do.
-    bow.range = std::min(
-      flight.range,
-      data.rangeMax > 0.f
-        ? data.rangeMax
-        : world->GetGameSetting("fArrowMaxDistance", 2000.f));
-    // Every race draws a bow on the one event (Skyrim - Animations.bsa, read
-    // on 23 Dec 2026): people, draugr, skeletons, Falmer, rieklings, Dwarven
-    // spheres and ballistas. People raise a crossbow on its own.
-    bow.drawEvent = isCrossbow ? "crossbowAttackStart" : "bowAttackStart";
-    const auto graph = ActorCombatValues::BehaviorGraph(actor);
-    const char* hand =
-      AttackTimings::kHands[static_cast<size_t>(dnam->animType)];
-    bow.draw = world->attackTimings.Find(graph, bow.drawEvent, hand);
-    bow.release = world->attackTimings.Find(graph, kLooseEvent, hand);
-    if (!bow.draw || !bow.release || bow.release->hits.empty()) {
-      static std::unordered_set<std::string> said;
-      if (!world->attackTimings.Empty() &&
-          said.insert(graph + " " + hand).second) {
-        spdlog::error("FindServerNpcBow - the attack timings have no draw and "
-                      "release for '{}' with a {}; {:x} does not shoot",
-                      graph, hand, actor.GetFormId());
-      }
-      return std::nullopt;
-    }
-    return bow;
+  const auto dnam = FindBowData(actor, weaponId);
+  if (!dnam) return std::nullopt;
+  const auto data = espm::GetData<espm::WEAP>(weaponId, world);
+  const bool isCrossbow = dnam->animType == espm::WEAP::AnimType::Crossbow;
+  const auto ammo = espm::Convert<espm::AMMO>(ammoLookup.rec);
+  if (!ammo || !actor.GetInventory().HasItem(ammoLookup.ToGlobalId(
+                 ammoLookup.rec->GetId()))) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  const auto ammoData = ammo->GetData(cache);
+  if (ammoData.isBolt != isCrossbow) return std::nullopt;
+  const auto projectile = espm::Convert<espm::PROJ>(
+    browser.LookupById(ammoLookup.ToGlobalId(ammoData.projectile)).rec);
+  if (!projectile) return std::nullopt;
+  const auto flight = projectile->GetData(cache);
+  if (!(flight.speed > 0.f) || !(flight.range > 0.f)) return std::nullopt;
+
+  ServerNpcBow bow;
+  bow.weaponId = weaponId;
+  bow.weaponSpeed = dnam->speed;
+  bow.arrowSpeed = flight.speed;
+  bow.arrowLife = flight.range / flight.speed;
+  // The weapon's own range, or where the game's arrows stop being any use
+  // when the record leaves it open, as the Falmer's bows do.
+  bow.range = std::min(
+    flight.range,
+    data.rangeMax > 0.f
+      ? data.rangeMax
+      : world->GetGameSetting("fArrowMaxDistance", 2000.f));
+  // Every race draws a bow on the one event (Skyrim - Animations.bsa, read
+  // on 23 Dec 2026): people, draugr, skeletons, Falmer, rieklings, Dwarven
+  // spheres and ballistas. People raise a crossbow on its own.
+  bow.drawEvent = isCrossbow ? "crossbowAttackStart" : "bowAttackStart";
+  const auto graph = ActorCombatValues::BehaviorGraph(actor);
+  const char* hand =
+    AttackTimings::kHands[static_cast<size_t>(dnam->animType)];
+  bow.draw = world->attackTimings.Find(graph, bow.drawEvent, hand);
+  bow.release = world->attackTimings.Find(graph, kLooseEvent, hand);
+  if (!bow.draw || !bow.release || bow.release->hits.empty()) {
+    static std::unordered_set<std::string> said;
+    if (!world->attackTimings.Empty() &&
+        said.insert(graph + " " + hand).second) {
+      spdlog::error("FindServerNpcBow - the attack timings have no draw and "
+                    "release for '{}' with a {}; {:x} does not shoot",
+                    graph, hand, actor.GetFormId());
+    }
+    return std::nullopt;
+  }
+  return bow;
+}
+
+std::optional<ServerNpcBow> FindServerNpcBow(const MpActor& actor)
+{
+  const auto held = FindHeldBow(actor);
+  if (!held) return std::nullopt;
+  HitData shot{};
+  shot.source = held;
+  return ReadServerNpcBow(actor, held,
+                          ActorCombatValues::ShotAmmo(actor, shot));
 }
 
 float RandomBetween(float from, float to)
@@ -2300,6 +2326,61 @@ float ActionListener::GetServerNpcShotRange(const MpActor& actor)
 {
   const auto bow = FindServerNpcBow(actor);
   return bow ? bow->range : 0.f;
+}
+
+float ActionListener::GetServerNpcSpareShotRange(const MpActor& actor)
+{
+  if (!actor.GetParent() || !actor.GetParent()->HasEspm() ||
+      FindHeldBow(actor)) {
+    return 0.f;
+  }
+  const auto best = actor.FindBestWeapon(MpActor::WeaponChoice::Any);
+  if (!best.count || !FindBowData(actor, best.baseId)) return 0.f;
+  const auto ammo = actor.FindBestAmmo(best.baseId);
+  if (!ammo.count) return 0.f;
+  const auto bow = ReadServerNpcBow(
+    actor, best.baseId,
+    actor.GetParent()->GetEspm().GetBrowser().LookupById(ammo.baseId));
+  return bow ? bow->range : 0.f;
+}
+
+bool ActionListener::HasServerNpcSpareBlade(const MpActor& actor)
+{
+  return FindHeldBow(actor) != 0 &&
+    actor.FindBestWeapon(MpActor::WeaponChoice::Melee).count > 0;
+}
+
+/*
+  Thornswood #10192. An archer somebody reached takes the best melee weapon it
+  carries, and its bow again when they are away.
+
+  Until 28 Dec 2026 it kept the bow in its hands whatever came near, and
+  struck with it: a bash, which did 0.15 to 0.55 damage on Dev, also from an
+  archer with an axe in its pack. Skyrim's own archers take the axe.
+
+  Not in the middle of a swing or a shot. A weapon taken up while the old one
+  was out is out as well, and its first blow or shot waits as after any draw.
+*/
+bool ActionListener::ServerNpcSwapWeapon(uint32_t actorId)
+{
+  auto& world = partOne.worldState;
+  const auto form = world.LookupFormByIdNoLoad(actorId);
+  const auto actor = form ? form->AsActor() : nullptr;
+  if (!CanServerNpcAct(actor) ||
+      world.GetTimerNow() < actor->GetServerSwingEnd()) {
+    return false;
+  }
+  if (HasServerNpcSpareBlade(*actor)) {
+    actor->EquipBestWeapon(MpActor::WeaponChoice::Melee);
+  } else if (GetServerNpcSpareShotRange(*actor) > 0.f) {
+    actor->EquipBestWeapon();
+  } else {
+    return false;
+  }
+  if (actor->IsWeaponDrawn()) {
+    actor->DrawServerWeapon(std::chrono::steady_clock::now());
+  }
+  return true;
 }
 
 /*
