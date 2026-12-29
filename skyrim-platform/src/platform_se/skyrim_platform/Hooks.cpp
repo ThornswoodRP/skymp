@@ -84,16 +84,6 @@ void HookVirtualMachineBind()
 void BindNativeMethod(RE::BSScript::Internal::VirtualMachine* thisArg,
                       RE::BSScript::IFunction* func)
 {
-  std::stringstream memory;
-
-  for (int i = 0; i < 100; i++) {
-    uint8_t* funcPtr = reinterpret_cast<uint8_t*>(func);
-    if (i % 8 == 0) {
-      memory << std::hex << '[' << (int)i << ']' << ' ';
-    }
-    memory << std::hex << (int)funcPtr[i] << ' ';
-  }
-
   uint8_t* raw = reinterpret_cast<uint8_t*>(func);
   uintptr_t realFunc = *reinterpret_cast<uintptr_t*>(raw + 0x50);
 
@@ -109,10 +99,20 @@ void BindNativeMethod(RE::BSScript::Internal::VirtualMachine* thisArg,
   const char* funcName = func ? func->GetName().data() : "<null func>";
   const char* className =
     func ? func->GetObjectTypeName().data() : "<null IFunction>";
-  spdlog::trace("VirtualMachine::Bind called {} {} {} funcOffset={:x}, "
-                "realFunc={:x}, moduleBase={:x}",
-                className, funcName, memory.str(), funcOffset, realFunc,
-                moduleBase);
+  // Building the byte dump for every binding delays the first input even
+  // at the normal info level. Keep it inside the same gate as the output.
+  if (spdlog::should_log(spdlog::level::trace)) {
+    std::stringstream memory;
+    for (int i = 0; i < 100; ++i) {
+      if (i % 8 == 0)
+        memory << std::hex << '[' << i << ']' << ' ';
+      memory << std::hex << static_cast<int>(raw[i]) << ' ';
+    }
+    spdlog::trace("VirtualMachine::Bind called {} {} {} funcOffset={:x}, "
+                  "realFunc={:x}, moduleBase={:x}",
+                  className, funcName, memory.str(), funcOffset, realFunc,
+                  moduleBase);
+  }
 
   if (func) {
     std::lock_guard<std::mutex> lock(hook::internal::g_mutex);
