@@ -522,8 +522,8 @@ TEST_CASE("A missing method names the script that called it", "[Papyrus]")
                        "TwAsker") != std::string::npos);
 }
 
-TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
-          "Game.GetPlayer answers the person who loaded them",
+TEST_CASE("CritterSpawn sees the arriving player and the Largashbur "
+          "ritual trigger sees the player crossing it",
           "[Papyrus][espm]")
 {
   using namespace server_scripts_test;
@@ -539,12 +539,13 @@ TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
   scripts->Put(
     "DA06PreRitualSceneTriggerScript",
     PexBuilder("DA06PreRitualSceneTriggerScript", "ObjectReference")
-      .Function({ "OnLoad",
-                  {},
+      .Function({ "OnTrigger",
+                  { { "ActionRef", "ObjectReference" } },
                   { { "stage", "Int" },
                     { "atubName", "String" },
                     { "player", "Actor" } },
-                  { CallMethod("GetStage", "::DA06_var", "stage"),
+                  { Report("da06 source", Id("ActionRef")),
+                    CallMethod("GetStage", "::DA06_var", "stage"),
                     Report("da06 stage", Id("stage")),
                     CallMethod("GetName", "::Atub_var", "atubName"),
                     Report("atub", Id("atubName")),
@@ -557,8 +558,8 @@ TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
                PexBuilder("ReferenceAlias", "Alias").Build());
   Server server(scripts);
 
-  // A critter spawner in Tamriel, and the DA06 scene trigger near
-  // Largashbur: Skyrim.esm's own references.
+  // Skyrim.esm's critter spawner in Tamriel and the DA06 scene trigger
+  // inside Largashbur Longhouse.
   auto& critters = server.World().GetFormAt<MpObjectReference>(0x77d2f);
   auto& trigger = server.World().GetFormAt<MpObjectReference>(0xeab2b);
 
@@ -569,9 +570,22 @@ TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
   REQUIRE(critterPlayer.size() == 1);
   REQUIRE(GetFormPtr<MpActor>(critterPlayer[0]) == &visitor);
 
+  // Thornswood #8192. An OnLoad probe would pass even if nobody ever
+  // reached OnTrigger. Walk through the placed volume with another player.
+  const auto center = trigger.GetPos();
+  const auto outside = center + NiPoint3{ 700, 0, 0 };
+  REQUIRE(trigger.IsPointInsidePrimitive(center));
+  REQUIRE_FALSE(trigger.IsPointInsidePrimitive(outside));
   auto& other = server.AddPerson(trigger, 0xff000001);
-  MpObjectReference::Subscribe(&trigger, &other);
+  other.SetPos(outside);
+  server.World().Tick();
   REQUIRE(trigger.HasScript("DA06PreRitualSceneTriggerScript"));
+  REQUIRE(server.Reported("da06 source").empty());
+
+  other.SetPos(center);
+  server.World().Tick();
+  REQUIRE(server.Reported("da06 source").size() == 1);
+  REQUIRE(GetFormPtr<MpActor>(server.Reported("da06 source")[0]) == &other);
   // DA06 has not started: its stage is the quest's own, 0.
   REQUIRE(server.Reported("da06 stage").size() == 1);
   REQUIRE(static_cast<int32_t>(server.Reported("da06 stage")[0]) == 0);
@@ -581,6 +595,10 @@ TEST_CASE("CritterSpawn and DA06PreRitualSceneTriggerScript run, and "
             server.Reported("atub")[0])) == "DA06AtubAlias");
   REQUIRE(GetFormPtr<MpActor>(server.Reported("da06 player").at(0)) ==
           &other);
+
+  other.SetPos(outside);
+  server.World().Tick();
+  CHECK(server.Reported("da06 source").size() == 1);
 }
 
 // Thornswood #9953. Halldir's Cairn and Fellglow Keep: enemies whose
