@@ -2912,6 +2912,47 @@ TEST_CASE("AddForm reaches the list through the script VM",
     CHECK(static_cast<int>(call(list, "GetSize", {})) == 2);
     CHECK(call(list, "GetAt", { VarValue(0) }) == form(0x4e4bb));
   }
+
+  SECTION("A form list gives back the live reference the script added")
+  {
+    auto list = form(0x21e81);
+    REQUIRE(list != VarValue::None());
+    const auto id = world.GenerateFormId();
+    auto create = [&] {
+      world.AddForm(std::make_unique<MpObjectReference>(
+                      LocationalData{ {}, {}, FormDesc::Tamriel() },
+                      server.CreateFormCallbacks(), 0xe87, "STAT"),
+                    id);
+      return VarValue(world.GetFormAt<MpObjectReference>(id).ToGameObject());
+    };
+    const auto ref = create();
+    call(list, "AddForm", { ref });
+    call(list, "AddForm", { ref });
+    CHECK(static_cast<int>(call(list, "GetSize", {})) == 3);
+    CHECK(static_cast<int>(call(list, "Find", { ref })) == 0);
+    CHECK(static_cast<bool>(call(list, "HasForm", { ref })));
+    const auto first = call(list, "GetAt", { VarValue(0) });
+    CHECK(GetFormPtr<MpObjectReference>(first) ==
+          &world.GetFormAt<MpObjectReference>(id));
+    CHECK(call(list, "GetAt", { VarValue(1) }) == form(0x4e4bb));
+    call(list, "RemoveAddedForm", { ref });
+    CHECK_FALSE(static_cast<bool>(call(list, "HasForm", { ref })));
+    call(list, "AddForm", { ref });
+    world.DestroyForm(id);
+    CHECK(static_cast<int>(call(list, "GetSize", {})) == 2);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == form(0x4e4bb));
+
+    // Reusing the ID must not put a different object in the list.
+    const auto replacement = create();
+    CHECK_FALSE(static_cast<bool>(call(list, "HasForm", { replacement })));
+    call(list, "AddForm", { replacement });
+    CHECK(call(list, "GetAt", { VarValue(0) }) == replacement);
+    call(replacement, "Delete", {});
+    REQUIRE(world.GetFormAt<MpObjectReference>(id).IsDeleted());
+    call(list, "AddForm", { replacement });
+    CHECK(static_cast<int>(call(list, "GetSize", {})) == 2);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == form(0x4e4bb));
+  }
 }
 
 // THORNSWOOD (Thornswood #8190). A script can ask about the forms of
