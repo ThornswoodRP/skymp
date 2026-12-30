@@ -2809,6 +2809,79 @@ TEST_CASE("A quest stage runs the fragment of every log entry whose "
   }
 }
 
+// Thornswood #10115. Exercise the same native lookup a script uses. Writing
+// to ScriptAddedForms directly misses a disagreement about the list class.
+TEST_CASE("AddForm reaches the list through the script VM",
+          "[Papyrus][ScriptAddedForms][espm]")
+{
+  using namespace server_scripts_test;
+  Server server(std::make_shared<MemoryScriptStorage>());
+  auto& world = server.World();
+  auto& vm = world.GetPapyrusVm();
+  auto form = [&](int32_t id) {
+    std::vector<VarValue> args{ VarValue(id) };
+    return vm.CallStatic("Game", "GetFormEx", args);
+  };
+  auto call = [&](const VarValue& list, const char* name,
+                  std::vector<VarValue> args) {
+    return vm.CallMethod(static_cast<IGameObject*>(list), name, args);
+  };
+
+  SECTION("A horse list takes an actor and defaults to one")
+  {
+    constexpr int32_t kList = 0x68d6f, kHorse = 0x68d6e;
+    auto list = form(kList);
+    auto horse = form(kHorse);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(horse != VarValue::None());
+    call(list, "AddForm", { horse, VarValue(3) });
+    auto entries = world.scriptAddedForms.GetLeveledList(kList);
+    REQUIRE(entries);
+    REQUIRE(entries->size() == 1);
+    CHECK(entries->front().formId == kHorse);
+    CHECK(entries->front().level == 3);
+    CHECK(entries->front().count == 1);
+    int count = static_cast<int>(call(list, "GetNumForms", {}));
+    REQUIRE(count > 1);
+    CHECK(call(list, "GetNthForm", { VarValue(count - 1) }) == horse);
+    call(list, "Revert", {});
+    CHECK(world.scriptAddedForms.GetLeveledList(kList) == nullptr);
+    CHECK(static_cast<int>(call(list, "GetNumForms", {})) == count - 1);
+  }
+
+  SECTION("An item list keeps the requested count")
+  {
+    constexpr int32_t kList = 0x10bf6a;
+    auto list = form(kList);
+    auto gold = form(0xf);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(gold != VarValue::None());
+    call(list, "AddForm", { gold, VarValue(1), VarValue(3) });
+    auto entries = world.scriptAddedForms.GetLeveledList(kList);
+    REQUIRE(entries);
+    REQUIRE(entries->size() == 1);
+    CHECK(entries->front().count == 3);
+    CHECK(call(list, "GetNthForm", { VarValue(1) }) == gold);
+    call(list, "Revert", {});
+    CHECK(static_cast<int>(call(list, "GetNumForms", {})) == 1);
+  }
+
+  SECTION("A form list keeps one copy and reverts to its original records")
+  {
+    auto list = form(0x21e81);
+    auto gold = form(0xf);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(gold != VarValue::None());
+    call(list, "AddForm", { gold });
+    call(list, "AddForm", { gold });
+    REQUIRE(static_cast<int>(call(list, "GetSize", {})) == 3);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == gold);
+    call(list, "Revert", {});
+    CHECK(static_cast<int>(call(list, "GetSize", {})) == 2);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == form(0x4e4bb));
+  }
+}
+
 // THORNSWOOD (Thornswood #8190). A script can ask about the forms of
 // another plugin before anybody connects, including a light one.
 TEST_CASE("Game.GetFormFromFile uses the named plugin's own slot",
