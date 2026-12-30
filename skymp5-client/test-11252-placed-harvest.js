@@ -143,6 +143,25 @@ test('reusing an index for another plant retires the earlier pending load', () =
   assert.equal(old.visits, 0);
   assert.equal(next.harvested, true);
 });
+function createDoor() {
+  events.emit('createActorMessage', { message: {
+    idx: slot, refrId: plant + 1, baseRecordType: 'DOOR', props: {}, customPropsJsonDumps: [],
+  } });
+}
+test('late packets for a plant do not follow its index into a normal door view', () => {
+  create(true); frame(); createDoor();
+  const p = show(); set(true); drain();
+  events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant + 1 } });
+  assert.deepEqual(sp.storage.worldModel.forms, []);
+  assert.deepEqual(p.changes, []);
+});
+test('a late destroy cannot erase a door which reused the plant index', () => {
+  create(true); frame(); createDoor();
+  events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant } });
+  drain();
+  assert.equal(sp.storage.worldModel.forms[0]?.refrId, plant + 1);
+  events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant + 1 } });
+});
 test('an explicit destroy on an older server retires a pending placed reference', () => {
   create(true); frame();
   events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant } });
