@@ -36,17 +36,20 @@ std::string Group(const std::string& label, const std::string& children,
 TEST_CASE("Parent lookup follows the exact record across nested groups",
           "[BrowserParent]")
 {
-  const auto embedded = Record("KYWD", 0x830);
-  const auto fields = Field("EDID", std::string("one\0", 4)) +
-    Field("DATA", embedded);
+  // A matching ID does not make a field payload a child record.
+  const auto embedded = Record("KYWD", 0x810);
+  const auto fields =
+    Field("EDID", std::string("one\0", 4)) + Field("DATA", embedded);
   const auto location = Field("EDID", std::string("ref\0", 4)) +
     Field("DATA", std::string(24, '\0'));
-  const auto nested = Group(Word(0x802), Record("REFR", 0x810, location) +
-                              Record("REFR", 0x811, location),
-                            espm::GroupType::CELL_CHILDREN);
+  const auto nested =
+    Group(Word(0x802),
+          Record("REFR", 0x810, location) + Record("REFR", 0x811, location),
+          espm::GroupType::CELL_CHILDREN);
   const auto bytes = Record("TES4", 0) +
-    Group("CELL", Record("CELL", 0x801, fields) + Record("CELL", 0x802) +
-            nested + Record("CELL", 0x803)) +
+    Group("CELL",
+          Record("CELL", 0x801, fields) + Record("CELL", 0x802) + nested +
+            Record("CELL", 0x803)) +
     Record("KYWD", 0x820) + Group("CELL", Record("CELL", 0x801)) +
     Record("KYWD", 0x821);
   const espm::Browser br(bytes.data(), bytes.size());
@@ -93,6 +96,13 @@ TEST_CASE("Parent lookup follows the exact record across nested groups",
     REQUIRE_THROWS_AS(br.GetParentGroupsEnsured(loose), std::runtime_error);
   }
   REQUIRE_FALSE(br.GetParentGroupsOptional(nullptr));
+  const espm::Browser empty(nullptr, 0);
+  REQUIRE_FALSE(empty.GetParentGroupsOptional(cells[0]));
+  REQUIRE_FALSE(br.GetParentGroupsOptional(
+    reinterpret_cast<const espm::RecordHeader*>(bytes.data())));
+  REQUIRE_FALSE(
+    br.GetParentGroupsOptional(reinterpret_cast<const espm::RecordHeader*>(
+      bytes.data() + bytes.size() - 1)));
   const auto copy = bytes;
   const espm::Browser second(copy.data(), copy.size());
   const auto* foreign = second.LookupById(0x810);
@@ -103,7 +113,7 @@ TEST_CASE("Parent lookup follows the exact record across nested groups",
   const auto offset = bytes.find(embedded);
   REQUIRE(offset != std::string::npos);
   const espm::Browser inner(bytes.data() + offset, embedded.size());
-  const auto* payload = inner.LookupById(0x830);
+  const auto* payload = inner.LookupById(0x810);
   REQUIRE(payload);
   REQUIRE_FALSE(br.GetParentGroupsOptional(payload));
 }
