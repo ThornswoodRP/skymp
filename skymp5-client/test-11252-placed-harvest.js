@@ -123,6 +123,27 @@ test('a first update without a create (#6253) reaches the plant when it appears'
   assert.equal(p.harvested, true);
   assert.equal(p.visits, 0, 'no invented creation');
 });
+test('a create without props leaves both existing flags untouched', () => {
+  const p = show(true); p.disabled = true;
+  events.emit('createActorMessage', { message: { idx: slot, refrId: plant } });
+  drain();
+  assert.deepEqual(p.changes, []);
+  assert.equal(p.disabled, true);
+  assert.equal(p.visits, 0);
+});
+test('a create without props still carries a harvest received during the load', () => {
+  events.emit('createActorMessage', { message: { idx: slot, refrId: plant } });
+  frame(); set(true); frame();
+  const p = show(); drain();
+  assert.deepEqual(p.changes, [true]);
+  assert.equal(p.visits, 0);
+});
+test('an explicit regrowth on an empty create is different from no flag at all', () => {
+  events.emit('createActorMessage', { message: { idx: slot, refrId: plant } });
+  frame(); set(false); frame();
+  const p = show(true); drain();
+  assert.deepEqual(p.changes, [false]);
+});
 test('an earlier visit cannot overwrite a new one with the same server index', () => {
   create(true); frame();
   const p = show(); create(false); drain();
@@ -161,6 +182,20 @@ test('a late destroy cannot erase a door which reused the plant index', () => {
   drain();
   assert.equal(sp.storage.worldModel.forms[0]?.refrId, plant + 1);
   events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant + 1 } });
+});
+test('a stale plant destroy cannot remove a dynamic form or a placed actor with the same low id', () => {
+  for (const id of [0xff003002, 0x100000000 + plant]) {
+    create(true); frame();
+    events.emit('createActorMessage', { message: {
+      idx: slot, refrId: id, customPropsJsonDumps: [], transform: { pos: [0, 0, 0], rot: [0, 0, 0], worldOrCell: 60 },
+    } });
+    events.emit('destroyActorMessage', { message: { idx: slot, refrId: plant } });
+    drain();
+    assert.equal(sp.storage.worldModel.forms[0]?.refrId, id);
+    events.emit('destroyActorMessage', { message: { idx: slot, refrId: id } });
+    assert.deepEqual(sp.storage.worldModel.forms, []);
+    assert.equal(server.getIdManager().getId(slot), -1);
+  }
 });
 test('an explicit destroy on an older server retires a pending placed reference', () => {
   create(true); frame();
