@@ -18,7 +18,7 @@ import { ModelApplyUtils } from "./modelApplyUtils";
 import { NameTag } from "./nameTag";
 import { kShimmerWithin, setShimmer } from "./invisible";
 import { setCastsQuietly } from "./quietCasting";
-import { localIdToRemoteId, serverIdToLocalId } from "./worldViewMisc";
+import { serverIdToLocalId } from "./worldViewMisc";
 import { SpApiInteractor } from "../services/spApiInteractor";
 import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
@@ -87,7 +87,7 @@ export function noteViewCorrection(what: string, refr: ObjectReference, remote: 
 }
 
 export class FormView {
-  constructor(private remoteRefrId?: number) { }
+  constructor(private remoteRefrId?: number, private readonly isCloneView = false) { }
 
   /*
     THORNSWOOD (Thornswood #6254). Whether this view has anything to do this
@@ -853,23 +853,8 @@ export class FormView {
           if (ac && remoteId && ac.is3DLoaded()) {
             ac.clearKeepOffsetFromActor();
 
-            // TODO: make host service
-            const hosted = storage['hosted'];
-            let alreadyHosted = false;
-            if (Array.isArray(hosted)) {
-              const remoteId = localIdToRemoteId(ac.getFormID());
-              if (hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000)) {
-                alreadyHosted = true;
-              }
-            }
-
-            if (!alreadyHosted) {
-              if (this.tryHostIfNeed(ac, remoteId)) {
-
-                // previously, we did this cleanup on each update
-                // but I guess it's too expensive and can possibly hurt FPS
-                TESModPlatform.setWeaponDrawnMode(ac, -1);
-              }
+            if (!alreadyHosted && this.tryHostIfNeed(ac, remoteId)) {
+              TESModPlatform.setWeaponDrawnMode(ac, -1);
             }
           }
         }
@@ -1109,16 +1094,21 @@ export class FormView {
     }
   }
 
-  // Whether this game hosts the form (storage['hosted'], which RemoteServer
-  // writes when the server hands hosting over or takes it back).
+  // Thornswood #6254. This view already pairs the game's reference with the
+  // server's ID. In test-6254-form-view-visits.js, 220 forms at 30 fps with
+  // none hosted made 5,880 reverse lookups in a second. Those searches read
+  // 565,140 local IDs. WorldView searches only regular views, never clones.
   private isHostedHere(): boolean {
-    // TODO: make host service
     const hosted = storage['hosted'];
-    if (!Array.isArray(hosted) || !this.refrId) {
+    if (!Array.isArray(hosted) || !hosted.length || !this.refrId) {
       return false;
     }
-    const remoteId = localIdToRemoteId(this.refrId);
-    return hosted.includes(remoteId) || hosted.includes(remoteId + 0x100000000);
+    // Placed references, including adopted NPCs, use their own ID here.
+    // A spawned copy of a placed NPC can have the extra 2^32 on the wire.
+    const id = this.refrId < 0xff000000 ? this.refrId : this.isCloneView ? 0 : this.remoteRefrId;
+    if (!id) return false;
+    const shortId = id >= 0x100000000 ? id - 0x100000000 : id;
+    return hosted.includes(shortId) || hosted.includes(shortId + 0x100000000);
   }
 
   private getAppearanceBasedBase(): number {
