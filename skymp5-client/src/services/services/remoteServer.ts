@@ -183,6 +183,13 @@ const unequipIronHelmet = () => {
 const placedReferenceProps = new Set(['inventory', 'isOpen', 'destruction', 'isLocked',
   'lockLatch', 'lockLevel', 'isHarvested', 'disabled', 'isDisabled']);
 
+interface PlacedFlags {
+  idx: number;
+  harvested: boolean;
+  disabled: boolean;
+  loading: boolean;
+}
+
 type MountApi = {
   getCurrentMount?(actorId: number): number | null;
   setMountedStorm?(horseId: number, penalty: number): void;
@@ -699,9 +706,15 @@ export class RemoteServer extends ClientListener {
 
   private onCreateActorMessage(event: ConnectionMessage<CreateActorMessage>): void {
     const msg = event.message;
+    // #11252. A new visit replaces any outstanding load, even when both
+    // numbers are the same. The server can also reuse an index for another form.
+    const previous = this.placedByIdx.get(msg.idx);
+    if (previous !== undefined) this.forgetPlaced(previous);
     if (this.skipFormViewCreation(msg)) {
       const refrId = msg.refrId!;
-      this.onceLoad(refrId, (refr: ObjectReference) => {
+      this.forgetPlaced(refrId);
+      const flags = this.trackPlaced(refrId, msg.idx, msg.props);
+      this.onceLoad(refrId, flags, (refr: ObjectReference) => {
         if (refr) {
           ObjectReferenceEx.dealWithRef(refr, refr.getBaseObject() as Form);
           if (msg.props) {
@@ -719,23 +732,11 @@ export class RemoteServer extends ClientListener {
 
             ModelApplyUtils.applyModelNodeTextureSet(refr, msg.props.setNodeTextureSet);
 
-            // THORNSWOOD PATCH (#495). The server writes this flag as
-            // "isDisabled" (CreateActorMessage.h, MpObjectReference.cpp) and
-            // this read "disabled", so it was always false: a reference the
-            // server holds disabled was never disabled here, and one a client
-            // plugin had disabled was enabled again on every stream.
-            // "disabled" is still read for a server that ever sends it.
-            //
             // THORNSWOOD PATCH (Thornswood #2328). Harvested and disabled
             // together, after the scale and textures as the disabled flag
             // was: applied one after the other, the harvested step enabled a
             // reference the server holds disabled on its second stream (see
             // ModelApplyUtils.applyModelIsHarvestedAndDisabled).
-            const flags = {
-              harvested: !!msg.props['isHarvested'],
-              disabled: !!(msg.props['isDisabled'] || msg.props['disabled']),
-            };
-            this.masterRefFlags.set(refr.getFormID(), flags);
             ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
 
             // THORNSWOOD (Thornswood #8582). See ModelApplyUtils.applyModelDestruction.
@@ -1384,7 +1385,15 @@ export class RemoteServer extends ClientListener {
   private onDestroyActorMessage(event: ConnectionMessage<DestroyActorMessage>): void {
     const msg = event.message;
 
+    // Older servers send a destroy even for placed objects with no FormView.
+    const placed = this.masterRefFlags.get(msg.refrId);
+    if (placed) {
+      if (placed.idx === msg.idx) this.forgetPlaced(msg.refrId);
+      return;
+    }
     const i = this.getIdManager().getId(msg.idx);
+    // A late destroy may name a slot now occupied by a door or actor.
+    if (i < 0 || this.worldModel.forms[i]?.refrId !== msg.refrId) return;
     this.worldModel.forms[i] = undefined;
     getViewFromStorage()?.syncFormArray(this.worldModel);
 
@@ -1571,6 +1580,24 @@ export class RemoteServer extends ClientListener {
     // it, and its rider's own game kept putting it where the server had it.
     if (this.skipFormViewCreation(msg) && placedReferenceProps.has(msg.propName)) {
       const refrId = msg.refrId;
+      if (msg.propName === 'isHarvested' || msg.propName === 'disabled' || msg.propName === 'isDisabled') {
+        // #6253 omits Create for an untouched plant. Its first news may
+        // be the pick itself. Store both flags at receipt, not when Skyrim
+        // eventually returns the reference to a pending create (#11252).
+        const current = this.masterRefFlags.get(refrId);
+        const other = this.placedByIdx.get(msg.idx);
+        if ((current && current.idx !== msg.idx) || (other !== undefined && other !== refrId)) return;
+        if (!current && this.worldModel.forms[this.getIdManager().getId(msg.idx)]) return;
+        const flags = current ?? this.trackPlaced(refrId, msg.idx);
+        if (msg.propName === 'isHarvested') flags.harvested = !!msgData;
+        else flags.disabled = !!msgData;
+        if (!flags.loading) {
+          this.onceLoad(refrId, flags, refr => {
+            ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
+          });
+        }
+        return;
+      }
       once('update', () => {
         const refr = ObjectReference.from(Game.getFormEx(refrId));
         if (!refr) {
@@ -1591,17 +1618,6 @@ export class RemoteServer extends ClientListener {
         } else if (msg.propName === 'lockLevel') {
           // THORNSWOOD (Thornswood #9672). See ModelApplyUtils.applyModelLockLevel.
           ModelApplyUtils.applyModelLockLevel(refr, msgData as number);
-        } else if (msg.propName === 'isHarvested' || msg.propName === 'disabled' || msg.propName === 'isDisabled') {
-          // THORNSWOOD PATCH (Thornswood #2328): with the other flag as the
-          // server last sent it, so neither undoes the other.
-          const flags = this.masterRefFlags.get(refrId) ?? { harvested: false, disabled: false };
-          if (msg.propName === 'isHarvested') {
-            flags.harvested = !!msgData;
-          } else {
-            flags.disabled = !!msgData;
-          }
-          this.masterRefFlags.set(refrId, flags);
-          ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
         }
       });
       return;
@@ -1751,6 +1767,8 @@ export class RemoteServer extends ClientListener {
 
   suspendForDetachedObservation(): void {
     this.cancelOwnerSpawn();
+    this.masterRefFlags.clear();
+    this.placedByIdx.clear();
     this.worldModel.forms = [];
     this.worldModel.playerCharacterFormIdx = -1;
     this.worldModel.playerCharacterRefrId = 0;
@@ -1761,6 +1779,8 @@ export class RemoteServer extends ClientListener {
 
   private handleConnectionAccepted(): void {
     this.cancelOwnerSpawn();
+    this.masterRefFlags = new Map();
+    this.placedByIdx = new Map();
     // THORNSWOOD. A new connection starts at 0, as the server does when it
     // attaches the character (PartOne::SetUserActor).
     storage[carriedOutTeleportSeqKey] = 0;
@@ -2026,20 +2046,47 @@ export class RemoteServer extends ClientListener {
     return storage["idManager"] as IdManager;
   }
 
+  private trackPlaced(refrId: number, idx: number, props?: CreateActorMessageAdditionalProps): PlacedFlags {
+    const flags = {
+      idx, loading: false, harvested: !!props?.isHarvested,
+      // #495. The server sends isDisabled. Older servers can send disabled.
+      disabled: !!(props?.isDisabled || props?.disabled),
+    };
+    this.masterRefFlags.set(refrId, flags);
+    this.placedByIdx.set(idx, refrId);
+    return flags;
+  }
+
+  private forgetPlaced(refrId: number): void {
+    const old = this.masterRefFlags.get(refrId);
+    if (!old) return;
+    this.masterRefFlags.delete(refrId);
+    this.placedByIdx.delete(old.idx);
+  }
+
   private onceLoad(
     refrId: number,
+    flags: PlacedFlags,
     callback: (refr: ObjectReference) => void,
     maxAttempts: number = 120,
   ) {
+    flags.loading = true;
     once('update', () => {
+      if (this.masterRefFlags.get(refrId) !== flags) return;
       const refr = ObjectReference.from(Game.getFormEx(refrId));
       if (refr) {
+        flags.loading = false;
+        if (refr.isDeleted()) {
+          this.forgetPlaced(refrId);
+          return;
+        }
         callback(refr);
       } else {
         maxAttempts--;
         if (maxAttempts > 0) {
-          once('update', () => this.onceLoad(refrId, callback, maxAttempts));
+          once('update', () => this.onceLoad(refrId, flags, callback, maxAttempts));
         } else {
+          flags.loading = false;
           logError(this, 'Failed to load object reference ' + refrId.toString(16));
         }
       }
@@ -2150,7 +2197,8 @@ export class RemoteServer extends ClientListener {
   private numSetInventory = 0;
   // THORNSWOOD PATCH (Thornswood #2328): what the server last said of each
   // master file reference's harvested and disabled flags, by form id.
-  private masterRefFlags = new Map<number, { harvested: boolean, disabled: boolean }>();
+  private masterRefFlags = new Map<number, PlacedFlags>();
+  private placedByIdx = new Map<number, number>();
   private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, form: FormModel | undefined }>();
   private ownerSpawnEpoch = 0;
   private ownerSpawnReady?: Promise<boolean>;
