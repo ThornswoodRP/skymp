@@ -29,6 +29,7 @@
 #include "script_classes/PapyrusObjectReference.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include "script_storages/AssetsScriptStorage.h"
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
@@ -2806,6 +2807,92 @@ TEST_CASE("A quest stage runs the fragment of every log entry whose "
     REQUIRE(FragmentsRun(server) ==
             Names{ "Fragment_6", "Fragment_19", "Fragment_8", "Fragment_23",
                    "Fragment_22" });
+  }
+}
+
+// Thornswood #10115. Exercise the same native lookup a script uses. Writing
+// to ScriptAddedForms directly misses a disagreement about the list class.
+TEST_CASE("AddForm reaches the list through the script VM",
+          "[Papyrus][ScriptAddedForms][espm]")
+{
+  // Exercise the game's class names and the server's embedded type stubs.
+  const bool embedded = GENERATE(false, true);
+  CAPTURE(embedded);
+  PartOne server;
+  auto& world = server.worldState;
+  if (embedded) {
+    world.AttachScriptStorage(std::make_shared<AssetsScriptStorage>());
+  } else {
+    world.AttachScriptStorage(
+      std::make_shared<DirectoryScriptStorage>(TEST_PEX_DIR));
+  }
+  server.AttachEspm(&GetEspmLoader());
+  auto& vm = world.GetPapyrusVm();
+  auto form = [&](int32_t id) {
+    std::vector<VarValue> args{ VarValue(id) };
+    return vm.CallStatic("Game", "GetFormEx", args);
+  };
+  auto call = [&](const VarValue& list, const char* name,
+                  std::vector<VarValue> args) {
+    return vm.CallMethod(static_cast<IGameObject*>(list), name, args);
+  };
+
+  SECTION("A horse list takes an actor and defaults to one")
+  {
+    constexpr int32_t kList = 0x68d6f, kHorse = 0x68d6e;
+    auto list = form(kList);
+    auto horse = form(kHorse);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(horse != VarValue::None());
+    CHECK(vm.DynamicCast(list, "LeveledActor"));
+    CHECK(vm.DynamicCast(list, "Form"));
+    CHECK(static_cast<int>(call(list, "GetFormID", {})) == kList);
+    CHECK(static_cast<int>(call(list, "GetType", {})) == 44);
+    call(list, "AddForm", { horse, VarValue(3) });
+    auto entries = world.scriptAddedForms.GetLeveledList(kList);
+    REQUIRE(entries);
+    REQUIRE(entries->size() == 1);
+    CHECK(entries->front().formId == kHorse);
+    CHECK(entries->front().level == 3);
+    CHECK(entries->front().count == 1);
+    int count = static_cast<int>(call(list, "GetNumForms", {}));
+    REQUIRE(count > 1);
+    CHECK(call(list, "GetNthForm", { VarValue(count - 1) }) == horse);
+    call(list, "Revert", {});
+    CHECK(world.scriptAddedForms.GetLeveledList(kList) == nullptr);
+    CHECK(static_cast<int>(call(list, "GetNumForms", {})) == count - 1);
+  }
+
+  SECTION("An item list keeps the requested count")
+  {
+    constexpr int32_t kList = 0x10bf6a;
+    auto list = form(kList);
+    auto gold = form(0xf);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(gold != VarValue::None());
+    call(list, "AddForm", { gold, VarValue(1), VarValue(3) });
+    auto entries = world.scriptAddedForms.GetLeveledList(kList);
+    REQUIRE(entries);
+    REQUIRE(entries->size() == 1);
+    CHECK(entries->front().count == 3);
+    CHECK(call(list, "GetNthForm", { VarValue(1) }) == gold);
+    call(list, "Revert", {});
+    CHECK(static_cast<int>(call(list, "GetNumForms", {})) == 1);
+  }
+
+  SECTION("A form list keeps one copy and reverts to its original records")
+  {
+    auto list = form(0x21e81);
+    auto gold = form(0xf);
+    REQUIRE(list != VarValue::None());
+    REQUIRE(gold != VarValue::None());
+    call(list, "AddForm", { gold });
+    call(list, "AddForm", { gold });
+    REQUIRE(static_cast<int>(call(list, "GetSize", {})) == 3);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == gold);
+    call(list, "Revert", {});
+    CHECK(static_cast<int>(call(list, "GetSize", {})) == 2);
+    CHECK(call(list, "GetAt", { VarValue(0) }) == form(0x4e4bb));
   }
 }
 
