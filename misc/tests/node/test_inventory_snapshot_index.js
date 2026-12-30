@@ -1,5 +1,5 @@
 'use strict';
-// The actual squash and comparator, with an unchanged old-algorithm oracle.
+// The actual snapshot and difference functions, with the old linear searches as the oracle.
 // No Skyrim/native execution and no elapsed-time assertion.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,16 +22,45 @@ vm.runInNewContext(`globalThis.splitCalls = 0;
   String.prototype.split = function (...args) { ++globalThis.splitCalls; return nativeSplit.apply(this, args); };`, scope);
 vm.runInNewContext(js + '\nexports.squashForTest = squash;', scope, { filename: file });
 const api = scope.exports;
-const legacy = (inventory, ignoreWorn = false) => {
+const legacy = (inventory, ignoreWorn = false, ignoreCharge = false) => {
   const entries = [];
   inventory.entries.forEach(entry => {
-    const same = entries.find(other => api.inventoryEntriesEqual(other, entry, ignoreWorn));
+    const same = entries.find(other => api.inventoryEntriesEqual(other, entry, ignoreWorn, ignoreCharge));
     if (same) same.count += entry.count;
     else entries.push(JSON.parse(JSON.stringify(entry)));
   });
   return { entries: entries.filter(entry => entry.count !== 0) };
 };
 let passed = 0;
+function difference(label, left, right, ignoreWorn = false, ignoreCharge = false) {
+  const inputs = [{ entries: left }, { entries: right }];
+  const before = JSON.stringify(inputs);
+  const [lhs, rhs] = JSON.parse(before).map(inv => legacy(inv, ignoreWorn, ignoreCharge).entries);
+  for (const entry of rhs) {
+    const match = lhs.find(other => api.inventoryEntriesEqual(other, entry, ignoreWorn, ignoreCharge));
+    if (match) match.count -= entry.count;
+    else { entry.count *= -1; lhs.push(entry); }
+  }
+  const actual = api.getDiff(inputs[0], inputs[1], ignoreWorn, ignoreCharge);
+  assert.equal(JSON.stringify(actual.entries), JSON.stringify(lhs.filter(e => e.count !== 0)), label);
+  assert.equal(JSON.stringify(inputs), before, label + ' input unchanged');
+  ++passed;
+}
+// A tempered base name can match either suffix. The first surviving stack
+// wins, and a stack cancelled within one snapshot no longer represents it.
+const level = (name, count = 1) => ({ baseId: SWORD, name, health: 1.1, count });
+difference('first representative wins', [level('A (Fine)'), level('A (Legendary)')], [level('A')]);
+difference('discard zeros before subtracting',
+  [level('A (Fine)'), level('A (Fine)', -1), level('A (Legendary)')], [level('A')]);
+difference('keep a left representative that reaches zero during subtraction',
+  [level('A')], [level('A (Fine)'), level('A (Legendary)')]);
+difference('one charge can move without its worn twin', [
+  { baseId: BOOTS, count: 1, owner: 1, name: 'B', chargePercent: 30, worn: true },
+  { baseId: BOOTS, count: 1, owner: 1, name: 'B', chargePercent: 40 },
+], [{ baseId: BOOTS, count: 1, owner: 2, name: 'B', chargePercent: 30, worn: true }]);
+difference('crop both sides and keep the left spelling and the right surplus in order',
+  [{ baseId: SWORD, count: 2, name: 'A'.repeat(128) + 'left' }],
+  [{ baseId: BOOTS, count: 1 }, { baseId: SWORD, count: 1, name: 'A'.repeat(128) + 'right' }]);
 function same(label, makeEntries, ignoreWorn = false) {
   const actualInput = { entries: makeEntries() }, expectedInput = { entries: makeEntries() };
   const before = JSON.stringify(actualInput);
@@ -104,8 +133,9 @@ for (let test = 0; test < 100; ++test) {
     worn: [undefined, false, true, 0, 'false'][next(5)],
     chargePercent: [undefined, null, 0, NaN, '0'][next(5)] }));
   same('legacy mixture ' + test, () => rows.map(row => ({ ...row })), !!(test % 2));
+  difference('mixed difference ' + test, rows.slice(0, 25), rows.slice(25), !!(test % 2), !!(test & 2));
 }
-for (const size of [100, 200, 400]) {
+for (const size of [100, 200, 400, 800]) {
   const entries = Array.from({ length: size }, (_, i) => ({
     baseId: SWORD, count: 1, name: (String(i) + ':').padEnd(128, 'x') }));
   scope.splitCalls = 0;
@@ -114,5 +144,17 @@ for (const size of [100, 200, 400]) {
   assert(scope.splitCalls <= size * 4,
     `${size} distinct ordinary names should do linear crop work; got ${scope.splitCalls}`);
   ++passed;
+  // #6721. Showing a filled storage container compares its current and
+  // desired contents. Each transfer then compares both packs synchronously.
+  const full = { entries }, less = { entries: entries.slice(0, -1) };
+  const last = entries[size - 1];
+  for (const [a, b, expected] of [[full, full, []], [full, less, [last]], [less, full, [{ ...last, count: -1 }]]]) {
+    scope.splitCalls = 0;
+    const diff = api.getDiff(a, b, a === b, a === b);
+    assert.equal(JSON.stringify(diff.entries), JSON.stringify(expected));
+    assert(scope.splitCalls <= size * 8,
+      `${size} names should do linear crop work across snapshots; got ${scope.splitCalls}`);
+    ++passed;
+  }
 }
 console.log(`${passed} snapshot index controls passed`);
