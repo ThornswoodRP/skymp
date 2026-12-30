@@ -52,6 +52,8 @@ export class NameTag {
 
     if (!this.textId && headScreenPos[2] > 0) {
       this.textId = createText(textXPos, textYPos, getName(), [1, 1, 1, 0.8]);
+      this.textX = textXPos;
+      this.textY = textYPos;
       setTextSize(this.textId, size);
       this.textSize = size;
       this.onCreate(this.textId);
@@ -62,7 +64,13 @@ export class NameTag {
       this.remove();
     }
     if (this.textId) {
-      setTextPos(this.textId, textXPos, textYPos);
+      // #6254. This text has no native attachment. Project the head every
+      // frame, but move the text only when it crosses a pixel boundary.
+      if (this.textX !== textXPos || this.textY !== textYPos) {
+        setTextPos(this.textId, textXPos, textYPos);
+        this.textX = textXPos;
+        this.textY = textYPos;
+      }
       if (this.textSize !== size) {
         setTextSize(this.textId, size);
         this.textSize = size;
@@ -81,9 +89,12 @@ export class NameTag {
       this.onDestroy(this.textId);
       destroyText(this.textId);
       this.textId = undefined;
+      this.textX = this.textY = undefined;
     }
   }
 
   private textId: number | undefined = undefined;
+  private textX?: number;
+  private textY?: number;
   private textSize = 0;
 }
