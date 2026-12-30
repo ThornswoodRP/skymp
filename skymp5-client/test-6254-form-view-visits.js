@@ -19,8 +19,8 @@
 // neighbour script, hosting), or when one of its own clocks is due
 // (FormView.wants). The player's world or cell is read once a frame.
 //
-// WHAT THIS RUNS. The real formViewArray.ts, formView.ts and
-// modelApplyUtils.ts with their TypeScript types taken off, over a stand-in
+// WHAT THIS RUNS. The real formViewArray.ts, formView.ts, worldViewMisc.ts
+// and modelApplyUtils.ts with their TypeScript types taken off, over a stand-in
 // skyrimPlatform that counts every call into the game: every function of
 // Game, ObjectReference, Actor, NetImmerse, TESModPlatform and the text
 // functions, and every method of a reference, form, world or cell. A busy
@@ -101,7 +101,7 @@ function rig() {
   const w = {
     calls: 0, byName: {}, now: 1000000, crosshair: 0, storage: { hosted: [] },
     forms: {}, nextLocal: 0xff100000, once: [], visits: {}, moves: {}, outfits: {}, anims: {},
-    opens: {}, animsOff: {}, neighbour: 0, deleted: [],
+    opens: {}, animsOff: {}, neighbour: 0, deleted: [], asked: [], lookups: 0, inspected: 0,
   };
   function count(name) { w.calls++; w.byName[name] = (w.byName[name] || 0) + 1; }
   // Every function of obj counts as one call into the game.
@@ -211,7 +211,6 @@ function rig() {
     getCrosshairRefId: function () { return w.crosshair; },
     isInJumpState: function () { return false; },
   };
-  w.localToRemote = {};
   const common = {
     '../extensions/objectReferenceEx': {
       ObjectReferenceEx: {
@@ -252,13 +251,16 @@ function rig() {
       else done();
     } },
     './playerCharacterDataHolder': { PlayerCharacterDataHolder: holder },
-    './hostAttempts': { lastTryHost: {}, tryHost: function () { } },
+    './hostAttempts': { lastTryHost: {}, tryHost: id => w.asked.push(id) },
     './modelApplyUtils': { ModelApplyUtils: ModelApplyUtils },
-    './worldViewMisc': { localIdToRemoteId: function (id) { return w.localToRemote[id] || id; } },
     '../services/spApiInteractor': { SpApiInteractor: { getControllerInstance: function () { return controller; } } },
     '../services/services/worldCleanerService': { WorldCleanerService: WorldCleanerService },
     '../services/services/gamemodeUpdateService': { GamemodeUpdateService: GamemodeUpdateService },
   });
+  // The old stand-in used a dictionary. In the client each reverse lookup
+  // runs through WorldView's regular views, never its diagnostic clones.
+  stubs['./worldViewMisc'] = load(path.join(ROOT, 'src', 'view', 'worldViewMisc.ts'), stubs);
+  w.remoteOf = stubs['./worldViewMisc'].localIdToRemoteId;
   // The real name over a head (Thornswood #9832), over the same game.
   stubs['./screenResolution'] = load(path.join(ROOT, 'src', 'view', 'screenResolution.ts'), stubs);
   stubs['./nameTag'] = load(path.join(ROOT, 'src', 'view', 'nameTag.ts'), stubs);
@@ -273,6 +275,14 @@ function rig() {
   stubs['./formView'] = { FormView: FormView };
   const FormViewArray = load(FORMVIEWARRAY, stubs).FormViewArray;
   w.views = new FormViewArray();
+  const localId = FormView.prototype.getLocalRefrId;
+  FormView.prototype.getLocalRefrId = function () {
+    w.inspected++;
+    return localId.call(this);
+  };
+  w.storage.view = {
+    getRemoteRefrId(id) { w.lookups++; return w.views.getRemoteRefrId(id); },
+  };
   w.world = { forms: [], playerCharacterFormIdx: -1, playerCharacterRefrId: 0 };
 
   // A frame, as WorldView.updateWorld runs it.
@@ -284,6 +294,7 @@ function rig() {
       w.once.splice(0).forEach(function (fn) { fn(); });
       w.views.resize(w.world.forms.length);
       w.views.updateAll(w.world, false, false);
+      if (w.clones) w.clones.updateAll(w.world, false, true);
     } finally {
       Date.now = realNow;
     }
@@ -379,6 +390,60 @@ run('a busy scene with nothing changing', function () {
 });
 
 // --------------------------------------------- what still reaches a view
+
+run('hosting checks in a settled scene', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(2);
+  const i = s.npcs[149];
+  const target = w.world.forms[i].refrId;
+  const local = w.localOf(i);
+  w.lookups = w.inspected = 0;
+  yes('a real reverse lookup finds the 150th NPC through the regular views',
+    w.remoteOf(local) === target && w.lookups === 1 && w.inspected === 150);
+  for (const hosted of [[], [target]]) {
+    w.storage.hosted = hosted;
+    w.lookups = w.inspected = 0;
+    w.frames(1);
+    yes('220 forms at 30 fps with ' + hosted.length + ' hosted: ' + w.lookups +
+      ' reverse lookups, ' + w.inspected + ' local IDs inspected',
+      w.lookups === 0 && w.inspected === 0);
+    yes('the hosted state still reaches the right actor', w.animsOff[local] === !hosted.length);
+  }
+});
+
+run('a diagnostic clone and a server ID wider than 32 bits', function () {
+  const w = rig();
+  const short = 0x12034;
+  const wire = short + 0x100000000;
+  const npc = { refrId: wire, baseId: NPC_BASE, movement: { worldOrCell: WORLD, pos: [0, 0, 0],
+    rot: [0, 0, 0] }, numMovementChanges: 1, isHostedByOther: false };
+  w.world.forms.push(npc);
+  w.clones = new w.views.constructor();
+  w.frame();
+  w.frame();
+  const local = w.localOf(0);
+  const clone = w.clones.getNthFormView(0).getLocalRefrId();
+  yes('an absent placed NPC gets a dynamic copy and a distinct unmapped clone',
+    local >= 0xff000000 && clone !== local && w.remoteOf(local) === short && w.remoteOf(clone) === 0);
+  w.lookups = w.inspected = 0;
+  w.storage.hosted.push(wire);
+  w.frame();
+  yes('a host start on the wire ID reaches only the original on the next frame',
+    w.animsOff[local] === false && w.animsOff[clone] === true);
+  w.storage.hosted = [short];
+  npc.numMovementChanges++;
+  w.changed(npc);
+  w.frame();
+  yes('a move while hosting by short ID leaves the clone alone and never asks again',
+    w.animsOff[local] === false && w.animsOff[clone] === true && w.asked.length === 0);
+  w.storage.hosted = [];
+  w.frame();
+  yes('losing hosting takes effect immediately and a free NPC is requested with its wire ID',
+    w.animsOff[local] === true && w.asked.length === 1 && w.asked[0] === wire);
+  yes('neither the movement nor hosting changes reverse-search the views',
+    w.lookups === 0 && w.inspected === 0);
+});
 
 // #9534. The reliable death arrives before the next move. The last
 // move still says alive, including when the two-second timer reapplies it.
@@ -614,7 +679,6 @@ run('what moves with this game and not the server', function () {
   const localJ = w.localOf(j);
   w.frames(1);
   w.storage.hosted = [w.world.forms[j].refrId];
-  w.localToRemote[localJ] = w.world.forms[j].refrId;
   w.frame();
   yes('when this game starts hosting an NPC its view hands it its own animations on the next frame',
     w.animsOff[localJ] === false);
