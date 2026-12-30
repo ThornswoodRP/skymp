@@ -99,9 +99,12 @@ struct Browser::Impl
     // CombineBrowser can ask every plugin about the same record. Check
     // the buffer before reading the ID and require the exact header,
     // since another plugin can use the same ID.
+    if (!rec || length < minBytes) {
+      return nullptr;
+    }
+    const auto lastHeaderOffset = length - sizeof(RecordHeader);
     const std::less<const void*> before;
-    if (!rec || length < minBytes || before(rec, buf + prefix) ||
-        before(buf + length - sizeof(RecordHeader), rec)) {
+    if (before(rec, buf + prefix) || before(buf + lastHeaderOffset, rec)) {
       return nullptr;
     }
     // An address inside a field can still belong to another browser.
