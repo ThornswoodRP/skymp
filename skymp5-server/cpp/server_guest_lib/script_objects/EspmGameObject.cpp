@@ -98,8 +98,9 @@ const char* EspmGameObject::GetParentNativeScript()
       return "ammo";
     if (t == "NPC_")
       return "actorbase";
+    // Thornswood #10115. Papyrus calls record type 44 LeveledActor.
     if (t == "LVLN")
-      return "leveledcharacter";
+      return "leveledactor";
     if (t == "KEYM")
       return "key";
     if (t == "ALCH")

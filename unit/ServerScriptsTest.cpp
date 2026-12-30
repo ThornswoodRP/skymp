@@ -29,6 +29,7 @@
 #include "script_classes/PapyrusObjectReference.h"
 #include "script_objects/EspmGameObject.h"
 #include "script_objects/MpFormGameObject.h"
+#include "script_storages/AssetsScriptStorage.h"
 #include "script_storages/CombinedScriptStorage.h"
 #include "script_storages/DirectoryScriptStorage.h"
 #include "script_storages/IScriptStorage.h"
@@ -2814,9 +2815,18 @@ TEST_CASE("A quest stage runs the fragment of every log entry whose "
 TEST_CASE("AddForm reaches the list through the script VM",
           "[Papyrus][ScriptAddedForms][espm]")
 {
-  using namespace server_scripts_test;
-  Server server(std::make_shared<MemoryScriptStorage>());
-  auto& world = server.World();
+  // Exercise the game's class names and the server's embedded type stubs.
+  const bool embedded = GENERATE(false, true);
+  CAPTURE(embedded);
+  PartOne server;
+  auto& world = server.worldState;
+  if (embedded) {
+    world.AttachScriptStorage(std::make_shared<AssetsScriptStorage>());
+  } else {
+    world.AttachScriptStorage(
+      std::make_shared<DirectoryScriptStorage>(TEST_PEX_DIR));
+  }
+  server.AttachEspm(&GetEspmLoader());
   auto& vm = world.GetPapyrusVm();
   auto form = [&](int32_t id) {
     std::vector<VarValue> args{ VarValue(id) };
@@ -2834,6 +2844,10 @@ TEST_CASE("AddForm reaches the list through the script VM",
     auto horse = form(kHorse);
     REQUIRE(list != VarValue::None());
     REQUIRE(horse != VarValue::None());
+    CHECK(vm.DynamicCast(list, "LeveledActor"));
+    CHECK(vm.DynamicCast(list, "Form"));
+    CHECK(static_cast<int>(call(list, "GetFormID", {})) == kList);
+    CHECK(static_cast<int>(call(list, "GetType", {})) == 44);
     call(list, "AddForm", { horse, VarValue(3) });
     auto entries = world.scriptAddedForms.GetLeveledList(kList);
     REQUIRE(entries);
