@@ -25,7 +25,9 @@
 #include "libespm/WRLD.h"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
@@ -35,22 +37,31 @@ namespace espm {
 
 struct Browser::Impl
 {
-
-  Impl() { objectReferences.reserve(100'000); }
+  // Each header is preceded by a four-byte record type and data size.
+  static constexpr size_t prefix = 8;
+  static constexpr size_t minBytes = prefix + sizeof(RecordHeader);
 
   const char* buf = nullptr;
   size_t length = 0;
 
   size_t pos = 0;
   uint32_t fiDataSizeOverride = 0;
-  std::unordered_map<uint32_t, const RecordHeader*> recById;
+
+  // Thornswood #9718. Keep the parent and ID in one index instead of
+  // allocating a second hash table entry for every physical record.
+  struct Entry
+  {
+    const RecordHeader* record = nullptr;
+    const GroupStack* parents = nullptr;
+  };
+  std::unordered_map<uint32_t, Entry> recById;
   std::unordered_map<uint64_t, std::vector<const RecordHeader*>> navmeshes;
   std::unordered_map<uint64_t, std::vector<const RecordHeader*>>
     cellOrWorldChildren;
   std::unordered_map<const GroupHeader*, const GroupDataInternal*>
     groupDataByGroupPtr;
-  std::unordered_map<const RecordHeader*, const GroupStack*>
-    groupStackByRecordPtr;
+  // A later duplicate wins by ID. The original still has its own parents.
+  std::unordered_map<const RecordHeader*, const GroupStack*> earlierParents;
   std::vector<const RecordHeader*> objectReferences;
   std::vector<const RecordHeader*> armor;
   std::vector<const RecordHeader*> constructibleObjects;
@@ -85,11 +96,31 @@ struct Browser::Impl
   const GroupStack* GetParentGroupsOptional(
     const RecordHeader* rec) const noexcept
   {
-    const auto it = groupStackByRecordPtr.find(rec);
-    if (it == groupStackByRecordPtr.end()) {
+    // CombineBrowser can ask every plugin about the same record. Check
+    // the buffer before reading the ID and require the exact header,
+    // since another plugin can use the same ID.
+    if (!rec || length < minBytes) {
       return nullptr;
     }
-    return it->second;
+    const auto lastHeaderOffset = length - sizeof(RecordHeader);
+    const std::less<const void*> before;
+    if (before(rec, buf + prefix) || before(buf + lastHeaderOffset, rec)) {
+      return nullptr;
+    }
+    // An address inside a field can still belong to another browser.
+    // Read the candidate ID as bytes until the header matches.
+    uint32_t id;
+    const auto* bytes = reinterpret_cast<const char*>(rec);
+    std::memcpy(&id, bytes + offsetof(RecordHeader, id), sizeof(id));
+    const auto it = recById.find(id);
+    if (it != recById.end() && it->second.record == rec) {
+      return it->second.parents;
+    }
+    if (earlierParents.empty()) {
+      return nullptr;
+    }
+    const auto older = earlierParents.find(rec);
+    return older == earlierParents.end() ? nullptr : older->second;
   }
 
   // may return null
@@ -109,6 +140,9 @@ Browser::Browser(const void* fileContent, size_t length)
 {
   pImpl->buf = static_cast<const char*>(fileContent);
   pImpl->length = length;
+  // Reserve no more references than this file could possibly contain.
+  pImpl->objectReferences.reserve(
+    std::min<size_t>(100'000, length / Impl::minBytes));
   while (ReadAny(nullptr))
     ;
   pImpl->dummyCache.data.clear();
@@ -122,7 +156,7 @@ const RecordHeader* Browser::LookupById(uint32_t formId) const noexcept
   if (it == pImpl->recById.end()) {
     return nullptr;
   }
-  return it->second;
+  return it->second.record;
 }
 
 std::pair<const RecordHeader**, size_t> Browser::FindNavMeshes(
@@ -284,9 +318,11 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
     // Read record header
     const auto recHeader =
       reinterpret_cast<const RecordHeader*>(pImpl->buf + pImpl->pos);
-    pImpl->groupStackByRecordPtr.emplace(recHeader, parentGrStack);
-
-    pImpl->recById[recHeader->id] = recHeader;
+    auto& entry = pImpl->recById[recHeader->id];
+    if (entry.record && entry.parents) {
+      pImpl->earlierParents.emplace(entry.record, entry.parents);
+    }
+    entry = { recHeader, parentGrStack };
     auto& highest = pImpl->highestLocalId[recHeader->id >> 24];
     highest = std::max(highest, recHeader->id & 0x00FFFFFF);
 
