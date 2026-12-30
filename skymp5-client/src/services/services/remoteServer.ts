@@ -188,6 +188,7 @@ interface PlacedFlags {
   harvested: boolean;
   disabled: boolean;
   loading: boolean;
+  hasUpdate?: boolean;
 }
 
 type MountApi = {
@@ -731,14 +732,20 @@ export class RemoteServer extends ClientListener {
             ModelApplyUtils.applyModelNodeScale(refr, msg.props.setNodeScale);
 
             ModelApplyUtils.applyModelNodeTextureSet(refr, msg.props.setNodeTextureSet);
+          }
 
+          // A create with no props says nothing about the plant. A later
+          // flag still counts, including an explicit false for regrowth.
+          if (msg.props || flags.hasUpdate) {
             // THORNSWOOD PATCH (Thornswood #2328). Harvested and disabled
             // together, after the scale and textures as the disabled flag
             // was: applied one after the other, the harvested step enabled a
             // reference the server holds disabled on its second stream (see
             // ModelApplyUtils.applyModelIsHarvestedAndDisabled).
             ModelApplyUtils.applyModelIsHarvestedAndDisabled(refr, flags.harvested, flags.disabled);
+          }
 
+          if (msg.props) {
             // THORNSWOOD (Thornswood #8582). See ModelApplyUtils.applyModelDestruction.
             ModelApplyUtils.applyModelDestruction(refr, {
               stage: msg.props.destructionStage ?? 0,
@@ -1589,6 +1596,7 @@ export class RemoteServer extends ClientListener {
         if ((current && current.idx !== msg.idx) || (other !== undefined && other !== refrId)) return;
         if (!current && this.worldModel.forms[this.getIdManager().getId(msg.idx)]) return;
         const flags = current ?? this.trackPlaced(refrId, msg.idx);
+        flags.hasUpdate = true;
         if (msg.propName === 'isHarvested') flags.harvested = !!msgData;
         else flags.disabled = !!msgData;
         if (!flags.loading) {
