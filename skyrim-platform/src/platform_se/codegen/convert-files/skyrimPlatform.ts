@@ -97,6 +97,10 @@ export declare function centerWorldMap(worldId: number, x: number, y: number): "
 export declare function setCompassDots(dots: { x: number, y: number, color: number }[]): void
 // Thornswood #7200: sets the player camera's field of view in degrees, the angle the world is drawn with and the one the first person arms are drawn with, each above 0 and below 180. Throws on any other value.
 export declare function setCameraFOV(worldFov: number, firstPersonFov: number): void
+/** A session override of the world and first person angles. Pass null to restore the original display settings. */
+export declare function setCameraFOVPreference(angle: number | null): void
+/** The current angles and the two display settings in degrees, or null before the camera is available. */
+export declare function getCameraFOV(): { world: number, firstPerson: number, defaultWorld: number, defaultFirstPerson: number } | null
 /** Local portrait camera lease: update with yaw in radians, or pass null to restore it. Call in update. */
 /** Bounded same-room furniture designer camera lease. */
 export declare function setExperimentalRoomCamera(sessionId: string, action: "begin" | "frame" | "end",

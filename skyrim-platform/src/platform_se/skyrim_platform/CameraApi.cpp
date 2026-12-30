@@ -9,6 +9,7 @@
 #include <array>
 #include <RE/B/BSMultiBoundNode.h>
 #include <RE/B/BSFadeNode.h>
+#include <RE/I/INISettingCollection.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -91,6 +92,79 @@ Napi::Value CameraApi::SetCameraFov(const Napi::CallbackInfo& info)
   camera->worldFOV = static_cast<float>(worldFov);
   camera->firstPersonFOV = static_cast<float>(firstPersonFov);
   return info.Env().Undefined();
+}
+
+namespace {
+CameraFov::Preference fovPreference;
+
+// Read the settings again at each change. These are the two Display entries
+// for the world and the arms, not the separate UI field of view.
+float* FovSetting(RE::INISettingCollection* ini, const char* key)
+{
+  auto* entry = ini ? ini->GetSetting(key) : nullptr;
+  return entry && entry->GetType() == RE::Setting::Type::kFloat
+    ? &entry->data.f
+    : nullptr;
+}
+
+CameraFov::Lenses FovDefaults()
+{
+  auto* ini = RE::INISettingCollection::GetSingleton();
+  return { FovSetting(ini, "fDefaultWorldFOV:Display"),
+           FovSetting(ini, "fDefault1stPersonFOV:Display") };
+}
+
+CameraFov::Lenses LiveLenses(RE::PlayerCamera* camera)
+{
+  if (!camera || !camera->currentState || camera->bowZoomedIn ||
+      camera->IsInFreeCameraMode())
+    return {};
+  return { &camera->worldFOV, &camera->firstPersonFOV };
+}
+}
+
+void CameraApi::ClearCameraFovPreference()
+{
+  if (fovPreference.Active())
+    fovPreference.Clear(FovDefaults(),
+                        LiveLenses(RE::PlayerCamera::GetSingleton()));
+}
+
+Napi::Value CameraApi::SetCameraFovPreference(const Napi::CallbackInfo& info)
+{
+  if (info[0].IsNull()) {
+    ClearCameraFovPreference();
+    if (fovPreference.Active())
+      throw std::runtime_error("The display field of view is unavailable");
+    return info.Env().Undefined();
+  }
+
+  const auto angle = NapiHelper::ExtractDouble(info[0], "angle");
+  if (!CameraFov::IsValid(angle))
+    throw InvalidArgumentException("angle", angle);
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  if (!camera || !camera->currentState)
+    throw NullPointerException("camera");
+  if (!fovPreference.Set(static_cast<float>(angle), FovDefaults(),
+                         LiveLenses(camera)))
+    throw std::runtime_error("The display field of view is unavailable");
+  return info.Env().Undefined();
+}
+
+// A read-only snapshot for the existing opt-in camera trace. Do not change
+// the settings or publish any game data from the normal update path.
+Napi::Value CameraApi::GetCameraFov(const Napi::CallbackInfo& info)
+{
+  auto* camera = RE::PlayerCamera::GetSingleton();
+  auto defaults = FovDefaults();
+  if (!camera || !defaults.world || !defaults.firstPerson)
+    return info.Env().Null();
+  auto result = Napi::Object::New(info.Env());
+  result.Set("world", camera->worldFOV);
+  result.Set("firstPerson", camera->firstPersonFOV);
+  result.Set("defaultWorld", *defaults.world);
+  result.Set("defaultFirstPerson", *defaults.firstPerson);
+  return result;
 }
 
 extern CallNativeApi::NativeCallRequirements g_nativeCallRequirements;

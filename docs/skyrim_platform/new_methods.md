@@ -85,6 +85,8 @@ More info and samples for these will be added later:
 
 - `worldPointToScreenPoint` - convert an array of points in the game world to an array of points on the user's screen. The dot on the screen is indicated by 3 numbers from -1 to 1.
 - `setCameraFOV(worldFov: number, firstPersonFov: number): void` - set the camera's field of view in degrees: the angle the world is drawn with, and the one the first person arms are drawn with. Each must be above 0 and below 180.
+- `setCameraFOVPreference(angle: number | null): void` sets the world and first person display defaults in memory. A temporary zoom or free camera keeps its own angles. Pass null to release the preference. Reloading the plugins releases it too. The game INI files stay unchanged.
+- `getCameraFOV()` reads the current world and first person angles and both display defaults in degrees. It returns null when the camera or settings are unavailable.
 - `setCompassDots(dots: { x: number, y: number, color: number }[]): void` - put a dot on the game's own compass for each place in the world. A dot turns with the view and is hidden past either end of the bar. `color` is 0xRRGGBB. The dots stay until the next call, and an empty list takes them off.
 - `callNative (className: string, functionName: string, self ?: object, ... args: any): any` - call a function from the original game by name.
 - `getJsMemoryUsage (): number` - get the amount of RAM used by the embedded JS engine, in bytes.

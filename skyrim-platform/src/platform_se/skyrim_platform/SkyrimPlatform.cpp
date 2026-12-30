@@ -466,6 +466,7 @@ private:
     CameraApi::ClearCharacterPortrait();
     CameraApi::ClearLoadedObservation();
     CameraApi::ClearPlacement();
+    CameraApi::ClearCameraFovPreference();
     playerWoodChopSink.Clear();
     FallDamageHook::Clear();
     ConsoleApi::Clear();
