@@ -75,7 +75,7 @@ const places = plugin('Places.esp', [
   group('WRLD', [record('WRLD', 0x801, 0, field('EDID', Buffer.from('World\0')))]),
   group('NAVM', meshes)
 ], meshes.length + 1);
-const server = new addon.ScampServer(JSON.stringify({ port: 0, maxPlayers: 1,
+const server = new addon.ScampServer(JSON.stringify({ listenHost: '127.0.0.1', port: 0, maxPlayers: 1,
   offlineMode: true, logLevel: 'error', dataDir, npcEnabled: false, loadOrder: [base, places] }));
 server._setSelf(server);
 function rss() { if (measure && global.gc) global.gc(); return process.memoryUsage().rss; }
