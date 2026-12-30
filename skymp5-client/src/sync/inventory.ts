@@ -585,65 +585,80 @@ const indexedBase = (entry: Entry): number | undefined => {
     ? value : undefined;
 };
 
-const squash = (inv: Inventory, ignoreWorn = false, ignoreCharge = false): Inventory => {
-  const res = new Array<Entry>();
+const entryIndex = (ignoreWorn: boolean, ignoreCharge: boolean) => {
+  const entries = new Array<Entry>();
   type Row = { entry: Entry; order: number };
   type Bucket = { all: Row[]; broad: Row[]; names: Map<string, Row[]> };
   const bases = new Map<number, Bucket>();
-  inv.entries.forEach((e) => {
+
+  const find = (e: Entry): Entry | undefined => {
     const matches = (x: Entry): boolean => e.baseId === x.baseId && extrasEqual(x, e, ignoreWorn, ignoreCharge);
     const base = indexedBase(e);
-    let same: Entry | undefined;
-    if (base === undefined) {
-      same = res.find(matches);
-    } else {
-      const bucket = bases.get(base);
-      if (bucket) {
-        const name = indexedName(e);
-        if (name === undefined) {
-          same = bucket.all.find((row) => matches(row.entry))?.entry;
-        } else {
-          const named = bucket.names.get(name) || [];
-          let a = 0, b = 0;
-          // Merge the two disjoint candidate lists in original representative
-          // order, so an earlier broad match still wins over an exact name.
-          while (a < named.length || b < bucket.broad.length) {
-            const row = b >= bucket.broad.length ||
-              (a < named.length && named[a].order < bucket.broad[b].order)
-              ? named[a++] : bucket.broad[b++];
-            if (matches(row.entry)) { same = row.entry; break; }
-          }
-        }
-      }
+    if (base === undefined) return entries.find(matches);
+    const bucket = bases.get(base);
+    if (!bucket) return undefined;
+
+    // Most bases have just one stack. No name lookup can narrow it further.
+    if (bucket.all.length === 1) {
+      const only = bucket.all[0].entry;
+      return matches(only) ? only : undefined;
     }
+    const name = indexedName(e);
+    if (name === undefined) return bucket.all.find((row) => matches(row.entry))?.entry;
+
+    const named = bucket.names.get(name) || [];
+    let a = 0, b = 0;
+    // Merge the two disjoint candidate lists in original representative
+    // order, so an earlier broad match still wins over an exact name.
+    while (a < named.length || b < bucket.broad.length) {
+      const row = b >= bucket.broad.length ||
+        (a < named.length && named[a].order < bucket.broad[b].order)
+        ? named[a++] : bucket.broad[b++];
+      if (matches(row.entry)) return row.entry;
+    }
+    return undefined;
+  };
+
+  const append = (entry: Entry) => {
+    const row = { entry, order: entries.length };
+    entries.push(entry);
+    const storedBase = indexedBase(entry);
+    if (storedBase === undefined) return;
+    let bucket = bases.get(storedBase);
+    if (!bucket) {
+      bucket = { all: [], broad: [], names: new Map() };
+      bases.set(storedBase, bucket);
+    }
+    bucket.all.push(row);
+    const name = indexedName(entry);
+    if (name === undefined) {
+      bucket.broad.push(row);
+    } else {
+      const named = bucket.names.get(name) || [];
+      named.push(row);
+      bucket.names.set(name, named);
+    }
+  };
+  return { entries, find, append };
+};
+
+const groupEntries = (inv: Inventory, ignoreWorn: boolean, ignoreCharge: boolean) => {
+  const rows = entryIndex(ignoreWorn, ignoreCharge);
+  inv.entries.forEach((e) => {
+    const same = rows.find(e);
     if (same) {
       same.count += e.count;
     } else {
-      const entry: Entry = JSON.parse(JSON.stringify(e));
-      const row = { entry, order: res.length };
-      res.push(entry);
       // Index the cloned representative: JSON can change a legacy value.
-      const storedBase = indexedBase(entry);
-      if (storedBase !== undefined) {
-        let bucket = bases.get(storedBase);
-        if (!bucket) {
-          bucket = { all: [], broad: [], names: new Map() };
-          bases.set(storedBase, bucket);
-        }
-        bucket.all.push(row);
-        const name = indexedName(entry);
-        if (name === undefined) {
-          bucket.broad.push(row);
-        } else {
-          const named = bucket.names.get(name) || [];
-          named.push(row);
-          bucket.names.set(name, named);
-        }
-      }
+      rows.append(JSON.parse(JSON.stringify(e)));
     }
   });
-  return { entries: res.filter((x) => x.count !== 0) };
+  return rows;
 };
+
+const squash = (inv: Inventory, ignoreWorn = false, ignoreCharge = false): Inventory => ({
+  entries: groupEntries(inv, ignoreWorn, ignoreCharge).entries.filter((x) => x.count !== 0),
+});
 
 const getExtraContainerChangesAsInventory = (
   refr: ObjectReference
@@ -743,22 +758,28 @@ export const getDiff = (
   ignoreWorn: boolean,
   ignoreCharge = false
 ): Inventory => {
-  const lhsCopy: Inventory = squash(JSON.parse(JSON.stringify(lhs)), ignoreWorn, ignoreCharge);
+  // Thornswood #6721. A storage transfer compares both complete packs in
+  // one update. Keep the first pack's index for the subtraction as well.
+  let rows = groupEntries(JSON.parse(JSON.stringify(lhs)), ignoreWorn, ignoreCharge);
   const rhsCopy: Inventory = squash(JSON.parse(JSON.stringify(rhs)), ignoreWorn, ignoreCharge);
-
+  // Only rebuild if grouping cancelled a row. Rows that reach zero during
+  // subtraction, on the other hand, still represent later matches.
+  if (rows.entries.some((e) => e.count === 0)) {
+    const kept = rows.entries.filter((e) => e.count !== 0);
+    rows = entryIndex(ignoreWorn, ignoreCharge);
+    kept.forEach(rows.append);
+  }
   rhsCopy.entries.forEach((e) => {
-    const sameFromLeft = lhsCopy.entries.find(
-      (x) => x.baseId === e.baseId && extrasEqual(x, e, ignoreWorn, ignoreCharge)
-    );
+    const sameFromLeft = rows.find(e);
     if (sameFromLeft) {
       sameFromLeft.count -= e.count;
     } else {
-      lhsCopy.entries.push(e);
-      lhsCopy.entries[lhsCopy.entries.length - 1].count *= -1;
+      e.count *= -1;
+      rows.append(e);
     }
   });
 
-  return { entries: lhsCopy.entries.filter((x) => x.count !== 0) };
+  return { entries: rows.entries.filter((x) => x.count !== 0) };
 };
 
 export const getInventory = (refr: ObjectReference, includeBoundItems = false): Inventory => {
