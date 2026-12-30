@@ -1744,6 +1744,9 @@ void MpObjectReference::Delete()
     EditChangeForm(
       [&](MpChangeFormREFR& changeForm) { changeForm.isDeleted = true; });
   }
+  if (auto world = GetParent()) {
+    world->scriptAddedForms.ForgetReference(GetFormId());
+  }
   RemoveFromGridAndUnsubscribeAll();
 }
 
@@ -4892,6 +4895,10 @@ void MpObjectReference::BeforeDestroy()
   // reference's object in InitScripts; it lets go of it with the reference.
   if (pImpl->scriptState) {
     GetParent()->GetPapyrusVm().RemoveObject(ToGameObject());
+  }
+  // Destroy can run without Delete. A new object can reuse this ID.
+  if (!IsEspmForm()) {
+    GetParent()->scriptAddedForms.ForgetReference(GetFormId());
   }
 }
 

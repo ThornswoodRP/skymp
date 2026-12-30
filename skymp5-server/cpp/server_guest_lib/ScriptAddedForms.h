@@ -33,10 +33,14 @@ public:
   // record's own; nullptr when scripts added nothing to the list.
   const std::vector<uint32_t>* GetFormList(uint32_t listId) const;
   void RevertFormList(uint32_t listId);
+  void ForgetReference(uint32_t formId);
 
   void Clear();
 
 private:
+  void UnlinkReference(uint32_t listId, uint32_t formId);
   std::unordered_map<uint32_t, std::vector<LeveledEntry>> leveledLists;
   std::unordered_map<uint32_t, std::vector<uint32_t>> formLists;
+  // Only FF references can disappear. Visit only their own lists on removal.
+  std::unordered_map<uint32_t, std::vector<uint32_t>> listsByReference;
 };

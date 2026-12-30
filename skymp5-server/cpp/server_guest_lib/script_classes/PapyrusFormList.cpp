@@ -20,14 +20,11 @@ uint32_t GetFormArgId(const std::vector<VarValue>& arguments)
   if (arguments.empty() || arguments[0] == VarValue::None()) {
     return 0;
   }
-  const auto& arg = GetRecordPtr(arguments[0]);
-  if (arg.rec) {
-    return arg.ToGlobalId(arg.rec->GetId());
-  }
   if (auto refr = GetFormPtr<MpObjectReference>(arguments[0])) {
-    return refr->GetFormId();
+    return refr->IsDeleted() ? 0 : refr->GetFormId();
   }
-  return 0;
+  const auto& arg = GetRecordPtr(arguments[0]);
+  return arg.rec ? arg.ToGlobalId(arg.rec->GetId()) : 0;
 }
 }
 
@@ -96,7 +93,28 @@ VarValue PapyrusFormList::GetAt(VarValue self,
     const auto& res = GetRecordPtr(self);
     auto formIds = FormsFor(self);
     if (idx >= 0 && static_cast<int>(formIds.size()) > idx) {
-      auto record = res.parent->LookupById(formIds[idx]);
+      const auto formId = formIds[idx];
+      if (formId >= 0xff000000) {
+        // Thornswood #10115. A server-made reference has no plugin record.
+        // Unmapped plugin IDs also start with FF, so only resolve a slot
+        // from the world's additions, after any private prefix.
+        auto world = GetWorldState();
+        if (!world) {
+          return VarValue::None();
+        }
+        const auto added = world->scriptAddedForms.GetFormList(GetListId(res));
+        const auto own = OwnFormsOf(self);
+        const size_t start = own ? own->size() : 0;
+        const size_t slot = static_cast<size_t>(idx);
+        if (!added || slot < start || slot - start >= added->size()) {
+          return VarValue::None();
+        }
+        const auto& form = world->LookupFormByIdNoLoad(formId);
+        auto ref = form ? form->AsObjectReference() : nullptr;
+        return ref && !ref->IsDeleted() ? VarValue(ref->ToGameObject())
+                                        : VarValue::None();
+      }
+      auto record = res.parent->LookupById(formId);
       if (record.rec) {
         return VarValue(std::make_shared<EspmGameObject>(record));
       }

@@ -27,6 +27,9 @@ bool ScriptAddedForms::AddToFormList(uint32_t listId, uint32_t formId)
     return false;
   }
   added.insert(added.begin(), formId);
+  if (formId >= 0xff000000) {
+    listsByReference[formId].push_back(listId);
+  }
   return true;
 }
 
@@ -42,6 +45,7 @@ bool ScriptAddedForms::RemoveFromFormList(uint32_t listId, uint32_t formId)
     return false;
   }
   added.erase(at);
+  UnlinkReference(listId, formId);
   if (added.empty()) {
     formLists.erase(it);
   }
@@ -57,11 +61,45 @@ const std::vector<uint32_t>* ScriptAddedForms::GetFormList(
 
 void ScriptAddedForms::RevertFormList(uint32_t listId)
 {
-  formLists.erase(listId);
+  if (auto list = formLists.extract(listId)) {
+    if (listsByReference.empty()) {
+      return;
+    }
+    for (auto formId : list.mapped()) {
+      UnlinkReference(listId, formId);
+    }
+  }
+}
+
+void ScriptAddedForms::UnlinkReference(uint32_t listId, uint32_t formId)
+{
+  if (formId < 0xff000000) {
+    return;
+  }
+  auto it = listsByReference.find(formId);
+  if (it != listsByReference.end()) {
+    std::erase(it->second, listId);
+    if (it->second.empty()) {
+      listsByReference.erase(it);
+    }
+  }
+}
+
+void ScriptAddedForms::ForgetReference(uint32_t formId)
+{
+  if (listsByReference.empty()) {
+    return;
+  }
+  if (auto lists = listsByReference.extract(formId)) {
+    for (auto listId : lists.mapped()) {
+      RemoveFromFormList(listId, formId);
+    }
+  }
 }
 
 void ScriptAddedForms::Clear()
 {
   leveledLists.clear();
   formLists.clear();
+  listsByReference.clear();
 }
