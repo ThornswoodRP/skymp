@@ -5,6 +5,9 @@
 namespace CameraApi {
 Napi::Value WorldPointToScreenPoint(const Napi::CallbackInfo& info);
 Napi::Value SetCameraFov(const Napi::CallbackInfo& info);
+Napi::Value SetCameraFovPreference(const Napi::CallbackInfo& info);
+Napi::Value GetCameraFov(const Napi::CallbackInfo& info);
+void ClearCameraFovPreference();
 Napi::Value SetCharacterPortraitCamera(const Napi::CallbackInfo& info);
 Napi::Value SaveCharacterPortrait(const Napi::CallbackInfo& info);
 void ClearCharacterPortrait(bool restoreMode = true);
@@ -46,5 +49,11 @@ inline void Register(Napi::Env env, Napi::Object& exports)
   exports.Set(
     "setCameraFOV",
     Napi::Function::New(env, NapiHelper::WrapCppExceptions(SetCameraFov)));
+  exports.Set("setCameraFOVPreference",
+              Napi::Function::New(
+                env, NapiHelper::WrapCppExceptions(SetCameraFovPreference)));
+  exports.Set(
+    "getCameraFOV",
+    Napi::Function::New(env, NapiHelper::WrapCppExceptions(GetCameraFov)));
 }
 }
