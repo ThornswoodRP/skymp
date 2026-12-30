@@ -103,6 +103,7 @@ function rig() {
     calls: 0, byName: {}, now: 1000000, crosshair: 0, storage: { hosted: [] },
     forms: {}, nextLocal: 0xff100000, once: [], visits: {}, moves: {}, outfits: {}, anims: {},
     opens: {}, animsOff: {}, neighbour: 0, deleted: [], asked: [], lookups: 0, inspected: 0,
+    texts: new Map(), nextText: 0,
   };
   function count(name) { w.calls++; w.byName[name] = (w.byName[name] || 0) + 1; }
   // Every function of obj counts as one call into the game.
@@ -152,7 +153,7 @@ function rig() {
       setAngle: function () { }, setDisplayName: function () { }, setActorValue: function () { },
       startDeferredKill: function () { }, getRace: function () { return null; },
       clearKeepOffsetFromActor: function () { }, queueNiNodeUpdate: function () { },
-      getDistance: function () { return 100; }, hasLOS: function () { return true; },
+      getDistance: function () { return w.distance ?? 100; }, hasLOS: function () { return true; },
       getDisplayName: function () { return 'A'; }, setActorOwner: function () { },
       placeAtMe: function (pb) { const nid = w.nextLocal++; return reference(nid, pb); },
       getAnimationVariableBool: function () { return false; },
@@ -190,13 +191,20 @@ function rig() {
     worldPointToScreenPoint: function (point) {
       count('worldPointToScreenPoint');
       if (w.projected) w.projected.push(point.slice());
-      return [[w.cameraX ?? 0.5, 0.5, 0.5]];
+      return [[w.cameraX ?? 0.5, w.cameraY ?? 0.5, w.cameraDepth ?? 0.5]];
     },
-    createText: function () { count('createText'); return 1; },
-    setTextPos: function (id, x) { count('setTextPos'); w.lastTextX = x; },
-    setTextSize: function () { count('setTextSize'); },
+    createText: function (x, y) {
+      count('createText');
+      w.texts.set(++w.nextText, { x, y });
+      return w.nextText;
+    },
+    setTextPos: function (id, x, y) {
+      count('setTextPos');
+      Object.assign(w.texts.get(id), { x, y });
+    },
+    setTextSize: function (id, size) { count('setTextSize'); w.texts.get(id).size = size; },
     setTextString: function () { count('setTextString'); },
-    destroyText: function () { count('destroyText'); },
+    destroyText: function (id) { count('destroyText'); w.texts.delete(id); },
   };
   w.player = player;
 
@@ -392,7 +400,9 @@ run('a busy scene with nothing changing', function () {
   const heads = s.people.length * FPS * 10;
   yes('each face and name follow the camera with one head reading per person per frame',
     ['X', 'Y', 'Z'].every(axis => w.byName['NetImmerse.getNodeWorldPosition' + axis] === heads) &&
-    w.byName.setTextPos === heads);
+    w.byName.worldPointToScreenPoint === 2 * heads);
+  yes('unchanged labels stay live without pixel writes in ten seconds: ' + (w.byName.setTextPos || 0),
+    w.texts.size === s.people.length && !w.byName.createText && !w.byName.destroyText && !w.byName.setTextPos);
   // The code before this change makes 107,466 here (FORMVIEW and
   // FORMVIEWARRAY set to it). What is left is mostly the people's faces and
   // names over the head, which follow the camera every frame, and the NPCs'
@@ -434,7 +444,8 @@ run('each face and label follow the right person within a frame', function () {
 
   w.cameraX = 0.75;
   w.frame();
-  yes('moving only the camera still moves the text', w.lastTextX === 750);
+  yes('moving only the camera still moves every label in the same frame',
+    w.texts.size === s.people.length && [...w.texts.values()].every(t => t.x === 750 && t.y === 500));
 
   form.movement.isSneaking = true;
   w.changed(form);
@@ -450,6 +461,46 @@ run('each face and label follow the right person within a frame', function () {
   w.frame();
   yes('when jumping skips the face check, visible names still follow their own heads',
     w.projected.length === s.people.length - 1 && isDeepStrictEqual(w.projected[0], [41, 51, 93]));
+});
+
+run('a name moves only on a change of screen pixel', function () {
+  const w = rig();
+  const count = scene(w).people.length;
+  w.frames(2);
+  const ids = [...w.texts.keys()];
+  w.byName = {};
+  w.cameraX = 0.5004;
+  w.cameraY = 0.4996;
+  w.frame();
+  yes('subpixel camera motion keeps the same labels and pixels',
+    ids.length === count && ids.every(id => w.texts.get(id).x === 500 && w.texts.get(id).y === 500) &&
+    !w.byName.setTextPos);
+  w.byName = {};
+  w.cameraY = 0.4994;
+  w.frame();
+  yes('a one-pixel vertical pan moves each label once',
+    w.byName.setTextPos === count && ids.every(id => w.texts.get(id).y === 501));
+  w.byName = {};
+  w.distance = 1000;
+  w.frame();
+  yes('a change of distance resizes the same labels without a move',
+    !w.byName.setTextPos && ids.every(id => w.texts.get(id).size === 0.35));
+  w.cameraDepth = -1;
+  w.frame();
+  yes('behind the camera the labels are removed', w.texts.size === 0 && w.byName.destroyText === count);
+  w.byName = {};
+  w.cameraDepth = 1;
+  w.cameraX = 0.25;
+  w.frame();
+  w.frame();
+  yes('recreated labels keep their new initial pixels without another move',
+    w.texts.size === count && ids.every(id => !w.texts.has(id)) && !w.byName.setTextPos &&
+    [...w.texts.values()].every(t => t.x === 250 && t.y === 501));
+  w.byName = {};
+  w.cameraX = 0.5;
+  w.frame();
+  yes('a pan back to the old pixel moves all the recreated labels',
+    w.byName.setTextPos === count && [...w.texts.values()].every(t => t.x === 500 && t.y === 501));
 });
 
 run('hosting checks in a settled scene', function () {
