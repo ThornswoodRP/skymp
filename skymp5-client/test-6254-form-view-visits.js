@@ -275,13 +275,20 @@ function rig() {
   stubs['./formView'] = { FormView: FormView };
   const FormViewArray = load(FORMVIEWARRAY, stubs).FormViewArray;
   w.views = new FormViewArray();
+  // Count IDs examined by the reverse search, excluding direct reads such
+  // as localOf(). These are JavaScript calls, separate from the engine count.
+  let searching = false;
   const localId = FormView.prototype.getLocalRefrId;
   FormView.prototype.getLocalRefrId = function () {
-    w.inspected++;
+    if (searching) w.inspected++;
     return localId.call(this);
   };
   w.storage.view = {
-    getRemoteRefrId(id) { w.lookups++; return w.views.getRemoteRefrId(id); },
+    getRemoteRefrId(id) {
+      w.lookups++;
+      searching = true;
+      try { return w.views.getRemoteRefrId(id); } finally { searching = false; }
+    },
   };
   w.world = { forms: [], playerCharacterFormIdx: -1, playerCharacterRefrId: 0 };
 
@@ -443,6 +450,32 @@ run('a diagnostic clone and a server ID wider than 32 bits', function () {
     w.animsOff[local] === true && w.asked.length === 1 && w.asked[0] === wire);
   yes('neither the movement nor hosting changes reverse-search the views',
     w.lookups === 0 && w.inspected === 0);
+});
+
+run('a replacement NPC reuses both the slot and the local ID', function () {
+  const w = rig();
+  const old = 0xff000101, next = 0xff000202;
+  const npc = { refrId: old, baseId: NPC_BASE, movement: { worldOrCell: WORLD, pos: [0, 0, 0],
+    rot: [0, 0, 0] }, numMovementChanges: 1, isHostedByOther: true };
+  w.world.forms.push(npc);
+  w.storage.hosted.push(old);
+  w.frame();
+  w.frame();
+  const local = w.localOf(0);
+  yes('the first NPC is hosted here', w.animsOff[local] === false && w.remoteOf(local) === old);
+  w.world.forms[0] = { ...npc, refrId: next };
+  w.frame();
+  // Skyrim can reuse an ID after the old reference is deleted next frame.
+  w.nextLocal = local;
+  w.frame();
+  yes('the replacement maps to its own server ID without inheriting hosting',
+    w.deleted.includes(local) && w.localOf(0) === local && w.remoteOf(local) === next && w.animsOff[local] === true);
+  w.storage.hosted.push(next);
+  w.frame();
+  yes('the replacement starts hosting on its own ID', w.animsOff[local] === false);
+  w.storage.hosted = [old];
+  w.frame();
+  yes('the old ID alone cannot keep it hosted', w.animsOff[local] === true);
 });
 
 // #9534. The reliable death arrives before the next move. The last

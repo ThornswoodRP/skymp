@@ -5,7 +5,7 @@ import { SpApiInteractor } from "../services/spApiInteractor";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
 export class FormViewArray {
-  updateForm(form: FormModel, i: number) {
+  updateForm(form: FormModel, i: number, isCloneView = false) {
     let view = this.formViews[i];
     // THORNSWOOD (#6492). A reconnect can refill a slot before a world tick
     // sees it empty. A view and its name tag belong to its original reference.
@@ -14,7 +14,7 @@ export class FormViewArray {
       view = undefined;
     }
     if (!view) {
-      this.formViews[i] = new FormView(form.refrId);
+      this.formViews[i] = new FormView(form.refrId, isCloneView);
     } else {
       view.update(form);
     }
@@ -94,7 +94,7 @@ export class FormViewArray {
           const backup = form.isHostedByOther;
           form.isHostedByOther = true;
           // TODO: Explain why do not GamemodeApiSupport.setI(i); here
-          this.updateForm(form, i);
+          this.updateForm(form, i, true);
           form.isHostedByOther = backup;
         }
       } else {
