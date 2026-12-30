@@ -20,14 +20,12 @@ uint32_t GetFormArgId(const std::vector<VarValue>& arguments)
   if (arguments.empty() || arguments[0] == VarValue::None()) {
     return 0;
   }
-  const auto& arg = GetRecordPtr(arguments[0]);
-  if (arg.rec) {
-    return arg.ToGlobalId(arg.rec->GetId());
-  }
   if (auto refr = GetFormPtr<MpObjectReference>(arguments[0])) {
-    return refr->GetFormId();
+    return refr->IsDeleted() ? 0 : refr->GetFormId();
   }
-  return 0;
+  const auto& arg = GetRecordPtr(arguments[0]);
+  const auto id = arg.rec ? arg.ToGlobalId(arg.rec->GetId()) : 0;
+  return id < 0xff000000 ? id : 0;
 }
 }
 
@@ -54,7 +52,10 @@ std::vector<uint32_t> PapyrusFormList::GetForms(
 
   espm::CompressedFieldsCache dummyCache;
   for (auto rawFormId : formlist->GetData(dummyCache).formIds) {
-    result.push_back(formList.ToGlobalId(rawFormId));
+    // A missing master maps to FF plus the local ID. Keep its slot
+    // empty so Find and GetAt cannot match a live reference with that ID.
+    const auto id = formList.ToGlobalId(rawFormId);
+    result.push_back(id < 0xff000000 ? id : 0);
   }
   return result;
 }
@@ -96,7 +97,21 @@ VarValue PapyrusFormList::GetAt(VarValue self,
     const auto& res = GetRecordPtr(self);
     auto formIds = FormsFor(self);
     if (idx >= 0 && static_cast<int>(formIds.size()) > idx) {
-      auto record = res.parent->LookupById(formIds[idx]);
+      const auto formId = formIds[idx];
+      if (formId >= 0xff000000) {
+        // Thornswood #10115. Only shared additions hold live references.
+        // Leave the caller's private prefix to its own script.
+        auto world = GetWorldState();
+        const auto own = OwnFormsOf(self);
+        if (!world || (own && static_cast<size_t>(idx) < own->size())) {
+          return VarValue::None();
+        }
+        const auto& form = world->LookupFormByIdNoLoad(formId);
+        auto ref = form ? form->AsObjectReference() : nullptr;
+        return ref && !ref->IsDeleted() ? VarValue(ref->ToGameObject())
+                                        : VarValue::None();
+      }
+      auto record = res.parent->LookupById(formId);
       if (record.rec) {
         return VarValue(std::make_shared<EspmGameObject>(record));
       }

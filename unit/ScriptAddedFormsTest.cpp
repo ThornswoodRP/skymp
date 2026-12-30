@@ -48,6 +48,27 @@ TEST_CASE("ScriptAddedForms keeps leveled list additions until Revert",
   REQUIRE(added.GetLeveledList(4) == nullptr);
 }
 
+TEST_CASE("Removing a created reference affects only its memberships",
+          "[ScriptAddedForms]")
+{
+  ScriptAddedForms added;
+  constexpr uint32_t first = 0xff000001, second = 0xff000002;
+  added.AddToFormList(1, first);
+  added.AddToFormList(1, second);
+  added.AddToFormList(2, first);
+  added.AddToFormList(3, first);
+  added.RevertFormList(3);
+  added.AddToFormList(3, 10);
+  added.ForgetReference(first);
+  REQUIRE(added.GetFormList(1));
+  CHECK(*added.GetFormList(1) == std::vector<uint32_t>{ second });
+  CHECK_FALSE(added.GetFormList(2));
+  REQUIRE(added.GetFormList(3));
+  CHECK(*added.GetFormList(3) == std::vector<uint32_t>{ 10 });
+  added.ForgetReference(second);
+  CHECK_FALSE(added.GetFormList(1));
+}
+
 TEST_CASE("EvaluateList draws from what scripts added", "[espm]")
 {
   const uint32_t LItemFoodCabbage75 = 0x10bf6a;

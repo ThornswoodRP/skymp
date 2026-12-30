@@ -13,6 +13,9 @@
 #include "libespm/FLST.h"
 #include "libespm/LoadOrder.h"
 #include "libespm/Utils.h"
+#include "script_classes/PapyrusFormList.h"
+#include "script_compatibility_policies/HeuristicPolicy.h"
+#include "script_objects/EspmGameObject.h"
 #include <catch2/catch_all.hpp>
 #include <memory>
 #include <string>
@@ -263,6 +266,50 @@ TEST_CASE("Combiner gives a light plugin's forms the game's ids, both ways",
           "827:Beards.esp");
   REQUIRE(FormDesc::FromString("801:Late.esl").ToFormId(lo) == 0xFE001801);
   REQUIRE(FormDesc::FromString("801:Full.esp").ToFormId(lo) == 0x01000801);
+}
+
+TEST_CASE("An unmapped list entry cannot stand in for a live reference",
+          "[LightPlugins][Papyrus][FormList][ScriptAddedForms]")
+{
+  // Thornswood #10115. Base.esm has no masters. Its missing slot 01 maps
+  // to the same number as a reference the server made independently.
+  constexpr uint32_t missing = 0x01000001, created = 0xff000001;
+  Plugins p;
+  p.Add("Base.esm",
+        Tes4(0, {}) +
+          Group("FLST", FormList(0x800, "MissingSlot", { missing })));
+  auto br = p.combiner.Combine();
+  const auto record = br->LookupById(0x800);
+  REQUIRE(record.rec);
+  REQUIRE(record.ToGlobalId(missing) == created);
+
+  WorldState world;
+  world.espmFiles = br->GetLoadOrder();
+  world.AddForm(std::make_unique<MpObjectReference>(
+                  LocationalData(), FormCallbacks::DoNothing(), 0xd62, "STAT"),
+                created);
+  const VarValue ref(
+    world.GetFormAt<MpObjectReference>(created).ToGameObject());
+  const VarValue list(std::make_shared<EspmGameObject>(record));
+  CHECK(PapyrusFormList::GetForms(record, &world) ==
+        std::vector<uint32_t>{ 0 });
+  PapyrusFormList api;
+  api.compatibilityPolicy = std::make_shared<HeuristicPolicy>(&world);
+  auto checkOriginal = [&] {
+    CHECK(static_cast<int>(api.GetSize(list, {})) == 1);
+    CHECK(api.GetAt(list, { VarValue(0) }) == VarValue::None());
+    CHECK(static_cast<int>(api.Find(list, { ref })) == -1);
+    CHECK_FALSE(static_cast<bool>(api.HasForm(list, { ref })));
+  };
+  checkOriginal();
+  api.AddForm(list, { ref });
+  CHECK(static_cast<int>(api.GetSize(list, {})) == 2);
+  CHECK(static_cast<int>(api.Find(list, { ref })) == 0);
+  CHECK(static_cast<bool>(api.HasForm(list, { ref })));
+  CHECK(api.GetAt(list, { VarValue(0) }) == ref);
+  CHECK(api.GetAt(list, { VarValue(1) }) == VarValue::None());
+  api.RemoveAddedForm(list, { ref });
+  checkOriginal();
 }
 
 TEST_CASE("A light plugin with a form the game cannot tell apart is refused",
