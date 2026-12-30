@@ -120,9 +120,10 @@ const resolveLatent = async (n) => {
   now.forEach((r) => r());
   await flushPromises();
 };
+let hosted = { getFormID: () => 0xff000093 };
 const Game = {
   getPlayer: () => playerAvailable ? character : null,
-  getFormEx: (id) => id === 0x14 ? Game.getPlayer() : { formId: id },
+  getFormEx: (id) => id === 0x14 ? Game.getPlayer() : id === hosted.getFormID() ? hosted : { formId: id },
   setGameSettingFloat: () => { count.damageMultWrites++; },
 };
 const stubs = {
@@ -130,7 +131,7 @@ const stubs = {
   Date: { now: () => now },
   Ui: { isMenuOpen: (name) => name === 'Loading Menu' && loading },
   PlayerPositionEventType: { PreCellTransition: 0, CellTransitionFinish: 4 },
-  getObjectReference: (id) => (id === 8 ? { getFormID: () => 0xff000093 } : null),
+  getObjectReference: (id) => (id === 8 ? hosted : null),
   logTrace: (_self, ...args) => { if (String(args[0]).startsWith('Teleporting')) count.teleportingLines++; },
   logError: () => {},
   TESModPlatform: {
@@ -373,6 +374,7 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
   // before Skyrim has detached the horse and released its camera.
   remoteServer.getMyActorIndex = () => 7;
   remoteServer.getIdManager = () => ({ getId: idx => idx });
+  remoteServer.worldModel.forms[8] = {};
   seat.horse = 0xff000e83; seat.camera = true;
   before = count.moves;
   const originalCleanups = count.latentCalls;
@@ -439,6 +441,36 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
   frame(); await resolveLatent(); frame();
   expect('a stale dismount completion cannot teleport the next character', count.moves, before + 3);
   expect('a fresh connection can reuse the same player ID', remoteServer.getCarriedOutTeleportSeq(), 1);
+
+  // A hosted actor's slot and even its local reference number can be
+  // reused while another actor's removal is still in the VM.
+  const npcMove = x => remoteServer.onTeleportMessage({ message: { ...door(12), idx: 8, pos: [x, 2, 3] } });
+  const replaceNpc = (id = 0xff000093) => {
+    remoteServer.worldModel.forms[8] = {};
+    hosted = { ...character, getFormID: () => id };
+  };
+  before = count.moves;
+  replaceNpc(); npcMove(800); replaceNpc(); frame();
+  expect('slot reused before update never starts the old cleanup', pendingLatent.length, 0);
+  await resolveLatent(); frame();
+  expect('no stale move at a recycled slot', count.moves, before);
+
+  npcMove(801); frame();
+  replaceNpc(); npcMove(802); frame();
+  expect('a replacement actor has its own pending cleanup', pendingLatent.length, 2);
+  await resolveLatent(1); frame();
+  expect('a stale cleanup cannot move or discard the new actor', [count.moves, remoteServer.teleportsOnTheirWay.size], [before, 1]);
+  await resolveLatent(); frame();
+  expect('the replacement takes its own move once', [count.moves, lastMove.x], [before + 1, 802]);
+
+  npcMove(803); frame();
+  hosted = { ...hosted, getFormID: () => 0xff000094 };
+  await resolveLatent(); frame();
+  expect('a refreshed view drops the old local move', [count.moves, remoteServer.teleportsOnTheirWay.size], [before + 1, 0]);
+  npcMove(804); frame(); npcMove(805); frame();
+  expect('the same model and view still share one cleanup', pendingLatent.length, 1);
+  await resolveLatent(); frame();
+  expect('a continuing actor gets only the newest move', [count.moves, lastMove.x], [before + 2, 805]);
 
   console.log(failures ? 'FAIL' : 'PASS');
   process.exit(failures ? 1 : 0);

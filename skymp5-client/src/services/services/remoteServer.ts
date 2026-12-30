@@ -610,6 +610,11 @@ export class RemoteServer extends ClientListener {
     // A missing actor and an unattached player both have index -1.
     if (id < 0) return;
     const isMyCharacter = id === owner;
+    // A hosted NPC can lose both its slot and its local reference while
+    // Skyrim is removing the old actor's ragdoll. Check both on return.
+    const form = isMyCharacter ? undefined : this.worldModel.forms[id];
+    const sameForm = () => form && this.worldModel.forms[id] === form &&
+      "idx" in msg && this.getIdManager().getId(msg.idx) === id;
 
     // #1932. The old client started 233 latent ragdoll removals and moves
     // for a single door. Keep one move per reference and its newest order.
@@ -624,8 +629,8 @@ export class RemoteServer extends ClientListener {
         const horse = this.worldModel.forms[id]?.thornswoodMount;
         if (horse) this.departingHorse = horse;
       }
-      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter });
-      if (pending) return;
+      this.teleportsOnTheirWay.set(key, { msg, form });
+      if (pending && pending.form === form) return;
 
       // #11207. Whiterun's gate orders the rider out while Skyrim can
       // still be using the horse's camera. Wait before starting cleanup
@@ -634,19 +639,19 @@ export class RemoteServer extends ClientListener {
       const advance = () => {
         if (epoch !== this.ownerSpawnEpoch) return;
         const newest = this.teleportsOnTheirWay.get(key);
-        if (!newest) return;
+        if (!newest || newest.form !== form) return;
         const m = newest.msg;
-        if (newest.isMyCharacter && typeof m.teleportSeq === "number" &&
+        if (isMyCharacter && typeof m.teleportSeq === "number" &&
             m.teleportSeq <= this.getCarriedOutTeleportSeq()) {
           this.teleportsOnTheirWay.delete(key);
           return;
         }
-        const current = isMyCharacter ? Game.getPlayer() : ObjectReference.from(Game.getFormEx(key));
+        const current = isMyCharacter ? Game.getPlayer() : sameForm() ? getObjectReference(id) : null;
         if (isMyCharacter && (!current || this.controller.lookupListener(WorldCleanerService).mountBusy(key, true))) {
           once('update', advance);
           return;
         }
-        if (!current) {
+        if (!current || current.getFormID() !== key) {
           this.teleportsOnTheirWay.delete(key);
           return;
         }
@@ -671,7 +676,7 @@ export class RemoteServer extends ClientListener {
         // #8752. MoveTo returns before Skyrim even begins changing cells.
         // Keep the newest order across script reloads, but do not tell the
         // server we arrived using a sample from the world we just left.
-        if (newest.isMyCharacter && typeof m.teleportSeq === "number") {
+        if (isMyCharacter && typeof m.teleportSeq === "number") {
           storage[carriedOutTeleportSeqKey] = m.teleportSeq;
           storage['thornswoodTeleportArrival'] = {
             worldOrCell: m.worldOrCell, pos: m.pos, since: Date.now(), changing: false,
@@ -686,7 +691,7 @@ export class RemoteServer extends ClientListener {
     // new owner order now. All native lookups and moves still run on update.
     if (isMyCharacter) queueMove(0x14);
     else once('update', () => {
-      if (epoch !== this.ownerSpawnEpoch || !("idx" in msg) || this.getIdManager().getId(msg.idx) !== id) return;
+      if (epoch !== this.ownerSpawnEpoch || !sameForm()) return;
       const localId = getObjectReference(id)?.getFormID();
       if (localId && localId !== 0x14) queueMove(localId);
     });
@@ -2146,7 +2151,7 @@ export class RemoteServer extends ClientListener {
   // THORNSWOOD PATCH (Thornswood #2328): what the server last said of each
   // master file reference's harvested and disabled flags, by form id.
   private masterRefFlags = new Map<number, { harvested: boolean, disabled: boolean }>();
-  private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, isMyCharacter: boolean }>();
+  private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, form: FormModel | undefined }>();
   private ownerSpawnEpoch = 0;
   private ownerSpawnReady?: Promise<boolean>;
   private finishOwnerSpawn?: (ready: boolean) => void;

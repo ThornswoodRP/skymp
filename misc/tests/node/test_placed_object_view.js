@@ -196,7 +196,7 @@ console.log('PASS: both existing client views move and rotate once per update an
   owner.thornswoodNeeds={mountStorm:15};
   relations.set(0x14,0xff000030);step();
   assert.deepEqual(dismounts,[0x14],'native ride without an authorized lease is removed');
-  context.teleportsOnTheirWay.set(0x14,{isMyCharacter:true});
+  context.teleportsOnTheirWay.set(0x14,{form:undefined});
   owner.thornswoodMount=horse;step();
   assert(!activates.length,'a stale lease cannot seat the player during a gate transfer');
   context.teleportsOnTheirWay.clear();step();
