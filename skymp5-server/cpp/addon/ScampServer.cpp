@@ -24,6 +24,7 @@
 #include "formulas/SweetPieSpellDamageFormula.h"
 #include "formulas/TES5DamageFormula.h"
 #include "gamemode_events/DeathEvent.h"
+#include "libespm/CompressedFieldsCache.h"
 #include "libespm/IterateFields.h"
 #include "libespm/GroupUtils.h"
 #include "libespm/ObjectBounds.h"
@@ -2282,7 +2283,13 @@ Napi::Value ScampServer::LookupEspmRecordById(const Napi::CallbackInfo& info)
     auto lookupRes =
       partOne->GetEspm().GetBrowser().LookupById(globalRecordId);
     if (lookupRes.rec) {
-      auto& cache = partOne->worldState.GetEspmCache();
+      // Thornswood #9718. The gamemode keeps the geometry it needs. Both
+      // the fields and editor ID below are copied into JS before we return.
+      // The later ID mapper uses the plugin, never the unpacked fields.
+      std::optional<espm::CompressedFieldsCache> meshFields;
+      auto& cache = lookupRes.rec->GetType() == "NAVM"
+        ? meshFields.emplace()
+        : partOne->worldState.GetEspmCache();
 
       std::vector<Napi::Value> fields;
       espm::IterateFields_(
@@ -2537,13 +2544,15 @@ Napi::Value ScampServer::StopNpcMovement(const Napi::CallbackInfo& info)
 
 void ScampServer::EnsureNavmeshIndex()
 {
-    if (!navmeshParents) {
-      navmeshParents.emplace();
-      auto& cache = partOne->worldState.GetEspmCache();
-      for (const auto& lookup : partOne->GetEspm().GetBrowser().GetDistinctRecordsByType("NAVM")) {
+  if (!navmeshParents) {
+    navmeshParents.emplace();
+    for (const auto& lookup : partOne->GetEspm().GetBrowser().GetDistinctRecordsByType("NAVM")) {
       if (lookup.rec->GetFlags() & 0x20) {
         continue;
       }
+      // Only IDs and grid coordinates go into the index. Release the
+      // unpacked bytes of each mesh before reading the next (#9718).
+      espm::CompressedFieldsCache cache;
       espm::IterateFields_(lookup.rec, [&](const char* type, uint32_t size, const char* data) {
         if (std::memcmp(type, "NVNM", 4) != 0 || size < 20) {
           return;
@@ -2561,8 +2570,8 @@ void ScampServer::EnsureNavmeshIndex()
           navmeshRegions[{ parent, x, y }].push_back(id);
         }
       }, cache);
-      }
     }
+  }
 }
 
 Napi::Value ScampServer::GetNavmeshRecords(const Napi::CallbackInfo& info)

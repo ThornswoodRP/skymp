@@ -21,7 +21,7 @@
 // What each test is given, as its own header says:
 //   argv 2  the addon
 //   argv 3  a file whose loadOrder is the masters, in the game's order, or
-//           for localizedNames a folder to make its made-up plugins in
+//           for localizedNames and navmeshRecords a folder for made-up plugins
 //   argv 4  godMode: a folder for its world; npcPreload: the mode, and it
 //           runs once in each of its four
 //
@@ -42,6 +42,7 @@ const RUNS = [
   { test: 'skymp5-server/tests/inventoryReceipt.js', args: ['order'] },
   { test: 'skymp5-server/tests/localizedNames.js', args: ['folder'] },
   { test: 'skymp5-server/tests/manifestWhole.js', args: ['folder'] },
+  { test: 'skymp5-server/tests/navmeshRecords.js', args: ['folder'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'all'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'disabled'] },
   { test: 'skymp5-server/tests/npcPreload.js', args: ['order', 'interior'] },
