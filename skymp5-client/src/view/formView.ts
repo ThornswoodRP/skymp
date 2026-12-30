@@ -1,4 +1,5 @@
-import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, NetImmerse, ObjectReference, once, printConsole, storage, TESModPlatform, worldPointToScreenPoint } from "skyrimPlatform";
+import { Actor, ActorBase, Cell, WorldSpace, Form, FormType, Game, ObjectReference, once, printConsole, storage, TESModPlatform, worldPointToScreenPoint } from "skyrimPlatform";
+import type { NiPoint3 } from "../sync/movement";
 // @ts-expect-error Thornswood's Skyrim Platform call (ShotAimApi.cpp in skyrim-platform)
 import { setShotTarget } from "skyrimPlatform";
 import { Animation, setDefaultAnimsDisabled, applyAnimation } from "../sync/animation";
@@ -950,6 +951,9 @@ export class FormView {
   }
 
   private drawOverHead(refr: ObjectReference, model: FormModel): void {
+    // Thornswood #6254. The face and its label share one reading of this
+    // person's head in this frame. The label still projects 32 units higher.
+    let headPos: NiPoint3 | undefined;
     if (model.appearance) {
       const actor = Actor.from(refr);
       if (actor && !PlayerCharacterDataHolder.isInJumpState()) {
@@ -964,11 +968,7 @@ export class FormView {
           this.lastPcWorldOrCell = PlayerCharacterDataHolder.getWorldOrCell();
         }
 
-        const headPos = [
-          NetImmerse.getNodeWorldPositionX(actor, "NPC Head [Head]", false),
-          NetImmerse.getNodeWorldPositionY(actor, "NPC Head [Head]", false),
-          NetImmerse.getNodeWorldPositionZ(actor, "NPC Head [Head]", false),
-        ];
+        headPos = NameTag.headPosition(actor);
         const [screenPoint] = worldPointToScreenPoint(headPos);
         const isOnScreen =
           screenPoint[0] > 0 &&
@@ -1003,7 +1003,7 @@ export class FormView {
             (textId) => emitter.emit("nicknameDestroy", { remoteRefrId: this.getRemoteRefrId(), textId })
           );
         }
-        this.nameTag.draw(refr, distance, () => refr.getDisplayName());
+        this.nameTag.draw(refr, distance, () => refr.getDisplayName(), headPos);
       } else {
         this.nameTag?.remove();
       }

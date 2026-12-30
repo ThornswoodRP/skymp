@@ -1,4 +1,5 @@
 import { Actor, createText, destroyText, Keyword, NetImmerse, ObjectReference, setTextPos, setTextSize, setTextString, worldPointToScreenPoint } from "skyrimPlatform";
+import type { NiPoint3 } from "../sync/movement";
 import { getScreenResolution } from "./screenResolution";
 
 /*
@@ -27,15 +28,19 @@ export class NameTag {
     private onDestroy: (textId: number) => void = () => { }
   ) { }
 
-  // getName is asked only when the text is made. setName changes it after.
-  draw(refr: ObjectReference, distance: number, getName: () => string): void {
+  static headPosition(refr: ObjectReference): NiPoint3 {
     const headPart = "NPC Head [Head]";
-    const fullSizeDistance = 200;
-    const headScreenPos = worldPointToScreenPoint([
+    return [
       NetImmerse.getNodeWorldPositionX(refr, headPart, false),
       NetImmerse.getNodeWorldPositionY(refr, headPart, false),
-      NetImmerse.getNodeWorldPositionZ(refr, headPart, false) + 32
-    ])[0];
+      NetImmerse.getNodeWorldPositionZ(refr, headPart, false),
+    ];
+  }
+
+  // getName is asked only when the text is made. setName changes it after.
+  draw(refr: ObjectReference, distance: number, getName: () => string, head = NameTag.headPosition(refr)): void {
+    const fullSizeDistance = 200;
+    const headScreenPos = worldPointToScreenPoint([head[0], head[1], head[2] + 32])[0];
     const resolution = getScreenResolution();
     const textXPos = Math.round(headScreenPos[0] * resolution.width);
     const textYPos = Math.round((1 - headScreenPos[1]) * resolution.height);

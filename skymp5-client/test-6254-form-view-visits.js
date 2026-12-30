@@ -19,7 +19,7 @@
 // neighbour script, hosting), or when one of its own clocks is due
 // (FormView.wants). The player's world or cell is read once a frame.
 //
-// WHAT THIS RUNS. The real formViewArray.ts, formView.ts, worldViewMisc.ts
+// WHAT THIS RUNS. The real formViewArray.ts, formView.ts, nameTag.ts, worldViewMisc.ts
 // and modelApplyUtils.ts with their TypeScript types taken off, over a stand-in
 // skyrimPlatform that counts every call into the game: every function of
 // Game, ObjectReference, Actor, NetImmerse, TESModPlatform and the text
@@ -41,6 +41,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isDeepStrictEqual } = require('node:util');
 
 const ROOT = __dirname;
 const FORMVIEW = process.env.FORMVIEW || path.join(ROOT, 'src', 'view', 'formView.ts');
@@ -181,13 +182,18 @@ function rig() {
     Keyword: game('Keyword.', { getKeyword: function () { return null; } }),
     TESModPlatform: game('TESModPlatform.', { setWeaponDrawnMode: function () { }, moveRefrToPosition: function () { } }),
     NetImmerse: game('NetImmerse.', {
-      getNodeWorldPositionX: function () { return 0; }, getNodeWorldPositionY: function () { return 0; },
-      getNodeWorldPositionZ: function () { return 0; },
+      getNodeWorldPositionX: function (r) { return r.state.pos[0]; },
+      getNodeWorldPositionY: function (r) { return r.state.pos[1]; },
+      getNodeWorldPositionZ: function (r) { return r.state.pos[2]; },
     }),
     Utility: game('Utility.', { getINIInt: function () { return 1000; }, wait: function () { return new Promise(function () { }); } }),
-    worldPointToScreenPoint: function () { count('worldPointToScreenPoint'); return [[0.5, 0.5, 0.5]]; },
+    worldPointToScreenPoint: function (point) {
+      count('worldPointToScreenPoint');
+      if (w.projected) w.projected.push(point.slice());
+      return [[w.cameraX ?? 0.5, 0.5, 0.5]];
+    },
     createText: function () { count('createText'); return 1; },
-    setTextPos: function () { count('setTextPos'); },
+    setTextPos: function (id, x) { count('setTextPos'); w.lastTextX = x; },
     setTextSize: function () { count('setTextSize'); },
     setTextString: function () { count('setTextString'); },
     destroyText: function () { count('destroyText'); },
@@ -212,7 +218,7 @@ function rig() {
   const holder = {
     getWorldOrCell: function () { return WORLD; },
     getCrosshairRefId: function () { return w.crosshair; },
-    isInJumpState: function () { return false; },
+    isInJumpState: function () { return !!w.jumping; },
   };
   const common = {
     '../extensions/objectReferenceEx': {
@@ -383,9 +389,10 @@ run('a busy scene with nothing changing', function () {
   yes('checking an unchanged dropped item needs no full updates', itemVisits === 0);
   yes('checking an unchanged door needs no full updates', doorVisits === 0);
   yes('an unchanged person is updated at most twice a second: ' + peopleVisits.toFixed(1), peopleVisits <= 2);
-  const heads = Math.round((w.byName['NetImmerse.getNodeWorldPositionX'] || 0) / 10);
-  yes('and their face and name over the head still follow the camera every frame (head read ' + heads +
-    ' times a second for 10 people)', heads >= 10 * 29);
+  const heads = s.people.length * FPS * 10;
+  yes('each face and name follow the camera with one head reading per person per frame',
+    ['X', 'Y', 'Z'].every(axis => w.byName['NetImmerse.getNodeWorldPosition' + axis] === heads) &&
+    w.byName.setTextPos === heads);
   // The code before this change makes 107,466 here (FORMVIEW and
   // FORMVIEWARRAY set to it). What is left is mostly the people's faces and
   // names over the head, which follow the camera every frame, and the NPCs'
@@ -400,6 +407,50 @@ run('a busy scene with nothing changing', function () {
 });
 
 // --------------------------------------------- what still reaches a view
+
+run('each face and label follow the right person within a frame', function () {
+  const w = rig();
+  const s = scene(w);
+  w.frames(3); // Between movement checks so a local step stays put.
+  const [i, j] = s.people;
+  const form = w.world.forms[i];
+  form.movement.pos = [10, 20, 30];
+  form.numMovementChanges++;
+  w.changed(form);
+  w.forms[w.localOf(j)].state.pos = [40, 50, 60];
+  w.projected = [];
+  w.byName = {};
+  w.frame();
+  yes('a server move and a local step each project the face and the name 32 units above it',
+    isDeepStrictEqual(w.projected.slice(0, 4), [[10, 20, 30], [10, 20, 62], [40, 50, 60], [40, 50, 92]]));
+  yes('moving people still need just one reading each',
+    w.byName['NetImmerse.getNodeWorldPositionX'] === s.people.length);
+
+  w.forms[w.localOf(i)].state.pos = [11, 21, 31];
+  w.projected = [];
+  w.frame();
+  yes('the next frame samples the head again without a server move',
+    isDeepStrictEqual(w.projected.slice(0, 2), [[11, 21, 31], [11, 21, 63]]));
+
+  w.cameraX = 0.75;
+  w.frame();
+  yes('moving only the camera still moves the text', w.lastTextX === 750);
+
+  form.movement.isSneaking = true;
+  w.changed(form);
+  w.projected = [];
+  w.frame();
+  yes('a hidden name leaves just its face, without changing the next label',
+    w.byName.destroyText === 1 &&
+    isDeepStrictEqual(w.projected.slice(0, 3), [[11, 21, 31], [40, 50, 60], [40, 50, 92]]));
+
+  w.jumping = true;
+  w.forms[w.localOf(j)].state.pos = [41, 51, 61];
+  w.projected = [];
+  w.frame();
+  yes('when jumping skips the face check, visible names still follow their own heads',
+    w.projected.length === s.people.length - 1 && isDeepStrictEqual(w.projected[0], [41, 51, 93]));
+});
 
 run('hosting checks in a settled scene', function () {
   const w = rig();
