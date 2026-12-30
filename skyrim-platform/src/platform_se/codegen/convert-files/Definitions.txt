@@ -234,6 +234,13 @@ export interface InventoryEntry {
 }
 // The live mount relationship; last-ridden horses are not active mounts.
 export declare function getCurrentMount(actorId: number): number | null
+// Thornswood #11207. Live attachments and camera use during a mount or dismount.
+export declare function getMountInteraction(actorId: number): {
+  horse: number
+  rider: number
+  transitioning: boolean
+  camera: boolean
+} | null
 // The rider's storm percentage for the current horse. Pass (0, 0) to clear.
 export declare function setMountedStorm(horseId: number, penalty: number): void
 export declare let getContainer: (baseId: number) => InventoryEntry[]

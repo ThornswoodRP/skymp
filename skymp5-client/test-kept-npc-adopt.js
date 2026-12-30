@@ -97,7 +97,11 @@ function rig(realSpawn = false) {
   const player = actor(0x14, null);
   player.placeAtMe = function (b) { const id = w.nextId++; w.spawnedAt.push(id); return actor(id, b); };
   w.forms[BASE] = baseForm;
+  w.links = new Map();
+  w.getOff = [];
+  player.dismount = () => { w.getOff.push(0x14); return true; };
   const sp = {
+    getMountInteraction: id => w.links.get(id) || { horse: 0, rider: 0, camera: false, transitioning: false },
     once: function (ev, fn) { w.once.push(fn); return {}; },
     printConsole: function () { },
     destroyText: function () { },
@@ -110,8 +114,9 @@ function rig(realSpawn = false) {
     Utility: {},
   };
   const controller = {
+    once: sp.once,
     on: (ev, fn) => { if (ev === 'update') w.clean = fn; },
-    emitter: { on() {}, emit() {} },
+    emitter: { on(ev, fn) { if (ev === 'gameLoad') w.gameLoad = fn; }, emit() {} },
     lookupListener: () => cleaner,
   };
   const { WorldCleanerService } = load(path.join(__dirname, 'src', 'services', 'services', 'worldCleanerService.ts'), {
@@ -284,6 +289,121 @@ run('ids that are not kept NPCs', function () {
 // Exercise the actual spawn and cleanup code with control over that one step.
 async function handoffs() {
   const flush = () => new Promise(resolve => setImmediate(resolve));
+  // #11207. Remove the streamed horse before either end of the native
+  // relationship has detached. Its view no longer exists at this point.
+  {
+    const w = rig();
+    const view = new w.FormView(WIRE);
+    view.update(w.model());
+    const id = view.getLocalRefrId(), horse = w.forms[id];
+    const link = { rider: 0x14, camera: true };
+    w.links.set(id, link);
+    w.links.set(0x14, { horse: id });
+    let finish;
+    horse.delete = () => new Promise(resolve => { w.deleted.push(id); finish = resolve; });
+    view.destroy(); w.runOnce();
+    const owns = () => w.cleaner.getWcProtection(id);
+    yes('a streamed-out horse is still protected and the rider gets off',
+      w.getOff.length === 1 && !w.deleted.length && owns() === 1);
+    link.rider = 0;
+    w.links.delete(0x14);
+    for (let i = 0; i < 60; ++i) w.runOnce();
+    yes('a slow horse camera still owns the reference', !w.deleted.length && owns() === 1);
+    link.camera = false;
+    link.transitioning = true;
+    w.runOnce();
+    yes('a native attachment in transition stays alive', !w.deleted.length && owns() === 1);
+    link.transitioning = false;
+    w.runOnce(); w.runOnce();
+    yes('only one deletion starts and owns its protection while latent', w.deleted.length === 1 && owns() === 1);
+    finish(); await flush();
+    yes('a completed deletion releases its protection', owns() === 0 && !w.once.length);
+  }
+  {
+    const w = rig();
+    const horse = w.actor(KEPT, w.base);
+    const view = new w.FormView(WIRE);
+    view.update(w.model());
+    w.links.set(KEPT, { camera: true });
+    view.destroy(); w.runOnce(); w.clean();
+    yes('an adopted mount stays enabled until the camera releases it',
+      !horse.disabledFlag && w.protection() === 1);
+    w.links.clear(); w.runOnce(); await flush();
+    yes('afterwards the placed horse is disabled but never deleted',
+      horse.disabledFlag && w.protection() === 0 && !w.deleted.length);
+  }
+  {
+    const w = rig();
+    const horse = w.actor(KEPT, w.base);
+    w.links.set(KEPT, { camera: true });
+    w.clean();
+    yes('an unmanaged horse in the camera is left alone',
+      !horse.disabledFlag && !w.deleted.length && !w.notes());
+    w.links.clear();
+    let complete;
+    horse.disable = () => new Promise(resolve => { complete = resolve; });
+    w.clean();
+    w.links.set(KEPT, { rider: 0x14 });
+    if (complete) complete();
+    await flush();
+    yes('a rider appearing during the cleaner disable prevents deletion', !!complete && !w.deleted.length);
+  }
+  {
+    const w = rig();
+    const view = new w.FormView(WIRE);
+    view.update(w.model());
+    const id = view.getLocalRefrId();
+    w.links.set(id, { camera: true });
+    view.destroy(); w.runOnce();
+    w.gameLoad();
+    w.links.clear(); w.actor(id, w.base);
+    w.runOnce(); await flush();
+    yes('loading another save cancels retirement of a reused ID',
+      !w.deleted.length && w.cleaner.getWcProtection(id) === 0 && !w.once.length);
+  }
+  {
+    const w = rig();
+    const horse = w.actor(KEPT, w.base);
+    let done;
+    horse.disable = () => new Promise(resolve => { done = resolve; });
+    w.clean(); w.gameLoad();
+    const next = w.actor(KEPT, w.base);
+    done(); await flush();
+    yes('finishing an old disable preserves a new save using the same ID', !next.deletedFlag);
+  }
+  {
+    const w = rig();
+    const view = new w.FormView(WIRE);
+    view.update(w.model());
+    const id = view.getLocalRefrId();
+    const player = w.forms[0x14];
+    const link = { horse: id };
+    w.links.set(0x14, link); w.links.set(id, { rider: 0x14 });
+    let calls = 0;
+    player.dismount = () => { ++calls; throw Error('native dismount was refused'); };
+    view.destroy(); w.runOnce();
+    yes('a thrown dismount cannot remove the active horse or consume a second request',
+      w.cleaner.mountBusy(0x14, true) && calls === 1 &&
+      !w.deleted.length && w.cleaner.getWcProtection(id) === 1);
+    link.horse = id + 1;
+    w.cleaner.dismounts.clear();
+    w.runOnce();
+    yes('the old horse cannot dismount the rider from a new horse', calls === 1);
+    w.links.delete(id);
+    w.runOnce(); await flush();
+    yes('old horse retires after its own stale link clears',
+      w.deleted.length === 1 && w.deleted[0] === id && w.cleaner.getWcProtection(id) === 0);
+  }
+  {
+    const w = rig();
+    const view = new w.FormView(WIRE);
+    view.update(w.model());
+    const id = view.getLocalRefrId();
+    w.forms[id].delete = () => Promise.reject(new Error('actor already unloaded'));
+    view.destroy(); w.runOnce(); await flush();
+    yes('a failed deletion releases the view and its pending operation',
+      w.cleaner.getWcProtection(id) === 0 && !w.cleaner.pending.has(id));
+  }
   // #8934. Bjorlam on 22 Dec: the placed actor is in his own linked driver
   // seat with CartDriverOnCart running. Even a move to exactly his current
   // position asks Skyrim to translate him independently from that seat.

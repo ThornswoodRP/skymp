@@ -115,11 +115,19 @@ function formViewRig() {
     storage: {},
     Utility: {},
   };
-  const cleaner = { modWcProtection: function (id, mod) { w.wc.push([id, mod]); } };
   const controller = {
+    on() {}, once: sp.once,
     lookupListener: function () { return cleaner; },
-    emitter: { emit: function () { } },
+    emitter: { on() {}, emit: function () { } },
   };
+  const { WorldCleanerService } = load(path.join(ROOT, 'src', 'services', 'services', 'worldCleanerService.ts'), {
+    './clientListener': { ClientListener: class {} },
+    '../../logging': { logError(_self, _what, _id, error) { throw error; } },
+  });
+  sp.getMountInteraction = () => ({ rider: 0, horse: 0, transitioning: false, camera: false });
+  const cleaner = new WorldCleanerService(sp, controller);
+  const change = cleaner.modWcProtection.bind(cleaner);
+  cleaner.modWcProtection = (id, mod) => { w.wc.push([id, mod]); change(id, mod); };
   const stubs = {
     skyrimPlatform: sp,
     '../extensions/objectReferenceEx': {

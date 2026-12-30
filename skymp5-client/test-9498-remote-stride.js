@@ -29,7 +29,7 @@ const sp = {
 };
 const listener = { ClientListener: class {} };
 const anim = load('sync/animation', { skyrimPlatform: sp });
-const mounts = { currentMountForView: () => false };
+const mounts = { currentMountForView: () => false, retireView() {} };
 const deps = {
   skyrimPlatform: sp, './clientListener': listener, '../services/services/clientListener': listener,
   '../../sync/animation': anim, '../sync/animation': anim,

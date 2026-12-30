@@ -555,16 +555,13 @@ export class FormView {
     // callback that did nothing: 4,553 subscribes in six minutes of a dev
     // session at 12 frames a second, 28 September.
     if (refrId >= 0xff000000) {
-      once("update", () => {
+      const cleaner = SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService);
+      cleaner.retireView(refrId, () => {
         const refr = ObjectReference.from(Game.getFormEx(refrId));
-        if (refr) {
-          refr.delete();
-        }
-        SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService).modWcProtection(refrId, -1);
+        if (!refr) return;
         const ac = Actor.from(refr);
-        if (ac) {
-          TESModPlatform.setWeaponDrawnMode(ac, -1);
-        }
+        if (ac) TESModPlatform.setWeaponDrawnMode(ac, -1);
+        return refr.delete();
       });
     }
 
@@ -599,22 +596,13 @@ export class FormView {
     if (adoptedId) {
       this.adoption = undefined;
       const cleaner = SpApiInteractor.getControllerInstance().lookupListener(WorldCleanerService);
-      once("update", () => cleaner.runPlaced(adoptedId, () => {
-        const release = () => cleaner.modWcProtection(adoptedId, -1);
-        try {
-          if (cleaner.getWcProtection(adoptedId) > 1) return release();
-          const ac = Actor.from(Game.getFormEx(adoptedId));
-          if (!ac) return release();
-          if (localHealRate !== undefined) {
-            ac.setActorValue("healRate", localHealRate);
-          }
-          TESModPlatform.setWeaponDrawnMode(ac, -1);
-          return ac.disable(false).then(release, error => { release(); throw error; });
-        } catch (error) {
-          release();
-          throw error;
-        }
-      }));
+      cleaner.retireView(adoptedId, () => {
+        const ac = Actor.from(Game.getFormEx(adoptedId));
+        if (!ac) return;
+        if (localHealRate !== undefined) ac.setActorValue("healRate", localHealRate);
+        TESModPlatform.setWeaponDrawnMode(ac, -1);
+        return ac.disable(false);
+      });
     }
 
     this.localImmortal = false;
