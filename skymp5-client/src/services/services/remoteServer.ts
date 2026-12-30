@@ -40,6 +40,7 @@ import { KillMoveMessage } from '../messages/killMoveMessage';
 import { UpdateAnimationMessage } from '../messages/updateAnimationMessage';
 import { UpdateEquipmentMessage } from '../messages/updateEquipmentMessage';
 import { RagdollService } from './ragdollService';
+import { WorldCleanerService } from './worldCleanerService';
 import { UpdateAppearanceMessage } from '../messages/updateAppearanceMessage';
 import { TeleportMessage } from '../messages/teleportMessage';
 import { DeathStateContainerMessage } from '../messages/deathStateContainerMessage';
@@ -293,9 +294,11 @@ export class RemoteServer extends ClientListener {
   // (SendInputsService), so nothing else here may move it (FormView).
   readonly getRiddenHorse = (): number => {
     const own = this.worldModel.forms[this.worldModel.playerCharacterFormIdx];
-    return own?.thornswoodMount || 0;
+    const horse = own?.thornswoodMount || 0;
+    return horse === this.departingHorse ? 0 : horse;
   };
   private lastMountHeartbeat = -Infinity;
+  private departingHorse = 0;
   private mountAttempts = new Map<number, { horse: number; riderLocal: number; horseLocal: number; at: number }>();
   private mountedLocals = new Map<number, number>();
   private reconcileMounts(): void {
@@ -320,7 +323,12 @@ export class RemoteServer extends ClientListener {
       if (!form?.refrId) continue;
       const remoteId = form.refrId;
       const mine = remoteId === own;
-      const desired = form.thornswoodMount || 0;
+      // #11207. Keep the old lease from seating the player again while
+      // the camera hands off. A zero heartbeat releases it on the server.
+      const moving = mine && this.teleportsOnTheirWay.has(0x14);
+      if (moving && form.thornswoodMount) this.departingHorse = form.thornswoodMount;
+      const leaving = moving || (mine && !!this.departingHorse && this.departingHorse === form.thornswoodMount);
+      const desired = leaving ? 0 : form.thornswoodMount || 0;
       const knownMount = this.mountedLocals.has(remoteId) || this.mountAttempts.has(remoteId);
       // Also inspect the owner when no lease exists: an unauthorized local
       // mount (for example an unmanaged horse) must be dismounted.
@@ -348,7 +356,7 @@ export class RemoteServer extends ClientListener {
         if (pending && (now < pending.at || now - pending.at >= 1500)) this.mountAttempts.delete(remoteId);
       }
       if (actual && (!desired || (localHorse && actual !== localHorse))) {
-        rider.dismount();
+        this.controller.lookupListener(WorldCleanerService).mountBusy(localId, true);
       } else if (desired && localHorse && !actual && !this.mountAttempts.has(remoteId) && !this.mountedLocals.has(remoteId)) {
         const horse = Actor.from(Game.getFormEx(localHorse));
         if (horse && horse.is3DLoaded()) {
@@ -371,7 +379,7 @@ export class RemoteServer extends ClientListener {
         this.mountAttempts.delete(remoteId);
         this.mountedLocals.delete(remoteId);
       }
-      if (mine && (desired || actual || knownMount || this.mountAttempts.has(remoteId))) {
+      if (mine && (leaving || desired || actual || knownMount || this.mountAttempts.has(remoteId))) {
         this.controller.emitter.emit("sendMessage", {
           message: { t: messages.MsgType.CustomPacket, contentJsonDump: JSON.stringify({
             customPacketType: "mountState", horseId: desired && actual === localHorse && actual
@@ -597,55 +605,65 @@ export class RemoteServer extends ClientListener {
   private onTeleportMessage(event: ConnectionMessage<TeleportMessage> | ConnectionMessage<TeleportMessage2>): void {
     const msg = event.message;
     const epoch = this.ownerSpawnEpoch;
-    once('update', () => {
-      if (epoch !== this.ownerSpawnEpoch) return;
-      const id = ("idx" in msg && typeof msg.idx === "number") ? this.getIdManager().getId(msg.idx) : this.getMyActorIndex();
-      // A missing actor and an unattached player both have index -1.
-      if (id < 0) return;
-      const refr = id === this.getMyActorIndex() ? Game.getPlayer() : getObjectReference(id);
-      logTrace(this,
-        `Teleporting id`, id, `refrId`, refr?.getFormID().toString(16), `...`,
-        msg.pos,
-        'cell/world is',
-        msg.worldOrCell.toString(16),
-      );
-      const ragdollService = this.controller.lookupListener(RagdollService);
+    const owner = this.getMyActorIndex();
+    const id = "idx" in msg ? this.getIdManager().getId(msg.idx) : owner;
+    // A missing actor and an unattached player both have index -1.
+    if (id < 0) return;
+    const isMyCharacter = id === owner;
+    // A hosted NPC can lose both its slot and its local reference while
+    // Skyrim is removing the old actor's ragdoll. Check both on return.
+    const form = isMyCharacter ? undefined : this.worldModel.forms[id];
+    const sameForm = () => form && this.worldModel.forms[id] === form &&
+      "idx" in msg && this.getIdManager().getId(msg.idx) === id;
 
-      const refrId = refr?.getFormID();
-
-      // THORNSWOOD #1932. One move per reference at a time, to the newest
-      // destination. Each message used to start its own ragdoll removal (a
-      // latent Papyrus call, six game setting writes before it and six
-      // after) and, when that returned, its own MoveTo of the reference. On
-      // dev on 5 Oct 2026 skyrim-platform.log has 233 teleports of the own
-      // character to one spot from 11:51:20.001 to 20.535, so 233 removals
-      // and 233 moves were queued, and the game stopped responding at
-      // 20.890. A move to an older destination is overwritten by the next
-      // one, so a message that arrives while a move of the same reference is
-      // on its way only replaces where that move goes.
-      const key = refrId || 0;
-      const onItsWay = this.teleportsOnTheirWay.get(key);
-      const isMyCharacter = id === this.getMyActorIndex();
-      if (isMyCharacter && typeof msg.teleportSeq === 'number' &&
-          msg.teleportSeq <= Math.max(onItsWay?.msg.teleportSeq ?? 0, this.getCarriedOutTeleportSeq())) return;
-      this.teleportsOnTheirWay.set(key, { msg, isMyCharacter });
-      if (onItsWay) {
-        return;
+    // #1932. The old client started 233 latent ragdoll removals and moves
+    // for a single door. Keep one move per reference and its newest order.
+    const queueMove = (key: number) => {
+      logTrace(this, "Teleporting id", id, "refrId", key.toString(16), "...", msg.pos,
+        "cell/world is", msg.worldOrCell.toString(16));
+      const pending = this.teleportsOnTheirWay.get(key);
+      if (isMyCharacter) {
+        const last = pending?.msg.teleportSeq;
+        if (msg.teleportSeq === undefined ? last !== undefined :
+            msg.teleportSeq <= Math.max(last ?? 0, this.getCarriedOutTeleportSeq())) return;
+        const horse = this.worldModel.forms[id]?.thornswoodMount;
+        if (horse) this.departingHorse = horse;
       }
+      this.teleportsOnTheirWay.set(key, { msg, form });
+      if (pending && pending.form === form) return;
 
-      const removeRagdollCallback = () => {
-        // The next connection uses the same local player id (0x14).
+      // #11207. Whiterun's gate orders the rider out while Skyrim can
+      // still be using the horse's camera. Wait before starting cleanup
+      // and recheck at its completion. Only MoveTo consumes the order.
+      let cleaned = false;
+      const advance = () => {
         if (epoch !== this.ownerSpawnEpoch) return;
         const newest = this.teleportsOnTheirWay.get(key);
-        this.teleportsOnTheirWay.delete(key);
-        if (!newest) {
-          return; // the connection changed meanwhile, see handleConnectionAccepted
-        }
+        if (!newest || newest.form !== form) return;
         const m = newest.msg;
-        if (newest.isMyCharacter && typeof m.teleportSeq === "number" &&
-            m.teleportSeq <= this.getCarriedOutTeleportSeq()) return;
+        if (isMyCharacter && typeof m.teleportSeq === "number" &&
+            m.teleportSeq <= this.getCarriedOutTeleportSeq()) {
+          this.teleportsOnTheirWay.delete(key);
+          return;
+        }
+        const current = isMyCharacter ? Game.getPlayer() : sameForm() ? getObjectReference(id) : null;
+        if (isMyCharacter && (!current || this.controller.lookupListener(WorldCleanerService).mountBusy(key, true))) {
+          once('update', advance);
+          return;
+        }
+        if (!current || current.getFormID() !== key) {
+          this.teleportsOnTheirWay.delete(key);
+          return;
+        }
+        const actor = Actor.from(current);
+        if (actor && !cleaned) {
+          cleaned = true;
+          this.controller.lookupListener(RagdollService).safeRemoveRagdollFromWorld(actor, advance);
+          return;
+        }
+        this.teleportsOnTheirWay.delete(key);
         TESModPlatform.moveRefrToPosition(
-          ObjectReference.from(Game.getFormEx(refrId || 0)),
+          current,
           Cell.from(Game.getFormEx(m.worldOrCell)),
           WorldSpace.from(Game.getFormEx(m.worldOrCell)),
           m.pos[0],
@@ -658,19 +676,24 @@ export class RemoteServer extends ClientListener {
         // #8752. MoveTo returns before Skyrim even begins changing cells.
         // Keep the newest order across script reloads, but do not tell the
         // server we arrived using a sample from the world we just left.
-        if (newest.isMyCharacter && typeof m.teleportSeq === "number") {
+        if (isMyCharacter && typeof m.teleportSeq === "number") {
           storage[carriedOutTeleportSeqKey] = m.teleportSeq;
           storage['thornswoodTeleportArrival'] = {
             worldOrCell: m.worldOrCell, pos: m.pos, since: Date.now(), changing: false,
           };
         }
       };
-      const actor = Actor.from(refr);
-      if (actor /*&& actor.getFormID() === 0x14*/) {
-        ragdollService.safeRemoveRagdollFromWorld(actor, removeRagdollCallback);
-      } else {
-        removeRagdollCallback();
-      }
+      if (isMyCharacter) once('update', advance);
+      else advance();
+    };
+
+    // An earlier callback may already be first in the next update. Record a
+    // new owner order now. All native lookups and moves still run on update.
+    if (isMyCharacter) queueMove(0x14);
+    else once('update', () => {
+      if (epoch !== this.ownerSpawnEpoch || !sameForm()) return;
+      const localId = getObjectReference(id)?.getFormID();
+      if (localId && localId !== 0x14) queueMove(localId);
     });
   }
 
@@ -1607,6 +1630,8 @@ export class RemoteServer extends ClientListener {
       return;
     }
     (form as Record<string, unknown>)[msg.propName] = msgData;
+    if (msg.propName === "thornswoodMount" && i === this.worldModel.playerCharacterFormIdx &&
+        msgData !== this.departingHorse) this.departingHorse = 0;
     // THORNSWOOD (Thornswood #10547). What our own character may cast in
     // changed while it stands here: a faction took it in, or let it go.
     if (msg.propName === 'spellcastingRobes' && Array.isArray(msgData)
@@ -1792,6 +1817,7 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(): void {
+    this.departingHorse = 0;
     this.mountAttempts.clear();
     this.mountedLocals.clear();
     this.sp.setMountedStorm?.(0, 0);
@@ -2125,7 +2151,7 @@ export class RemoteServer extends ClientListener {
   // THORNSWOOD PATCH (Thornswood #2328): what the server last said of each
   // master file reference's harvested and disabled flags, by form id.
   private masterRefFlags = new Map<number, { harvested: boolean, disabled: boolean }>();
-  private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, isMyCharacter: boolean }>();
+  private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, form: FormModel | undefined }>();
   private ownerSpawnEpoch = 0;
   private ownerSpawnReady?: Promise<boolean>;
   private finishOwnerSpawn?: (ready: boolean) => void;

@@ -103,7 +103,11 @@ let lastMove = null;
 let loaded = true;
 let loading = false;
 let now = 1000;
+let playerAvailable = true;
+const seat = { horse: 0, rider: 0, camera: false, transitioning: false };
+let dismounts = 0;
 const character = {
+  dismount: () => { dismounts++; return dismounts > 1; },
   is3DLoaded: () => loaded,
   getFormID: () => 0x14,
   forceRemoveRagdollFromWorld: () => {
@@ -116,9 +120,10 @@ const resolveLatent = async (n) => {
   now.forEach((r) => r());
   await flushPromises();
 };
+let hosted = { getFormID: () => 0xff000093 };
 const Game = {
-  getPlayer: () => character,
-  getFormEx: (id) => (id === 0x14 ? character : { formId: id }),
+  getPlayer: () => playerAvailable ? character : null,
+  getFormEx: (id) => id === 0x14 ? Game.getPlayer() : id === hosted.getFormID() ? hosted : { formId: id },
   setGameSettingFloat: () => { count.damageMultWrites++; },
 };
 const stubs = {
@@ -126,7 +131,7 @@ const stubs = {
   Date: { now: () => now },
   Ui: { isMenuOpen: (name) => name === 'Loading Menu' && loading },
   PlayerPositionEventType: { PreCellTransition: 0, CellTransitionFinish: 4 },
-  getObjectReference: () => null,
+  getObjectReference: (id) => (id === 8 ? hosted : null),
   logTrace: (_self, ...args) => { if (String(args[0]).startsWith('Teleporting')) count.teleportingLines++; },
   logError: () => {},
   TESModPlatform: {
@@ -142,19 +147,27 @@ const stubs = {
 require('vm').runInNewContext(fs.readFileSync(path.join(root,
   'skyrim-platform/src/platform_se/skyrim_platform/assets/storageProxy.js'), 'utf8'))(stubs);
 const controller = {
-  once,
-  lookupListener: (cls) => (cls === stubs.RagdollService ? ragdollService : remoteServer),
-  emitter: { emit: (name, e) => { if (name === 'sendMessageWithRefrId') sentMovement.push(e.message); } },
+  once, on() {},
+  lookupListener: (cls) => cls === stubs.RagdollService ? ragdollService :
+    cls === stubs.WorldCleanerService ? cleaner : remoteServer,
+  emitter: { on() {}, emit: (name, e) => { if (name === 'sendMessageWithRefrId') sentMovement.push(e.message); } },
 };
 class ClientListener {}
 stubs.ClientListener = ClientListener;
+const cleanerText = read('worldCleanerService.ts');
+const cleanerClass = cleanerText.slice(cleanerText.indexOf('export class WorldCleanerService'))
+  .replace('export class', 'class') + '\nreturn WorldCleanerService;\n';
+stubs.WorldCleanerService = new Function(...Object.keys(stubs), compile(cleanerClass))(...Object.values(stubs));
 stubs.RagdollService = new Function(...Object.keys(stubs), compile(ragdollClass))(...Object.values(stubs));
 const stormResets = [];
 class RemoteServerBase {
   constructor() {
     this.controller = controller;
-    this.worldModel = {};
-    this.sp = { setMountedStorm: (horse, penalty) => stormResets.push([horse, penalty]) };
+    this.worldModel = { forms: [] };
+    this.sp = { getMountInteraction: id => {
+      if (id !== 0x14) throw new Error('only the owner waits for the local camera');
+      return playerAvailable ? seat : null;
+    }, setMountedStorm: (horse, penalty) => stormResets.push([horse, penalty]) };
   }
   getIdManager() { return { getId: (idx) => idx }; }
   getMyActorIndex() { return 7; }
@@ -167,6 +180,8 @@ stubs.RemoteServerBase = RemoteServerBase;
 const RemoteServerUnderTest = new Function(...Object.keys(stubs), compile(remoteClass))(...Object.values(stubs));
 const ragdollService = new stubs.RagdollService({ Game }, controller);
 const remoteServer = new RemoteServerUnderTest();
+const cleaner = new stubs.WorldCleanerService({ Game, Actor: stubs.Actor,
+  getMountInteraction: remoteServer.sp.getMountInteraction }, controller);
 if (!remoteServer.teleportsOnTheirWay) remoteServer.teleportsOnTheirWay = new Map();
 frame(); // RagdollService's first update writes the settings once
 count.damageMultWrites = 0;
@@ -354,6 +369,108 @@ const teleport2 = (seq, x) => ({ t: 31, pos: [x, spot[1], spot[2]], rot: [0, 0, 
   await enter(4);
   expect('no local move for an unknown actor during a character change', count.moves, before);
   expect('an unknown actor cannot consume its movement number', move(0x1a26f), 3);
+
+  // #11207. Whiterun gate, Dec 24. The gate orders the rider outside
+  // before Skyrim has detached the horse and released its camera.
+  remoteServer.getMyActorIndex = () => 7;
+  remoteServer.getIdManager = () => ({ getId: idx => idx });
+  remoteServer.worldModel.forms[8] = {};
+  seat.horse = 0xff000e83; seat.camera = true;
+  before = count.moves;
+  const originalCleanups = count.latentCalls;
+  await enter(4);
+  expect('no move while the player is attached', count.moves, before);
+  expect('the gate requests dismount', dismounts, 1);
+  expect('the gate order remains outstanding', remoteServer.getCarriedOutTeleportSeq(), 3);
+  remoteServer.onTeleportMessage({ message: { ...door(5), pos: [567, 42, 8] } });
+  remoteServer.onTeleportMessage({ message: door(4) });
+  remoteServer.onTeleportMessage({ message: { ...door(6), idx: 8 } });
+  frame();
+  expect('an observer moves independently', count.moves, before + 1);
+  now += 600; frame();
+  expect('the first refused dismount is retried', dismounts, 2);
+  seat.transitioning = true;
+  now += 1500; frame();
+  expect('no repeated requests during native dismount', dismounts, 2);
+  seat.horse = 0;
+  seat.transitioning = false;
+  now += 60000; frame();
+  expect('elapsed time cannot release the horse camera', count.moves, before + 1);
+  seat.camera = false;
+  seat.transitioning = true;
+  frame();
+  expect('wait for the remaining transition too', count.moves, before + 1);
+  seat.transitioning = false;
+  frame(); await resolveLatent(); frame();
+  expect('only the latest gate order is applied', [count.moves, lastMove.x], [before + 2, 567]);
+  expect('one latent call for both owner orders', count.latentCalls, originalCleanups + 1);
+  expect('the latest order is carried out', remoteServer.getCarriedOutTeleportSeq(), 5);
+
+  before = count.moves;
+  playerAvailable = false;
+  await enter(6);
+  expect('no move with a missing player', count.moves, before);
+  playerAvailable = true;
+  frame(); await resolveLatent(); frame();
+  expect('the present player receives the order', count.moves, before + 1);
+
+  remoteServer.onTeleportMessage({ message: door(7) });
+  frame(); seat.camera = true;
+  await resolveLatent(); frame();
+  expect('recheck the camera after latent cleanup', count.moves, before + 1);
+  remoteServer.onFerryCarryPose({ refrId: 0xff000072 }, teleport2(8, 0));
+  frame(); seat.camera = false; frame();
+  expect('a completed ferry order supersedes the waiting door', count.moves, before + 1);
+  expect('no stranded move after the ferry', remoteServer.teleportsOnTheirWay.size, 0);
+
+  // A new order can arrive after the latent callback was scheduled
+  // but before that frame's update. Callbacks need not run in send order.
+  remoteServer.onTeleportMessage({ message: door(9) });
+  frame(); seat.camera = true; await resolveLatent(); frame();
+  remoteServer.onTeleportMessage({ message: { ...door(10), pos: [700, 2, 3] } });
+  seat.camera = false;
+  frame(); await resolveLatent(); frame();
+  expect('camera release and replacement on the same update do not move twice',
+    [count.moves, lastMove.x], [before + 2, 700]);
+
+  seat.camera = true;
+  await enter(11);
+  remoteServer.handleConnectionAccepted();
+  seat.camera = false;
+  await enter(1);
+  frame(); await resolveLatent(); frame();
+  expect('a stale dismount completion cannot teleport the next character', count.moves, before + 3);
+  expect('a fresh connection can reuse the same player ID', remoteServer.getCarriedOutTeleportSeq(), 1);
+
+  // A hosted actor's slot and even its local reference number can be
+  // reused while another actor's removal is still in the VM.
+  const npcMove = x => remoteServer.onTeleportMessage({ message: { ...door(12), idx: 8, pos: [x, 2, 3] } });
+  const replaceNpc = (id = 0xff000093) => {
+    remoteServer.worldModel.forms[8] = {};
+    hosted = { ...character, getFormID: () => id };
+  };
+  before = count.moves;
+  replaceNpc(); npcMove(800); replaceNpc(); frame();
+  expect('slot reused before update never starts the old cleanup', pendingLatent.length, 0);
+  await resolveLatent(); frame();
+  expect('no stale move at a recycled slot', count.moves, before);
+
+  npcMove(801); frame();
+  replaceNpc(); npcMove(802); frame();
+  expect('a replacement actor has its own pending cleanup', pendingLatent.length, 2);
+  await resolveLatent(1); frame();
+  expect('a stale cleanup cannot move or discard the new actor', [count.moves, remoteServer.teleportsOnTheirWay.size], [before, 1]);
+  await resolveLatent(); frame();
+  expect('the replacement takes its own move once', [count.moves, lastMove.x], [before + 1, 802]);
+
+  npcMove(803); frame();
+  hosted = { ...hosted, getFormID: () => 0xff000094 };
+  await resolveLatent(); frame();
+  expect('a refreshed view drops the old local move', [count.moves, remoteServer.teleportsOnTheirWay.size], [before + 1, 0]);
+  npcMove(804); frame(); npcMove(805); frame();
+  expect('the same model and view still share one cleanup', pendingLatent.length, 1);
+  await resolveLatent(); frame();
+  expect('a continuing actor gets only the newest move', [count.moves, lastMove.x], [before + 2, 805]);
 
   console.log(failures ? 'FAIL' : 'PASS');
   process.exit(failures ? 1 : 0);

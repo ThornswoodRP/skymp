@@ -201,7 +201,10 @@ function rig() {
     updateNeighbor: function (refr, model) { if (model.burn !== undefined) { w.neighbour++; } },
     hasNeighborWork: function (model) { return model.burn !== undefined; },
   };
-  const cleaner = { modWcProtection: function () { } };
+  const cleaner = {
+    modWcProtection: function () { },
+    retireView: function (id, remove) { sp.once('update', remove); },
+  };
   const controller = {
     lookupListener: function (k) { return k === GamemodeUpdateService ? gamemode : cleaner; },
     emitter: { emit: function () { } },

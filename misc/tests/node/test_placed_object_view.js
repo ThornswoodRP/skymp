@@ -176,6 +176,7 @@ console.log('PASS: both existing client views move and rotate once per update an
   });
   let clockOffset=0;
   const reconcile=method('services/services/remoteServer.ts','reconcileMounts',{
+    WorldCleanerService: class {},
     globalThis:{performance:{now:()=>now}}, Date:{now:()=>now+clockOffset}, Actor:{from:x=>x},Game:{getFormEx:id=>actors.get(id)},
     remoteIdToLocalId:id=>locals.get(id)||0,messages:{MsgType:{CustomPacket:1}}
   });
@@ -183,15 +184,27 @@ console.log('PASS: both existing client views move and rotate once per update an
   let connected=true;
   const context={sp:{getCurrentMount:id=>relations.get(id)||0, mpClientPlugin:{isConnected:()=>connected},
     setMountedStorm:(id,penalty)=>storms.push([id,penalty])},lastMountHeartbeat:0,
-    mountAttempts:new Map(),mountedLocals:new Map(),getMyRemoteRefrId:()=>own,
-    controller:{emitter:{emit(_n,e){packets.push(JSON.parse(e.message.contentJsonDump));}}},
-    worldModel:{forms:[{refrId:own},{refrId:other},{refrId:horse}]}};
+    mountAttempts:new Map(),mountedLocals:new Map(),teleportsOnTheirWay:new Map(),getMyRemoteRefrId:()=>own,
+    getIdManager:member.getIdManager,changed:member.changed,skipFormViewCreation:member.skipFormViewCreation,
+    extractUpdatePropertyMessageData:member.extractUpdatePropertyMessageData,
+    controller:{lookupListener:()=>({mountBusy:(id,detach)=>{
+      if (detach && relations.has(id)) actors.get(id).dismount();
+    }}),emitter:{emit(_n,e){packets.push(JSON.parse(e.message.contentJsonDump));}}},
+    worldModel:{forms:[{refrId:own},{refrId:other},{refrId:horse}],playerCharacterFormIdx:0}};
   const step=()=>{now+=500;reconcile.call(context);};
   const [owner,observed]=context.worldModel.forms;
   owner.thornswoodNeeds={mountStorm:15};
   relations.set(0x14,0xff000030);step();
   assert.deepEqual(dismounts,[0x14],'native ride without an authorized lease is removed');
+  context.teleportsOnTheirWay.set(0x14,{form:undefined});
   owner.thornswoodMount=horse;step();
+  assert(!activates.length,'a stale lease cannot seat the player during a gate transfer');
+  context.teleportsOnTheirWay.clear();step();
+  assert(!activates.length,'the old lease cannot seat the rider while MoveTo loads the next scene');
+  // The same horse may be authorized again after the server lets it go.
+  for (const value of [null,horse]) receive.call(context,{
+    message:{idx:0,refrId:own,propName:'thornswoodMount',dataDump:JSON.stringify(value)}});
+  step();
   assert(!storms.some(([id])=>id),'a lease and an activation alone do not slow the horse');
   step();
   assert.deepEqual(activates,[[0xff000030,0x14]],'authorized owner attaches once');

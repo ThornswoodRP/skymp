@@ -153,7 +153,10 @@ function rig() {
   function GamemodeUpdateService() { }
   function WorldCleanerService() { }
   const gamemode = { setFormViewArray: function () { }, setI: function () { }, updateNeighbor: function () { }, hasNeighborWork: function () { return false; } };
-  const cleaner = { modWcProtection: function () { } };
+  const cleaner = {
+    modWcProtection: function () { },
+    retireView: function (id, remove) { sp.once('update', remove); },
+  };
   const controller = {
     lookupListener: function (k) { return k === GamemodeUpdateService ? gamemode : cleaner; },
     emitter: { emit: function () { } },

@@ -9,6 +9,10 @@ export interface ClientListenerEvents {
 // these are only available in the git version, so we augment the module
 // TODO: use typings from the current codebase, not npm module
 declare module "skyrimPlatform" {
+    // Thornswood #11207. Live links, including the camera after a dismount.
+    function getMountInteraction(actorId: number): {
+        horse: number; rider: number; transitioning: boolean; camera: boolean;
+    } | null;
     // Thornswood #8899. Health points on the local actor immediately
     // before and after Skyrim applied this fall, delivered before update.
     interface FallDamageEvent {

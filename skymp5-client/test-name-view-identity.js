@@ -25,7 +25,7 @@ function rig() {
   let nextId = 0;
   const emitter = new EventEmitter();
   const visibility = { distance: 10 };
-  const controller = { emitter, lookupListener: () => ({ setFormViewArray() {}, setI() {} }) };
+  const controller = { emitter, lookupListener: () => ({ setFormViewArray() {}, setI() {}, retireView() {} }) };
   const sp = { storage };
   const { SweetTaffyNicknamesService } = load('services/services/sweetTaffyNicknamesService.ts', {
     './clientListener': { ClientListener: class {} },

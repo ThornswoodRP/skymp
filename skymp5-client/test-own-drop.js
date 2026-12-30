@@ -101,7 +101,10 @@ function rig() {
     storage: {},
     Utility: {},
   };
-  const cleaner = { modWcProtection: function () { } };
+  const cleaner = {
+    modWcProtection: function () { },
+    retireView: function (id, remove) { sp.once('update', remove); },
+  };
   const controller = { lookupListener: function () { return cleaner; }, emitter: { emit: function () { } } };
   const stubs = {
     skyrimPlatform: sp,
