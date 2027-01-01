@@ -603,6 +603,15 @@ export class RemoteServer extends ClientListener {
     delete storage['ownerInventorySettling'];
   }
 
+  // Thornswood #11282. Returning to the world by a move has no native
+  // loading screen. A missing or older page cannot hold up a spawn.
+  private notifyOwnerScreen(stage: 'spawning' | 'arrived' | 'failed'): void {
+    try {
+      this.sp.browser?.executeJavaScript(
+        `if (window.thornswoodLoadscreen && typeof window.thornswoodLoadscreen.${stage} === 'function') window.thornswoodLoadscreen.${stage}();`);
+    } catch (e) { logError(this, 'Could not notify the loading screen', e); }
+  }
+
   private async inventoryQueueRan(): Promise<void> {
     const ran = this.sp.getInventoryQueueFence();
     while (!ran()) {
@@ -875,7 +884,7 @@ export class RemoteServer extends ClientListener {
 
     if (msg.isMe) {
       const earlyMenuRequest = this.worldModel.playerCharacterFormIdx < 0 && this.raceMenuRequested;
-      this.cancelOwnerSpawn();
+      this.cancelOwnerSpawn(true);
       const robeForms = (form as Record<string, unknown>)['spellcastingRobes'];
       if (Array.isArray(robeForms)) {
         this.setSpellcastingRobes(robeForms);
@@ -888,7 +897,14 @@ export class RemoteServer extends ClientListener {
       // reconnect. Drain it before this snapshot is compared or applied.
       this.ownerInventoryPending = this.sp.getInventoryQueueFence();
       storage['ownerInventorySettling'] = true;
-      this.ownerSpawnReady = new Promise<boolean>(resolve => this.finishOwnerSpawn = resolve);
+      this.ownerSpawnReady = new Promise<boolean>(resolve => {
+        this.finishOwnerSpawn = (ready, replaced) => {
+          this.finishOwnerSpawn = undefined;
+          resolve(ready);
+          if (!replaced) this.notifyOwnerScreen(ready ? 'arrived' : 'failed');
+        };
+      });
+      this.notifyOwnerScreen('spawning');
       this.worldModel.playerCharacterFormIdx = i;
       this.worldModel.playerCharacterRefrId = msg.refrId || 0;
       const epoch = this.ownerSpawnEpoch;
@@ -1067,7 +1083,12 @@ export class RemoteServer extends ClientListener {
       // Refuse readiness if the wrong instance is worn; retain all metadata.
       const worn = (inventory: Inventory): Inventory => ({ entries: inventory.entries.filter(entry =>
         entry.count > 0 && (entry.worn || entry.wornLeft) && !Ammo.from(Game.getFormEx(entry.baseId))) });
-      if (!ready) { return waitFor('worn-pieces', { takingOff, puttingOn, notInGame }); }
+      if (!ready) {
+        if (!creation && (takingOff.length || puttingOn.length)) {
+          this.ownerInventoryPending = this.sp.getInventoryQueueFence();
+        }
+        return waitFor('worn-pieces', { takingOff, puttingOn, notInGame });
+      }
       const wrongCopies = getDiff(worn(inv), worn(getInventory(pc)), false, true).entries;
       if (wrongCopies.length !== 0) { return waitFor('worn-copies', { entries: wrongCopies.map(outfitEntry) }); }
       if (ownerIsCurrent()) {
@@ -1094,6 +1115,11 @@ export class RemoteServer extends ClientListener {
       try {
         if (!ownerIsCurrent()) { return; }
         await prepareOwnerAppearance();
+        // Thornswood #6721. A returning character used to wait a second
+        // after every batch, even when the game finished it in one update.
+        // Recheck on completion once per step. A refused operation or an
+        // unchanged pack still uses the existing bounded retry schedule.
+        const checked = new Set<string>();
         for (let attempt = 1; attempt <= 120 && ownerIsCurrent(); attempt++) {
           try {
             if ([1, 5, 30, 120].includes(attempt)) { this.recordOwnerOutfit('outfit-wait-' + attempt); }
@@ -1120,7 +1146,20 @@ export class RemoteServer extends ClientListener {
           } catch (e) {
             if (attempt === 1) { logError(this, 'Retrying owner outfit after native failure', e); }
           }
-          await Utility.wait(1);
+          const pending = this.ownerInventoryPending;
+          const step = this.ownerOutfitWaiting?.why;
+          if (!creation && pending && typeof step === 'string' && !checked.has(step) &&
+              ['native-queue', 'container-reset', 'pack-entries', 'worn-pieces'].includes(step)) {
+            checked.add(step);
+            const start = Date.now();
+            do {
+              await new Promise<void>(resume => once('update', resume));
+              const elapsed = Date.now() - start;
+              if (!ownerIsCurrent() || elapsed < 0 || elapsed >= 1000) break;
+            } while (!pending());
+          } else {
+            await Utility.wait(1);
+          }
         }
       } catch (e) { logError(this, 'Owner outfit loading failed', e); }
       if (ownerIsCurrent()) {
@@ -1844,7 +1883,7 @@ export class RemoteServer extends ClientListener {
     });
   }
 
-  private cancelOwnerSpawn(): void {
+  private cancelOwnerSpawn(replaced = false): void {
     this.departingHorse = 0;
     this.mountAttempts.clear();
     this.mountedLocals.clear();
@@ -1859,7 +1898,7 @@ export class RemoteServer extends ClientListener {
     front?.resetPlayerBase?.();
     this.raceMenuRequest++;
     this.raceMenuRequested = false;
-    this.finishOwnerSpawn?.(false);
+    this.finishOwnerSpawn?.(false, replaced);
     this.finishOwnerSpawn = undefined;
     this.ownerSpawnReady = undefined;
     this.ownerInventory = undefined;
@@ -2210,7 +2249,7 @@ export class RemoteServer extends ClientListener {
   private teleportsOnTheirWay = new Map<number, { msg: TeleportMessage | TeleportMessage2, form: FormModel | undefined }>();
   private ownerSpawnEpoch = 0;
   private ownerSpawnReady?: Promise<boolean>;
-  private finishOwnerSpawn?: (ready: boolean) => void;
+  private finishOwnerSpawn?: (ready: boolean, replaced?: boolean) => void;
   private ownerInventory?: Inventory;
   private ownerInventoryPending?: () => boolean;
   private ownerUseSpawnEquipment = false;
