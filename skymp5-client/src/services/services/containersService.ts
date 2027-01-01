@@ -2,7 +2,7 @@ import { Actor, ContainerChangedEvent, printConsole } from "skyrimPlatform";
 import { ClientListener, CombinedController, Sp } from "./clientListener";
 import { MsgType } from "../../messages";
 import { getPcInventory } from "./remoteServer";
-import { getInventory, getDiff, hasExtras, removeSimpleItemsAsManyAsPossible, sumInventories } from "../../sync/inventory";
+import { getInventory, getDiff } from "../../sync/inventory";
 import { LastInvService } from "./lastInvService";
 
 import { PutItemMessage } from "../messages/putItemMessage";
@@ -26,10 +26,8 @@ export class ContainersService extends ClientListener {
             ) {
                 const lastInvService = this.controller.lookupListener(LastInvService);
 
-                if (!lastInvService.lastInv) {
-                    lastInvService.lastInv = getPcInventory();
-                }
-                if (lastInvService.lastInv) {
+                const previous = lastInvService.lastInv ?? getPcInventory();
+                if (previous) {
                     const newInv = getInventory(this.sp.Game.getPlayer() as Actor);
 
                     // It seems that 'ignoreWorn = false' fixes this:
@@ -37,7 +35,7 @@ export class ContainersService extends ClientListener {
                     // For some reason excess diff is produced when 'ignoreWorn = true'
                     // I thought that it would be vice versa but that's how it works
                     const ignoreWorn = false;
-                    const diff = getDiff(lastInvService.lastInv, newInv, ignoreWorn);
+                    const diff = getDiff(previous, newInv, ignoreWorn);
 
                     printConsole('diff:');
                     for (let i = 0; i < diff.entries.length; ++i) {
@@ -67,31 +65,14 @@ export class ContainersService extends ClientListener {
                             return msg;
                         });
 
+                    // Thornswood #11257. One callback can see several moves. Remember
+                    // that entire pack, including named stacks, without editing the
+                    // server's copy. A send can itself trigger another activation.
+                    lastInvService.lastInv = newInv;
                     msgs.forEach((msg) => this.controller.emitter.emit("sendMessage", {
                         message: msg,
                         reliability: "reliable"
                     }));
-
-                    // Prevent emitting 1,2,3,4,5 changes when taking/putting 5 potions one by one
-                    // This code makes it 1,1,1,1,1 but works only for extra-less items
-                    // At the moment of writing this I think it's not needed for items with extras
-                    diff.entries.forEach((entry) => {
-                        if (lastInvService.lastInv && !hasExtras(entry)) {
-                            const put = entry.count > 0;
-                            const take = entry.count < 0;
-                            if (put) {
-                                lastInvService.lastInv = removeSimpleItemsAsManyAsPossible(
-                                    lastInvService.lastInv,
-                                    entry.baseId,
-                                    entry.count,
-                                );
-                            } else if (take) {
-                                const add = { entries: [entry] };
-                                add.entries[0].count *= -1;
-                                lastInvService.lastInv = sumInventories(lastInvService.lastInv, add);
-                            }
-                        }
-                    });
                 }
             }
         }

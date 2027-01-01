@@ -735,23 +735,6 @@ export const sumInventories = (lhs: Inventory, rhs: Inventory): Inventory => {
   };
 };
 
-export const removeSimpleItemsAsManyAsPossible = (
-  inv: Inventory,
-  baseId: number,
-  count: number
-): Inventory => {
-  const res: Inventory = { entries: [] };
-  res.entries = JSON.parse(JSON.stringify(inv.entries));
-
-  const entry = res.entries.find((e) => !hasExtras(e) && e.baseId === baseId);
-  if (entry) {
-    entry.count -= count;
-  }
-
-  res.entries = res.entries.filter((e) => e.count > 0);
-  return res;
-};
-
 export const getDiff = (
   lhs: Inventory,
   rhs: Inventory,
