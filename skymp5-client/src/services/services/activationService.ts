@@ -40,6 +40,7 @@ export class ActivationService extends ClientListener {
         this.controller.on("menuOpen", (e) => {
             if (e.name === LOCKPICKING_MENU) {
                 this.lockpickingRefrId = this.pressedLockedRefrId;
+                this.lockpickingOwner = this.pressedLockedOwner;
                 this.lockpicksAtOpen = this.lockpicksCarried();
                 this.lockpicksPackAtOpen = packNetOnPlayer(LOCKPICK);
                 this.lockpicksTold = 0;
@@ -49,6 +50,7 @@ export class ActivationService extends ClientListener {
             if (e.name === LOCKPICKING_MENU) {
                 this.tellUnheardBreaks();
                 this.lockpickingRefrId = 0;
+                this.lockpickingOwner = undefined;
             }
         });
         this.controller.on("containerChanged", (e) => this.onContainerChanged(e));
@@ -190,6 +192,9 @@ export class ActivationService extends ClientListener {
     }
 
     private tellBreaks(count: number) {
+        // Both characters might have the skill. Only the owner who
+        // pressed this lock can be charged when the menu reports a break.
+        if (!hasPaidUnlock("locks") || this.lockpickingOwner !== this.sp.storage["ownerModel"]) return;
         this.lockpicksTold += count;
         this.controller.emitter.emit("sendMessage", {
             message: { t: MsgType.BreakLockpick, refrId: this.lockpickingRefrId, count },
@@ -213,26 +218,23 @@ export class ActivationService extends ClientListener {
     // lock the open lockpicking menu is working, with the picks carried when
     // it opened and the breaks told since (Thornswood #9463).
     private pressedLockedRefrId = 0;
+    private pressedLockedOwner: unknown;
     private lockpickingRefrId = 0;
+    private lockpickingOwner: unknown;
     private lockpicksAtOpen = -1;
     private lockpicksPackAtOpen = 0;
     private lockpicksTold = 0;
 
     // Thornswood #11283. Dismounts never come here. Match the owner's
     // MountAuthority policy and HorseRace exactly, excluding cart animals.
-    private refusedRide(e: ActivateEvent): boolean {
-        const owner = this.sp.storage["ownerModel"] as {
-            thornswoodCharacter?: { mountPolicy?: number; mountTest?: { ride?: boolean } }
-        } | undefined;
-        const policy = owner?.thornswoodCharacter;
-        if (policy?.mountPolicy !== 1 || policy.mountTest?.ride === true) return false;
+    private refusedRide(e: ActivateEvent, loading: boolean): boolean {
         const horse = this.sp.Actor.from(e.target);
         const race = horse?.getRace();
         if (!horse || !race || race.getFormID() !== this.sp.Race.getRace("HorseRace")?.getFormID() ||
             horse.isDead() || horse.isDisabled()) return false;
         const state = this.sp.getMountInteraction(horse.getFormID());
         if (!state?.rider && !state?.transitioning) {
-            this.sp.Debug.notification("Horse riding skill required.");
+            this.sp.Debug.notification(loading ? "Character skills are loading." : "Horse riding skill required.");
         }
         return true;
     }
@@ -265,7 +267,10 @@ export class ActivationService extends ClientListener {
             logTrace(this, "Getting off the horse");
             return;
         }
-        if (caster === 0x14 && !hasPaidUnlock("ride") && this.refusedRide(e)) return;
+        if (caster === 0x14) {
+            const ride = hasPaidUnlock("ride");
+            if (!ride && this.refusedRide(e, ride === undefined)) return;
+        }
 
         target = localIdToRemoteId(target);
         if (!target) {
@@ -317,9 +322,15 @@ export class ActivationService extends ClientListener {
         if (e.target.isLocked() && !latched) {
             if (caster !== 0x14) return;
             this.pressedLockedRefrId = 0;
+            this.pressedLockedOwner = undefined;
             const base = e.target.getBaseObject();
             if (!base || !ObjectReferenceEx.needsPickSkill(e.target, base.getType())) {
                 this.pressedLockedRefrId = target;
+                this.pressedLockedOwner = this.sp.storage["ownerModel"];
+                return;
+            }
+            if (hasPaidUnlock("locks") === undefined) {
+                this.sp.Debug.notification("Character skills are loading.");
                 return;
             }
         }
