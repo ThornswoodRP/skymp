@@ -69,6 +69,7 @@ function fixture(save = false, options = {}) {
     }
   };
   const sp = {
+    browser: options.screen && {executeJavaScript: script => vm.runInNewContext(script, {window: {thornswoodLoadscreen: options.screen}})},
     getExteriorCellCoordinates: id => options.coordinates === null ? undefined : options.coordinates?.[id] || (id === 9 ? [0, 0] : [1, 0]),
     getInventoryQueueFence() {
       let finished = false;
@@ -102,7 +103,7 @@ function fixture(save = false, options = {}) {
       if (name.endsWith('/clientListener')) return {ClientListener: class {}};
       if (name.endsWith('/idManager')) return {IdManager};
       if (name.endsWith('/inventory')) return {acceptPreloadedInventoryBase() {basePrepared = true;}, resetInventoryBase() {baseResets++;if(basePrepared) return false; basePrepared = true; jobs.push({at: frame + (options.nativeDelay || 2), run: () => {items.clear();worn.clear();hands.clear();}});return true;}, applyInventory, getInventory: inventory, getDiff: diff, inventoryEntriesEqual: invSandbox.exports.inventoryEntriesEqual};
-      if (name.endsWith('/equipment')) return {isBadMenuShown: () => false, syncSpellEquipment() {}, SpellType: {}, applyEquipment: () => {removals++; items.clear(); worn.clear();}};
+      if (name.endsWith('/equipment')) return {isBadMenuShown: () => !!options.inventoryOpen, syncSpellEquipment() {}, SpellType: {}, applyEquipment: () => {removals++; items.clear(); worn.clear();}};
       if (name.endsWith('/appearance')) return {applyAppearanceToPlayer() {appearanceApplies++;worn.clear();}};
       if (name.endsWith('/spell')) return {removeAllSpells() {spellWrites.push('remove');}, learnSpells(_actor, ids) {spellWrites.push(...ids);}};
       if (name.endsWith('/logging')) return {logTrace(...args) {if (process.env.CREATION_DEBUG) console.log(...args.slice(1));}, logError(...args) {if (process.env.CREATION_DEBUG) console.log(...args.slice(1));}};
@@ -142,6 +143,80 @@ function fixture(save = false, options = {}) {
 }
 
 (async () => {
+  // Thornswood #6721. The same player reference can first return with an
+  // empty inventory, then switch to another character or the same one.
+  // The fixture has 10 updates per second. Native jobs take two updates
+  // and the fence runs on the following one.
+  const stages = [];
+  const screen = {
+    spawning() { stages.push('spawning'); }, arrived() { stages.push('arrived'); }, failed() { stages.push('failed'); },
+  };
+  const switchOptions = { screen, entries: Array.from({ length: 13 }, (_, i) => ({ baseId: 300 + i, count: 1, worn: i === 0 })) };
+  const switcher = fixture(false, switchOptions);
+  switcher.spawn();
+  assert.deepEqual(stages, ['spawning']);
+  await switcher.advance(21);
+  assert.equal(switcher.checks.at(-1).stage, 'outfit-wait-1');
+  assert.equal(switcher.items.size, 0);
+  await switcher.advance(6);
+  assert.equal(switcher.items.size, 13, 'pack arrives as soon as native work finishes');
+  assert.deepEqual(stages, ['spawning'], 'the first populated pack does not dismiss the screen before the outfit');
+  await switcher.advance(7);
+  assert.equal(switcher.settling, false, 'no extra seconds between reset, pack and worn items');
+  assert(switcher.worn.has(300));
+  switcher.emit('connectionDisconnect'); switcher.emit('connectionAccepted');
+  switchOptions.entries = [{baseId: 500, count: 3}, {baseId: 501, count: 1, worn: true}];
+  switcher.spawn(false, 1);
+  await switcher.advance(15);
+  assert.deepEqual([...switcher.items], [[500, 3], [501, 1]], 'the new pack is available before the outfit finishes');
+  assert.equal(stages.at(-1), 'spawning');
+  await switcher.advance(9);
+  assert.equal(switcher.settling, false, 'a different returning character loads on queue completion');
+  assert.deepEqual([...switcher.items], [[500, 3], [501, 1]]);
+  assert.deepEqual([...switcher.worn], [501]);
+  switcher.emit('connectionDisconnect'); switcher.emit('connectionAccepted');
+  switcher.spawn(false, 2); await switcher.advance(14);
+  assert.equal(switcher.settling, false, 'a matching pack never waits a second for an idle queue');
+  assert.deepEqual([...switcher.items], [[500, 3], [501, 1]]);
+  assert.deepEqual(stages, ['spawning', 'arrived', 'spawning', 'arrived', 'spawning', 'arrived']);
+  stages.length = 0;
+  const hold = {screen, inventoryOpen: true};
+  const held = fixture(false, hold); held.spawn(); await held.advance(46);
+  assert.deepEqual(stages, ['spawning'], 'an open pack pauses reconciliation without signalling success');
+  assert.equal(held.items.size, 0);
+  hold.inventoryOpen = false;
+  await held.advance(24);
+  assert.deepEqual(stages, ['spawning', 'arrived']);
+  stages.length = 0;
+  const stale = fixture(false, {screen, nativeDelay: 16});
+  stale.spawn(); await stale.advance(23);
+  stale.spawn(false, 1); await stale.advance(100);
+  assert.deepEqual(stages, ['spawning', 'spawning', 'arrived'], 'a superseded fence cannot dismiss the current screen');
+  stages.length = 0;
+  const cancel = fixture(false, {screen}); cancel.spawn();
+  cancel.emit('connectionDisconnect'); cancel.emit('connectionAccepted');
+  await cancel.advance(100);
+  assert.deepEqual(stages, ['spawning', 'failed'], 'a disconnect releases a pending join exactly once');
+  stages.length = 0;
+  const delayed = fixture(false, {screen, nativeDelay: 20, rejectedAdds: 1, partialThrow: true});
+  delayed.spawn();
+  await delayed.advance(46);
+  assert.equal(delayed.settling, true, 'an incomplete fence cannot confirm the owner');
+  assert.deepEqual(stages, ['spawning']);
+  await delayed.advance(180);
+  assert.deepEqual(stages, ['spawning', 'arrived'], 'a refused batch and a partial native failure still settle once');
+  assert.deepEqual([...delayed.items], [[100, 1], [101, 1]], 'the delayed batch did not duplicate either item');
+  stages.length = 0;
+  const creating = fixture(true, {screen, nativePreload: true});
+  creating.spawn(true); await creating.advance(3, false); await creating.advance(100);
+  assert.deepEqual(stages, ['spawning', 'arrived'], 'a native load releases the screen before character creation');
+  assert.equal(creating.opens, 1);
+  for (const page of [{}, {arrived() { throw Error('page gone'); }}]) {
+    const older = fixture(false, {screen: page});
+    older.spawn(); await older.advance(100);
+    assert.equal(older.settling, false, 'an older or closing page cannot interrupt arrival');
+  }
+
   const rejected = fixture(true, {rejectedAdds: 1}); rejected.spawn(true); await rejected.advance(300);
   assert.equal(rejected.opens, 1, 'a silently rejected native add must retry after its queue completes');
   assert.equal(rejected.items.get(100), 1); assert.equal(rejected.items.get(101), 1);
@@ -417,8 +492,10 @@ function fixture(save = false, options = {}) {
   await strayWorn.advance(100);
   assert.equal(strayWorn.items.get(102), 3, 'a pack the server sends after the failed check reaches the game');
   assert.equal(strayWorn.items.has(100), false, 'and what it took away leaves the game');
-  const neverArrives = fixture(false, {exterior: true, sourceCell: 10, returning: true});
+  stages.length = 0;
+  const neverArrives = fixture(false, {screen, exterior: true, sourceCell: 10, returning: true});
   neverArrives.spawn(); await neverArrives.advance(1400);
+  assert.deepEqual(stages, ['spawning', 'failed'], 'an arrival failure releases the screen exactly once');
   assert.equal(neverArrives.checks.at(-1).stage, 'arrival-failed', 'a spawn that never arrives says so');
   assert.equal(neverArrives.settling, false, 'and does not hold the pack back either');
   assert.equal(neverArrives.items.get(100), 1); assert.equal(neverArrives.items.get(101), 1);
