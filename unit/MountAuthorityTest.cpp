@@ -28,7 +28,19 @@ TEST_CASE("THORNSWOOD: a horse has one trained rider and a separate saddle comba
   };
   REQUIRE(server.mounts.EnabledHorse(horse));
   set(first, R"({"mountPolicy":1,"unlocks":{}})");
+  server.Messages().clear();
   REQUIRE_FALSE(server.mounts.Begin(server, first, horse));
+  REQUIRE_FALSE(server.mounts.HoldsHorse(horseId));
+  server.Tick();
+  size_t notices = 0;
+  for (const auto& message : server.Messages()) {
+    if (message.userId == 0 && message.j["t"] == MsgType::SpSnippet &&
+        message.j["class"] == "Debug" && message.j["function"] == "Notification" &&
+        message.j["arguments"][0] == "Horse riding skill required.") {
+      ++notices;
+    }
+  }
+  CHECK(notices == 1);
   set(first, R"({"mountPolicy":1,"unlocks":{"ride":1}})");
   set(second, R"({"mountPolicy":1,"unlocks":{"ride":1,"saddle":2}})");
   REQUIRE(server.mounts.Begin(server, first, horse));

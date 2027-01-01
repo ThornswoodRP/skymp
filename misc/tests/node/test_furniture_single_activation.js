@@ -34,6 +34,7 @@ function fixture(type = 40, bench = false, locked = false, openState = 0, isTele
   function stub(name) {
     if (name === 'skyrimPlatform') return sp;
     if (name.endsWith('/serverLocks')) return Locks;
+    if (name.endsWith('/paidUnlocks')) return { hasPaidUnlock: () => true };
     if (name.endsWith('/clientListener')) return { ClientListener: class {} };
     if (name.endsWith('/formTypeEx')) return { FormTypeEx: { isItem: () => false } };
     if (name.endsWith('/objectReferenceEx')) return { ObjectReferenceEx: Ex };

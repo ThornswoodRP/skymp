@@ -13,6 +13,7 @@ import { ConnectionMessage } from "../events/connectionMessage";
 import { CustomPacketMessage } from "../messages/customPacketMessage";
 import { ObjectReferenceEx } from "../../extensions/objectReferenceEx";
 import { ServerLocks } from "../../view/serverLocks";
+import { hasPaidUnlock } from "../../features/paidUnlocks";
 
 // Skyrim's lockpicking game, and the Lockpick in Skyrim.esm.
 const LOCKPICKING_MENU = "Lockpicking Menu";
@@ -22,6 +23,7 @@ export class ActivationService extends ClientListener {
     constructor(private sp: Sp, private controller: CombinedController) {
         super();
         this.controller.on("activate", (e) => this.onActivate(e));
+        this.controller.on("update", () => ObjectReferenceEx.refreshPickPermission());
         // The adventure prompt alone requests a robbery in the current UI.
         // This stays a client action; the server checks all reach and theft rules.
         (globalThis as any).__thornswoodRequestRobbery = (localTarget: number): boolean => {
@@ -216,6 +218,25 @@ export class ActivationService extends ClientListener {
     private lockpicksPackAtOpen = 0;
     private lockpicksTold = 0;
 
+    // Thornswood #11283. Dismounts never come here. Match the owner's
+    // MountAuthority policy and HorseRace exactly, excluding cart animals.
+    private refusedRide(e: ActivateEvent): boolean {
+        const owner = this.sp.storage["ownerModel"] as {
+            thornswoodCharacter?: { mountPolicy?: number; mountTest?: { ride?: boolean } }
+        } | undefined;
+        const policy = owner?.thornswoodCharacter;
+        if (policy?.mountPolicy !== 1 || policy.mountTest?.ride === true) return false;
+        const horse = this.sp.Actor.from(e.target);
+        const race = horse?.getRace();
+        if (!horse || !race || race.getFormID() !== this.sp.Race.getRace("HorseRace")?.getFormID() ||
+            horse.isDead() || horse.isDisabled()) return false;
+        const state = this.sp.getMountInteraction(horse.getFormID());
+        if (!state?.rider && !state?.transitioning) {
+            this.sp.Debug.notification("Horse riding skill required.");
+        }
+        return true;
+    }
+
     private onActivate(e: ActivateEvent & { isTeleportDoor?: boolean }) {
         const lastInvService = this.controller.lookupListener(LastInvService);
         lastInvService.lastInv = getInventory(this.sp.Game.getPlayer() as Actor);
@@ -244,6 +265,7 @@ export class ActivationService extends ClientListener {
             logTrace(this, "Getting off the horse");
             return;
         }
+        if (caster === 0x14 && !hasPaidUnlock("ride") && this.refusedRide(e)) return;
 
         target = localIdToRemoteId(target);
         if (!target) {
@@ -278,17 +300,10 @@ export class ActivationService extends ClientListener {
         }
 
         /*
-          THORNSWOOD PATCH. A locked door or chest is Skyrim's until it opens.
-
-          dealWithRef leaves a locked reference unblocked on purpose so Skyrim
-          runs its own handling and the lockpicking mini game appears. This
-          function did not know that and sent the activation up anyway, and the
-          server has no lock state at all, so its door branch simply opened the
-          door. Both happened on the one press: the mini game came up and the
-          door swung open behind it, and a load door pulled the person through.
-
-          While it is locked the server is told nothing. The moment it is not,
-          this sends as it always did and the server owns it again.
+          While Skyrim is picking, the server is told nothing. Without Pick
+          locks (#11279), dealWithRef has blocked the minigame. Send a plain
+          press instead. LockLetsPress checks for the key, including a key
+          on the far half of a load door, before telling the person why.
 
           THORNSWOOD (Thornswood #9062). The server keeps the lock now. A press
           on a reference it keeps locked that is open here carries the opening
@@ -296,17 +311,17 @@ export class ActivationService extends ClientListener {
           arrive after it; the server opens the lock first if this character
           could have opened it, and otherwise refuses the press.
 
-          A latched half of a load door (ServerLocks) is the one locked
-          reference whose press is sent: it goes through and stays locked,
-          and nothing opened here.
+          A latched half of a load door goes through and stays locked.
         */
         const latched = ServerLocks.latched(e.target.getFormID(), target);
         if (e.target.isLocked() && !latched) {
-            if (e.caster.getFormID() === 0x14) {
+            if (caster !== 0x14) return;
+            this.pressedLockedRefrId = 0;
+            const base = e.target.getBaseObject();
+            if (!base || !ObjectReferenceEx.needsPickSkill(e.target, base.getType())) {
                 this.pressedLockedRefrId = target;
+                return;
             }
-            logTrace(this, "Not announcing a locked reference; Skyrim has it until it is open");
-            return;
         }
         const openedLock = !e.target.isLocked() && ServerLocks.get(e.target.getFormID(), target) === true;
 

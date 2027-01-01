@@ -53,6 +53,7 @@ function load(file, key) {
   return out;
 }
 const { MsgType } = load('messages', '../../messages');
+load('features/paidUnlocks', '../../features/paidUnlocks');
 load('sync/inventory', '../../sync/inventory');
 const services = new Map();
 const controller = {

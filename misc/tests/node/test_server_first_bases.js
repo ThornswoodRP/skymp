@@ -157,6 +157,7 @@ const Locks = load(path.join(ROOT, 'skymp5-client', 'src', 'view', 'serverLocks.
 const Ex = load(EX, {
   skyrimPlatform: skyrimPlatform,
   '../view/serverLocks': Locks,
+  '../features/paidUnlocks': { hasPaidUnlock: () => true },
   '../sync/movement': {},
   './formTypeEx': { FormTypeEx: FormTypeEx },
 }).ObjectReferenceEx;
@@ -182,6 +183,7 @@ const Act = load(ACT, {
   '../../logging': { logError: (_source, ...args) => errors.push(args), logTrace: function () { } },
   '../../extensions/objectReferenceEx': { ObjectReferenceEx: Ex },
   '../../view/serverLocks': Locks,
+  '../../features/paidUnlocks': { hasPaidUnlock: () => true },
 }).ActivationService;
 new Act(sp, controller);
 

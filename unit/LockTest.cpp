@@ -148,11 +148,35 @@ TEST_CASE("Lockpicks require the skill but a carried key still works", "[Lock][e
   actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
   REQUIRE_FALSE(chest.OpenLock(actor));
   REQUIRE(chest.IsLocked());
+  REQUIRE(chest.BreakLockpicks(actor, 1) == 0);
+  REQUIRE(actor.GetInventory().GetItemCount(kLockpick) == 2);
+  auto notices = [&] {
+    p.Tick();
+    size_t count = 0;
+    for (const auto& m : p.Messages()) {
+      if (m.userId == 0 && m.j["t"] == MsgType::SpSnippet &&
+          m.j["class"] == "Debug" && m.j["function"] == "Notification" &&
+          m.j["arguments"][0] == "Lockpicking skill required.") {
+        ++count;
+      }
+    }
+    return count;
+  };
+  p.Messages().clear();
+  Press(p, 0, kKorirChest);
+  CHECK(notices() == 1);
+  REQUIRE(chest.IsLocked());
   actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{"locks":2}})", false, false);
+  REQUIRE(chest.BreakLockpicks(actor, 1) == 1);
   REQUIRE(chest.OpenLock(actor));
   chest.SetLocked(true);
   actor.SetPropertyValueDump("thornswoodCharacter", R"({"unlocks":{}})", false, false);
   actor.AddItem(kKorirKey,1);
+  p.Messages().clear();
+  Press(p, 0, kKorirChest);
+  CHECK(notices() == 0);
+  REQUIRE_FALSE(chest.IsLocked());
+  chest.SetLocked(true);
   REQUIRE(chest.OpenLock(actor));
   Leave(p,0,0xff000000);
 }

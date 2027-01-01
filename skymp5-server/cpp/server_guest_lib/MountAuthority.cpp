@@ -103,10 +103,6 @@ bool MountAuthority::Begin(PartOne& server, MpActor& rider, MpActor& horse)
 {
   Tick(server);
   if (!HasMountPolicy(rider)) return false;
-  if (!MountSkill(rider, "ride")) {
-    MountNotify(rider, "Learn Ride a horse before mounting.");
-    return false;
-  }
   const auto world = rider.GetParent();
   if (!world || horse.GetParent() != world || !EnabledHorse(horse) ||
       !ActiveMountActor(rider) || !ActiveMountActor(horse) ||
@@ -114,6 +110,10 @@ bool MountAuthority::Begin(PartOne& server, MpActor& rider, MpActor& horse)
       rider.GetCellOrWorld() != horse.GetCellOrWorld() ||
       (rider.GetPos() - horse.GetPos()).SqrLength() > 256.f * 256.f ||
       HorseFor(rider.GetFormId()) || HoldsHorse(horse.GetFormId())) return false;
+  if (!MountSkill(rider, "ride")) {
+    MountNotify(rider, "Horse riding skill required.");
+    return false;
+  }
 
   // A mounted horse is server-owned even if it was hosted before. The
   // mounted movement relay below accepts only its reserved rider's motion.

@@ -78,8 +78,7 @@ export class ModelApplyUtils {
     ServerLocks.set(id, remoteId, isLocked);
     if (refr.isLocked() !== isLocked) {
       refr.lock(isLocked, false);
-      // A locked reference is left to Skyrim's lockpicking, an open one
-      // waits for the server (ObjectReferenceEx.dealWithRef).
+      // Reapply the lockpicking gate even if a lockChanged event is delayed.
       const base = refr.getBaseObject();
       if (base) {
         ObjectReferenceEx.dealWithRef(refr, base);
@@ -110,6 +109,9 @@ export class ModelApplyUtils {
     }
     if (refr.getLockLevel() !== level) {
       refr.setLockLevel(level);
+      // A guard can turn a key-only door into a pickable lock (#11279).
+      const base = refr.isLocked() && refr.getBaseObject();
+      if (base) ObjectReferenceEx.dealWithRef(refr, base);
     }
   }
 

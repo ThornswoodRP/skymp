@@ -3,6 +3,7 @@ import * as sp from "skyrimPlatform";
 import { NiPoint3 } from "../sync/movement";
 import { FormTypeEx } from "./formTypeEx";
 import { ServerLocks } from "../view/serverLocks";
+import { hasPaidUnlock } from "../features/paidUnlocks";
 
 export class ObjectReferenceEx {
   static getWorldOrCell(self: ObjectReference): number {
@@ -169,6 +170,35 @@ export class ObjectReferenceEx {
     }
   }
 
+  // Thornswood #11279. The cell can arrive before the owner's skills. A
+  // purchase or a change of character can also happen in an existing cell.
+  // Only revisit shut doors and chests, and only on a change in permission.
+  private static lockedRefs = new Set<number>();
+  private static couldPick = true;
+
+  static refreshPickPermission(): void {
+    const allowed = hasPaidUnlock("locks");
+    if (allowed === ObjectReferenceEx.couldPick) return;
+    ObjectReferenceEx.couldPick = allowed;
+    ObjectReferenceEx.lockedRefs.forEach(id => {
+      const ref = sp.ObjectReference.from(sp.Game.getFormEx(id));
+      const base = ref?.getBaseObject();
+      if (!ref || !base || !ref.isLocked() || ref.isDisabled() ||
+          (base.getType() !== FormType.Door && base.getType() !== FormType.Container)) {
+        ObjectReferenceEx.lockedRefs.delete(id);
+        return;
+      }
+      ObjectReferenceEx.dealWithRef(ref, base);
+    });
+  }
+
+  // The caller has checked that the reference is locked and not latched.
+  // A Requires Key lock keeps Skyrim's key handling and prompt.
+  static needsPickSkill(self: ObjectReference, type: FormType): boolean {
+    return (type === FormType.Door || type === FormType.Container) &&
+      !hasPaidUnlock("locks") && self.getLockLevel() < 255;
+  }
+
   static dealWithRef(self: ObjectReference, base: Form): void {
     const t = base.getType();
     const isItem = FormTypeEx.isItem(t);
@@ -179,20 +209,13 @@ export class ObjectReferenceEx {
     const caveGSecretDoor01 = 0x6f703;
 
     /*
-      THORNSWOOD PATCH. A locked door or chest keeps Skyrim's own handling
-      until it is open.
-
-      Upstream unlocked every tracked reference and blocked activation on it,
-      and locked plus blocked is unopenable by any means, so every lock in the
-      world was simply gone. The unlock is removed and a locked reference is
-      left unblocked, which is what makes the lockpicking mini game appear.
+      A trained character uses Skyrim's lockpicking game. For somebody
+      without Pick locks, block it before the press. ActivationService
+      sends that press to the server to check for a key instead (#11279).
 
       Activators are not blocked either: levers, chains, bars and shrines
       are Skyrim's to run and the server has no scripts for them. Furniture,
       containers, doors, items and actors go through the server.
-
-      activationService has the other half: while a reference is locked it is
-      not announced to the server at all.
 
       THORNSWOOD PATCH (Thornswood #3080). A plant or a tree goes through the
       server too, before Skyrim picks it.
@@ -228,8 +251,14 @@ export class ObjectReferenceEx {
     if (listed) {
       ObjectReferenceEx.listedRefs.add(referenceId);
     }
-    if (self.isLocked() && !ServerLocks.latched(referenceId)) {
-      self.blockActivation(false);
+    const locked = self.isLocked();
+    if (locked && (t === FormType.Door || t === FormType.Container)) {
+      ObjectReferenceEx.lockedRefs.add(referenceId);
+    } else {
+      ObjectReferenceEx.lockedRefs.delete(referenceId);
+    }
+    if (locked && !ServerLocks.latched(referenceId)) {
+      self.blockActivation(ObjectReferenceEx.needsPickSkill(self, t));
     } else if (t === FormType.Container
       || isItem
       || t === FormType.NPC

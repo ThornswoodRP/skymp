@@ -83,6 +83,8 @@ const OPEN_LOCK = 36;
 const BREAK_LOCKPICK = 38;
 const ACTIVATE = 2;
 
+const skills = load(path.join(SRC, 'features', 'paidUnlocks.ts'), {});
+const visible = new Map();
 const { ServerLocks } = load(path.join(SRC, 'view', 'serverLocks.ts'), {
   'skyrimPlatform': { ObjectReference: {} },
 });
@@ -91,7 +93,9 @@ const { ServerLocks } = load(path.join(SRC, 'view', 'serverLocks.ts'), {
 // real one (which sets the game's activation block, not looked at here).
 const { ObjectReferenceEx: RealObjectReferenceEx } = load(path.join(SRC, 'extensions', 'objectReferenceEx.ts'), {
   'skyrimPlatform': { FormType: FormType, Flora: { from: function () { return null; } },
-    TreeObject: { from: function () { return null; } }, MotionType: {}, Form: {}, ObjectReference: {}, Cell: {} },
+    TreeObject: { from: function () { return null; } }, MotionType: {}, Form: {},
+    Game: { getFormEx: id => visible.get(id) }, ObjectReference: { from: ref => ref }, Cell: {} },
+  '../features/paidUnlocks': skills,
   '../sync/movement': {},
   './formTypeEx': { FormTypeEx: { isItem: function () { return false; } } },
   '../view/serverLocks': { ServerLocks: ServerLocks },
@@ -146,13 +150,17 @@ const { ActivationService } = load(path.join(SRC, 'services', 'services', 'activ
   '../events/connectionMessage': {},
   '../messages/customPacketMessage': {},
   '../../extensions/objectReferenceEx': { ObjectReferenceEx: ObjectReferenceEx },
+  '../../features/paidUnlocks': skills,
   '../../view/serverLocks': { ServerLocks: ServerLocks },
 });
 
 function ref(id, type, locked) {
   const r = { id: id, type: type, locked: locked, lockCalls: [] };
   r.getFormID = function () { return r.id; };
-  r.getBaseObject = function () { return { getType: function () { return r.type; } }; };
+  r.getBaseObject = function () { return { getType: function () { return r.type; }, getFormID: () => 1 }; };
+  r.getLockLevel = () => 25;
+  r.blockActivation = v => { r.blocked = v; };
+  r.is3DLoaded = () => true;
   r.isLocked = function () { return r.locked; };
   r.lock = function (v, asOwner) { r.lockCalls.push([v, asOwner]); r.locked = v; };
   r.getOpenState = function () { return 3; };
@@ -161,17 +169,24 @@ function ref(id, type, locked) {
 }
 
 function rig() {
-  const w = { handlers: {}, sent: [], menus: {}, picks: 5 };
+  const w = { handlers: {}, sent: [], menus: {}, picks: 5, notices: [], mount: 0, dismounts: 0 };
   const pickForm = { getFormID: function () { return 0xa; } };
   const me = { getFormID: function () { return 0x14; },
     getItemCount: function (f) { return f === pickForm ? w.picks : 0; } };
   w.me = me;
+  me.dismount = () => { ++w.dismounts; };
+  w.character = { mountPolicy: 1 };
   const sp = { Game: { getPlayer: function () { return me; },
     getFormEx: function (id) { return id === 0xa ? pickForm : null; } },
+    storage: { ownerModel: { thornswoodCharacter: w.character } },
+    Debug: { notification: text => w.notices.push(text) },
+    Actor: { from: r => r.race ? r : null },
+    Race: { getRace: name => name === 'HorseRace' ? { getFormID: () => 123 } : null },
+    getMountInteraction: id => ({ rider: w.rider || 0, transitioning: false }),
     Ui: { isMenuOpen: function (name) { return w.menus[name] === true; } } };
   const controller = {
     on: function (ev, fn) { w.handlers[ev] = fn; },
-    lookupListener: function () { return { lastInv: null, currentMountForView: function () { return 0; } }; },
+    lookupListener: function () { return { lastInv: null, currentMountForView: () => w.mount }; },
     emitter: {
       on: function () { },
       emit: function (ev, arg) { if (ev === 'sendMessage') w.sent.push(arg); },
@@ -527,6 +542,97 @@ function loadCell(refs) {
   yes('R3 said again while it is already that level here, nothing is done', c.levelCalls.length === 1);
   ModelApplyUtils.applyModelLockLevel(c, 2.5);
   yes('R4 a level that is not a whole number is not set', c.levelCalls.length === 1 && c.level === 50);
+}
+
+// Thornswood #11279. An untrained character never gets Skyrim's minigame.
+// Send an ordinary press so the server can still use a key on either half.
+{
+  const w = rig();
+  const door = ref(DOOR + 50, FormType.Door, true);
+  const chest = ref(CHEST + 50, FormType.Container, true);
+  const both = [door, chest];
+  RealObjectReferenceEx.dealWithRef = realDealWithRef;
+  both.forEach(r => { visible.set(r.id, r); realDealWithRef(r, r.getBaseObject()); });
+  yes('S1 a server without a skill policy leaves Skyrim in charge', both.every(r => !r.blocked));
+  globalThis.thornswoodPaidUnlocks = {};
+  w.handlers.update();
+  yes('S2 late skill data blocks picking the door and chest already here', both.every(r => r.blocked));
+  both.forEach(w.press);
+  yes('S3 the server can still check a key, with no claim of a pick and no duplicate notice',
+    w.sent.length === 2 && w.sent.every(x => x.message.t === ACTIVATE && !x.message.data.openedLock) && !w.notices.length);
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  w.menu(PICKING, false);
+  yes('S4 a denied press never starts billing for picks', !w.sent.some(x => x.message.t === BREAK_LOCKPICK));
+  const grate = ref(0xa577d, FormType.Door, true);
+  visible.set(grate.id, grate);
+  realDealWithRef(grate, grate.getBaseObject());
+  yes('S5 a newly loaded grate is blocked before the first press', grate.blocked === true);
+  ServerLocks.setLatch(door.id, door.id, true);
+  globalThis.thornswoodPaidUnlocks.locks = 2;
+  w.handlers.update();
+  yes('S6 learning Pick locks in place frees both locks but preserves the inside latch',
+    !grate.blocked && !chest.blocked && door.blocked);
+  w.sent.length = 0;
+  w.press(grate);
+  w.menu(PICKING, true);
+  w.changed(LOCKPICK, 1);
+  w.menu(PICKING, false);
+  yes('S7 a trained character pays only for actual breaks',
+    w.sent.length === 1 && w.sent[0].message.t === BREAK_LOCKPICK && w.sent[0].message.refrId === grate.id);
+  globalThis.thornswoodPaidUnlocks = { locks: '2' };
+  w.handlers.update();
+  yes('S8 a new character with no numeric unlock cannot reuse the last one', grate.blocked && chest.blocked);
+  const keyed = ref(DOOR + 53, FormType.Door, true);
+  keyed.getLockLevel = () => 255;
+  realDealWithRef(keyed, keyed.getBaseObject());
+  yes('S9 a key-only lock keeps its own prompt', !keyed.blocked);
+  keyed.setLockLevel = level => { keyed.getLockLevel = () => level; };
+  ModelApplyUtils.applyModelLockLevel(keyed, 25);
+  yes('S10 when a guard changes a key-only lock to Apprentice, the skill is needed', keyed.blocked);
+  const lever = ref(DOOR + 54, FormType.Activator, true);
+  realDealWithRef(lever, lever.getBaseObject());
+  yes('S11 a locked activator is not a pickable door or chest', !lever.blocked);
+  delete globalThis.thornswoodPaidUnlocks;
+  visible.clear();
+}
+
+// Thornswood #11283. Only an actual unoccupied riding horse needs Ride.
+{
+  const w = rig(), horse = ref(0xff000a01, FormType.NPC, false);
+  horse.race = 123;
+  horse.getRace = () => ({ getFormID: () => horse.race });
+  horse.isDead = () => false;
+  globalThis.thornswoodPaidUnlocks = {};
+  w.press(horse);
+  yes('T1 a missing riding skill gives a single prompt and sends no mount request',
+    w.notices.join() === 'Horse riding skill required.' && !w.sent.length);
+  w.notices.length = w.sent.length = 0;
+  horse.race = 456;
+  w.press(horse);
+  w.press(ref(DOOR + 60, FormType.NPC, false));
+  yes('T2 carriage horses and the driver keep their normal interaction', w.sent.length === 2 && !w.notices.length);
+  horse.race = 123;
+  w.mount = horse.id;
+  w.press(horse);
+  yes('T3 getting off remains possible without the skill', w.dismounts === 1 && !w.notices.length);
+  w.mount = 0;
+  w.sent.length = 0;
+  w.rider = 1234;
+  w.press(horse);
+  yes('an occupied horse never issues a skill prompt or a mount request', !w.sent.length && !w.notices.length);
+  w.rider = 0;
+  w.character.mountTest = { ride: true };
+  w.press(horse);
+  delete w.character.mountTest;
+  w.character.mountPolicy = 0;
+  w.press(horse);
+  w.character.mountPolicy = 1;
+  globalThis.thornswoodPaidUnlocks.ride = 1;
+  w.press(horse);
+  yes('T4 legacy exceptions and a newly purchased skill each ask the server once',
+    w.sent.length === 3 && !w.notices.length);
+  delete globalThis.thornswoodPaidUnlocks;
 }
 
 console.log('');

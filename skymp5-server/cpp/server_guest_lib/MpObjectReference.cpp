@@ -631,17 +631,18 @@ void MpObjectReference::VisitProperties(CreateActorMessage& message,
 
 namespace {
 uint32_t ReadTeleportDestination(const MpObjectReference& refr);
+// The game's level for a lock no pick opens.
+constexpr int32_t kLockRequiresKey = 255;
 }
 
 /*
   THORNSWOOD (Thornswood #9062). A shut lock keeps a door or a container shut
   for a person, unless they carry its key, which opens it as the game's own
-  does. A person's game sends no press on a lock that is shut there
-  (activationService.ts): it runs Skyrim's lockpicking game and says when the
-  lock opened (OpenLock), so a press that finds the lock shut here came from
-  a game that holds it open on its own, and that game is told it is locked.
-  The one press a game sends on a shut lock is on a latched half of a load
-  door (HasLockLatch), which goes through and leaves the lock shut.
+  does. A trained character runs Skyrim's lockpicking game and says when
+  the lock opened (OpenLock). Someone without Pick locks sends a normal
+  press instead (#11279). Only the server knows for certain that the
+  person carries the right key. A latched half of a load door lets them
+  go through and leaves the lock shut.
 
   An NPC's press opens no lock either (Thornswood #10717). It used to toggle
   a locked door open here and leave the lock on it: every game near it then
@@ -697,6 +698,10 @@ bool MpObjectReference::LockLetsPress(MpObjectReference& activationSource)
   }
   spdlog::info("MpObjectReference::Activate {:x} - locked, refused to {:x}",
                GetFormId(), actorActivator->GetFormId());
+  if (lock.level < kLockRequiresKey && !actorActivator->HasSkillUnlock("locks")) {
+    SpSnippet("Debug", "Notification", { std::string("Lockpicking skill required.") })
+      .Execute(actorActivator, SpSnippetMode::kNoReturnResult);
+  }
   SendLockPropertyTo(*actorActivator);
   return false;
 }
@@ -2716,8 +2721,6 @@ uint32_t MpObjectReference::GetActorCause() const
 namespace {
 // Lockpick, Skyrim.esm.
 constexpr uint32_t kLockpick = 0x0000000A;
-// The game's level for a lock no pick opens.
-constexpr int32_t kLockRequiresKey = 255;
 // How near a person stands to a lock they opened: a container's reach.
 constexpr float kLockReach = 512.f;
 
@@ -3079,6 +3082,9 @@ uint32_t MpObjectReference::BreakLockpicks(MpActor& actor, uint32_t count)
              (actor.GetPos() - GetPos()).SqrLength() >
                kLockReach * kLockReach) {
     refused = "they are not at it";
+  } else if (!actor.HasSkillUnlock("locks")) {
+    // Older clients could start the minigame without the skill (#11279).
+    refused = "they have not unlocked lockpicking";
   } else if (carried == 0) {
     refused = "they carry no lockpick";
   }
