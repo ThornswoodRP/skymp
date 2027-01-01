@@ -835,19 +835,35 @@ interface InventoryLists {
   made?: Made;
 }
 
-const getInventoryLists = (refr: ObjectReference, baseId: number): InventoryLists => {
-  const lists = new Array<Entry>();
-  let plain = 0;
-  // Thornswood #1649: a brewed bottle's contents belong to its form, not to
-  // a list, so every unit of it carries them, listed or not, the way
-  // getExtraContainerChangesAsInventory reads them.
-  const made = madePotions().get(baseId);
+// Thornswood #6721. Switching characters can replace a whole pack in one
+// update. Keep the original order within each base for both rename passes
+// and, after those and the sort, for choosing which copies to remove.
+const byBase = (entries: Entry[]): Map<number, Entry[]> => {
+  const groups = new Map<number, Entry[]>();
+  entries.forEach(e => {
+    const group = groups.get(e.baseId);
+    if (group) group.push(e);
+    else groups.set(e.baseId, [e]);
+  });
+  return groups;
+};
 
+const getInventoryLists = (refr: ObjectReference, removals: Map<number, Entry[]>): Map<number, InventoryLists> => {
+  const result = new Map<number, InventoryLists>();
+  removals.forEach((_, baseId) => {
+    // A brewed bottle's contents belong to the form, listed or not (#1649).
+    result.set(baseId, { lists: [], plain: 0, made: madePotions().get(baseId) });
+  });
+
+  // Both natives return the entire container. Read each once per batch.
+  // Keep the list order the native checks again before each removal.
   (getExtraContainerChanges(refr.getFormID()) || []).forEach((changesEntry) => {
-    if (changesEntry.baseId !== baseId) {
+    const baseId = changesEntry.baseId;
+    const group = result.get(baseId);
+    if (!group) {
       return;
     }
-    plain += changesEntry.countDelta;
+    group.plain += changesEntry.countDelta;
     // the native's ListsOf skips an empty one, and so does this
     (changesEntry.extendDataList || []).forEach((extraList) => {
       if (!extraList) {
@@ -855,34 +871,37 @@ const getInventoryLists = (refr: ObjectReference, baseId: number): InventoryList
       }
       const e: Entry = { baseId, count: 1 };
       extractExtraData(refr, extraList, e);
-      if (made) {
-        e.made = JSON.parse(JSON.stringify(made));
+      if (group.made) {
+        e.made = JSON.parse(JSON.stringify(group.made));
       }
       addMadeEnchantment(e);
       addMadePoison(e);
-      lists.push(e);
-      plain -= e.count;
+      group.lists.push(e);
+      group.plain -= e.count;
     });
   });
 
   getBaseContainerAsInventory(refr).entries.forEach((e) => {
-    if (e.baseId === baseId) {
-      plain += e.count;
+    const group = result.get(e.baseId);
+    if (group) {
+      group.plain += e.count;
     }
   });
 
-  return { lists, plain: Math.max(0, plain), made };
+  return result;
 };
 
 const describeEntry = (e: Entry): string =>
   `${e.baseId.toString(16)} ${JSON.stringify(e)}`;
 
 const takeAway = (refr: ObjectReference, entries: Entry[]): void => {
-  const baseIds = new Set(entries.map((e) => e.baseId));
-  baseIds.forEach((baseId) => {
-    const { lists, plain, made } = getInventoryLists(refr, baseId);
+  if (!entries.length) return;
+  const removals = byBase(entries);
+  const snapshot = getInventoryLists(refr, removals);
+  removals.forEach((pieces, baseId) => {
+    const { lists, plain, made } = snapshot.get(baseId)!;
     const left = lists.map((l) => l.count);
-    let plainLeft = plain;
+    let plainLeft = Math.max(0, plain);
     let plainCount = 0;
     const picks = new Map<number, number>();
 
@@ -890,7 +909,7 @@ const takeAway = (refr: ObjectReference, entries: Entry[]): void => {
       .map((l, i) => i)
       .sort((a, b) => Number(!!lists[a].worn || !!lists[a].wornLeft) - Number(!!lists[b].worn || !!lists[b].wornLeft));
 
-    entries.filter((e) => e.baseId === baseId).forEach((e) => {
+    pieces.forEach((e) => {
       let wanted = -e.count;
       // A unit with no list has no extra but the form's own contents (#1649).
       if (madeEqual(e.made, made) && !hasExtras({ ...e, made: undefined })) {
@@ -1055,8 +1074,9 @@ export const applyInventory = (
     baseId: number; from: string; to: string; repairOnly: boolean;
     parts: { added: Entry; removed: Entry; count: number }[];
   }>();
-  const candidatesFor = (added: Entry): Entry[] => diff.filter((x) =>
-      x.count < 0 && !planned.has(x) && !namesEqual(x, added) &&
+  const removedByBase = byBase(diff.filter(x => x.count < 0));
+  const candidatesFor = (added: Entry): Entry[] => (removedByBase.get(added.baseId) || []).filter((x) =>
+      !planned.has(x) && !namesEqual(x, added) &&
       inventoryEntriesEqualExceptName(x, added, ignoreWorn, true));
   const plan = (added: Entry, sources: Entry[], repair = false): void => {
     // A repair can squash several old conditions into one target count.
