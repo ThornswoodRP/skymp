@@ -114,6 +114,7 @@ function rig() {
     '../sync/movement': {},
     // Thornswood #9062. The locks are test-lock-sync.js's.
     '../view/serverLocks': { ServerLocks: { notePlaced: function () { }, latched: function () { return false; } } },
+    '../features/paidUnlocks': { hasPaidUnlock: () => true },
     './formTypeEx': {
       FormTypeEx: {
         isItem: function (t) {

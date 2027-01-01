@@ -395,6 +395,7 @@ console.log('PASS: both existing client views move and rotate once per update an
   let mount = 0;
   const press = method('services/services/activationService.ts', 'onActivate', {
     LastInvService: 'inv', RemoteServer: 'remote', getInventory() {}, localIdToRemoteId: (id) => id, logTrace() {}, logError() {},
+    hasPaidUnlock: () => true,
     ServerLocks: { latched: () => false, get: () => undefined }, MsgType: { Activate: 2 } });
   const service = { sp: { Game: { getPlayer: () => ({ dismount: () => dismounts.push(mount) }) } },
     controller: { lookupListener: (name) => name === 'remote' ? { currentMountForView: (id) => id === 0x14 ? mount : 0 } : {},
