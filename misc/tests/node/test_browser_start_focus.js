@@ -64,9 +64,9 @@ check('  and takes no focus of its own', !/SetFocusedImpl/.test(w6200));
 // #10410: whose cursor it is, and who the presses come from.
 const src = path.join(dir, '../..');
 const main = code(fs.readFileSync(path.join(src, 'platform_se/skyrim_platform/main.cpp'), 'utf8'));
-const update = body(main, 'void OnUpdate() noexcept override') || '';
-check('the game is handed the cursor only once its Cursor Menu is up',
-      /if \(cursorMenu\)\s*HandOverStartCursor\(\);/.test(update) &&
+const update = body(main, 'void OnUpdate(bool usableMouse) noexcept override') || '';
+check('the game needs its Cursor Menu and a usable mouse read to take the cursor',
+      /if \(cursorMenu && usableMouse\)\s*HandOverStartCursor\(\);/.test(update) &&
       (main.match(/HandOverStartCursor\(\)/g) || []).length === 2);
 check('  and until then a closed Cursor Menu does not take the page\'s away',
       /if \(CEFUtils::PagePointer::Start\(\)\.Ours\(\)\) \{\s*\} else if \(!cursorMenu\)/.test(update));
@@ -83,9 +83,27 @@ const hook = code(fs.readFileSync(path.join(src, 'tilted/hooks/DInputHook.cpp'),
 const msg = body(hook, 'void DInputHook::OnWindowMessage(') || '';
 check('they count only while the page has its own cursor',
       /!PagePointer::Start\(\)\.Ours\(\)\)\s*return;/.test(msg));
-check('  and only until the game reads the mouse itself, so no press comes twice',
-      /lock_guard<std::mutex> lock\(g_mouseSource\);\s*if \(g_deviceReadsMouse\)\s*return;/.test(msg) &&
-      /lock\(g_mouseSource\);\s*if \(!g_deviceReadsMouse &&[\s\S]*?g_deviceReadsMouse = true;[\s\S]*?ProcessMouseData\(mouseState\);/.test(hook));
+const poll = body(hook, 'FakeIDirectInputDevice8A::GetDeviceState(') || '';
+check('window and device share the button state and the handover lock',
+      /unique_lock<std::mutex> lock\(g_mouseSource\);\s*if \(!g_mouse\.Window\(\)\)\s*return;/.test(msg) &&
+      /if \(mouse\) \{\s*std::lock_guard<std::mutex> lock\(g_mouseSource\);[\s\S]*?g_mouse\.Take\(read, foreground\)/.test(poll) &&
+      /lock\(g_mouseSource\);\s*if \(g_mouse\.PendingLoss\(\)\) \{\s*memset\(outData, 0, outDataLen\);\s*return ret;\s*\}\s*ProcessMouseData\(motion\);/.test(poll) &&
+      /g_mouse\.Changed\(index, pressed\)/.test(hook));
+check('deactivation only posts a loss, even when the device owns the cursor',
+      /^\{\s*switch \(message\) \{\s*case WM_ACTIVATEAPP:\s*if \(!wParam\)\s*g_mouse\.Deactivate\(\);\s*return;/.test(msg) &&
+      /if \(g_mouse\.ObserveFocus\(true\)\) \{\s*lock\.unlock\(\);\s*g_listener->OnMouseCaptureLost\(\);\s*lock\.lock\(\);/.test(msg) &&
+      /if \(!g_mouse\.Window\(\) \|\| g_mouse\.PendingLoss\(\) \|\| !ShouldReadInput\(\)\)\s*return;/.test(msg));
+check('the listener pumps the page after ownership changes and before applying motion',
+      /const bool foreground = ShouldReadInput\(\);[\s\S]*?g_mouse\.Take\(read, foreground\)[\s\S]*?OnUpdate\(read\.Usable\(foreground\)\);[\s\S]*?g_forgetMouseMotion\.exchange/.test(poll));
+check('focus loss cancels a device press even when the mouse read failed',
+      /if \(mouse\) \{\s*std::lock_guard<std::mutex> lock\(g_mouseSource\);\s*cancelCapture = g_mouse\.ObserveFocus\(foreground\);\s*if \(g_mouse\.Take\(read, foreground\)\)[\s\S]*?if \(cancelCapture\)\s*g_listener->OnMouseCaptureLost\(\);[\s\S]*?if \(!read\.Usable\(foreground\)\)/.test(poll));
+const cancel = body(main, 'void OnMouseCaptureLost()') || '';
+const app = code(fs.readFileSync(path.join(src, 'tilted/ui/MyChromiumApp.cpp'), 'utf8'));
+const cancelCapture = body(app, 'void MyChromiumApp::CancelMouseCapture()') || '';
+check('a cancelled press cannot click the control at the last cursor position',
+      /click\.held = false;\s*presses = \{\};/.test(cancel) && /app->CancelMouseCapture\(\)/.test(cancel) &&
+      /SendCaptureLostEvent\(\)/.test(cancelCapture) &&
+      !/InjectMouseButton|SendMouseClickEvent/.test(cancel + cancelCapture));
 const render = body(code(fs.readFileSync(path.join(src, 'tilted/ui/DX11RenderHandler.cpp'), 'utf8')), 'void DX11RenderHandler::Render(') || '';
 check('a frame says once whether it drew the cursor, when it has been drawn',
       (render.match(/CursorDrawn\(\) =/g) || []).length === 2 &&

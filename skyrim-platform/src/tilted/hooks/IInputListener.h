@@ -16,7 +16,8 @@ public:
   virtual void OnMouseMove(float deltaX, float deltaY) noexcept = 0;
   virtual void OnMouseStateChange(MouseButton mouseButton,
                                   bool down) noexcept = 0;
-  virtual void OnUpdate() noexcept = 0;
+  virtual void OnMouseCaptureLost() noexcept = 0;
+  virtual void OnUpdate(bool usableMouse) noexcept = 0;
 
   virtual ~IInputListener() = default;
 };

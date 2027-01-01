@@ -88,6 +88,7 @@ Clock::time_point g_started;
 std::atomic<bool> g_dataLoaded = false;
 // Set at the plugins' first tick, which ends the trace (#7763).
 std::atomic<bool> g_ended = false;
+std::atomic<bool> g_firstTickDone = false;
 // When the data load came, written before g_dataLoaded is set.
 Clock::time_point g_dataLoadedAt;
 std::mutex g_mutex;
@@ -599,6 +600,7 @@ void Sample()
   std::vector<HotThread> hot;
   std::map<DWORD, std::map<std::string, uint32_t>> lineThreadModules;
   std::vector<std::string> lastFrames;
+  bool reportedMissingStack = false;
   OtherThreads(lastCpuMs, hot);
 
   while (!g_ended) {
@@ -679,7 +681,14 @@ void Sample()
                    mostly.empty() ? std::string("nothing") : mostly[0].first);
       if (at.mainCpuMs == lineAt.mainCpuMs) {
         auto frames = MainFrames();
-        if (!frames.empty() && frames != lastFrames) {
+        if (frames.empty()) {
+          // Some suspended contexts cannot be unwound. Keep trying on
+          // later samples but only report this once per launch.
+          if (!reportedMissingStack) {
+            Say("[load]   the main thread waited, stack unavailable");
+            reportedMissingStack = true;
+          }
+        } else if (frames != lastFrames) {
           std::string chain;
           for (const std::string& frame : frames) {
             chain += (chain.empty() ? "" : " < ") + frame;
@@ -800,5 +809,22 @@ void LoadTrace::FirstTick()
   Say("[load] the plugins' first tick at +{} ms, {} ms after the data load",
       Since(g_started, now), Since(g_dataLoadedAt, now));
   g_ended = true;
+}
+
+void LoadTrace::StartupStep(const char* step)
+{
+  if (!g_dataLoaded || g_firstTickDone)
+    return;
+  Say("[load] {} at {} ms after the data load", step,
+      Since(g_dataLoadedAt, Clock::now()));
+}
+
+void LoadTrace::FirstTickDone()
+{
+  if (!g_ended || g_firstTickDone)
+    return;
+  g_firstTickDone = true;
+  Say("[load] the first tick returned {} ms after the data load",
+      Since(g_dataLoadedAt, Clock::now()));
 }
 // END TEMPORARY Thornswood #7763, #8888

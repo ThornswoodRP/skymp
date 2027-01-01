@@ -60,6 +60,10 @@ check('  and both looks, where a thread is and the main thread\'s frames, go thr
       /StoppedContext\(g_mainThread, context\)/.test(code(body(src, 'std::vector<std::string> MainFrames()'))));
 
 const sample = code(body(src, 'void Sample()'));
+check('a full second of no main-thread CPU names a changed wait stack or reports missing frames once per launch',
+      /bool reportedMissingStack = false;\s*OtherThreads\(lastCpuMs, hot\);\s*while \(!g_ended\)/.test(sample) &&
+      /if \(now - lineSince >= kLineEvery\)[\s\S]*?if \(at\.mainCpuMs == lineAt\.mainCpuMs\) \{\s*auto frames = MainFrames\(\);\s*if \(frames\.empty\(\)\) \{\s*if \(!reportedMissingStack\) \{\s*Say\("\[load\]   the main thread waited, stack unavailable"\);\s*reportedMissingStack = true;/.test(sample) &&
+      /else if \(frames != lastFrames\) \{[\s\S]*?Say\("\[load\]   the main thread waits in \{\}", chain\);\s*lastFrames = std::move\(frames\);/.test(sample));
 check('the main thread\'s module is named after it runs again',
       sample.indexOf('ThreadAt(g_mainThread, rip)') >= 0 &&
       sample.indexOf('Place(read, rip') > sample.indexOf('ThreadAt(g_mainThread, rip)'));
@@ -94,6 +98,23 @@ check('  and that tick is the first thing the plugins\' task does on the main th
       /^\{\s*LoadTrace::FirstTick\(\);/.test(onTick) && /#include "LoadTrace\.h"/.test(tick));
 check('the totals give the time to the data load and to the first tick',
       /Since\(g_started, g_dataLoadedAt\), Since\(g_started, ended\)/.test(code(body(src, 'void Report('))));
+const step = code(body(src, 'void LoadTrace::StartupStep('));
+const finished = code(body(src, 'void LoadTrace::FirstTickDone()'));
+const platform = code(fs.readFileSync(path.join(dir, 'SkyrimPlatform.cpp'), 'utf8'));
+check('only the first tick records the wait for plugin work in the small startup log',
+      /if \(!g_dataLoaded \|\| g_firstTickDone\)\s*return;/.test(step) &&
+      /Since\(g_dataLoadedAt, Clock::now\(\)\)/.test(step) &&
+      /if \(!g_ended \|\| g_firstTickDone\)\s*return;\s*g_firstTickDone = true;\s*Say\(/.test(finished));
+check('measure the data handlers, game task, worker and completed tick separately',
+      /HandleSkseMessage\(a_msg\);\s*if \(a_msg->type == SKSE::MessagingInterface::kDataLoaded\)\s*LoadTrace::StartupStep/.test(load) &&
+      /LoadTrace::StartupStep\([^)]+\);\s*_taskInterface->AddTask\(onTick\)/.test(tick) &&
+      /LoadTrace::StartupStep\([^)]+\);\s*auto engine = pImpl->commonExecutionListener->GetJsEngine/.test(platform) &&
+      /PushAndWait\([\s\S]*?LoadTrace::StartupStep\([^)]+\);[\s\S]*?JsTick\(env, false\);[\s\S]*?TESModPlatform::Update\(\);\s*LoadTrace::FirstTickDone\(\);/.test(onTick));
+check('separate returning from JS, waking the game thread and finishing the native update',
+      /JsTick\(env, false\);\s*LoadTrace::StartupStep\("the JavaScript tick returned"\);\s*\}\);\s*LoadTrace::StartupStep\("the game finished waiting for the worker"\);\s*TESModPlatform::Update\(\);\s*LoadTrace::FirstTickDone\(\);/.test(onTick));
+check('the startup log separates native exports from running the first plugin',
+      /if \(!exportsThisLoad\) \{\s*if \(tickId == 1\)\s*LoadTrace::StartupStep[\s\S]*?addNativeExports\('skyrimPlatform'[\s\S]*?if \(tickId == 1\)\s*LoadTrace::StartupStep[\s\S]*?engine->RunScript\(env, scriptSrc/.test(platform) &&
+      /LoadTrace::StartupStep\("starting the plugin files"\);[\s\S]*?LoadFiles\([\s\S]*?LoadTrace::StartupStep\("the startup plugins returned"\);/.test(platform));
 const say = code(body(src, 'void Say(fmt::format_string<Args...> format, Args&&... args)'));
 check('each line goes to the log and to the trace\'s own file',
       /logger::info\("\{\}", line\)/.test(say) && /fprintf\(f, /.test(say) && /fflush\(f\)/.test(say) &&

@@ -30,6 +30,7 @@
 #include "ShotAimApi.h"
 #include "ScriptCallApi.h"
 #include "LoadGameApi.h"
+#include "LoadTrace.h"
 #include "MagicApi.h"
 #include "MpClientPluginApi.h"
 #include "ObjectReferenceApi.h"
@@ -172,6 +173,8 @@ public:
 private:
   void TickImpl(Napi::Env env)
   {
+    if (!tickId)
+      LoadTrace::StartupStep("the plugin listener started");
     auto& fileDirs = GetFileDirs();
 
     if (monitors.empty()) {
@@ -199,10 +202,14 @@ private:
     if (loadNeeded) {
       ClearState();
       exportsThisLoad.reset();
+      if (startupLoad)
+        LoadTrace::StartupStep("starting the plugin files");
       const auto started = std::chrono::steady_clock::now();
       for (auto& fileDir : fileDirs) {
         LoadFiles(env, GetPathsToLoad(fileDir));
       }
+      if (startupLoad)
+        LoadTrace::StartupStep("the startup plugins returned");
       logger::info("plugins {} in {} ms",
                    startupLoad ? "loaded at startup" : "reloaded",
                    std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -449,11 +456,15 @@ private:
       rest. A reload builds it again (exportsThisLoad.reset() in TickImpl).
     */
     if (!exportsThisLoad) {
+      if (tickId == 1)
+        LoadTrace::StartupStep("building the native exports");
       engine->RunScript(
         env, "skyrimPlatform = addNativeExports('skyrimPlatform', {})", "");
       auto exports = env.Global().Get("skyrimPlatform").As<Napi::Object>();
       exportsThisLoad.reset(
         new Napi::Reference<Napi::Object>(Napi::Persistent(exports)));
+      if (tickId == 1)
+        LoadTrace::StartupStep("the native exports are ready");
     } else {
       env.Global().Set("skyrimPlatform", exportsThisLoad->Value());
     }
@@ -599,6 +610,7 @@ void SkyrimPlatform::AddUpdateTask(const std::function<void(Napi::Env)>& f)
 void SkyrimPlatform::PushAndWait(const std::function<void(Napi::Env)>& f)
 {
   pImpl->pool.PushAndWait([this, f] {
+    LoadTrace::StartupStep("the JavaScript worker started a synchronous task");
     auto engine = pImpl->commonExecutionListener->GetJsEngine();
     engine->AcquireEnvAndCall(f);
   });

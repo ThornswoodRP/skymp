@@ -6,28 +6,18 @@
     uppercaseAliases: ["Spell", "Weapon"],
   };
 
-  function getAliasNameImpl(originalName, envName, character) {
-    if (!nodeProcess.env[envName]) {
-      return null;
-    }
+  // #7763: read each process setting once per load. Keep the first matching
+  // position, including gaps, just as findIndex did for each exported name.
+  function indexAliases(envName, prefix) {
+    const setting = nodeProcess.env[envName];
+    if (!setting) return () => null;
 
-    const aliases = nodeProcess.env[envName].split(",");
-
-    const indexInAliases = aliases.findIndex(alias => alias.toLowerCase() === originalName.toLowerCase());
-
-    if (indexInAliases === -1) {
-      return null;
-    }
-
-    return character + indexInAliases;
-  }
-
-  function getFunctionAliasName(functionName) {
-    return getAliasNameImpl(functionName, "SP3_FUNCTION_ALIASES", "y");
-  }
-
-  function getClassAliasName(className) {
-    return getAliasNameImpl(className, "SP3_CLASS_ALIASES", "x");
+    const aliases = new Map();
+    setting.split(",").forEach((name, index) => {
+      const key = name.toLowerCase();
+      if (!aliases.has(key)) aliases.set(key, prefix + index);
+    });
+    return name => aliases.get(name.toLowerCase());
   }
 
   function prettifyImpl(name, func) {
@@ -54,7 +44,7 @@
     return prettifyImpl(name, ch => ch.toUpperCase());
   };
 
-  function sortClassesByInheritance(classes, api) {
+  function sortClassesByInheritance(classes, baseOf) {
     const sorted = [];
     const visited = new Set();
     const recursionStack = new Set();
@@ -69,7 +59,7 @@
 
       while (stack.length > 0) {
         const current = stack[stack.length - 1];
-        const base = api._sp3GetBaseClass(current);
+        const base = baseOf(current);
 
         if (base && !visited.has(base)) {
           if (recursionStack.has(base)) {
@@ -141,10 +131,19 @@
       return resWithClass;
     };
 
-    // Helper: Generic Function Handler (handles both static and instance)
-    const createWrapperFunction = (impl, isStatic, name) => {
+    // Sp3Api::Register passes the same object twice. Its factory only creates
+    // a native callback, so capture it before plugins can change the exports
+    // and allocate once on first use. ScampServer resolves VM registrations
+    // at lookup time (and can return undefined), so keep that lookup eager.
+    const clientFactory = api === sp && typeof api._sp3GetCurrentTickId === "function"
+      ? api._sp3GetFunctionImplementation.bind(api, sp)
+      : null;
+    const createWrapperFunction = (className, isStatic, name) => {
+      let impl = clientFactory ? null : api._sp3GetFunctionImplementation(sp, className, name);
       return {
         [name]: function (...args) {
+          if (clientFactory && impl === null) impl = clientFactory(className, name);
+
           // For instance methods, bind 'this'. For static, call directly.
           const resWithoutClass = isStatic ? impl(...args) : impl.bind(this)(...args);
 
@@ -170,12 +169,21 @@
 
     api._sp3RegisterWrapObjectFunction(wrapObject);
 
+    // The walk revisits a child when its parent is ready. Registration then
+    // asks again, sometimes with a different spelling. Cache exact names only.
+    const bases = new Map();
+    function baseOf(name) {
+      if (!bases.has(name)) bases.set(name, api._sp3GetBaseClass(name));
+      return bases.get(name);
+    }
     const classes =
-      sortClassesByInheritance(api._sp3ListClasses(), api)
+      sortClassesByInheritance(api._sp3ListClasses(), baseOf)
         .map(className => prettifyUpperCase(className));
+    const getFunctionAliasName = indexAliases("SP3_FUNCTION_ALIASES", "y");
+    const getClassAliasName = indexAliases("SP3_CLASS_ALIASES", "x");
 
     classes.forEach(className => {
-      const baseClassName = prettifyUpperCase(api._sp3GetBaseClass(className));
+      const baseClassName = prettifyUpperCase(baseOf(className));
       let staticFunctions = api._sp3ListStaticFunctions(className);
       const methods = api._sp3ListMethods(className);
 
@@ -204,8 +212,7 @@
 
       // Register Instance Methods
       methods.concat(methods.map(prettify)).forEach(method => {
-        const impl = api._sp3GetFunctionImplementation(sp, className, method);
-        const methodFinal = createWrapperFunction(impl, false, method);
+        const methodFinal = createWrapperFunction(className, false, method);
 
         f.prototype[method] = methodFinal;
         f.prototype[getFunctionAliasName(method) || method] = methodFinal;
@@ -216,8 +223,7 @@
         .concat(staticFunctions.map(prettify))
         .concat(Array.from(staticOverrides))
         .forEach(staticFunction => {
-          const impl = api._sp3GetFunctionImplementation(sp, className, staticFunction);
-          const staticFunctionFinal = createWrapperFunction(impl, true, staticFunction);
+          const staticFunctionFinal = createWrapperFunction(className, true, staticFunction);
 
           f[staticFunction] = staticFunctionFinal;
           f[getFunctionAliasName(staticFunction) || staticFunction] = staticFunctionFinal;

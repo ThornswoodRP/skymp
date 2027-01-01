@@ -64,6 +64,8 @@ check('native registration and per-class snapshots use the same binding lock',
       /lock\(hook::internal::g_mutex\);\s*hook::internal::g_boundNatives\.push_back\([^;]+;\s*hook::internal::g_boundNativeNames\.Add\(className, funcName\)/.test(hooks) &&
       query.includes('lock(hook::internal::g_mutex)') &&
       query.includes('g_boundNativeNames.Get(className)'));
+check('an ordinary binding does not format a trace-level byte dump',
+      /if \(spdlog::should_log\(spdlog::level::trace\)\) \{\s*std::stringstream memory;[\s\S]*?memory\.str\(\)[\s\S]*?\}\s*if \(func\)/.test(hooks));
 const findType = body(readPlatform('VmProvider.cpp'), 'FindType(');
 const indexed = findType.indexOf('objectTypeMap.find(');
 check('the VM probes its class index before looking for a text alias or reloading',

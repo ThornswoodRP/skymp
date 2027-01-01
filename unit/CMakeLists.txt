@@ -72,6 +72,12 @@ if(BUILD_UNIT_TESTS AND NOT EMSCRIPTEN)
   apply_default_settings(TARGETS gameplay-menu-test)
   add_test(NAME gameplay_menu COMMAND gameplay-menu-test)
 
+  # The first foreground mouse read, without a game or a DirectInput device.
+  add_executable(start-mouse-test "${CMAKE_SOURCE_DIR}/misc/tests/start_mouse_test.cpp")
+  target_include_directories(start-mouse-test PRIVATE "${CMAKE_SOURCE_DIR}/skyrim-platform/src/platform_lib")
+  apply_default_settings(TARGETS start-mouse-test)
+  add_test(NAME start_mouse COMMAND start-mouse-test)
+
   # Thornswood #8752. Only the multi-runtime build needs the player accessor.
   foreach(runtime IN ITEMS se ae)
     set(position_test "player-position-source-${runtime}-test")
