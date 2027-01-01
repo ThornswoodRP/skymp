@@ -4142,9 +4142,14 @@ void MpObjectReference::ProcessActivateNormal(
       Delete();
     }
   } else if (t == espm::DOOR::kType) {
-    auto lookupRes = loader.GetBrowser().LookupById(GetFormId());
-    auto refrRecord = espm::Convert<espm::REFR>(lookupRes.rec);
-    auto teleport = refrRecord->GetData(compressedFieldsCache).teleport;
+    // Thornswood #4302. A door placed by the server has a DOOR base but
+    // no plugin REFR to supply a destination. It swings in place.
+    const auto lookupRes = IsEspmForm()
+      ? loader.GetBrowser().LookupById(GetFormId())
+      : espm::LookupResult{};
+    const auto refrRecord = espm::Convert<espm::REFR>(lookupRes.rec);
+    const auto* teleport =
+      refrRecord ? refrRecord->GetData(compressedFieldsCache).teleport : nullptr;
     if (teleport) {
       // A latch or an NPC goes through a locked one, and it stays shut
       // (LockLetsPress).
