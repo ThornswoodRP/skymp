@@ -1,4 +1,5 @@
 #include "SkyrimPlatform.h"
+#include "NativeCallChannel.h"
 #include "BrowserApi.h"    // APIs for register in CommonExecutionListener
 #include "CallNativeApi.h" // CallNativeApi::NativeCallRequirements
 #include "CalendarApi.h"
@@ -513,8 +514,6 @@ private:
 };
 }
 
-typedef asio::executor_work_guard<asio::io_context::executor_type> SPWorkGuard;
-
 struct SkyrimPlatform::Impl
 {
   std::shared_ptr<CommonExecutionListener> commonExecutionListener;
@@ -522,33 +521,10 @@ struct SkyrimPlatform::Impl
   Viet::TaskQueue<Napi::Env> tickTasks, updateTasks;
   ThreadPoolWrapper pool;
 
-  // Stuff needed to push functions from js to game thread
-  asio::io_context ioContext;
-  std::mutex syncLock;
-  std::condition_variable conditionalVariable;
-  bool complete;
+  NativeCallChannel calls;
   // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
   NativeCallTimes::Call marks;
   // END TEMPORARY Thornswood #10724
-  std::shared_ptr<SPWorkGuard> workGuard;
-  void RunInIOContext(RE::BSTSmartPointer<RE::BSScript::IFunction> fPtr,
-                      const RE::BSTSmartPointer<RE::BSScript::Stack>& stack,
-                      RE::BSScript::ErrorLogger* logger,
-                      RE::BSScript::Internal::VirtualMachine* vm,
-                      RE::BSScript::IFunction::CallResult* ret)
-  {
-    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
-    marks.gameProcessor = GetCurrentProcessorNumber();
-    marks.gameBegan = NativeCallNow();
-    // END TEMPORARY Thornswood #10724
-    *ret = fPtr->Call(stack, logger, vm, false);
-    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
-    marks.gameEnded = NativeCallNow();
-    // END TEMPORARY Thornswood #10724
-    std::lock_guard<std::mutex> lock(syncLock);
-    complete = true;
-    conditionalVariable.notify_all();
-  }
 };
 
 SkyrimPlatform::SkyrimPlatform()
@@ -559,7 +535,6 @@ SkyrimPlatform::SkyrimPlatform()
 
   pImpl->tickListeners.push_back(std::make_shared<HelloTickListener>());
   pImpl->tickListeners.push_back(pImpl->commonExecutionListener);
-  pImpl->complete = false;
 }
 
 SkyrimPlatform* SkyrimPlatform::GetSingleton()
@@ -604,12 +579,20 @@ void SkyrimPlatform::PushAndWait(const std::function<void(Napi::Env)>& f)
   });
 }
 
-void SkyrimPlatform::Push(const std::function<void(Napi::Env)>& f)
+void SkyrimPlatform::RunUpdate()
 {
-  pImpl->pool.Push([this, f] {
+  pImpl->calls.Begin();
+  pImpl->pool.Push([this] {
+    // Release the game even if the runtime cannot enter the callback.
+    struct FrameEnd
+    {
+      NativeCallChannel& calls;
+      ~FrameEnd() { calls.Finish(); }
+    } end{ pImpl->calls };
     auto engine = pImpl->commonExecutionListener->GetJsEngine();
-    engine->AcquireEnvAndCall(f);
+    engine->AcquireEnvAndCall([this](Napi::Env env) { JsTick(env, true); });
   });
+  pImpl->calls.Serve();
 }
 
 void SkyrimPlatform::PushToWorkerAndWait(
@@ -619,17 +602,22 @@ void SkyrimPlatform::PushToWorkerAndWait(
   RE::BSScript::Internal::VirtualMachine* vm,
   RE::BSScript::IFunction::CallResult* ret)
 {
-  std::unique_lock<std::mutex> lock(pImpl->syncLock);
-  pImpl->complete = false;
   // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
   pImpl->marks.pluginProcessor = GetCurrentProcessorNumber();
   pImpl->marks.handedOver = NativeCallNow();
   // END TEMPORARY Thornswood #10724
-  asio::post(
-    pImpl->ioContext.get_executor(),
-    std::bind(&Impl::RunInIOContext, pImpl, fPtr, stack, logger, vm, ret));
-  pImpl->conditionalVariable.wait(
-    lock, [] { return SkyrimPlatform::GetSingleton()->pImpl->complete; });
+  // Keep a reference to the VM stack for the entire native call. Its map
+  // entry need not stay at the same address when the game runs a script.
+  pImpl->calls.Call([&, stack] {
+    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+    pImpl->marks.gameProcessor = GetCurrentProcessorNumber();
+    pImpl->marks.gameBegan = NativeCallNow();
+    // END TEMPORARY Thornswood #10724
+    *ret = fPtr->Call(stack, logger, vm, false);
+    // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
+    pImpl->marks.gameEnded = NativeCallNow();
+    // END TEMPORARY Thornswood #10724
+  });
   // TEMPORARY Thornswood #10724: where a plugin's call into the game goes
   pImpl->marks.gotBack = NativeCallNow();
   // END TEMPORARY Thornswood #10724
@@ -641,22 +629,3 @@ NativeCallTimes::Call& SkyrimPlatform::CallMarks()
   return pImpl->marks;
 }
 // END TEMPORARY Thornswood #10724
-
-void SkyrimPlatform::PrepareWorker()
-{
-  if (pImpl->ioContext.stopped()) {
-    pImpl->ioContext.restart();
-  }
-  pImpl->workGuard =
-    std::make_shared<SPWorkGuard>(pImpl->ioContext.get_executor());
-}
-
-void SkyrimPlatform::StartWorker()
-{
-  pImpl->ioContext.run();
-}
-
-void SkyrimPlatform::StopWorker()
-{
-  pImpl->ioContext.stop();
-}
