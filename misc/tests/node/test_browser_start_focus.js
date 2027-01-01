@@ -113,13 +113,10 @@ check(
       .test(update));
 
 const sink = body(tilted, 'class MenuSink');
-// It may log where the cursor is when the Cursor Menu opens or closes
-// (#6200), and nothing more: no show, hide or focus from its events.
-const cursorBranch = sink && (code(sink).match(/CursorMenu::MENU_NAME\)\s*\{([^}]*)\}/) || [])[1];
 check('its sink answers nothing of the Cursor Menu, which is the game\'s (#6215)',
-      !!sink && (!/CursorMenu/.test(code(sink)) ||
-        (!!cursorBranch && /^\s*LogCursor\([^;]*\);\s*$/.test(cursorBranch))) &&
-      !/AddMessage|QueueFocusMenu|SetFocused|ChromeFocus/.test(code(sink)));
+      !!sink && !/CursorMenu|AddMessage|QueueFocusMenu|SetFocused|ChromeFocus/.test(code(sink)));
+check('taking focus and handing over the pointer no longer trace screen coordinates',
+      !/LogCursor\(|GetCursorPos\(/.test(code(tilted)) && !!hand && !/spdlog::/.test(hand));
 check('its sink hands the Loading Menu to the loading screen',
       !!sink && /LoadingMenu::MENU_NAME\)\s*\{[^}]*TellCover\(LoadingScreen::Cover::Menu::Loading, event->opening\)/.test(code(sink)));
 
