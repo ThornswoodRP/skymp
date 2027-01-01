@@ -174,10 +174,10 @@ export class ObjectReferenceEx {
   // purchase or a change of character can also happen in an existing cell.
   // Only revisit shut doors and chests, and only on a change in permission.
   private static lockedRefs = new Set<number>();
-  private static couldPick = true;
+  private static couldPick: boolean | undefined;
 
   static refreshPickPermission(): void {
-    const allowed = hasPaidUnlock("locks");
+    const allowed = hasPaidUnlock("locks") === true;
     if (allowed === ObjectReferenceEx.couldPick) return;
     ObjectReferenceEx.couldPick = allowed;
     ObjectReferenceEx.lockedRefs.forEach(id => {
@@ -254,6 +254,11 @@ export class ObjectReferenceEx {
     const locked = self.isLocked();
     if (locked && (t === FormType.Door || t === FormType.Container)) {
       ObjectReferenceEx.lockedRefs.add(referenceId);
+      // A cell can arrive between two updates, while the new character is
+      // loading. Recheck that reference even if both characters can pick.
+      if ((hasPaidUnlock("locks") === true) !== ObjectReferenceEx.couldPick) {
+        ObjectReferenceEx.couldPick = undefined;
+      }
     } else {
       ObjectReferenceEx.lockedRefs.delete(referenceId);
     }

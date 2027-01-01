@@ -83,7 +83,8 @@ const OPEN_LOCK = 36;
 const BREAK_LOCKPICK = 38;
 const ACTIVATE = 2;
 
-const skills = load(path.join(SRC, 'features', 'paidUnlocks.ts'), {});
+const storage = {};
+const skills = load(path.join(SRC, 'features', 'paidUnlocks.ts'), { skyrimPlatform: { storage } });
 const visible = new Map();
 const { ServerLocks } = load(path.join(SRC, 'view', 'serverLocks.ts'), {
   'skyrimPlatform': { ObjectReference: {} },
@@ -175,10 +176,12 @@ function rig() {
     getItemCount: function (f) { return f === pickForm ? w.picks : 0; } };
   w.me = me;
   me.dismount = () => { ++w.dismounts; };
-  w.character = { mountPolicy: 1 };
+  w.character = { mountPolicy: 1, unlocks: { locks: 2, ride: 1 } };
+  storage.ownerModelSet = true;
+  storage.ownerModel = { thornswoodCharacter: w.character };
   const sp = { Game: { getPlayer: function () { return me; },
     getFormEx: function (id) { return id === 0xa ? pickForm : null; } },
-    storage: { ownerModel: { thornswoodCharacter: w.character } },
+    storage,
     Debug: { notification: text => w.notices.push(text) },
     Actor: { from: r => r.race ? r : null },
     Race: { getRace: name => name === 'HorseRace' ? { getFormID: () => 123 } : null },
@@ -551,10 +554,16 @@ function loadCell(refs) {
   const door = ref(DOOR + 50, FormType.Door, true);
   const chest = ref(CHEST + 50, FormType.Container, true);
   const both = [door, chest];
+  delete w.character.unlocks;
+  globalThis.thornswoodPaidUnlocks = { locks: 2, ride: 1 };
   RealObjectReferenceEx.dealWithRef = realDealWithRef;
   both.forEach(r => { visible.set(r.id, r); realDealWithRef(r, r.getBaseObject()); });
-  yes('S1 a server without a skill policy leaves Skyrim in charge', both.every(r => !r.blocked));
-  globalThis.thornswoodPaidUnlocks = {};
+  yes('S1 last character’s skills do not open a minigame before this character loads', both.every(r => r.blocked));
+  w.press(door);
+  yes('a lock before skill data gives one loading notice without sending a request',
+    !w.sent.length && w.notices.join() === 'Character skills are loading.');
+  w.notices.length = w.sent.length = 0;
+  w.character.unlocks = {};
   w.handlers.update();
   yes('S2 late skill data blocks picking the door and chest already here', both.every(r => r.blocked));
   both.forEach(w.press);
@@ -569,10 +578,16 @@ function loadCell(refs) {
   realDealWithRef(grate, grate.getBaseObject());
   yes('S5 a newly loaded grate is blocked before the first press', grate.blocked === true);
   ServerLocks.setLatch(door.id, door.id, true);
-  globalThis.thornswoodPaidUnlocks.locks = 2;
+  w.character.unlocks.locks = 2;
   w.handlers.update();
   yes('S6 learning Pick locks in place frees both locks but preserves the inside latch',
     !grate.blocked && !chest.blocked && door.blocked);
+  delete w.character.unlocks;
+  realDealWithRef(grate, grate.getBaseObject());
+  yes('a lock arriving before the next owner sees no skills', grate.blocked);
+  w.character.unlocks = {locks:2};
+  w.handlers.update();
+  yes('late skills free a lock even if the last owner also had the skill', !grate.blocked);
   w.sent.length = 0;
   w.press(grate);
   w.menu(PICKING, true);
@@ -580,7 +595,20 @@ function loadCell(refs) {
   w.menu(PICKING, false);
   yes('S7 a trained character pays only for actual breaks',
     w.sent.length === 1 && w.sent[0].message.t === BREAK_LOCKPICK && w.sent[0].message.refrId === grate.id);
-  globalThis.thornswoodPaidUnlocks = { locks: '2' };
+  w.sent.length = 0;
+  w.press(grate);
+  w.menu(PICKING, true);
+  storage.ownerModel = {thornswoodCharacter: {unlocks: {locks:2}}};
+  w.changed(LOCKPICK, 1);
+  w.menu(PICKING, false);
+  yes('a menu opened on one character cannot spend the next character’s picks', !w.sent.length);
+  storage.ownerModelSet = false;
+  w.handlers.update();
+  w.press(grate);
+  yes('disconnect invalidates existing locks even if the last snapshot is still in storage',
+    grate.blocked && chest.blocked && w.notices.join() === 'Character skills are loading.');
+  storage.ownerModel = { thornswoodCharacter: { unlocks: { locks: '2' } } };
+  storage.ownerModelSet = true;
   w.handlers.update();
   yes('S8 a new character with no numeric unlock cannot reuse the last one', grate.blocked && chest.blocked);
   const keyed = ref(DOOR + 53, FormType.Door, true);
@@ -603,7 +631,14 @@ function loadCell(refs) {
   horse.race = 123;
   horse.getRace = () => ({ getFormID: () => horse.race });
   horse.isDead = () => false;
-  globalThis.thornswoodPaidUnlocks = {};
+  globalThis.thornswoodPaidUnlocks = { ride: 1 };
+  delete storage.ownerModel;
+  w.press(horse);
+  yes('a horse before the new character arrives gives only a loading notice',
+    w.notices.join() === 'Character skills are loading.' && !w.sent.length);
+  w.notices.length = w.sent.length = 0;
+  w.character.unlocks = {};
+  storage.ownerModel = { thornswoodCharacter: w.character };
   w.press(horse);
   yes('T1 a missing riding skill gives a single prompt and sends no mount request',
     w.notices.join() === 'Horse riding skill required.' && !w.sent.length);
@@ -624,14 +659,25 @@ function loadCell(refs) {
   w.rider = 0;
   w.character.mountTest = { ride: true };
   w.press(horse);
+  yes('an obsolete riding test flag does not grant a skill', !w.sent.length &&
+    w.notices.join() === 'Horse riding skill required.');
+  w.notices.length = w.sent.length = 0;
   delete w.character.mountTest;
   w.character.mountPolicy = 0;
   w.press(horse);
+  yes('an unavailable riding policy never sends an unconfirmed mount attempt',
+    !w.sent.length && w.notices.join() === 'Character skills are loading.');
+  w.notices.length = w.sent.length = 0;
   w.character.mountPolicy = 1;
-  globalThis.thornswoodPaidUnlocks.ride = 1;
+  w.character.unlocks.ride = 1;
   w.press(horse);
-  yes('T4 legacy exceptions and a newly purchased skill each ask the server once',
-    w.sent.length === 3 && !w.notices.length);
+  yes('T4 a newly purchased ride skill takes effect on the very next press',
+    w.sent.length === 1 && !w.notices.length);
+  storage.ownerModelSet = false;
+  w.sent.length = 0;
+  w.press(horse);
+  yes('a disconnected owner cannot mount with the last snapshot', !w.sent.length &&
+    w.notices.join() === 'Character skills are loading.');
   delete globalThis.thornswoodPaidUnlocks;
 }
 

@@ -19,6 +19,7 @@ const a = chest(101), b = chest(102);
 const linen = 23, bread = 34, bound = 45;
 let rows;
 const sp = {
+  Actor: { from: () => null },
   storage: {}, on() {}, once: (event, run) => events.once('sky:' + event, run), printConsole() {},
   Game: {
     getPlayer: () => pc,

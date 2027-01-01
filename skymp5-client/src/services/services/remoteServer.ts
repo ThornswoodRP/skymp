@@ -907,6 +907,10 @@ export class RemoteServer extends ClientListener {
       this.notifyOwnerScreen('spawning');
       this.worldModel.playerCharacterFormIdx = i;
       this.worldModel.playerCharacterRefrId = msg.refrId || 0;
+      // Pair the owner snapshot with this exact attachment. Waiting a tick
+      // left the previous character's skills available during a switch.
+      storage["ownerModel"] = form;
+      storage["ownerModelSet"] = true;
       const epoch = this.ownerSpawnEpoch;
       once('update', () => {
         if (epoch === this.ownerSpawnEpoch && this.ownerInventory) {
@@ -1884,6 +1888,10 @@ export class RemoteServer extends ClientListener {
   }
 
   private cancelOwnerSpawn(replaced = false): void {
+    // Owner destruction, a replacement and every connection reset all
+    // pass here. Invalidate the snapshot even when no update follows.
+    storage["ownerModelSet"] = false;
+    delete storage["ownerModel"];
     this.departingHorse = 0;
     this.mountAttempts.clear();
     this.mountedLocals.clear();

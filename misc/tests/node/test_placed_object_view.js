@@ -265,13 +265,15 @@ console.log('PASS: both existing client views move and rotate once per update an
   assert.deepEqual(storms.at(-1),[0,0],'revoking an active lease clears the slowdown');
   owner.thornswoodMount=horse;relations.set(0x14,0xff000031);step();
   assert.deepEqual(storms.at(-1),[0xff000031,15]);
-  const storage={};
+  const storage={ownerModelSet:true, ownerModel:{thornswoodCharacter:{unlocks:{locks:2, ride:1}}}};
   const disconnect=method('services/services/remoteServer.ts','handleConnectionAccepted',
     {storage,carriedOutTeleportSeqKey:'seq',logTrace(){}});
   disconnect.call({...context,teleportsOnTheirWay:new Map(),setSpellcastingRobes(){},
     releaseOwnerInventory:method('services/services/remoteServer.ts','releaseOwnerInventory',{storage}),
     cancelOwnerSpawn:method('services/services/remoteServer.ts','cancelOwnerSpawn',{storage})});
   assert.deepEqual(storms.at(-1),[0,0],'disconnect clears the horse without another update');
+  assert.equal(storage.ownerModelSet, false, 'disconnect unpublishes the old owner before another update');
+  assert.equal(storage.ownerModel, undefined, 'disconnect drops all the old owner’s paid skills');
   console.log('PASS: mounted storms follow owner weather, streamed references and disconnect');
 }
 

@@ -126,7 +126,9 @@ function fixture(save = false, options = {}) {
   const packEntries = () => options.entries || [{baseId: 100, count: 1, worn: true}, {baseId: 101, count: 1, worn: true}];
   const wornOf = entries => entries.filter(e => e.worn || e.wornLeft).map(e => ({...e}));
   const spawn = (initialMenu = false, idx = 0) => emit('createActorMessage', {idx, refrId: 0xff000015 + idx, isMe: true,
-    transform: {worldOrCell: 9, pos: options.pos || [1, 2, 3], rot: [0, 0, 0]}, customPropsJsonDumps: [],
+    transform: {worldOrCell: 9, pos: options.pos || [1, 2, 3], rot: [0, 0, 0]},
+    customPropsJsonDumps: options.character ? [{propName: 'thornswoodCharacter',
+      propValueJsonDump: JSON.stringify(options.character)}] : [],
     props: {learnedSpells: options.spells, isRaceMenuOpen: initialMenu, inventory: {entries: packEntries()}},
     appearance: options.appearance,
     equipment: {inv: {entries: options.equipment || (options.returning ? [] : wornOf(packEntries()))}, numChanges: 0}});
@@ -139,10 +141,36 @@ function fixture(save = false, options = {}) {
       for (let k = 0; k < 8; k++) await Promise.resolve();
     }
   };
-  return {spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, checks, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
+  return {storage: sp.storage, spawn, emit, advance, move: x => {positionX = x;}, changeCell: id => {cellId = id;}, recreate: () => new sandbox.exports.RemoteServer(sp, controller), get diagnostic() {return typeof sp.storage.ownerOutfitDiagnostic === 'string' ? JSON.parse(sp.storage.ownerOutfitDiagnostic) : undefined;}, checks, get baseResets() {return baseResets;}, get appearanceApplies() {return appearanceApplies;}, get initialInventory() {return initialInventory;}, get lastReconciled() {return lastReconciled;}, get firstMoveInventory() {return firstMoveInventory;}, get opens() {return opens;}, items, worn, hands, spellWrites, get settling() {return sp.storage.ownerInventorySettling === true;}, get removals() {return removals;}};
 }
 
 (async () => {
+  // Thornswood #11279 and #11283. Use the live owner snapshot, even when
+  // two characters attach without an intervening frame or menu.
+  const policy = {character: {unlocks:{locks:2, ride:1}, mountPolicy:1}};
+  const skills = fixture(false, policy);
+  skills.spawn();
+  assert.equal(skills.storage.ownerModelSet, true);
+  assert.equal(skills.storage.ownerModel.thornswoodCharacter.unlocks.locks, 2);
+  const first = skills.storage.ownerModel;
+  delete policy.character;
+  skills.spawn(false, 1);
+  assert.notEqual(skills.storage.ownerModel, first);
+  assert.equal(skills.storage.ownerModel.thornswoodCharacter, undefined);
+  const sendSkills = (idx, unlocks) => skills.emit('updatePropertyMessage',
+    {idx, refrId: 0xff000015 + idx, propName:'thornswoodCharacter', data:{unlocks, mountPolicy:1}});
+  sendSkills(0, {locks:2});
+  assert.equal(skills.storage.ownerModel.thornswoodCharacter, undefined, 'the old actor cannot grant a skill');
+  sendSkills(1, {});
+  assert.equal(skills.storage.ownerModel.thornswoodCharacter.unlocks.ride, undefined);
+  sendSkills(1, {ride:1});
+  assert.equal(skills.storage.ownerModel.thornswoodCharacter.unlocks.ride, 1, 'a purchase shows without a panel draw');
+  skills.emit('connectionDisconnect');
+  await skills.advance(3);
+  assert.equal(skills.storage.ownerModelSet, false);
+  assert.equal('ownerModel' in skills.storage, false, 'a pending callback cannot restore the disconnected actor');
+  console.log('PASS: new owner, replacement, late old update, purchase and disconnect keep separate skills');
+
   // Thornswood #6721. The same player reference can first return with an
   // empty inventory, then switch to another character or the same one.
   // The fixture has 10 updates per second. Native jobs take two updates
