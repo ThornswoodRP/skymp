@@ -44,6 +44,7 @@ void DX11RenderHandler::Render(
     Create();
 
     if (!m_pImmediateContext) {
+      PagePointer::Start().Presented({});
       CursorDrawn() = false;
       return;
     }
@@ -120,6 +121,7 @@ void DX11RenderHandler::Render(
 
   bool& focusFlag = CEFUtils::DInputHook::ChromeFocus();
   bool cursorDrawn = false;
+  StartCursor::Place startupTip;
 
   if (Visible() && focusFlag) {
     // Thornswood #10410: the Windows pointer until the game has a cursor of
@@ -128,6 +130,7 @@ void DX11RenderHandler::Render(
     float y = m_cursorY;
     if (PagePointer::Start().Ours()) {
       const auto place = PagePointer::Now();
+      startupTip = place;
       x = place.shown ? place.x : -1.f;
       y = place.shown ? place.y : -1.f;
     } else if (const auto game = GameCursor().load();
@@ -159,6 +162,10 @@ void DX11RenderHandler::Render(
   }
 
   m_pSpriteBatch->End();
+
+  if (PagePointer::Start().Ours())
+    PagePointer::Start().Presented(
+      cursorDrawn ? startupTip : StartCursor::Place{});
 
   // Thornswood #7481. Said once a frame, when it is known: the thread that
   // reads the mouse is not always this one, and a press it took while a frame

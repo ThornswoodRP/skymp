@@ -452,7 +452,8 @@ public:
       return;
     }
 
-    const auto at = Cursor();
+    // Hover follows motion even between frames. A press uses the drawn tip.
+    const auto at = CEFUtils::PagePointer::Now();
     if (at.shown)
       if (auto app = service->GetMyChromiumApp()) {
         // The page's focus too: nothing else hands it over before the game
@@ -558,13 +559,14 @@ public:
   }
 
 private:
-  // Where the page's cursor is: the Windows pointer over the page shown at
+  // Where a press lands: the last arrow drawn on the page shown at
   // start until the game's Cursor Menu is up (StartCursor.h, Thornswood
   // #10410), and the game's menu cursor from then on.
   StartCursor::Place Cursor() const
   {
     if (CEFUtils::PagePointer::Start().Ours())
-      return CEFUtils::PagePointer::Now();
+      return CEFUtils::PagePointer::Start().AtTip(
+        CEFUtils::PagePointer::Now());
     if (!pCursorX || !pCursorY)
       return {};
     return { true, *pCursorX, *pCursorY };
@@ -577,7 +579,7 @@ private:
   {
     if (!CEFUtils::PagePointer::Start().Ours())
       return;
-    const auto at = CEFUtils::PagePointer::Now();
+    const auto at = Cursor();
     if (at.shown && pCursorX && pCursorY) {
       *pCursorX = at.x;
       *pCursorY = at.y;
