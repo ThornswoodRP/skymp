@@ -36,7 +36,8 @@ const BASE = 7;
 // hold (addItemEx with a negative count) takes plain units first and never a
 // worn list: one choice the game can make, and the one that kept the boots.
 function makeGame() {
-  const game = { lists: [], base: {}, loose: {}, calls: [], wornState: null, console: [], nodeUpdates: 0 };
+  const game = { lists: [], base: {}, loose: {}, calls: [], wornState: null, console: [], nodeUpdates: 0,
+    packReads: 0, baseReads: 0 };
   class Form {
     constructor(id) { this.id = id; }
     getFormID() { return this.id; }
@@ -63,10 +64,14 @@ function makeGame() {
     Enchantment: { from: f => f }, Potion: { from: f => f },
     printConsole: (...a) => { game.console.push(a.join(' ')); },
     storage: { basesResetExists: true, basesReset: new Set([BASE]) },
-    getContainer: (id) => (id === BASE
-      ? Object.keys(game.base).filter((k) => game.base[k] > 0).map((k) => ({ baseId: Number(k), count: game.base[k] }))
-      : []),
+    getContainer: (id) => {
+      game.baseReads++;
+      return id === BASE
+        ? Object.keys(game.base).filter((k) => game.base[k] > 0).map((k) => ({ baseId: Number(k), count: game.base[k] }))
+        : [];
+    },
     getExtraContainerChanges: () => {
+      game.packReads++;
       const byBase = new Map();
       const entry = (baseId) => {
         if (!byBase.has(baseId)) byBase.set(baseId, { baseId, countDelta: 0, extendDataList: [] });
@@ -138,11 +143,69 @@ function makeGame() {
   const sandbox = { exports: {}, require: (m) => (m === 'skyrimPlatform' ? sp : {}) };
   sandbox.module = { exports: sandbox.exports };
   vm.runInNewContext(js, sandbox);
+  game.countNameWork = () => {
+    vm.runInNewContext(`globalThis.splits = 0;
+      const split = String.prototype.split;
+      String.prototype.split = function (...args) { ++globalThis.splits; return split.apply(this, args); };`, sandbox);
+    return () => sandbox.splits;
+  };
   game.inv = sandbox.exports;
   game.pc = pc;
   game.apply = (entries) => game.inv.applyInventory(pc, { entries }, false, true);
   game.diff = (entries) => game.inv.getDiff({ entries }, game.inv.getInventory(pc), true).entries;
   return game;
+}
+
+// Thornswood #6721. A switch without reloading Skyrim reuses the player
+// reference. The old character's pack may have nothing in common with the
+// new one. Count whole native reads and long-name work, not elapsed time.
+{
+  const g = makeGame();
+  const size = 96;
+  const pack = start => Array.from({ length: size }, (_, i) => {
+    const baseId = start + i;
+    NAMES[baseId] = 'Item ' + baseId;
+    return { baseId, count: 1, name: baseId + '-' + 'x'.repeat(128) };
+  });
+  const old = pack(0x1000), next = pack(0x2000);
+  g.lists = old.map(piece => ({ ...piece }));
+  g.apply(old);
+  yes('reopening the same character reads each container once and moves nothing',
+    g.packReads === 1 && g.baseReads === 1 && !g.calls.length);
+  const splits = g.countNameWork();
+  for (const target of [next, old]) {
+    g.calls.length = 0;
+    g.packReads = g.baseReads = 0;
+    const before = splits();
+    g.apply(target);
+    const tag = 'switch to item ' + target[0].baseId;
+    yes(tag + ' reads each container once for differences and once for the removal lists',
+      g.packReads <= 2 && g.baseReads <= 2);
+    yes(tag + ' avoids comparing names of unrelated item types', splits() - before <= 16 * size);
+    yes(tag + ' replaces each old item once and leaves the right pack',
+      g.calls.filter(c => c[0] === 'remove').length === size &&
+      g.calls.filter(c => c[0] === 'addItemEx').length === size && !g.diff(target).length);
+  }
+  for (const piece of old.concat(next)) delete NAMES[piece.baseId];
+}
+
+// The native validates every pick even if another base changed after the
+// shared read. A refusal waits for the next fresh pass.
+{
+  const g = makeGame();
+  g.base[GOLD] = 4;
+  g.loose[GOLD] = -1;
+  g.lists = [{ baseId: BOOTS, count: 1, worn: true }];
+  g.arrives = { baseId: BOOTS, count: 1 };
+  g.apply([]);
+  yes('removing plain gold first still detects stale boot lists in the same batch',
+    g.loose[GOLD] === -4 && g.lists.length === 2 &&
+    g.console.some(line => line.includes('refused to take away ' + BOOTS.toString(16))));
+  g.calls.length = 0;
+  g.apply([{ baseId: BOOTS, count: 1, worn: true }]);
+  yes('a fresh batch removes the spare pair and leaves the worn boots alone',
+    g.calls.length === 1 && g.calls[0][0] === 'remove' && g.calls[0][1] === BOOTS &&
+    g.lists.length === 1 && g.lists[0].worn);
 }
 
 // A fine sword the server holds: 1.1 arrives as 1.100000023841858.
