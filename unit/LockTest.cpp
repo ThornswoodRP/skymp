@@ -712,6 +712,39 @@ TEST_CASE("Locking an open door shuts it, before any game hears of the lock",
   door.SetLocked(true);
 }
 
+// Thornswood #4302. A door the server stands in a room has a DOOR base
+// but no plugin REFR. It swings in place and shares the ordinary lock.
+TEST_CASE("A server-placed door swings without a load destination",
+          "[Lock][espm]")
+{
+  constexpr uint32_t kDoor = 0xff000902;
+  constexpr uint32_t kPerson = 0xff000900;
+  constexpr uint32_t kFarmhouseDoor = 0xc78a3;
+  auto& p = GetPartOne();
+  p.worldState.AddForm(
+    std::make_unique<MpObjectReference>(
+      LocationalData{ { 0, 0, 0 }, {}, FormDesc::Tamriel() },
+      p.CreateFormCallbacks(), kFarmhouseDoor, "DOOR"),
+    kDoor);
+  auto& door = p.worldState.GetFormAt<MpObjectReference>(kDoor);
+  auto& person = PersonAt(p, 0, kPerson, door, 0x3c, 60);
+  REQUIRE_FALSE(door.IsEspmForm());
+  REQUIRE_FALSE(door.IsOpen());
+
+  Press(p, 0, kDoor);
+  CHECK(door.IsOpen());
+  CHECK(person.GetCellOrWorld() == FormDesc::Tamriel());
+  Press(p, 0, kDoor);
+  CHECK_FALSE(door.IsOpen());
+  door.SetLocked(true);
+  Press(p, 0, kDoor);
+  CHECK_FALSE(door.IsOpen());
+  door.SetLocked(false);
+  Press(p, 0, kDoor);
+  CHECK(door.IsOpen());
+  Leave(p, 0, kPerson);
+}
+
 // Thornswood #10717. An NPC's press left a locked cell open and locked.
 TEST_CASE("An NPC's press opens no locked door or container", "[Lock][espm]")
 {
