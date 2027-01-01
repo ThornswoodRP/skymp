@@ -97,7 +97,7 @@ function fixture(save = false, options = {}) {
   })};
   class IdManager { allocateIdFor(id) {return id;} getId(id) {return id;} }
   sp.storage.idManager = new IdManager();
-  const sandbox = {exports: {}, Promise, Map, Set, Date: {now: () => frame * 100}, __thornswoodInWorld: !save,
+  const sandbox = {exports: {}, skyrimPlatform: sp, Promise, Map, Set, Date: {now: () => frame * 100}, __thornswoodInWorld: !save,
     require: name => {
       if (name === 'skyrimPlatform') return sp;
       if (name.endsWith('/clientListener')) return {ClientListener: class {}};
@@ -118,6 +118,16 @@ function fixture(save = false, options = {}) {
     if (stage !== 'inventory-received') checks.push(JSON.parse(sp.storage.ownerOutfitDiagnostic));
   };
   const remote = new sandbox.exports.RemoteServer(sp, controller);
+  // #11282. The global environment and storage survive a hot reload. The
+  // platform object is replaced on each load, including into an older client.
+  assert.equal(sandbox.skyrimPlatform.thornswoodOwnerScreenVersion, 1, 'screen support is visible before connecting');
+  assert.equal(sandbox.thornswoodOwnerScreenVersion, undefined);
+  assert.notEqual(sp.storage.thornswoodOwnerScreenVersion, 1);
+  if (options.reloadOlderClient) {
+    sandbox.skyrimPlatform = {storage: sp.storage};
+    assert.equal(vm.runInContext('skyrimPlatform.thornswoodOwnerScreenVersion', sandbox), undefined,
+      'a newly loaded older client cannot inherit screen support');
+  }
   const emit = (name, message) => listeners.get(name)({message});
   // Thornswood #1560: the server writes a new character's equipment record
   // when it makes the character, so a creation packet carries the worn clothes
@@ -143,6 +153,7 @@ function fixture(save = false, options = {}) {
 }
 
 (async () => {
+  fixture(false, { reloadOlderClient: true });
   // Thornswood #6721. The same player reference can first return with an
   // empty inventory, then switch to another character or the same one.
   // The fixture has 10 updates per second. Native jobs take two updates
@@ -153,6 +164,8 @@ function fixture(save = false, options = {}) {
   };
   const switchOptions = { screen, entries: Array.from({ length: 13 }, (_, i) => ({ baseId: 300 + i, count: 1, worn: i === 0 })) };
   const switcher = fixture(false, switchOptions);
+  switcher.emit('connectionAccepted');
+  assert.deepEqual(stages, [], 'a connection can be up before the first owner arrives');
   switcher.spawn();
   assert.deepEqual(stages, ['spawning']);
   await switcher.advance(21);
@@ -165,6 +178,7 @@ function fixture(save = false, options = {}) {
   assert.equal(switcher.settling, false, 'no extra seconds between reset, pack and worn items');
   assert(switcher.worn.has(300));
   switcher.emit('connectionDisconnect'); switcher.emit('connectionAccepted');
+  assert.deepEqual(stages, ['spawning', 'arrived'], 'reconnecting has not started or finished the new owner spawn');
   switchOptions.entries = [{baseId: 500, count: 3}, {baseId: 501, count: 1, worn: true}];
   switcher.spawn(false, 1);
   await switcher.advance(15);

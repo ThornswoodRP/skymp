@@ -237,6 +237,12 @@ export class RemoteServer extends ClientListener {
       }
     });
 
+    // Thornswood #11282. A reconnect can show the previous player before
+    // createActor starts the next spawn. Tell the front at service startup
+    // that it can wait for our screen callbacks. Only the shared platform
+    // object is new on each script load (#6200). Storage and globals persist.
+    const platform = (globalThis as any).skyrimPlatform;
+    if (platform) platform.thornswoodOwnerScreenVersion = 1;
   }
 
   private onHostStartMessage(event: ConnectionMessage<HostStartMessage>) {
