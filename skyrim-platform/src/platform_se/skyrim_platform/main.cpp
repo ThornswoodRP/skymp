@@ -588,11 +588,6 @@ private:
     if (auto app = service->GetMyChromiumApp(); app && pCursorX && pCursorY)
       app->PlaceCursor(*pCursorX, *pCursorY);
     CEFUtils::PagePointer::Start().HandOver();
-    // TEMPORARY Thornswood #10410: where the cursor is as menus open
-    spdlog::info("cursor, handed to the game: at {:.0f},{:.0f}{}",
-                 pCursorX ? *pCursorX : -1.f, pCursorY ? *pCursorY : -1.f,
-                 at.shown ? "" : ", the pointer was outside the window");
-    // END TEMPORARY Thornswood #10410
   }
 
   // The keys held down, and the buttons the page has been told are down: a
