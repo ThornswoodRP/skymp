@@ -31,6 +31,8 @@ StartCursor& PagePointer::Start() noexcept
 void PagePointer::SetPage(HWND window, uint32_t width,
                           uint32_t height) noexcept
 {
+  // A point from the previous viewport is in different page coordinates.
+  Start().Presented({});
   g_window = window;
   g_page = (static_cast<uint64_t>(width) << 32) | height;
 }

@@ -19,8 +19,8 @@
   data load while the pointer was wherever the person had moved it, and it
   went on moving after the game had acquired the mouse. So from the moment
   the page is shown at start its cursor is the Windows pointer, and the first
-  time the game's Cursor Menu is up the game's menu cursor is put where that
-  is and the page follows the game's from there on, for good.
+  time the game's Cursor Menu is up the game takes the last point drawn.
+  The page follows the game's cursor from there on.
 
   This holds the two rules of that: whose the cursor is, and where in the page
   the pointer is. Nothing here knows Windows, the game or the browser, which
@@ -38,7 +38,11 @@ public:
   };
 
   // The page was shown before the game's data loaded.
-  void Begin() { ours = true; }
+  void Begin()
+  {
+    Presented({});
+    ours = true;
+  }
 
   // Whether the page's cursor is the Windows pointer now, and not the game's
   // menu cursor.
@@ -47,6 +51,23 @@ public:
   // The game's Cursor Menu is up. True once, for the caller that is to put
   // the game's cursor where this one is.
   bool HandOver() { return ours.exchange(false); }
+
+  // Thornswood #11280. Acquiring the mouse can put the Windows pointer
+  // back in the middle before the first poll, with zero motion. The last
+  // arrow the player saw is the point to click and give the game. Publish
+  // both coordinates together across the render and input threads.
+  void Presented(Place place)
+  {
+    tip.store(place.shown ? Tip{ place.x, place.y } : Tip{});
+  }
+
+  Place AtTip(Place pointer) const
+  {
+    const auto drawn = tip.load();
+    if (!pointer.shown || drawn.x < 0 || drawn.y < 0)
+      return pointer;
+    return { true, drawn.x, drawn.y };
+  }
 
   // Where in a page of pageW by pageH the pointer is, given in the client
   // area of a window that shows the whole page in clientW by clientH. Not
@@ -69,5 +90,11 @@ public:
   }
 
 private:
+  struct Tip
+  {
+    float x = -1.f;
+    float y = -1.f;
+  };
+  std::atomic<Tip> tip{ Tip{} };
   std::atomic<bool> ours{ false };
 };

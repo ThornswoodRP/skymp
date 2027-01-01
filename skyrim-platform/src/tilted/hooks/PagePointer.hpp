@@ -9,8 +9,8 @@ namespace CEFUtils {
   Thornswood #10410. The Windows pointer as the cursor of the page shown at
   start, until the game's Cursor Menu is up (StartCursor.h says why). The
   render handler says which window the page is drawn in and how large the page
-  is; it draws the cursor where Now() says, and MyInputListener sends the
-  page's presses there.
+  is. It draws the cursor where Now() says and records the tip it drew.
+  MyInputListener sends the page's presses to that same tip.
 */
 struct PagePointer
 {

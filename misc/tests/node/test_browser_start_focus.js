@@ -87,6 +87,14 @@ check('  and only until the game reads the mouse itself, so no press comes twice
       /lock_guard<std::mutex> lock\(g_mouseSource\);\s*if \(g_deviceReadsMouse\)\s*return;/.test(msg) &&
       /lock\(g_mouseSource\);\s*if \(!g_deviceReadsMouse &&[\s\S]*?g_deviceReadsMouse = true;[\s\S]*?ProcessMouseData\(mouseState\);/.test(hook));
 const render = body(code(fs.readFileSync(path.join(src, 'tilted/ui/DX11RenderHandler.cpp'), 'utf8')), 'void DX11RenderHandler::Render(') || '';
+const cursor = body(main, 'StartCursor::Place Cursor() const') || '';
+const button = body(main, 'void OnMouseStateChange(') || '';
+check('the game and a press use the same drawn point during the handoff',
+      /const auto at = Cursor\(\);/.test(hand) && /const auto at = Cursor\(\);/.test(button) &&
+      /Start\(\)\.AtTip\(\s*CEFUtils::PagePointer::Now\(\)\)/.test(cursor));
+check('the completed startup frame publishes its drawn tip before presses are allowed',
+      /m_pSpriteBatch->End\(\);\s*if \(PagePointer::Start\(\)\.Ours\(\)\)\s*PagePointer::Start\(\)\.Presented\(\s*cursorDrawn \? startupTip : StartCursor::Place\{\}\);\s*CursorDrawn\(\) = cursorDrawn;/.test(render) &&
+      /startupTip = place;\s*x = place\.shown \? place\.x/.test(render));
 check('a frame says once whether it drew the cursor, when it has been drawn',
       (render.match(/CursorDrawn\(\) =/g) || []).length === 2 &&
       render.lastIndexOf('CursorDrawn() = cursorDrawn;') > render.indexOf('m_pSpriteBatch->End();'));
