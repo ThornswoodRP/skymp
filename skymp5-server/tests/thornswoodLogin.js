@@ -247,6 +247,24 @@ check('a refusal at the login tells that connection, and nobody else', () => {
   assert.equal(refusals(r).length, 1);
 });
 
+check('only the refusing hook can name an update or a failed version check', () => {
+  for (const reason of ['update', 'version-unavailable', 'raw diagnostic', { update: true }, undefined]) {
+    const r = rig({ hook: (e) => {
+      if (!e.proof) return -1;
+      e.refusal = reason;
+      return 0;
+    } });
+    r.login(1, 9);
+    r.login(2, 9);
+    r.proof(1, { pass: pass9, mac: 'x', refusal: 'update', reason: 'update' });
+    r.proof(1, { pass: pass9, mac: 'x' });
+    const packet = { customPacketType: 'thornswoodLoginRefused' };
+    if (reason === 'update' || reason === 'version-unavailable') packet.reason = reason;
+    assert.deepEqual(refusals(r), [[1, packet]]);
+    assert.equal(r.spawned.length, 0);
+  }
+});
+
 check('a refusal at the proof tells that connection once, and a good login hears none', () => {
   const g = gamemode('require');
   const r = rig({ hook: g.hook });

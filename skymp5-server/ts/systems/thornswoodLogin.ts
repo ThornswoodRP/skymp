@@ -20,7 +20,9 @@
                               null at the login and { pass, mac } when the
                               client answers. It returns the profile to hand
                               over now (> 0), 0 to refuse, or anything else
-                              to wait for the proof.
+                              to wait for the proof. When returning 0 the
+                              hook may set e.refusal to a public instruction
+                              code. Never forward its diagnostic text.
 
     thornswoodLoginChallenge  server to client, at the login: { n }, a fresh
                               random nonce for this connection's login.
@@ -63,11 +65,14 @@ export interface ThornswoodLoginProof {
   mac: string;
 }
 
+type LoginRefusal = "update" | "version-unavailable";
+
 export interface ThornswoodLoginEvent {
   userId: number;
   profileId: number;
   nonce: string;
   proof: ThornswoodLoginProof | null;
+  refusal?: LoginRefusal;
 }
 
 export type ThornswoodLoginHook = (e: ThornswoodLoginEvent) => unknown;
@@ -158,9 +163,11 @@ export class ThornswoodLogin {
       this.log("Thornswood login: no onThornswoodLogin to ask about user " + userId + ", not handed over");
       return;
     }
+    // Construct the event here. No client packet can choose its refusal.
+    const event: ThornswoodLoginEvent = { userId, profileId: claimed, nonce, proof };
     let answer: unknown;
     try {
-      answer = hook({ userId, profileId: claimed, nonce, proof });
+      answer = hook(event);
     } catch (e) {
       // Refusing is the secure side (Thornswood #937): a hook that throws
       // hands nobody over, and says why.
@@ -170,7 +177,7 @@ export class ThornswoodLogin {
     const profileId = typeof answer === "number" ? answer : -1;
     if (profileId === 0) {
       this.log("Thornswood login: the gamemode refused user " + userId);
-      this.refuse(userId);
+      this.refuse(userId, event.refusal);
       return;
     }
     if (!(profileId > 0) || Math.floor(profileId) !== profileId) {
@@ -189,13 +196,15 @@ export class ThornswoodLogin {
   // Told to the refused connection only, and once: a second refusal of the
   // same login (the gamemode refusing at the login and again at the proof)
   // says nothing new.
-  private refuse(userId: number): void {
+  private refuse(userId: number, refusal?: LoginRefusal): void {
     const c = this.challenges.get(userId);
     if (!c || c.refused || this.svr.getUserGuid(userId) !== c.guid || !this.svr.isConnected(userId)) {
       return;
     }
     c.refused = true;
-    this.svr.sendCustomPacket(userId, JSON.stringify({ customPacketType: "thornswoodLoginRefused" }));
+    // A gamemode can be plain JavaScript. Check the code at runtime too.
+    const reason = refusal === "update" || refusal === "version-unavailable" ? refusal : undefined;
+    this.svr.sendCustomPacket(userId, JSON.stringify({ customPacketType: "thornswoodLoginRefused", reason }));
   }
 
   private challenges = new Map<number, Challenge>();
