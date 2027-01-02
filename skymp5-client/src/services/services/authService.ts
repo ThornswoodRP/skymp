@@ -53,6 +53,8 @@ const translations = {
     linkedSuccessfully: 'привязан успешно',
     connecting: 'подключение',
     joinPassRefused: 'пропуск от лаунчера для этого персонажа не принят, выберите персонажа снова',
+    joinUpdate: 'закройте Skyrim, обновите лаунчер и снова нажмите «Играть».',
+    joinVersionUnavailable: 'сервер не смог проверить версию лаунчера. Попробуйте снова через минуту.',
     technicalIssues: 'технические шоколадки\nпопробуйте еще раз\nпожалуйста\nили напишите нам в discord',
     authorization: 'Авторизация',
     notAuthorized: 'не авторизирован',
@@ -80,6 +82,8 @@ const translations = {
     linkedSuccessfully: 'linked successfully',
     connecting: 'connecting',
     joinPassRefused: 'the pass the launcher got for this character was not accepted, so pick your character again',
+    joinUpdate: 'close Skyrim, update the launcher, then press Play again.',
+    joinVersionUnavailable: 'the server could not check the launcher version. Try again in a minute.',
     technicalIssues: 'technical difficulties\nplease try again\nor contact us on Discord',
     authorization: 'Authorization',
     notAuthorized: 'not authorized',
@@ -241,15 +245,19 @@ export class AuthService extends ClientListener {
       // refusal is (networkingService.ts, connectionDeniedStorageKey), so
       // thornswood-front.js takes the game back to the character choice with
       // it, and the connection is closed on the next tick, as there.
-      case 'thornswoodLoginRefused':
+      case 'thornswoodLoginRefused': {
         logTrace(this, 'thornswoodLoginRefused received');
         this.thornswoodChallenge = null;
         this.thornswoodClockHeld = false;
         this.loggingStartMoment = 0;
         this.authAttemptProgressIndicator = false;
-        this.sp.storage[connectionDeniedStorageKey] = { error: strings.joinPassRefused, at: Date.now() };
+        const reason = msgContent["reason"];
+        const error = reason === 'update' ? strings.joinUpdate :
+          reason === 'version-unavailable' ? strings.joinVersionUnavailable : strings.joinPassRefused;
+        this.sp.storage[connectionDeniedStorageKey] = { error, at: Date.now() };
         this.controller.once("tick", () => this.controller.lookupListener(NetworkingService).close());
         break;
+      }
       // case 'loginRequired':
       //   logTrace(this, 'loginRequired received');
       //   this.loginWithSkympIoCredentials();

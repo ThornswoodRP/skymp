@@ -258,6 +258,28 @@ try {
   clock += 60000;
   k.tick(3);
   yes('9d. and the clock says nothing more after it', k.closed.join(',') === 'close');
+
+  // A new pick cannot apply a launcher update (#11300). Never show raw
+  // server text or an update prompt on an unrelated refusal.
+  for (const [reason, expected] of [
+    ['update', /close Skyrim.*update.*launcher/i],
+    ['version-unavailable', /check.*version.*try again/i],
+    ['private server text', /not accepted/],
+    [['update'], /not accepted/],
+  ]) {
+    const r = rig();
+    r.accepted();
+    r.packet({ customPacketType: 'thornswoodLoginChallenge', n: NONCE });
+    r.packet({ customPacketType: 'thornswoodLoginRefused', reason });
+    const d = r.sp.storage.thornswoodConnectionDenied || {};
+    yes('9e. a refusal with reason ' + JSON.stringify(reason) + ' gives the right instructions',
+      d.at === clock && expected.test(d.error) && !/private server text/.test(d.error) &&
+      (reason !== 'update' || !/pick.*again/i.test(d.error)));
+    r.sp.storage.thornswoodJoinPass = { pass: PASS, key: KEY };
+    r.tick(2);
+    yes('  the refused connection ends once without another login',
+      r.closed.join(',') === 'close' && r.proofs().length === 0);
+  }
 } finally {
   Date.now = realNow;
 }
