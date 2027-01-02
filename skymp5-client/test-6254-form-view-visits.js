@@ -98,9 +98,9 @@ const FPS = 30;
 
 // --------------------------------------------------------------- the rig
 
-function rig() {
+function rig({ realMovement = false, storage = { hosted: [] } } = {}) {
   const w = {
-    calls: 0, byName: {}, now: 1000000, crosshair: 0, storage: { hosted: [] },
+    calls: 0, byName: {}, now: 1000000, crosshair: 0, storage,
     forms: {}, nextLocal: 0xff100000, once: [], visits: {}, moves: {}, outfits: {}, anims: {},
     opens: {}, animsOff: {}, neighbour: 0, deleted: [], asked: [], lookups: 0, inspected: 0,
     texts: new Map(), nextText: 0,
@@ -258,7 +258,11 @@ function rig() {
       // Puts the reference where the server has it, as the real one does.
       applyMovement: function (refr, m) {
         const id = refr.getFormID(); w.moves[id] = (w.moves[id] || 0) + 1;
-        if (refr.state && m && m.pos) { refr.state.pos = m.pos.slice(); }
+        if (refr.state && m && m.pos) {
+          const from = refr.state.pos;
+          refr.state.pos = m.pos.slice();
+          return from;
+        }
       },
     },
     '../sync/movementGet': { getMovement: function () { return { worldOrCell: WORLD }; } },
@@ -274,6 +278,20 @@ function rig() {
     '../services/services/worldCleanerService': { WorldCleanerService: WorldCleanerService },
     '../services/services/gamemodeUpdateService': { GamemodeUpdateService: GamemodeUpdateService },
   });
+  if (realMovement) {
+    const RemoteServer = class {};
+    const lookup = controller.lookupListener;
+    const remote = { getMyRemoteRefrId: () => 0xff000111, currentMountForView: () => w.mount };
+    controller.lookupListener = k => k === RemoteServer ? remote : lookup(k);
+    stubs['../services/services/remoteServer'] = { RemoteServer };
+    cleaner.runPlaced = (_id, run) => run();
+    Object.assign(stubs['../extensions/objectReferenceEx'].ObjectReferenceEx, {
+      getPos: ref => [ref.getPositionX(), ref.getPositionY(), ref.getPositionZ()],
+      getDistance: (a, b) => Math.hypot(...a.map((v, i) => v - b[i])),
+      getDistanceNoZ: (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]),
+    });
+    stubs['../sync/movementApply'] = load(path.join(ROOT, 'src', 'sync', 'movementApply.ts'), stubs);
+  }
   // The old stand-in used a dictionary. In the client each reverse lookup
   // runs through WorldView's regular views, never its diagnostic clones.
   stubs['./worldViewMisc'] = load(path.join(ROOT, 'src', 'view', 'worldViewMisc.ts'), stubs);
@@ -282,14 +300,15 @@ function rig() {
   stubs['./screenResolution'] = load(path.join(ROOT, 'src', 'view', 'screenResolution.ts'), stubs);
   stubs['./nameTag'] = load(path.join(ROOT, 'src', 'view', 'nameTag.ts'), stubs);
   stubs['../extensions/formTypeEx'] = load(path.join(ROOT, 'src', 'extensions', 'formTypeEx.ts'), stubs);
-  const FormView = load(FORMVIEW, stubs).FormView;
+  const formViewModule = load(FORMVIEW, stubs);
+  const FormView = formViewModule.FormView;
   // Count every update of every view.
   const realUpdate = FormView.prototype.update;
   FormView.prototype.update = function (model) {
     w.visits[model.refrId] = (w.visits[model.refrId] || 0) + 1;
     return realUpdate.call(this, model);
   };
-  stubs['./formView'] = { FormView: FormView };
+  stubs['./formView'] = formViewModule;
   const FormViewArray = load(FORMVIEWARRAY, stubs).FormViewArray;
   w.views = new FormViewArray();
   // Count IDs examined by the reverse search, excluding direct reads such
@@ -308,6 +327,32 @@ function rig() {
     },
   };
   w.world = { forms: [], playerCharacterFormIdx: -1, playerCharacterRefrId: 0 };
+
+  w.watchDoors = () => {
+    const callbacks = {};
+    const RemoteServer = class {};
+    const lookup = controller.lookupListener;
+    controller.lookupListener = k => k === RemoteServer ? { getWorldModel: () => w.world } : lookup(k);
+    controller.on = (name, callback) => { callbacks[name] = callback; };
+    controller.once = () => {};
+    sp.Menu = { Main: 'Main', Map: 'Map' };
+    sp.settings = { 'skymp5-client': {} };
+    const { WorldView } = load(path.join(ROOT, 'src', 'view', 'worldView.ts'), Object.assign({}, stubs, {
+      './formViewArray': { FormViewArray },
+      './ownNameTag': { OwnNameTag: class { remove() {} } },
+      '../services/services/clientListener': { ClientListener: class {} },
+      '../services/services/remoteServer': { RemoteServer },
+    }));
+    const view = new WorldView(sp, controller);
+    view.setFormViewUpdateAllowed(true);
+    w.views = view.getFormViews();
+    w.fire = (name, event) => {
+      const saved = Date.now;
+      Date.now = () => Math.round(w.now);
+      try { callbacks[name]?.(event); } finally { Date.now = saved; }
+    };
+    return view;
+  };
 
   // A frame, as WorldView.updateWorld runs it.
   w.frame = function () {
@@ -860,6 +905,285 @@ run('the clocks a view keeps', function () {
 });
 
 // ------------------------------------- what the clocks note (#8486)
+
+run('numeric correction records in Skyrim Platform storage', function () {
+  const sp = {};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT, '..',
+    'skyrim-platform/src/platform_se/skyrim_platform/assets/storageProxy.js'), 'utf8'))(sp);
+  const w = rig({ storage: sp.storage });
+  const door = w.reference(0x20001, w.forms[DOOR_BASE]);
+  w.world.forms.push({ refrId: door.getFormID(), baseId: DOOR_BASE, isOpen: false });
+  w.frames(0.2);
+  const count = () => sp.storage.viewStateCorrectionCount;
+  yes('an unset count really is a function in the game', typeof count() === 'function');
+  door.state.open = 1;
+  w.frames(0.2);
+  const notes = () => sp.storage.viewStateCorrections.map(line => JSON.parse(line));
+  yes('the first correction and count are numeric from a fresh game',
+    count() === 1 && notes()[0].n === 1 && notes()[0].what === 'open');
+  door.state.open = 1;
+  w.frames(0.2);
+  yes('a repeated correction increments the count without another note', count() === 2 && notes().length === 1);
+  sp.storage.viewStateCorrectionCount = 0xffffffff;
+  door.state.disabled = true;
+  w.frames(0.8);
+  yes('an existing numeric count still increases beyond 32 bits',
+    count() === 0x100000000 && notes()[1].n === count() && notes()[1].what === 'enabled');
+  sp.storage.viewStateCorrectionCount = 'invalid11';
+  door.state.disabled = true;
+  w.frames(0.8);
+  yes('a count left as text across a reload recovers on a repeat', count() === 1 && notes().length === 2);
+});
+
+run('a door correction can identify the matching local event', function () {
+  const w = rig();
+  const view = w.watchDoors();
+  const other = w.reference(0xffeeee11, w.forms[NPC_BASE]);
+  other.getDisplayName = () => 'private';
+  const doors = Array.from({ length: 17 }, (_, i) => {
+    const id = 0x20001 + i;
+    w.world.forms.push({ refrId: id, baseId: DOOR_BASE, isOpen: i === 1, numChanges: 1 });
+    return w.reference(id, w.forms[DOOR_BASE]);
+  });
+  w.frames(0.3);
+  const open = (i, cause) => w.fire('open', { target: doors[i], cause });
+  const close = (i, cause) => w.fire('close', { target: doors[i], cause });
+  const note = i => (w.storage.viewStateCorrections || []).map(s => JSON.parse(s))
+    .find(n => n.id === doors[i].getFormID().toString(16));
+  const matched = i => note(i)?.doorEvent;
+  doors.slice(0, 15).forEach((r, i) => { r.state.open = i === 1 ? 4 : 2; });
+  open(0, w.player);
+  close(1, other);
+  open(2);
+  open(3, doors[1]);
+  open(4, w.player); close(4, other);
+  open(5, other); open(5, w.player);
+  open(6, other); w.changed(w.world.forms[6]);
+  open(7, other); w.world.forms[7] = { ...w.world.forms[7] };
+  open(8, other); w.fire('objectLoaded', { object: doors[8], isLoaded: false });
+  open(9, other); doors[9].state.open = 3;
+  open(10, other); w.fire('objectLoaded', { object: doors[10], isLoaded: true });
+  open(11, other); w.views.destroyForm(11);
+  open(12, other); w.world.forms[12].isOpen = true; w.changed(w.world.forms[12]);
+  open(13, other); open(13, { getFormID() { throw Error('gone'); } });
+  w.fire('open', { target: other, cause: w.player });
+  yes('receiving an event alone never moves a door or emits a correction',
+    doors[0].state.open === 2 && !w.storage.viewStateCorrectionCount);
+  w.frames(0.2);
+  yes('a local opening records the event and age as well as the observed and intended states',
+    matched(0)?.action === 'open' && matched(0).cause === 'self' && matched(0).ageMs >= 0 &&
+    matched(0).ageMs < 250 && note(0).had === 2 && note(0).server === false);
+  yes('a closing door identifies another actor without identifying the person',
+    matched(1)?.action === 'close' && matched(1).cause === 'actor' && note(1).had === 4 &&
+    note(1).server === true && !/private|ffeeee11|near/i.test(JSON.stringify(note(1))));
+  yes('a missing cause and an object are different from no event',
+    matched(2)?.cause === 'none' && matched(3)?.cause === 'reference' && note(14) && !matched(14));
+  yes('only the last valid event can describe a correction',
+    !matched(4) && matched(5)?.cause === 'self' && !matched(13));
+  yes('matching ids cannot carry an event past a packet, model replacement or reload',
+    [6, 7, 8, 10].every(i => note(i) && !matched(i)));
+  yes('a new view and a server change are initial writes, never corrections', !note(11) && !note(12));
+  for (const i of [9, 11]) doors[i].state.open = 1;
+  doors[12].state.open = 3;
+  w.frames(0.2);
+  yes('a successful check, new view or server change consumes any older event',
+    [9, 11, 12].every(i => note(i) && !matched(i)));
+  w.storage.view = {};
+  doors[15].state.open = 1;
+  open(15, other);
+  w.storage.view = view;
+  w.frames(0.2);
+  yes('an old listener cannot write through a replacement owner', note(15) && !matched(15));
+  doors[16].state.open = 1;
+  open(16, other);
+  w.now += 1000;
+  w.frame();
+  yes('a late frame cannot attribute an old action to the correction', note(16) && !matched(16));
+});
+
+run('only recent doors in the current visit can have event evidence', function () {
+  const w = rig();
+  w.watchDoors();
+  const doors = Array.from({ length: 23 }, (_, i) => {
+    const id = 0x30001 + i;
+    w.world.forms.push({ refrId: id, baseId: DOOR_BASE });
+    return w.reference(id, w.forms[DOOR_BASE]);
+  });
+  w.frames(0.3);
+  doors.forEach(target => w.fire('open', { target, cause: w.player }));
+  doors[0].state.open = doors[22].state.open = 1;
+  w.frames(0.2);
+  const notes = () => (w.storage.viewStateCorrections || []).map(line => JSON.parse(line));
+  yes('the last 20 different door events fit, and the oldest is evicted',
+    notes().length === 2 && !notes()[0].doorEvent && notes()[1].doorEvent?.cause === 'self');
+  w.fire('open', { target: doors[3], cause: w.player });
+  w.fire('preLoadGame');
+  doors[3].state.open = 1;
+  w.frames(0.2);
+  yes('a new visit discards an event even before the views change',
+    notes().length === 3 && !notes()[2].doorEvent);
+});
+
+run('a cause can arrive after the first unclassified correction', function () {
+  const w = rig();
+  const view = w.watchDoors();
+  const doors = Array.from({ length: 7 }, (_, i) => {
+    const id = 0x40001 + i;
+    w.world.forms.push({ refrId: id, baseId: DOOR_BASE });
+    return w.reference(id, w.forms[DOOR_BASE]);
+  });
+  const notes = () => (w.storage.viewStateCorrections || []).map(line => JSON.parse(line));
+  const open = i => {
+    doors[i].state.open = 1;
+    w.fire('open', { target: doors[i], cause: w.player });
+  };
+  w.frames(0.3);
+  doors[0].state.open = 1;
+  w.frames(0.2);
+  open(0);
+  w.frames(0.2);
+  open(0);
+  w.frames(0.2);
+  yes('the first event is recorded once even after a correction had no event',
+    notes().length === 2 && !notes()[0].doorEvent && notes()[1].doorEvent?.cause === 'self' &&
+    w.storage.viewStateCorrectionCount === 3);
+  open(1);
+  w.frames(0.2);
+  doors[1].state.open = 1;
+  w.frames(0.2);
+  yes('an unclassified repeat cannot displace a known cause',
+    notes().filter(n => n.id === '40002').length === 1 && w.storage.viewStateCorrectionCount === 5);
+  function stale(i, description, interrupt) {
+    open(i);
+    interrupt();
+    w.frames(0.2);
+    const last = notes().find(n => n.id === doors[i].getFormID().toString(16));
+    yes(description, last && !last.doorEvent && doors[i].state.open === 3);
+  }
+  stale(2, 'suspended updates discard the previous event before another frame', () => {
+    view.setFormViewUpdateAllowed(false);
+    view.setFormViewUpdateAllowed(true);
+  });
+  stale(3, 'returning to the main menu discards the previous event before another frame', () => {
+    w.fire('menuOpen', { name: 'Main' });
+    w.fire('menuClose', { name: 'Main' });
+  });
+  stale(4, 'a disappearing target cannot leave an earlier event attached', () => {
+    w.fire('close', { target: null });
+  });
+  stale(5, 'a disappearing object on unload discards earlier events', () => {
+    w.fire('objectLoaded', { object: null, isLoaded: false });
+  });
+  doors[6].getParentCell = () => { throw Error('private'); };
+  open(6);
+  w.frames(0.2);
+  const failed = notes().find(n => n.id === '40007');
+  yes('native read failures keep the event without copying exception details',
+    failed?.readFailed === true && failed.doorEvent?.cause === 'self' && !JSON.stringify(failed).includes('private'));
+});
+
+run('only a translation the two-second check requested is a position correction', function () {
+  const w = rig({ realMovement: true });
+  const id = 0x1a67c;
+  const ref = w.reference(id, w.forms[NPC_BASE]);
+  const seat = { getFormID: () => 0x250bbf6a, getBaseObject: () => ({ getFormID: () => 0x103442 }) };
+  let seated = false, writes = 0, yaw = 0;
+  Object.assign(ref, {
+    getLinkedRef: () => seat, getCurrentPackage: () => ({ getFormID: () => 0x72a09 }),
+    getFurnitureReference: () => seated ? seat : null, getSitState: () => seated ? 3 : 0,
+    isDead: () => false, getAngleZ: () => yaw, getActorValue: () => 0, getActorValuePercentage: () => 1,
+    isSprinting: () => false, isSneaking: () => false, isWeaponDrawn: () => false,
+    keepOffsetFromActor() {}, setHeadTracking() {}, blockActivation() {},
+    translateTo(x, y, z, rx, ry, rz) { writes++; ref.state.pos = [x, y, z]; yaw = rz; },
+  });
+  const model = {
+    refrId: id + 0x100000000, baseId: NPC_BASE, serverNpcHealth: true, isHostedByOther: true,
+    numMovementChanges: 1, movement: {
+      worldOrCell: WORLD, pos: [400, 0, 0], rot: [0, 0, 0], runMode: 'Standing', speed: 0,
+      isSneaking: false, isBlocking: false, isWeapDrawn: false, isDead: false, direction: 0, healthPercentage: 1,
+    },
+  };
+  w.world.forms.push(model);
+  w.frames(0.2);
+  yes('initial placement moves the actor without a correction', writes === 1 && !w.storage.viewStateCorrectionCount);
+  function tick() { w.now += 2100; w.frame(); }
+  function unchanged(label, pos) {
+    ref.state.pos = pos;
+    const before = w.storage.viewStateCorrectionCount || 0;
+    tick();
+    yes(label, writes === 1 && ref.state.pos === pos && (w.storage.viewStateCorrectionCount || 0) === before);
+  }
+  unchanged('standing eight units away needs no translation or note', [408, 0, 0]);
+  unchanged('standing at a different height needs no translation or note', [400, 0, 60]);
+  w.mount = model.thornswoodMount = 0xff000222;
+  unchanged('the saddle moves an attached rider without a correction', [520, 0, 60]);
+  w.mount = model.thornswoodMount = 0;
+  model.thornswoodRider = 0xff000111;
+  unchanged('the rider moves the local horse without a correction', [520, 0, 0]);
+  model.thornswoodRider = 0;
+  seated = true;
+  unchanged('a carriage seat owns the driver position without a correction', [520, 0, 0]);
+  seated = false;
+  ref.state.pos = model.movement.pos.slice();
+  const beforeTurn = w.storage.viewStateCorrectionCount;
+  yaw = 90;
+  tick();
+  yes('a large turn still rotates without a position correction', writes === 2 && yaw === 0 &&
+    w.storage.viewStateCorrectionCount === beforeTurn);
+
+  // A running character keeps the client's 0.2 s lead. The repeated
+  // translation has zero distance even though the server position is behind.
+  model.serverNpcHealth = false;
+  Object.assign(model.movement, { runMode: 'Running', speed: 200 });
+  model.numMovementChanges++;
+  w.changed(model);
+  w.frame();
+  tick();
+  yes('repeating the same predicted target keeps the lead without a correction', writes === 4 &&
+    ref.state.pos[1] === 40 && w.storage.viewStateCorrectionCount === beforeTurn);
+  Object.assign(model.movement, { runMode: 'Standing', speed: 0 });
+  model.numMovementChanges++;
+  w.changed(model);
+  w.frame();
+  ref.state.pos = [520, 0, 0];
+  tick();
+  const note = JSON.parse((w.storage.viewStateCorrections || [])[0] || '{}');
+  yes('on foot the real translation records the position before the write',
+    writes === 6 && ref.state.pos[0] === 400 && w.storage.viewStateCorrectionCount === 1 &&
+    note.what === 'moved' && note.had[0] === 520 && note.server[0] === 400 && note.dist === 120);
+  const beforeRetire = w.storage.viewStateCorrectionCount;
+  ref.state.pos = [900, 0, 0];
+  ref.getWorldSpace = () => ({ getFormID: () => WORLD + 1 });
+  tick();
+  yes('a different cell still retires the reference without reporting a translation',
+    w.localOf(0) === 0 && writes === 6 && w.storage.viewStateCorrectionCount === beforeRetire);
+});
+
+run('a hosted item moves and then changes cells', function () {
+  const w = rig({ realMovement: true });
+  const item = { refrId: 0xff000100, baseId: ITEM_BASE, numMovementChanges: 0, isHostedByOther: true,
+    movement: { worldOrCell: WORLD, pos: [90, 0, 0], rot: [0, 0, 0], runMode: 'Standing', direction: 0 } };
+  w.pendingSpawns = [];
+  w.world.forms.push(item);
+  w.frames(0.2);
+  const ref = w.forms[w.localOf(0)];
+  let writes = 0;
+  ref.getAngleZ = () => 0;
+  ref.translateTo = (x, y, z) => { writes++; ref.state.pos = [x, y, z]; };
+  w.pendingSpawns.shift()();
+  w.frame();
+  ref.state.pos[0] = 30;
+  w.frames(2.2);
+  const note = JSON.parse((w.storage.viewStateCorrections || [])[0] || '{}');
+  yes('an item without an actor records the true 60-unit correction',
+    writes === 2 && ref.state.pos[0] === 90 && note.what === 'moved' && note.dist === 60);
+  item.movement.worldOrCell++;
+  item.numMovementChanges++;
+  w.changed(item);
+  w.frame();
+  yes('the server changing cells retires the item without another move or note',
+    !w.localOf(0) && writes === 2 && w.storage.viewStateCorrectionCount === 1);
+});
 
 run('what the clocks note', function () {
   const w = rig();
