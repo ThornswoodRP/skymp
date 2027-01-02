@@ -21,17 +21,25 @@ storage.worldModel={forms:[{equipment:old}]};service.getIdManager=()=>({getId:()
 service.onUpdateEquipmentMessage({message:{idx:123,data:repaired}});
 assert.equal(service.worldModel.forms[0].equipment,repaired,'the real receiver updates names even at the same counter');
 const viewSource=fs.readFileSync(path.join(root,'view/formView.ts'),'utf8');
-const start=viewSource.indexOf('    if (model.equipment) {');
-// The equipment branch ends where applyAll draws over the head (drawOverHead, #6254).
-const end=viewSource.indexOf('    this.drawOverHead(refr, model);',start);
-assert(start>=0&&end>start);
-const apply=new Function('model','refr','Actor','isBadMenuShown','Date','applyEquipment',viewSource.slice(start,end));
+// Find the branch itself, independent of the next call in applyAll.
+const file=ts.createSourceFile('formView.ts',viewSource,ts.ScriptTarget.Latest,true);
+const formView=file.statements.find(s=>ts.isClassDeclaration(s)&&s.name?.text==='FormView');
+const method=formView.members.find(m=>ts.isMethodDeclaration(m)&&m.name.getText()==='applyAll');
+const equipment=method.body.statements.find(s=>ts.isIfStatement(s)&&s.expression.getText()==='model.equipment');
+assert(equipment,'applyAll handles equipment');
+const apply=new Function('model','actor','isBadMenuShown','Date','applyEquipment',equipment.getText());
 const view={eqState:{lastNumChanges:8,lastEqMoment:0},spawnMoment:1};
 let replacements=0;
-const run=model=>apply.call(view,model,{}, {from:r=>r},()=>false,{now:()=>10000},()=>{replacements++;return true;});
+const run=(model,actor={})=>apply.call(view,model,actor,()=>false,{now:()=>10000},target=>{
+  assert.equal(target,actor,'equipment goes on the actor checked by the view');
+  replacements++;return true;
+});
 run(service.worldModel.forms[0]);
 assert.equal(replacements,0,'same-counter names do not invoke removeAllItems/unequipAll equipment application');
 const next=structuredClone(repaired);next.numChanges=9;
-service.onUpdateEquipmentMessage({message:{idx:123,data:next}});run(service.worldModel.forms[0]);
+service.onUpdateEquipmentMessage({message:{idx:123,data:next}});
+run(service.worldModel.forms[0],null);
+assert.equal(replacements,0,'no actor leaves the new equipment pending');
+run(service.worldModel.forms[0]);
 assert.equal(replacements,1,'a real equipment change still enters the normal branch');
 console.log('PASS real receiver/model: names refresh at the same counter without re-equipping');
