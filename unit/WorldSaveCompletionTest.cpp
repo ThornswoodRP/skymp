@@ -181,6 +181,7 @@ TEST_CASE("Terminal completion says what it had to write", "[save-completion]")
   REQUIRE(waiting >= 1);
   REQUIRE(batches >= 1);
   REQUIRE(written == waiting);
+  REQUIRE(result.saves.find("0 row(s) active now for 0 ms, 0 queued") != std::string::npos);
   REQUIRE(result.saves.find("; 0 row(s) still waiting") != std::string::npos);
 
   CompletionWorld late;
@@ -193,8 +194,38 @@ TEST_CASE("Terminal completion says what it had to write", "[save-completion]")
     const std::string what = e.what();
     REQUIRE(what.find("Terminal save completion exceeded its deadline (") == 0);
     REQUIRE(what.find(" batch(es) of 0 row(s) written") != std::string::npos);
+    REQUIRE(what.find("slowest") == std::string::npos);
     REQUIRE(what.find("; 0 row(s) still waiting)") == std::string::npos);
   }
+}
+
+TEST_CASE("Terminal timeout separates a previous batch from newer queued work", "[save-completion]")
+{
+  CompletionWorld fixture;
+  fixture.storage->deferred = true;
+  fixture.Progress("1");
+  fixture.server.worldState.Tick();
+  REQUIRE(fixture.storage->outcome);
+  const auto active = fixture.storage->pending.size();
+  REQUIRE(active > 0);
+  fixture.Progress("2");
+  try {
+    fixture.server.worldState.CompleteSavesForShutdown(1);
+    FAIL("the existing batch never acknowledged the write");
+  } catch (const std::exception& e) {
+    const std::string what = e.what();
+    REQUIRE(what.find("Terminal save completion exceeded its deadline (") == 0);
+    REQUIRE(what.find("; " + std::to_string(active) +
+                      " row(s) active at start for ") != std::string::npos);
+    const auto label = "; " + std::to_string(active) + " row(s) active now for ";
+    const auto at = what.find(label);
+    REQUIRE(at != std::string::npos);
+    REQUIRE(std::stoull(what.substr(at + label.size())) >= 1);
+    REQUIRE(what.find(" ms, 1 queued; " + std::to_string(active + 1) +
+                      " row(s) still waiting)") != std::string::npos);
+  }
+  REQUIRE(fixture.storage->submissions == 1);
+  REQUIRE(fixture.storage->writes == 0);
 }
 
 TEST_CASE("Terminal completion waits for an existing outcome and newer accepted work", "[save-completion]")
@@ -207,7 +238,9 @@ TEST_CASE("Terminal completion waits for an existing outcome and newer accepted 
   fixture.Progress("2");
   fixture.storage->ready = true;
   fixture.storage->deferred = false;
-  fixture.server.worldState.CompleteSavesForShutdown(1000);
+  const auto result = fixture.server.worldState.CompleteSavesForShutdown(1000);
+  REQUIRE(result.saves.find("slowest") != std::string::npos);
+  REQUIRE(result.saves.find("0 row(s) active now for 0 ms, 0 queued") != std::string::npos);
   REQUIRE(fixture.Saved().dynamicFields.GetValueDump("thornswoodQuests") == "2");
   REQUIRE(fixture.storage->writes == 2);
 }
