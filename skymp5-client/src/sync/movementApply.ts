@@ -36,8 +36,10 @@ export const inDriverSeat = (ac: Actor | null, m: Movement | undefined): boolean
 
 // serverRouted: the server walks this NPC along its navmesh (its
 // serverNpcHealth property), so every place it sends is on that route.
+// #8486. Return the starting position of a requested position change.
+// A seated driver can still receive the rest of this update without one.
 export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: boolean, applyHealth = true,
-  serverRouted = false, adoption?: { hasOffset: boolean }): void => {
+  serverRouted = false, adoption?: { hasOffset: boolean }): NiPoint3 | undefined => {
   if (teleportIfNeed(refr, m)) {
     return;
   }
@@ -56,9 +58,9 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
   // the driver, even a zero-distance translateTo would move the actor
   // separately from that furniture. Still process the rest of the update.
   const seated = serverRouted && inDriverSeat(ac, m);
-  if (!seated) translateTo(refr, m, serverRouted);
+  const movedFrom = seated ? undefined : translateTo(refr, m, serverRouted);
   if (!ac) {
-    return;
+    return movedFrom;
   }
 
   let lookAt = null;
@@ -104,6 +106,7 @@ export const applyMovement = (refr: ObjectReference, m: Movement, isMyClone?: bo
   }
 
   SpApiInteractor.getControllerInstance().emitter.emit("applyDeathStateEvent", { actor: ac, isDead: m.isDead });
+  return movedFrom;
 };
 
 const keepOffsetFromActor = (ac: Actor, m: Movement) => {
@@ -259,6 +262,9 @@ const translateTo = (refr: ObjectReference, m: Movement, serverRouted = false) =
         speed,
         0
       );
+      // The target can include a predicted lead. Repeating that same
+      // destination or turning in place does not correct a position.
+      if (distance >= 8) return refrRealPos;
     }
   }
 };

@@ -1,7 +1,7 @@
-import { Form, Menu } from "skyrimPlatform";
+import { Form, Menu, OpenCloseEvent } from "skyrimPlatform";
 
 import { WorldModel } from './model';
-import { FormView } from './formView';
+import { DoorEvent, FormView, VIEW_CORRECTIONS_KEPT } from './formView';
 import { FormViewArray } from './formViewArray';
 import { OwnNameTag } from './ownNameTag';
 import { PlayerCharacterDataHolder } from './playerCharacterDataHolder';
@@ -22,6 +22,7 @@ export class WorldView extends ClientListener {
     // loads or fades (skyrim-platform's LoadingScreen.h, Thornswood #10187).
     const notTheWorld: string[] = [Menu.Main, Menu.Map];
     controller.on("menuOpen", (e) => {
+      if (e.name === Menu.Main) this.doorEvents.clear();
       if (notTheWorld.includes(e.name)) {
         this.worldCoveredBy.add(e.name);
         this.state.ownNameTag.remove();
@@ -37,7 +38,51 @@ export class WorldView extends ClientListener {
     this.oldView = typeof oldView === "object" ? oldView as WorldView : undefined;
 
     this.sp.storage["view"] = this;
+
+    // TEMPORARY Thornswood #8486: observe the game's door events, never replay them.
+    controller.on("open", e => this.observeDoor(e, true));
+    controller.on("close", e => this.observeDoor(e, false));
+    controller.on("preLoadGame", () => this.doorEvents.clear());
+    controller.on("objectLoaded", e => {
+      if (!this.doorEvents.size) return;
+      try {
+        this.doorEvents.delete(e.object.getFormID());
+      } catch (e) {
+        // A disappearing reference cannot identify which visit ended.
+        this.doorEvents.clear();
+      }
+    });
+    // END TEMPORARY Thornswood #8486
   }
+
+  // TEMPORARY Thornswood #8486: the last TESOpenCloseEvent per observed door.
+  private readonly doorEvents = new Map<number, DoorEvent>();
+
+  private observeDoor(event: OpenCloseEvent, opened: boolean): void {
+    let id = 0;
+    try {
+      if (this.sp.storage["view"] !== this || !this.state.allowUpdate || this.worldCoveredBy.has(Menu.Main)) return;
+      id = event.target.getFormID();
+      if (!id) return this.doorEvents.clear();
+      if (id >= 0xff000000) return;
+      this.doorEvents.delete(id);
+      // Only on an open/close event. No polling, reverse search per frame or
+      // retained actor references. Use the live server slot and its actual view.
+      const forms = this.controller.lookupListener(RemoteServer).getWorldModel().forms;
+      const i = forms.findIndex(f => f?.refrId === id);
+      if (i < 0) return;
+      const model = forms[i];
+      const view = this.state.formViews.getNthFormView(i);
+      view?.observeDoor(model, opened, event.cause, this.doorEvents);
+      if (this.doorEvents.size > VIEW_CORRECTIONS_KEPT) {
+        this.doorEvents.delete(this.doorEvents.keys().next().value!);
+      }
+    } catch (e) {
+      // If the target disappeared we cannot rule out any earlier event.
+      if (!id) this.doorEvents.clear();
+    }
+  }
+  // END TEMPORARY Thornswood #8486
 
   getRemoteRefrId(clientsideRefrId: number): number {
     return this.state.formViews.getRemoteRefrId(clientsideRefrId);
@@ -62,6 +107,7 @@ export class WorldView extends ClientListener {
   }
 
   destroy() {
+    this.doorEvents.clear();
     this.state.formViews.resize(0);
     this.state.ownNameTag.remove();
     this.state.cloneFormViews.resize(0); // Recenrly added, not tested if it's needed
@@ -140,6 +186,7 @@ export class WorldView extends ClientListener {
   }
 
   public setFormViewUpdateAllowed(allowed: boolean) {
+    if (!allowed) this.doorEvents.clear();
     this.state.allowUpdate = allowed;
     logTrace(this, 'Update is now', allowed ? 'allowed' : 'disallowed');
   }

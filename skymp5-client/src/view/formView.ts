@@ -25,6 +25,7 @@ import { WorldCleanerService } from "../services/services/worldCleanerService";
 import { RemoteServer } from "../services/services/remoteServer";
 import { GamemodeUpdateService } from "../services/services/gamemodeUpdateService";
 
+// TEMPORARY Thornswood #8486: measure corrections until the three clocks can be retired.
 /*
   THORNSWOOD (Thornswood #8486). WHAT THE GAME CHANGED THAT THE SERVER OWNS.
 
@@ -38,9 +39,11 @@ import { GamemodeUpdateService } from "../services/services/gamemodeUpdateServic
   view last set, leaves a note: what it was (open, enabled, harvested,
   moved), the reference and its base, what the game had and what the server
   has, the cell, whether it is under the crosshair and the nearest other
-  actor. Nothing is noted for the first time a state is set, or after the
-  server changed it. Every correction adds to the count in storage, and a
-  note is left once a view, reference and kind. The notes are kept in storage (the last
+  actor. A matching open/close event replaces that guess with the kind of
+  cause the game supplied. Nothing is noted for the first time a state is
+  set or after the server changed it. Every correction adds to the count.
+  Keep one note per view, reference and kind, plus the first matched door
+  event if it came later. The notes are kept in storage (the last
   VIEW_CORRECTIONS_KEPT, each with its count n from the start of the game),
   and the front plugin writes each new one to its log, which a session sends.
 
@@ -51,24 +54,42 @@ export const VIEW_CORRECTIONS_KEY = "viewStateCorrections";
 export const VIEW_CORRECTIONS_COUNT_KEY = "viewStateCorrectionCount";
 export const VIEW_CORRECTIONS_KEPT = 20;
 
+export interface DoorEvent {
+  view: FormView;
+  model: FormModel;
+  changes: number;
+  at: number;
+  opened: boolean;
+  cause: "self" | "actor" | "none" | "reference";
+}
+
+function countViewCorrection(): number {
+  // Skyrim Platform returns a function for a missing key. Adding 1 to
+  // that produced text, which the front skips for both notes and counts.
+  const count = storage[VIEW_CORRECTIONS_COUNT_KEY];
+  const next = typeof count === "number" && Number.isSafeInteger(count) && count >= 0 &&
+    count < Number.MAX_SAFE_INTEGER ? count + 1 : 1;
+  storage[VIEW_CORRECTIONS_COUNT_KEY] = next;
+  return next;
+}
+
 export function noteViewCorrection(what: string, refr: ObjectReference, remote: number, had: unknown, server: unknown,
   extra?: Record<string, unknown>): void {
   try {
-    const n = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
-    storage[VIEW_CORRECTIONS_COUNT_KEY] = n;
+    const n = countViewCorrection();
     const note: Record<string, unknown> = { n, what, id: refr.getFormID().toString(16), remote: remote.toString(16) };
     try {
       note.base = (refr.getBaseObject()?.getFormID() || 0).toString(16);
       note.cell = (refr.getParentCell()?.getFormID() || 0).toString(16);
       note.loaded = refr.is3DLoaded();
       note.crosshair = PlayerCharacterDataHolder.getCrosshairRefId() === refr.getFormID();
-      const near = Game.findClosestActor(refr.getPositionX(), refr.getPositionY(), refr.getPositionZ(), 300);
+      const near = !extra?.doorEvent && Game.findClosestActor(refr.getPositionX(), refr.getPositionY(), refr.getPositionZ(), 300);
       if (near && near.getFormID() !== refr.getFormID()) {
         note.near = near.getFormID().toString(16);
         note.nearBase = (near.getBaseObject()?.getFormID() || 0).toString(16);
       }
     } catch (e) {
-      note.readFailed = String(e);
+      note.readFailed = true;
     }
     note.had = had;
     note.server = server;
@@ -86,6 +107,7 @@ export function noteViewCorrection(what: string, refr: ObjectReference, remote: 
     // A note is a measurement; it never stops the view.
   }
 }
+// END TEMPORARY Thornswood #8486
 
 export class FormView {
   constructor(private remoteRefrId?: number, private readonly isCloneView = false) { }
@@ -159,7 +181,10 @@ export class FormView {
     if (checkEnabled && refr.isDisabled() !== this.objectDisabled(model)) {
       return true;
     }
-    if (checkOpen) this.lastOpenApply = now;
+    if (checkOpen) {
+      this.lastOpenApply = now;
+      this.takeDoorEvent();
+    }
     if (checkEnabled) this.lastHarvestedApply = now;
     return false;
   }
@@ -509,6 +534,7 @@ export class FormView {
     */
     if (!refr) {
       this.dealtWith = false;
+      this.takeDoorEvent();
       // A reloaded door can start with its plugin lock again even when
       // the server has no new lock packet for this same reference.
       this.kindOf = this.harvestedSetOn = this.openSetOn = this.lockSetOn = 0;
@@ -544,6 +570,7 @@ export class FormView {
   }
 
   destroy(): void {
+    this.takeDoorEvent();
     ++this.spawnGeneration;
     this.isOnScreen = false;
     this.spawnMoment = 0;
@@ -703,8 +730,9 @@ export class FormView {
     const sameOpen = this.openSet === open && this.openSetOn === this.refrId;
     if (this.opens && (!sameOpen || now - this.lastOpenApply > FormView.openEveryMs)) {
       this.lastOpenApply = now;
+      const event = this.takeDoorEvent();
       if (sameOpen) {
-        this.noteOpen(refr, open);
+        this.noteOpen(refr, open, model, event, now);
       }
       ModelApplyUtils.applyModelIsOpen(refr, open);
       this.openSet = open;
@@ -806,9 +834,6 @@ export class FormView {
         // server since the last one put on: how far the game took it.
         const byClock = +(model.numMovementChanges as number) === this.movState.lastNumChanges;
         this.movState.lastApply = Date.now();
-        if (byClock && model.isHostedByOther && this.movState.everApplied) {
-          this.noteMoved(refr, model.movement.pos);
-        }
         if (model.isHostedByOther || !this.movState.everApplied) {
           const backup = model.movement.isWeapDrawn;
           if (forcedWeapDrawn === true || forcedWeapDrawn === false) {
@@ -819,8 +844,11 @@ export class FormView {
             const attached = !!model.thornswoodMount && !!SpApiInteractor.getControllerInstance()
               .lookupListener(RemoteServer).currentMountForView(refr.getFormID());
             if (!attached && !riddenHere) {
-              applyMovement(refr, model.movement, !!model.isMyClone,
+              const movedFrom = applyMovement(refr, model.movement, !!model.isMyClone,
                 !model.serverNpcHealth, !!model.serverNpcHealth, this.adoption);
+              if (byClock && this.movState.everApplied && movedFrom) {
+                this.noteMoved(refr, movedFrom, model.movement.pos);
+              }
             }
           } catch (e) {
             if (e instanceof RespawnNeededError) {
@@ -1019,15 +1047,17 @@ export class FormView {
   // others in the kept list.
   private note(what: string, refr: ObjectReference, had: unknown, server: unknown, extra?: Record<string, unknown>): void {
     const key = what + ":" + this.refrId;
-    if (this.noted.has(key)) {
+    const sample = extra?.doorEvent ? key + ":event" : key;
+    if (this.noted.has(sample)) {
       try {
-        storage[VIEW_CORRECTIONS_COUNT_KEY] = ((storage[VIEW_CORRECTIONS_COUNT_KEY] as number) || 0) + 1;
+        countViewCorrection();
       } catch (e) {
         // A note is a measurement; it never stops the view.
       }
       return;
     }
     this.noted.add(key);
+    if (sample !== key) this.noted.add(sample);
     noteViewCorrection(what, refr, this.remoteRefrId || 0, had, server, extra);
   }
 
@@ -1052,7 +1082,29 @@ export class FormView {
     }
   }
 
-  private noteOpen(refr: ObjectReference, open: boolean): void {
+  // TEMPORARY Thornswood #8486: keep only the cause category for this visit.
+  private doorEvents?: Map<number, DoorEvent>;
+
+  observeDoor(model: FormModel | undefined, opened: boolean, cause: ObjectReference | undefined,
+    events: Map<number, DoorEvent>): void {
+    if (!model || this.baseType !== FormType.Door || this.refrId !== model.refrId ||
+        this.openSetOn !== this.refrId || this.openSet !== !!model.isOpen || opened === this.openSet ||
+        (model.numChanges || 0) !== this.seenChanges) return;
+    const origin = !cause ? "none" : cause.getFormID() === 0x14 ? "self" : Actor.from(cause) ? "actor" : "reference";
+    events.set(this.refrId, { view: this, model, changes: this.seenChanges, at: Date.now(), opened, cause: origin });
+    this.doorEvents = events;
+  }
+
+  private takeDoorEvent(): DoorEvent | undefined {
+    const events = this.doorEvents;
+    this.doorEvents = undefined;
+    const event = events?.get(this.refrId);
+    if (!events || event?.view !== this) return;
+    events.delete(this.refrId);
+    return event;
+  }
+
+  private noteOpen(refr: ObjectReference, open: boolean, model: FormModel, event: DoorEvent | undefined, now: number): void {
     try {
       if (this.baseType !== FormType.Door) {
         return;
@@ -1061,16 +1113,23 @@ export class FormView {
       const state = refr.getOpenState();
       const wrong = open ? state === 3 || state === 4 : state === 1 || state === 2;
       if (wrong) {
-        this.note("open", refr, state, open);
+        const ageMs = event ? now - event.at : -1;
+        // Only the next check may use the event. Discard stalled frames
+        // and backwards wall time, even if no other check ran.
+        const doorEvent = event && event.model === model && event.changes === this.seenChanges &&
+          event.opened !== open && ageMs >= 0 && ageMs <= 2 * FormView.openEveryMs
+          ? { action: event.opened ? "open" : "close", cause: event.cause, ageMs } : undefined;
+        this.note("open", refr, state, open, doorEvent ? { doorEvent } : undefined);
       }
     } catch (e) {
       // A note is a measurement; it never stops the view.
     }
   }
 
-  private noteMoved(refr: ObjectReference, server: number[]): void {
+  // END TEMPORARY Thornswood #8486
+
+  private noteMoved(refr: ObjectReference, had: NiPoint3, server: NiPoint3): void {
     try {
-      const had = [refr.getPositionX(), refr.getPositionY(), refr.getPositionZ()];
       const dist = Math.hypot(had[0] - server[0], had[1] - server[1], had[2] - server[2]);
       // Under 8 units is the float and the ground settling, not a move.
       if (dist >= 8) {
