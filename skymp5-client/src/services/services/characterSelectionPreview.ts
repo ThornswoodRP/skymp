@@ -3,6 +3,7 @@ import { FormType } from "skyrimPlatform";
 import { CombinedController, Sp } from "./clientListener";
 import { LoadGameService } from "./loadGameService";
 import { Appearance, applyAppearanceToPlayer } from "../../sync/appearance";
+import { isTintPath } from "../../sync/tintPath";
 import { Equipment } from "../../sync/equipment";
 import { logError } from "../../logging";
 
@@ -40,7 +41,7 @@ export function decodePreview(raw: string, name: string, resolve: (desc: string,
     headTextureSetId: row.texture ? resolve(row.texture,[FormType.TextureSet]) : 0,
     options: numbers(row.options,19,finite), presets:numbers(row.presets,4,integer),
     tints:row.tints.map((t: any) => {
-      if (typeof t.texturePath !== "string" || t.texturePath.length > 200 || !/^[a-z0-9_ .\\/()-]+\.dds$/i.test(t.texturePath) || /\.\./.test(t.texturePath)) throw Error("preview tint");
+      if (!isTintPath(t.texturePath)) throw Error("preview tint");
       const type=integer(t.type);
       if(type<0||type>255)throw Error("preview tint type");
       return {texturePath:t.texturePath,argb:integer(t.argb),type};

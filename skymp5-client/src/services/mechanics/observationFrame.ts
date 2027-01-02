@@ -1,3 +1,5 @@
+import { isTintPath } from "../../sync/tintPath";
+
 /** Server observation poses are separate from the ordinary world model. */
 export interface ObservationPose {
     id: number;
@@ -36,7 +38,7 @@ function appearance(value: any): ObservationAppearance | undefined {
         !Array.isArray(value.presets)||value.presets.length!==4||!value.presets.every(int32)||!Array.isArray(value.tints)||value.tints.length>32) return undefined;
     const tints=[];
     for (const tint of value.tints) {
-        if(!tint||typeof tint.texturePath!=="string"||tint.texturePath.length>200||!(/^[a-z0-9_ .\\/()-]+\.dds$/i.test(tint.texturePath))||tint.texturePath.includes("..")||!int32(tint.argb)||!Number.isInteger(tint.type)||tint.type<0||tint.type>255)return undefined;
+        if(!tint||!isTintPath(tint.texturePath)||!int32(tint.argb)||!Number.isInteger(tint.type)||tint.type<0||tint.type>255)return undefined;
         tints.push({texturePath:tint.texturePath,argb:tint.argb,type:tint.type});
     }
     return {name:"Stranger",isFemale:value.isFemale,raceId:value.raceId,weight:value.weight,skinColor:value.skinColor,hairColor:value.hairColor,
