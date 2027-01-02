@@ -45,11 +45,16 @@ public:
       asked.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
       return permit;
     }
+    if (name == "onGoodsMove") {
+      moves.push_back(nlohmann::json::parse(event.GetArgumentsJsonArray()));
+      return permit;
+    }
     return true;
   }
 
   std::function<void(uint32_t)> onPress;
   std::vector<nlohmann::json> asked;
+  std::vector<nlohmann::json> moves;
   bool permit = true;
 };
 
@@ -111,6 +116,14 @@ struct TwoAtABarrel
   {
     DoMessage(p, user,
               nlohmann::json{ { "t", MsgType::TakeItem },
+                              { "baseId", baseId },
+                              { "count", count },
+                              { "target", kBarrel } });
+  }
+  void Put(Networking::UserId user, uint32_t baseId, uint32_t count)
+  {
+    DoMessage(p, user,
+              nlohmann::json{ { "t", MsgType::PutItem },
                               { "baseId", baseId },
                               { "count", count },
                               { "target", kBarrel } });
@@ -254,5 +267,69 @@ TEST_CASE("Goods shown to one person are theirs alone to see and to take",
   REQUIRE(w.Barrel().GetGoodsShownTo(kBarrelFirst).GetItemCount(kGold) == 10);
   w.gamemode->onPress = nullptr;
   w.Press(0);
+  REQUIRE(w.Barrel().GetGoodsShownTo(kBarrelFirst).IsEmpty());
+}
+
+TEST_CASE("A hold register alone handles deposits and withdrawals",
+          "[SharedContainer][PartOne][espm]")
+{
+  TwoAtABarrel w;
+  auto& actor = w.p.worldState.GetFormAt<MpActor>(kBarrelFirst);
+  actor.AddItem(kGold, 10);
+  w.Barrel().AddItem(kIronDagger, 1);
+  Inventory rows;
+  w.gamemode->onPress = [&](uint32_t actorId) {
+    if (actorId == kBarrelFirst) {
+      w.Barrel().SetGoodsShownTo(actorId, rows, true);
+    }
+  };
+  w.Press(0);
+  w.Press(1);
+  REQUIRE(w.SentTo(0).IsEmpty());
+  REQUIRE(w.SentTo(1).GetItemCount(kIronDagger) == 1);
+  REQUIRE(w.Barrel().UsesGoodsRegister(kBarrelFirst));
+  REQUIRE_FALSE(w.Barrel().UsesGoodsRegister(kBarrelSecond));
+
+  // An empty view still handles deposits. Permission to handle the request
+  // does not mean the native chest should store the same money.
+  w.Put(0, kGold, 4);
+  auto& moves = w.gamemode->moves;
+  REQUIRE(moves.size() == 1);
+  REQUIRE(moves[0][0] == kBarrel);
+  REQUIRE(moves[0][1] == kBarrelFirst);
+  REQUIRE(moves[0][2] == false);
+  REQUIRE(moves[0][3]["baseId"] == kGold);
+  REQUIRE(moves[0][3]["count"] == 4);
+  REQUIRE(w.PackOf(kBarrelFirst).GetItemCount(kGold) == 10);
+  REQUIRE(w.Barrel().GetInventory().GetItemCount(kGold) == 0);
+  REQUIRE_THROWS(w.Put(0, kGold, 11));
+  w.Take(0, kIronDagger, 1);
+  REQUIRE(moves.size() == 1);
+  w.Take(1, kIronDagger, 1);
+  REQUIRE(w.PackOf(kBarrelSecond).GetItemCount(kIronDagger) == 1);
+
+  w.Press(0, true);
+  REQUIRE_FALSE(w.Barrel().UsesGoodsRegister(kBarrelFirst));
+  rows.AddItem(kGold, 6);
+  w.Press(0);
+  REQUIRE(w.SentTo(0).GetItemCount(kGold) == 6);
+  w.Take(0, kGold, 7);
+  REQUIRE(moves.size() == 1);
+  w.Take(0, kGold, 4);
+  REQUIRE(moves.size() == 2);
+  REQUIRE(moves[1][2] == true);
+  REQUIRE(moves[1][3]["count"] == 4);
+  REQUIRE(w.PackOf(kBarrelFirst).GetItemCount(kGold) == 10);
+  REQUIRE(w.Barrel().GetInventory().GetItemCount(kGold) == 0);
+
+  w.gamemode->permit = false;
+  w.gamemode->onPress = nullptr;
+  w.Press(0);
+  w.Put(0, kGold, 1);
+  REQUIRE(moves.size() == 3);
+  REQUIRE(w.PackOf(kBarrelFirst).GetItemCount(kGold) == 10);
+  REQUIRE(w.Barrel().GetInventory().GetItemCount(kGold) == 0);
+  w.p.SetEnabled(kBarrelFirst, false);
+  REQUIRE_FALSE(w.Barrel().UsesGoodsRegister(kBarrelFirst));
   REQUIRE(w.Barrel().GetGoodsShownTo(kBarrelFirst).IsEmpty());
 }

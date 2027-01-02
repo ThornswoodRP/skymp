@@ -21,6 +21,7 @@
 #include "UpdatePropertyMessage.h"
 #include "WorldState.h"
 #include "gamemode_events/ActivateEvent.h"
+#include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/LockOpenedEvent.h"
 #include "gamemode_events/PickUpItemEvent.h"
 #include "gamemode_events/PutItemEvent.h"
@@ -219,7 +220,7 @@ public:
   struct OpenContainer
   {
     std::vector<Opener> openers;
-    std::map<uint32_t, Inventory> goodsShown;
+    std::map<uint32_t, GoodsView> goodsShown;
   };
   std::unique_ptr<OpenContainer> openContainer;
   // THORNSWOOD PATCH (Thornswood #8157). See SetSessionPropertyValueDump.
@@ -769,6 +770,12 @@ void MpObjectReference::Activate(MpObjectReference& activationSource,
   // THORNSWOOD (Thornswood #10249). What a press shows somebody is set as the
   // gamemode answers that press. See SetGoodsShownTo.
   if (!isSecondActivation) {
+    // A stray second press is not a close. Keep the register in charge of
+    // the first opening even if a new activation would now be refused.
+    if (const auto* actor = activationSource.AsActor();
+        actor && UsesGoodsRegister(actor->GetFormId()) && HasOpen(*actor)) {
+      return;
+    }
     SetGoodsShownTo(activationSource.GetFormId(), Inventory());
   }
 
@@ -1063,6 +1070,10 @@ bool MpObjectReference::PutItem(MpActor& ac, const Inventory::Entry& e)
                   GetFormId(), ac.GetFormId()));
   }
 
+  if (UsesGoodsRegister(ac.GetFormId())) {
+    AskGoodsRegister(ac, e, false);
+    return false;
+  }
   PutItemEvent putItemEvent(&ac, this, e);
   return putItemEvent.Fire(GetParent());
 }
@@ -1096,9 +1107,22 @@ bool MpObjectReference::TakeItem(MpActor& ac, const Inventory::Entry& e)
     }
   }
 
-  // THORNSWOOD (Thornswood #10249). What is shown to this actor alone comes
-  // off that first, and the rest of the stack out of the container. Nobody
-  // owns shown goods, so taking them is no theft.
+  // THORNSWOOD (Thornswood #10249). The register controls both directions.
+  if (UsesGoodsRegister(ac.GetFormId())) {
+    // Match against this person's private list, not the shared inventory.
+    // The client's charge can be rounded differently from the server's.
+    auto shown = GetGoodsShownTo(ac.GetFormId()).MatchClientStack(e);
+    shown.owner.reset();
+    if (shown.count && shown.count <= CountShownTo(ac, shown)) {
+      ac.CheckItemsAdmission(ac.GetInventory(), { shown });
+      if (ac.GetInventory().CanAddItems({ shown })) {
+        AskGoodsRegister(ac, shown, true);
+      }
+    }
+    return false;
+  }
+  // For an ordinary chest, take what's shown to the actor first and the
+  // balance from the container. Nobody owns shown goods.
   Inventory::Entry shown = e;
   shown.owner.reset();
   shown.count = std::min(e.count, CountShownTo(ac, shown));
@@ -1197,10 +1221,11 @@ bool MpObjectReference::ForgetOpener(MpActor& actor)
 }
 
 void MpObjectReference::SetGoodsShownTo(uint32_t actorId,
-                                        const Inventory& goods)
+                                        const Inventory& goods,
+                                        bool registerOnly)
 {
   auto& open = pImpl->openContainer;
-  if (goods.IsEmpty()) {
+  if (goods.IsEmpty() && !registerOnly) {
     if (open) {
       open->goodsShown.erase(actorId);
     }
@@ -1213,7 +1238,30 @@ void MpObjectReference::SetGoodsShownTo(uint32_t actorId,
   for (auto& entry : unowned.entries) {
     entry.owner.reset();
   }
-  open->goodsShown[actorId] = std::move(unowned);
+  open->goodsShown[actorId] = { std::move(unowned), registerOnly };
+}
+
+bool MpObjectReference::UsesGoodsRegister(uint32_t actorId) const
+{
+  const auto& open = pImpl->openContainer;
+  if (!open) {
+    return false;
+  }
+  const auto it = open->goodsShown.find(actorId);
+  return it != open->goodsShown.end() && it->second.registerOnly;
+}
+
+void MpObjectReference::AskGoodsRegister(MpActor& actor,
+                                         const Inventory::Entry& entry,
+                                         bool take)
+{
+  // The normal events automatically grant or store the item on success,
+  // including if no handler is present. Only the register can commit this
+  // move. AnswerMove sends the current authoritative pack in either case.
+  const auto args = nlohmann::json::array(
+    { actor.GetFormId(), take, Inventory::EntryToGamemodeJson(entry) });
+  CustomEvent move(GetFormId(), "onGoodsMove", args.dump());
+  move.Fire(GetParent());
 }
 
 Inventory MpObjectReference::GetGoodsShownTo(uint32_t actorId) const
@@ -1223,13 +1271,14 @@ Inventory MpObjectReference::GetGoodsShownTo(uint32_t actorId) const
     return Inventory();
   }
   const auto it = open->goodsShown.find(actorId);
-  return it == open->goodsShown.end() ? Inventory() : it->second;
+  return it == open->goodsShown.end() ? Inventory() : it->second.goods;
 }
 
-std::map<uint32_t, Inventory> MpObjectReference::GetGoodsShown() const
+std::map<uint32_t, MpObjectReference::GoodsView>
+MpObjectReference::GetGoodsShown() const
 {
   const auto& open = pImpl->openContainer;
-  return open ? open->goodsShown : std::map<uint32_t, Inventory>();
+  return open ? open->goodsShown : std::map<uint32_t, GoodsView>();
 }
 
 uint32_t MpObjectReference::CountShownTo(const MpActor& actor,
@@ -4243,8 +4292,11 @@ void MpObjectReference::ProcessActivateNormal(
     // item: every take is held to what is left here (CheckCanGive), and a
     // take of what has gone is answered with the taker's own pack
     // (ActionListener, AnswerMove).
-    auto contents = GetInventory().WithoutReferences();
-    contents.AddItems(GetGoodsShownTo(actorActivator->GetFormId()).entries);
+    const auto actorId = actorActivator->GetFormId();
+    auto contents = UsesGoodsRegister(actorId)
+      ? Inventory()
+      : GetInventory().WithoutReferences();
+    contents.AddItems(GetGoodsShownTo(actorId).entries);
 
     SetOpen(true);
     actorActivator->GetActorToSendTo().SendToUser(

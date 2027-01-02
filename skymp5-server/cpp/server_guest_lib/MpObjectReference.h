@@ -253,10 +253,20 @@ public:
   // contents as the actor opens it, in no save, and nobody else sees them.
   // Taking one asks onTakeItem, and a yes puts it in the taker's pack. Set
   // while the gamemode answers the press (onActivate); a new press, closing
-  // it and leaving the game each clear them. Empty goods clear them too.
-  void SetGoodsShownTo(uint32_t actorId, const Inventory& goods);
+  // it and leaving the game each clear them. Empty goods clear them too,
+  // except in registerOnly mode. There, the gamemode's durable register
+  // owns every transfer, even the first deposit in an empty box. A move
+  // sends onGoodsMove and never adds a second copy to either inventory.
+  void SetGoodsShownTo(uint32_t actorId, const Inventory& goods,
+                       bool registerOnly = false);
+  bool UsesGoodsRegister(uint32_t actorId) const;
   Inventory GetGoodsShownTo(uint32_t actorId) const;
-  std::map<uint32_t, Inventory> GetGoodsShown() const;
+  struct GoodsView
+  {
+    Inventory goods;
+    bool registerOnly = false;
+  };
+  std::map<uint32_t, GoodsView> GetGoodsShown() const;
   // The take itself, once onTakeItem has let it go on (TakeItemEvent).
   void GiveShownGoods(MpActor& taker, const Inventory::Entry& entry);
   void SetTeleportFlag(bool value);
@@ -681,6 +691,8 @@ private:
   bool ForgetOpener(MpActor& actor);
   uint32_t CountShownTo(const MpActor& actor,
                         const Inventory::Entry& entry) const;
+  void AskGoodsRegister(MpActor& actor, const Inventory::Entry& entry,
+                        bool take);
   bool CheckIfObjectCanStartOccupyThis(MpObjectReference& activationSource,
                                        float occupationReach);
 
