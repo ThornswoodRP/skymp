@@ -13,7 +13,7 @@ public:
   void AddTickTask(const std::function<void(Napi::Env env)>& f);
   void AddUpdateTask(const std::function<void(Napi::Env env)>& f);
   void PushAndWait(const std::function<void(Napi::Env env)>& task);
-  void Push(const std::function<void(Napi::Env env)>& task);
+  void RunUpdate();
   void PushToWorkerAndWait(
     RE::BSTSmartPointer<RE::BSScript::IFunction> fPtr,
     const RE::BSTSmartPointer<RE::BSScript::Stack>& stack,
@@ -24,9 +24,6 @@ public:
   // The marks of the call that is being made, set by PushToWorkerAndWait.
   NativeCallTimes::Call& CallMarks();
   // END TEMPORARY Thornswood #10724
-  void PrepareWorker();
-  void StartWorker();
-  void StopWorker();
 
 private:
   SkyrimPlatform();
