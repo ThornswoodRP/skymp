@@ -2044,22 +2044,37 @@ WorldState::SaveCompletionResult WorldState::CompleteSavesForShutdown(uint32_t t
   // THORNSWOOD (Thornswood #10764). How many rows the stop had to write and
   // how long each batch of them took. A stop that ran out of time said only
   // that it had, so nobody could tell a long queue from a slow disk.
-  auto waiting = [&] {
-    return pImpl->pendingChanges.size() + pImpl->retryBatch.rows.size() +
-      (pImpl->activeSave ? pImpl->activeSave->backup.rows.size() : 0);
+  auto queued = [&] {
+    return pImpl->pendingChanges.size() + pImpl->retryBatch.rows.size();
+  };
+  // A batch left over from play can use the whole deadline without ever
+  // reaching CountStopWrite. Keep its age separate from the time spent
+  // stopping. Do not hold on to the batch or its snapshots after completion.
+  auto activeRows = [&] {
+    return pImpl->activeSave ? pImpl->activeSave->backup.rows.size() : size_t{ 0 };
+  };
+  auto activeAgeMs = [&](std::chrono::steady_clock::time_point now) {
+    return pImpl->activeSave ? std::chrono::duration<double, std::milli>(
+      now - pImpl->activeSave->submittedAt).count() : 0.0;
   };
   const auto began = std::chrono::steady_clock::now();
-  const size_t waitingAtStart = waiting();
+  const size_t activeAtStart = activeRows();
+  const double ageAtStart = activeAgeMs(began);
+  const size_t waitingAtStart = queued() + activeAtStart;
   auto tally = [&] {
     const auto& written = pImpl->stopWrites;
-    const double ms = std::chrono::duration<double, std::milli>(
-      std::chrono::steady_clock::now() - began).count();
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - began).count();
+    const size_t active = activeRows();
+    const size_t left = queued();
     return fmt::format(
       "{} row(s) waiting when the stop began; {} batch(es) of {} row(s) "
-      "written in {:.0f} ms, the slowest {:.0f} ms for {} row(s); {} row(s) "
-      "still waiting",
-      waitingAtStart, written.batches, written.rows, ms, written.slowestMs,
-      written.slowestRows, waiting());
+      "written in {:.0f} ms{}; {} row(s) active at start for {:.0f} ms; "
+      "{} row(s) active now for {:.0f} ms, {} queued; {} row(s) still waiting",
+      waitingAtStart, written.batches, written.rows, ms,
+      written.batches ? fmt::format(", the slowest {:.0f} ms for {} row(s)",
+                                    written.slowestMs, written.slowestRows) : "",
+      activeAtStart, ageAtStart, active, activeAgeMs(now), left, active + left);
   };
   try {
     while (true) {
