@@ -6,7 +6,8 @@
 // entries as mp.get(id, 'inventory') writes them, and replaces what that actor
 // was shown; no entries show them nothing. The gamemode writes it while it
 // answers the press, in onActivate. A read is [{ actor, entries }], one for
-// each actor who is shown something.
+// each actor who is shown something. With registerOnly: true, even an empty
+// view sends puts and takes to onGoodsMove instead of moving shared goods.
 class GoodsShownBinding : public PropertyBinding
 {
 public:

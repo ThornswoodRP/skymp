@@ -15,6 +15,7 @@ These properties can be modified by a script with `mp.set`.
 - worldOrCellDesc (`"3c:Skyrim.esm"`)
 - inventory
 - goodsShown (goods a container shows to one actor besides what it holds, `{ actor, entries }` with entries as in inventory; set in `onActivate`, sent to that actor as the container opens, in no save, and gone when they close it or leave; a take of one asks `onTakeItem`, whose seventh argument is then `true`, and goes into their pack)
+  - For a box whose register handles both sides of a transfer, set `{ actor, entries, registerOnly: true }` in `onActivate`. This opening shows only those entries. An empty list still accepts deposit requests. A put or take sends the server event `onGoodsMove(boxId, actorId, take, entry)`. The actor must have the box open and the item must be in the pack or private view. The register must check the person's rights and the current count, then commit the transfer itself. No handler response moves items automatically. Closing or leaving clears the view.
 - appearance
 - isOpen
 - isDisabled
