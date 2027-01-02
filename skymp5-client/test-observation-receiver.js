@@ -2,7 +2,8 @@
 const assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
 const { stripTypeScriptTypes } = require("node:module");
 const read = name => fs.readFileSync(path.join(__dirname, "src/services/mechanics", name + ".ts"), "utf8").replace(/^export /gm, "").replace(/^import .*?;\r?\n/gm, "");
-const Receiver = new Function(stripTypeScriptTypes(read("observationFrame") + "\n" + read("observationReceiver")) + "\nreturn ObservationReceiver;")();
+const Receiver = new Function(stripTypeScriptTypes(
+  [read("../../sync/tintPath"), read("observationFrame"), read("observationReceiver")].join("\n")) + "\nreturn ObservationReceiver;")();
 const calls = [];
 let available = true, renderOk = true;
 const renderer = {begin: target => {calls.push(["begin", target]); return available;},render: frame => {calls.push(["render", frame.sequence]); return renderOk;},end: () => calls.push(["end"])};

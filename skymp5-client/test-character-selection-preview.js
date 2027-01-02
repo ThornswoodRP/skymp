@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const types = { Race: 14, HeadPart: 12, TextureSet: 7, Armor: 26, Weapon: 41, Ammo: 42, WorldSpace: 71 };
 let source = fs.readFileSync(path.join(__dirname,'src/services/services/characterSelectionPreview.ts'),'utf8');
-source = require('node:module').stripTypeScriptTypes(source,{mode:'transform'});
+source = require('node:module').stripTypeScriptTypes(
+  fs.readFileSync(path.join(__dirname,'src/sync/tintPath.ts'),'utf8') + '\n' + source,{mode:'transform'});
 source = source.replace(/^import .*?;\r?$/gm,'').replace(/^export /gm,'');
 let roster, writes=[], stages=[], camera=[], clock=1000;
 const realNow=Date.now; Date.now=()=>clock;
@@ -15,6 +16,14 @@ const resolve=(desc,expected)=>desc.includes('Light')?0xfe000123:0x13746;
 const data=decodePreview(JSON.stringify(payload),'Aldis',resolve);
 assert.equal(data.appearance.headpartIds[0],0xfe000123);
 assert.equal(data.equipment.inv.entries[0].count,1);
+// Riekling records use a possessive folder name, even on unpainted faces.
+const previewTint = texturePath => decodePreview(JSON.stringify({...payload,
+  tints:[{type:13, argb:0x5678abcd, texturePath}]}),'Aldis',resolve).appearance.tints[0];
+const paint = "Abba's Mods\\Actors\\Riekling\\character assets\\tintmasks\\rieklingforehead.dds";
+assert.deepEqual(previewTint(paint), {type:13, argb:0x5678abcd, texturePath:paint});
+for (const path of ["..\\bad.dds", "C:\\test.dds", "//server/share.dds", "/test.dds", "x.dds.js", "x\0.dds", "x".repeat(197)+".dds"]) {
+  assert.throws(() => previewTint(path), /preview tint/);
+}
 assert.throws(()=>decodePreview(JSON.stringify({...payload,options:[0]}),'Aldis',resolve));
 assert.throws(()=>decodePreview(JSON.stringify({...payload,worn:[{form:'x',count:0,worn:true,wornLeft:false}]}),'Aldis',resolve));
 let connected=false, events={}, emitted={};
