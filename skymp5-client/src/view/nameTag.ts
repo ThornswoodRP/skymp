@@ -15,8 +15,7 @@ export class NameTag {
   static readonly maxDrawDistance = 1000;
 
   // Something worn that hides the wearer's name from everybody.
-  static isHiddenByOutfit(refr: ObjectReference): boolean {
-    const actor = Actor.from(refr);
+  static isHiddenByOutfit(actor: Actor | null): boolean {
     if (!actor) {
       return false;
     }

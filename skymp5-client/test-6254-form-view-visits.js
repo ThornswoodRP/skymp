@@ -508,6 +508,45 @@ run('each face and label follow the right person within a frame', function () {
     w.projected.length === s.people.length - 1 && isDeepStrictEqual(w.projected[0], [41, 51, 93]));
 });
 
+run('each view resolves its reference and actor once per visit', function () {
+  for (const group of ['people', 'npcs', 'items', 'doors']) {
+    const w = rig();
+    const s = scene(w);
+    const model = w.world.forms[s[group][0]];
+    w.world.forms = [model];
+    model.idx = 0;
+    w.frames(0.1);
+
+    w.byName = {};
+    w.changed(model);
+    w.frame();
+    yes(group + ' find the live reference and check its type once on a packet',
+      w.byName['ObjectReference.from'] === 1 && w.byName['Actor.from'] === 1);
+    if (group !== 'doors') {
+      yes(group + ' read the existing base once and compare it with the requested base',
+        w.byName['Game.getFormEx'] === 2 && w.byName['Ref.getBaseObject'] === 1 &&
+        w.byName['Form.getFormID'] === 2);
+    }
+    if (group === 'people') {
+      const id = w.localOf(0);
+      const next = w.reference(id, w.forms[PERSON_BASE]);
+      next.wornHasKeyword = () => true;
+      w.byName = {};
+      w.frame();
+      yes('the face and outfit use one fresh actor on a frame without a packet',
+        w.byName['Actor.from'] === 1 && w.texts.size === 0);
+      next.wornHasKeyword = () => false;
+      w.frame();
+      yes('the name returns as soon as the concealing outfit comes off', w.texts.size === 1);
+      w.reference(id, w.forms[NPC_BASE]);
+      w.changed(model);
+      w.frame();
+      yes('a different base at the same ID still replaces the reference',
+        w.localOf(0) !== id && w.forms[w.localOf(0)].getBaseObject() === w.forms[PERSON_BASE]);
+    }
+  }
+});
+
 run('a name moves only on a change of screen pixel', function () {
   const w = rig();
   const count = scene(w).people.length;

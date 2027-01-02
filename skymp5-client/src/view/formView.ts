@@ -286,6 +286,9 @@ export class FormView {
       }
     }
 
+    // Thornswood #6254. Use the reference we checked below for this update
+    // only. A spawn can replace it, and the next frame must look again.
+    let checkedRef: ObjectReference | undefined;
     const refId =
       model.refrId && model.refrId < 0xff000000 ? model.refrId : undefined;
     if (refId) {
@@ -318,17 +321,8 @@ export class FormView {
       }
 
       let refr = ObjectReference.from(Game.getFormEx(this.refrId));
-
-      let respawnRequired = false;
-      if (!refr) {
-        respawnRequired = true;
-      } else if (!refr.getBaseObject()) {
-        respawnRequired = true;
-      } else if ((refr.getBaseObject() as Form).getFormID() !== base.getFormID()) {
-        respawnRequired = true;
-      }
-
-      if (respawnRequired) {
+      const currentBase = refr?.getBaseObject();
+      if (!refr || !currentBase || currentBase.getFormID() !== base.getFormID()) {
         this.destroy();
 
         const player = Game.getPlayer() as Actor;
@@ -498,15 +492,17 @@ export class FormView {
           refr?.setDisplayName("" + model.appearance.name, true);
         }
         Actor.from(refr)?.setActorValue("attackDamageMult", 0);
+        this.refrId = (refr as ObjectReference).getFormID();
+      } else {
+        checkedRef = refr;
       }
-      this.refrId = (refr as ObjectReference).getFormID();
     }
 
     if (!this.ready) {
       return;
     }
 
-    const refr = ObjectReference.from(Game.getFormEx(this.refrId));
+    const refr = checkedRef ?? ObjectReference.from(Game.getFormEx(this.refrId));
     /*
       THORNSWOOD PATCH (Thornswood #7470). A placed reference is dealt with
       when it is loaded, once for each time it is loaded.
@@ -558,7 +554,7 @@ export class FormView {
         actor.setActorValue("magicka", 1000000);
         this.localImmortal = true;
       }
-      const leftOver = deadNpc ? false : this.applyAll(refr, model);
+      const leftOver = deadNpc ? false : this.applyAll(refr, model, actor);
 
       const gamemodeUpdateService = SpApiInteractor.getControllerInstance().lookupListener(GamemodeUpdateService);
       gamemodeUpdateService.updateNeighbor(refr, model, this.state);
@@ -678,7 +674,7 @@ export class FormView {
   }
 
   // Whether something is left to do on a later frame (see wants()).
-  private applyAll(refr: ObjectReference, model: FormModel): boolean {
+  private applyAll(refr: ObjectReference, model: FormModel, actor = Actor.from(refr)): boolean {
     let forcedWeapDrawn: boolean | null = null;
 
     if (PlayerCharacterDataHolder.getCrosshairRefId() === this.refrId) {
@@ -690,7 +686,7 @@ export class FormView {
     // or furniture has an open state: SetOpen does nothing on an actor or an
     // item, and asking it of every NPC and dropped item every 133 ms made
     // their views due that often (wants()). Read once for each reference.
-    this.isActorView = !!Actor.from(refr);
+    this.isActorView = !!actor;
     if (this.kindOf !== this.refrId) {
       const base = this.isActorView ? null : refr.getBaseObject();
       const type = this.isActorView ? FormType.NPC : base?.getType();
@@ -770,7 +766,7 @@ export class FormView {
       // Do not let actors breaking their equipment via inventory apply
       // However, actually, actors do not have inventory in their models
       // Except your clone.
-      if (!Actor.from(refr)) {
+      if (!actor) {
         ModelApplyUtils.applyModelInventory(refr, model.inventory);
         model.inventory = undefined;
       }
@@ -794,7 +790,7 @@ export class FormView {
     setDefaultAnimsDisabled(this.refrId, movedHere ? false : true);
 
     if (movedHere) {
-      Actor.from(refr)?.clearKeepOffsetFromActor();
+      actor?.clearKeepOffsetFromActor();
     }
 
     // THORNSWOOD (Thornswood #6247). Each time the server says who hosts
@@ -817,7 +813,6 @@ export class FormView {
         this.lastPlacedRefId = this.refrId;
       }
     } else if (model.movement) {
-      let ac = Actor.from(refr);
       // THORNSWOOD (Thornswood #6247). This asked to host an actor whenever
       // 1.5 s passed without a move for it, which made every game send every
       // still actor's place every 130 ms only to stay out of this. Moves now
@@ -867,11 +862,11 @@ export class FormView {
           this.movState.everApplied = true;
         } else {
           const remoteId = this.remoteRefrId;
-          if (ac && remoteId && ac.is3DLoaded()) {
-            ac.clearKeepOffsetFromActor();
+          if (actor && remoteId && actor.is3DLoaded()) {
+            actor.clearKeepOffsetFromActor();
 
-            if (!alreadyHosted && this.tryHostIfNeed(ac, remoteId)) {
-              TESModPlatform.setWeaponDrawnMode(ac, -1);
+            if (!alreadyHosted && this.tryHostIfNeed(actor, remoteId)) {
+              TESModPlatform.setWeaponDrawnMode(actor, -1);
             }
           }
         }
@@ -881,7 +876,6 @@ export class FormView {
     this.isServerNpc = !!model.serverNpcHealth;
     const loaded3D = refr.is3DLoaded();
     if (!model.serverNpcHealth && this.npcLocalHealRate !== undefined) {
-      const actor = Actor.from(refr);
       if (actor) {
         actor.setActorValue("healRate", this.npcLocalHealRate);
         this.npcLocalHealRate = undefined;
@@ -890,7 +884,6 @@ export class FormView {
     }
     if (model.serverNpcHealth && typeof model.healthPercentage === "number" &&
         model.healthPercentage !== this.appliedServerNpcHealth) {
-      const actor = Actor.from(refr);
       if (actor && !actor.isDead()) {
         if (this.npcLocalHealRate === undefined) {
           // Skyrim's local regeneration would change only this copy.
@@ -923,21 +916,20 @@ export class FormView {
 
     if (model.equipment) {
       if (this.eqState.lastNumChanges !== model.equipment.numChanges) {
-        const ac = Actor.from(refr);
         // If we do not block inventory here, we will be able to reproduce the bug:
         // 1. Place ~90 bots and force them to reequip iron swords to the left hand (rate should be ~50ms)
         // 2. Open your inventory and reequip different items fast
         // 3. After 1-2 minutes close your inventory and see that HUD disappeared
         if (
-          ac &&
+          actor &&
           !isBadMenuShown() &&
           Date.now() - this.eqState.lastEqMoment > 500 &&
           Date.now() - this.spawnMoment > -1 &&
           this.spawnMoment > 0
         ) {
           //if (this.spawnMoment > 0 && Date.now() - this.spawnMoment > 5000) {
-          if ((this.isServerNpc && applyHands(ac, this.eqState.applied, model.equipment)) ||
-              applyEquipment(ac, model.equipment)) {
+          if ((this.isServerNpc && applyHands(actor, this.eqState.applied, model.equipment)) ||
+              applyEquipment(actor, model.equipment)) {
             this.eqState.lastNumChanges = model.equipment.numChanges;
             this.eqState.applied = model.equipment;
           }
@@ -949,7 +941,7 @@ export class FormView {
       }
     }
 
-    this.drawOverHead(refr, model);
+    this.drawOverHead(refr, model, actor);
 
     return ((!!model.animation || !!model.pendingBed) && !loaded3D)
       || (!!model.equipment && this.isActorView && this.eqState.lastNumChanges !== model.equipment.numChanges)
@@ -975,15 +967,14 @@ export class FormView {
     }
     // How far off they are changes with every step of either.
     this.applyInvisible(refr, model.isInvisible === true);
-    this.drawOverHead(refr, model);
+    this.drawOverHead(refr, model, model.appearance ? Actor.from(refr) : null);
   }
 
-  private drawOverHead(refr: ObjectReference, model: FormModel): void {
+  private drawOverHead(refr: ObjectReference, model: FormModel, actor: Actor | null): void {
     // Thornswood #6254. The face and its label share one reading of this
     // person's head in this frame. The label still projects 32 units higher.
     let headPos: NiPoint3 | undefined;
     if (model.appearance) {
-      const actor = Actor.from(refr);
       if (actor && !PlayerCharacterDataHolder.isInJumpState()) {
         if (PlayerCharacterDataHolder.getWorldOrCell()) {
           if (
@@ -1022,7 +1013,7 @@ export class FormView {
         && !model.isInvisible
         && distance <= NameTag.maxDrawDistance
         && playerActor.hasLOS(refr)
-        && !NameTag.isHiddenByOutfit(refr);
+        && !NameTag.isHiddenByOutfit(actor);
       if (isVisibleByPlayer) {
         if (!this.nameTag) {
           const emitter = SpApiInteractor.getControllerInstance().emitter;
